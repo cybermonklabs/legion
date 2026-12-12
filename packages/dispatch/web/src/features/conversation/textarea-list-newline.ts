@@ -1,10 +1,18 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { afterOpeners, splitMarks, stripsSpace, unitEdge } from "./textarea-list-inline";
-import { changesNothing, itemTabEdit, joinEdits, moveItem, shiftLines } from "./textarea-list-move";
+import {
+  changesNothing,
+  itemTabEdit,
+  joinEdits,
+  moveItem,
+  shiftLine,
+  shiftLines,
+} from "./textarea-list-move";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
+  blankStart,
   blockLines,
   boxBlocks,
   caretLineItem,
@@ -36,6 +44,7 @@ import {
   quotePrefixLength,
   type SourceEdit,
   TABLES,
+  verbatimIndent,
 } from "./textarea-list-source";
 
 /**
@@ -62,8 +71,12 @@ function holdsQuotes(line: string, quotes: number, prefixEnd: number): boolean {
  *  each moves to that column plus `shift`, the width a wider number or a wider padding adds,
  *  after the marker line's quotes where it lacks them. Where it holds words, those lines go on
  *  with its paragraph and stay. A later line at or past the content column moves right by
- *  `shift`. A blank line stays, and so does a lazy line after a line at the content column: it
- *  continues the paragraph that line opens. */
+ *  `shift` (`shiftLine`): a line whose leading spaces and tabs are content of code or of an HTML
+ *  block that CommonMark keeps as written (`verbatimIndent` of `blocks`, the item's blocks) keeps
+ *  every byte past that column, a line of only spaces or tabs among them too, and any other
+ *  line's whole indent is written as spaces at its old column plus `shift`. Any other blank line
+ *  stays, and so does a lazy line after a line at the content column: it continues the paragraph
+ *  that line opens. */
 function shiftLaterLines(
   text: string,
   head: ListMarker,
@@ -72,10 +85,12 @@ function shiftLaterLines(
   quotes: number,
   edits: SourceEdit[],
   blankLine: boolean,
-  after: number
+  after: number,
+  blocks: readonly Block[]
 ): void {
   const content = contentIndent(head);
   const markerLineStart = head.at - head.indentEnd;
+  const verbatim = verbatimIndent(blocks);
   let lazy = blankLine;
   let at = text.indexOf("\n", after) + 1;
   while (at > 0 && at < end) {
@@ -83,8 +98,8 @@ function shiftLaterLines(
     const line = text.slice(at, newline === -1 ? text.length : newline);
     const indent = indentation(line, quotes);
     const quoted = holdsQuotes(line, quotes, indent.prefixEnd);
-    if (/^[ \t]*\r?$/.test(line.slice(indent.indentEnd))) lazy = false;
-    else if (lazy && (!quoted || indent.indent < content)) {
+    const blank = /^[ \t]*\r?$/.test(line.slice(indent.indentEnd));
+    if (!blank && lazy && (!quoted || indent.indent < content)) {
       const needsQuoteSpace = quoted ? indent.needsQuoteSpace : head.needsQuoteSpace;
       const spaces = " ".repeat(content + shift + (needsQuoteSpace ? 1 : 0));
       edits.push(
@@ -99,8 +114,11 @@ function shiftLaterLines(
     } else {
       lazy = false;
       if (shift > 0 && indent.indent >= content) {
-        const place = at + indent.indentEnd;
-        edits.push({ end: place, start: place, text: " ".repeat(shift) });
+        // A line of only spaces or tabs moves only where they are content of code or HTML.
+        const kept = verbatim(at, indent.indentEnd);
+        if (kept || !blank) {
+          shiftLine(line, indent, at, shift, kept ? content : indent.indent, edits);
+        }
       }
     }
     at = newline + 1;
@@ -607,12 +625,11 @@ function newlineItem(text: string, caret: number) {
     const line = text.slice(caretLine, lineEndAt(text, caretLine));
     const offset = Math.max(caret, caretLine + indentation(line, own.found.quotes).indentEnd);
     const { head } = own;
-    const blankStart = head.at + head.token.length + head.padding.length === head.end;
     const padding = head.padding === "" ? "" : " ";
     const width = head.token.length + 1;
     return {
       ...own,
-      head: blankStart ? { ...head, padding, width } : head,
+      head: blankStart(head) ? { ...head, padding, width } : head,
       nodes: words.children,
       offset,
       paragraph: words,
@@ -991,7 +1008,17 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
         const line = `${backslash}${close}${newMarker}${emptyBox}${openers} `;
         edits.push({ end: next, start, text: line });
         const shift = markerWidth(token, padding, column) - head.width;
-        shiftLaterLines(text, head, end, shift, found.quotes, edits, false, next);
+        shiftLaterLines(
+          text,
+          head,
+          end,
+          shift,
+          found.quotes,
+          edits,
+          false,
+          next,
+          found.item.children
+        );
         const joined = joinEdits(text, start, edits[edits.length - 1].end, edits);
         const caret = start + line.length - 1;
         return { caret, end: joined.end, start: joined.start, text: joined.replacement };
@@ -1059,7 +1086,16 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
           // far as its content does.
           const moved = content + markerWidth(itemHead.token, itemHead.padding, content);
           const shift = moved - itemHead.baseColumn - itemHead.indent - itemHead.width;
-          shiftLines(text, itemHead.end, itemEnd, shift, found.quotes, edits);
+          shiftLines(
+            text,
+            itemHead.end,
+            itemEnd,
+            shift,
+            contentIndent(itemHead),
+            found.quotes,
+            edits,
+            item.children
+          );
         } else {
           const indent = content - itemHead.baseColumn - (itemHead.needsQuoteSpace ? 1 : 0);
           const by = indent - itemHead.indent;
@@ -1289,7 +1325,17 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const shift = markerWidth(token, newPadding, column) - head.width;
   const blankLine = atEnd && joinedEnd === undefined && placedLine === undefined;
   const after = placedLine ?? joinedEnd ?? lineEnd;
-  shiftLaterLines(text, head, end, shift, found.quotes, edits, blankLine, after);
+  shiftLaterLines(
+    text,
+    head,
+    end,
+    shift,
+    found.quotes,
+    edits,
+    blankLine,
+    after,
+    found.item.children
+  );
   if (bullet !== undefined) {
     // The later items of the list take the other bullet too, so they stay in it.
     const items = found.list.children;

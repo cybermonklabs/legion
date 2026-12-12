@@ -19,11 +19,12 @@ import { gfmTable } from "micromark-extension-gfm-table";
  * of markers alone the box reads as empty items under an item's words (`emptyItemChain`), the
  * paragraph an item's line opens right after or continues (`lineParagraph`,
  * `lineContinuesParagraph`), the blank line inside a line's quotes (`quotedBlankLine`), the
- * lines that are no list item line (`blockLines`), and the spans of fenced or indented code
- * (`codeBlocks`). It plans no edit, but names the shapes of the plans' edits (`SourceEdit`,
- * `NewlineEdit`): the item moves both keys plan with are in `textarea-list-move.ts`, the places in
- * an item's words in `textarea-list-inline.ts`, and each key's plan in `textarea-list-tab.ts`,
- * `textarea-list-newline.ts` and `textarea-list-typing.ts`.
+ * lines that are no list item line (`blockLines`), and the lines whose indent is content of a
+ * block CommonMark keeps as written, code or HTML (`verbatimIndent`). It plans no edit, but names
+ * the shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan with
+ * are in `textarea-list-move.ts`, the places in an item's words in `textarea-list-inline.ts`, and
+ * each key's plan in `textarea-list-tab.ts`, `textarea-list-newline.ts` and
+ * `textarea-list-typing.ts`.
  */
 
 boundBlockNesting();
@@ -110,15 +111,19 @@ export function blockLines(text: string, blocks: readonly Block[]): ReadonlySet<
   return lines;
 }
 
-/** Where each code block of `blocks`, fenced or indented, starts and ends, as the box reads it
- *  (`boxBlocks`). */
-export function codeBlocks(blocks: readonly Block[]): readonly (readonly [number, number])[] {
+/** Where each block of `blocks` that CommonMark keeps as written starts and ends, as the box reads
+ *  it (`boxBlocks`): code, fenced or indented, and HTML. A line of only spaces or tabs inside one
+ *  is a line of that block, not a blank line: its columns past the block's column are the block's
+ *  content. Such a line stands inside code, and inside an HTML block that only its end condition
+ *  ends, as a `<pre>`, a comment or CDATA does. A blank line ends any other HTML block, as a
+ *  `<div>`, so that block's span holds no such line. */
+function verbatimBlocks(blocks: readonly Block[]): readonly (readonly [number, number])[] {
   const found: (readonly [number, number])[] = [];
   const visit = (nodes: readonly Block[]) => {
     for (const node of nodes) {
       if (node.type === "list" || node.type === "listItem" || node.type === "blockquote") {
         visit(node.children);
-      } else if (node.type === "code") {
+      } else if (node.type === "code" || node.type === "html") {
         const start = node.position?.start.offset;
         const end = node.position?.end.offset;
         if (start !== undefined && end !== undefined) found.push([start, end]);
@@ -127,6 +132,25 @@ export function codeBlocks(blocks: readonly Block[]): readonly (readonly [number
   };
   visit(blocks);
   return found;
+}
+
+/** A reader of whether the leading spaces and tabs of a line are content of a block of `blocks`
+ *  that CommonMark keeps as written (`verbatimBlocks`), read at its first call: given where the
+ *  line starts (`at`) and where its indent ends in it (`indentEnd`, `indentation`), whether such a
+ *  block starts before the end of that indent and holds it. A line of code or of an HTML block
+ *  after the block's first line holds such content, a line of only spaces or tabs included, and
+ *  so does each line of indented code, whose block starts in that indent. The first line of
+ *  fenced code or of an HTML block, whose block starts at its fence or its `<`, holds none, nor
+ *  does any other line: CommonMark reads only the columns of its leading spaces and tabs. */
+export function verbatimIndent(
+  blocks: readonly Block[]
+): (at: number, indentEnd: number) => boolean {
+  let spans: readonly (readonly [number, number])[] | undefined;
+  return (at, indentEnd) => {
+    spans ??= verbatimBlocks(blocks);
+    const end = at + indentEnd;
+    return spans.some(([from, to]) => from < end && end <= to);
+  };
 }
 
 export interface Located {
@@ -197,7 +221,18 @@ export function quotePrefixLength(line: string, count: number): number {
   return end;
 }
 
-export function indentation(line: string, quotes: number) {
+/** A line's quotes and indent (`indentation`): where its quotes end (`prefixEnd`) and the column
+ *  there (`baseColumn`), where the spaces and tabs after them end (`indentEnd`) and the columns
+ *  those span (`indent`), and whether the last quote has no blank after it (`needsQuoteSpace`). */
+export interface Indentation {
+  readonly baseColumn: number;
+  readonly indent: number;
+  readonly indentEnd: number;
+  readonly needsQuoteSpace: boolean;
+  readonly prefixEnd: number;
+}
+
+export function indentation(line: string, quotes: number): Indentation {
   const prefixEnd = quotePrefixLength(line, quotes);
   let indentEnd = prefixEnd;
   while (line[indentEnd] === " " || line[indentEnd] === "\t") indentEnd++;

@@ -1,13 +1,12 @@
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
-  boxBlocks,
-  codeBlocks,
   contentIndent,
   endingParagraph,
   fits,
   followsParagraph,
   holdsBoxOrNothing,
+  type Indentation,
   type Item,
   indentation,
   interruptsParagraph,
@@ -24,10 +23,11 @@ import {
   quotedBlankLine,
   type SourceEdit,
   selectionMarker,
+  verbatimIndent,
 } from "./textarea-list-source";
 
 /**
- * The item moves both keys plan with: the re-indent of an item's lines (`shiftLines`,
+ * The item moves both keys plan with: the re-indent of an item's lines (`shiftLine`, `shiftLines`,
  * `moveItem`), how an item put right under a paragraph line is written there (`itemOpening`), the
  * blank lines that go where a key puts more into an empty item (`blanksAfterEmptyItem`), Tab and
  * Shift+Tab on one item (`itemTabEdit`), the lift of items out of their list (`liftItems`), and
@@ -52,42 +52,72 @@ export function changesNothing(edit: ListTabEdit): boolean {
   return edit.start === edit.end && edit.replacement === "";
 }
 
-/** Moves each line of `text` from `start` to `end`, inside `quotes` quotes, by `shift` columns, no
- *  further left than its quotes, adding the changes to `edits`: each line with words, and each
- *  line of only spaces or tabs inside fenced or indented code (`codeBlocks`), whose spaces past
- *  the code's column are code. An empty line, and a line of only spaces or tabs outside code, is a
- *  blank line and stays as it is. `blocks` is the source reading the caller has made, or the box
- *  reads `text` (`boxBlocks`) at the first line of only spaces or tabs. */
+/** Moves `line`, which starts at `at` and whose quotes and indent `indent` reads (`indentation`),
+ *  by `shift` columns, adding the change to `edits`: the columns of its indent up to `column`,
+ *  counted from where the quotes end, or all of them where the indent is shorter, are written
+ *  again as spaces at their new width, no further left than its quotes, and every byte past them
+ *  stays as written. A line whose leading spaces and tabs are content of code or of an HTML block
+ *  (`verbatimIndent`) passes the content column of the block it moves with: a tab past that column
+ *  stays a tab, and a tab that the column cuts through keeps only its columns past it, as spaces,
+ *  as CommonMark reads the block's content there. Any other line passes its whole indent
+ *  (`indent.indent`), since CommonMark reads only the columns of its leading spaces and tabs: they
+ *  are all written as spaces at its old column plus `shift`, where a tab kept past a content
+ *  column could reach another tab stop and change the block the line reads as. */
+export function shiftLine(
+  line: string,
+  indent: Indentation,
+  at: number,
+  shift: number,
+  column: number,
+  edits: SourceEdit[]
+): void {
+  // The columns the move writes again, and where they end in the line: at `end`, and
+  // `width - structural` columns past them where they end inside a tab.
+  const structural = Math.min(column, indent.indent);
+  let end = indent.prefixEnd;
+  let width = 0;
+  while (width < structural) {
+    width += line[end] === "\t" ? 4 - ((indent.baseColumn + width) % 4) : 1;
+    end++;
+  }
+  const next = Math.max(0, structural + shift);
+  const extra = indent.needsQuoteSpace && next > 0 ? 1 : 0;
+  const spaces = " ".repeat(next + extra + width - structural);
+  if (line.slice(indent.prefixEnd, end) !== spaces) {
+    edits.push({ end: at + end, start: at + indent.prefixEnd, text: spaces });
+  }
+}
+
+/** Moves each line of `text` from `start` to `end`, inside `quotes` quotes, by `shift` columns,
+ *  adding the changes to `edits` (`shiftLine`): each line with words, and each line of only spaces
+ *  or tabs inside code or an HTML block that CommonMark keeps as written. A line whose leading
+ *  spaces and tabs are content of such a block (`verbatimIndent` of `blocks`, the blocks the lines
+ *  stand in) keeps every byte past `column`, the content column of the block the lines move with;
+ *  any other line's whole indent moves. An empty line, and a line of only spaces or tabs anywhere
+ *  else, is a blank line and stays as it is. */
 export function shiftLines(
   text: string,
   start: number,
   end: number,
   shift: number,
+  column: number,
   quotes: number,
   edits: SourceEdit[],
-  blocks?: readonly Block[]
+  blocks: readonly Block[]
 ): void {
   if (shift === 0) return;
-  // The code blocks of `text`, read at the first line of only spaces or tabs.
-  let code: readonly (readonly [number, number])[] | undefined;
+  const verbatim = verbatimIndent(blocks);
   let lineStart = start;
   for (const source of text.slice(start, end).split("\n")) {
     const at = lineStart;
     lineStart += source.length + 1;
     const indent = indentation(source, quotes);
     // A CR can end a source line; Unicode spaces on that line are content, not Markdown blanks.
-    if (/^[ \t]*\r?$/.test(source.slice(indent.indentEnd))) {
-      if (indent.indentEnd === indent.prefixEnd) continue;
-      code ??= codeBlocks(blocks ?? boxBlocks(text));
-      if (!code.some(([from, to]) => from < at && at < to)) continue;
-    }
-    const width = Math.max(0, indent.indent + shift);
-    const extra = indent.needsQuoteSpace && width > 0 ? 1 : 0;
-    const spaces = " ".repeat(width + extra);
-    const written = source.slice(indent.prefixEnd, indent.indentEnd);
-    if (written !== spaces) {
-      edits.push({ end: at + indent.indentEnd, start: at + indent.prefixEnd, text: spaces });
-    }
+    const blank = /^[ \t]*\r?$/.test(source.slice(indent.indentEnd));
+    if (blank && indent.indentEnd === indent.prefixEnd) continue;
+    const content = verbatim(at, indent.indentEnd);
+    if (blank && !content) continue;
+    shiftLine(source, indent, at, shift, content ? column : indent.indent, edits);
   }
 }
 
@@ -170,13 +200,14 @@ export function itemOpening(
 }
 
 /** Re-indents the source lines of `item`, whose marker `head` reads: its marker line by `by`, with
- *  `token` as its marker, and each later line with words, or of code, by as far as the item's
- *  content moves (`shiftLines`). The content starts one column past a marker that ends its line,
- *  however many blanks follow it, as CommonMark reads it (`contentIndent`). Where the item lands
- *  right under a paragraph line, `opening` writes its marker line as the Proof editor writes it
- *  there (`itemOpening`). Adds the changes to `edits` and returns where the item ends, the column
- *  the item's content then starts at (`column`) and that column counted from where the line's
- *  quotes end (`content`). */
+ *  `token` as its marker, and each later line with words, or of code or of an HTML block kept as
+ *  written, by as far as the item's content moves (`shiftLines`), a line of code or HTML keeping
+ *  every byte past the item's content column. The content starts one column past a marker that
+ *  ends its line, however many blanks follow it, as CommonMark reads it (`contentIndent`). Where
+ *  the item lands right under a paragraph line, `opening` writes its marker line as the Proof
+ *  editor writes it there (`itemOpening`). Adds the changes to `edits` and returns where the item
+ *  ends, the column the item's content then starts at (`column`) and that column counted from
+ *  where the line's quotes end (`content`). */
 export function moveItem(
   text: string,
   item: Item,
@@ -205,7 +236,7 @@ export function moveItem(
       const blank = quotedBlankLine(text, markerLineStart, head);
       edits.push({ end: markerLineStart, start: markerLineStart, text: blank });
     }
-    shiftLines(text, markerLineStart, head.end, by, quotes, edits);
+    shiftLines(text, markerLineStart, head.end, by, head.indent, quotes, edits, item.children);
   }
   if (token !== head.token) {
     edits.push({ end: head.at + head.token.length, start: head.at, text: token });
@@ -217,7 +248,8 @@ export function moveItem(
     edits.push(...opening.edits);
     rest = lineEndAt(text, opening.edits[opening.edits.length - 1].end);
   }
-  shiftLines(text, rest, end, content - contentIndent(head), quotes, edits, item.children);
+  const oldContent = contentIndent(head);
+  shiftLines(text, rest, end, content - oldContent, oldContent, quotes, edits, item.children);
   return { column: nextBase + content, content, end };
 }
 
@@ -393,8 +425,9 @@ export function liftItems(
       ? blanksAfterEmptyItem(text, liftedHead, blocksStart)
       : undefined;
   if (blanks !== undefined) edits.push(blanks);
-  const shift = content - contentIndent(parent);
-  shiftLines(text, blocksStart, blocksEnd, shift, quotes, edits, after);
+  const oldContent = contentIndent(parent);
+  const shift = content - oldContent;
+  shiftLines(text, blocksStart, blocksEnd, shift, oldContent, quotes, edits, after);
   if (shift !== 0) return blocksEnd;
   return spaced || blanks !== undefined ? blocksStart : end;
 }

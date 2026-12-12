@@ -6,18 +6,37 @@
 
 import { expect, test } from "bun:test";
 
-import { firstItem, gfmItems, gfmTree, itemWords } from "../../__tests__/markdown-list-items";
+import {
+  firstItem,
+  gfmItems,
+  gfmTree,
+  itemWords,
+  type MarkdownNode,
+} from "../../__tests__/markdown-list-items";
 import { listBlocks, pressNewline, typeMore } from "./textarea-list-fixture";
 import { listTypingEdit } from "./textarea-list-typing";
 
 // A number wider than the item's moves the new item's content column right by the width it gains,
 // so the item's later lines at or past its content column move as far and stay in the new item,
-// as they do when the editor's Enter splits the item there. A line the item reads lazily, less
-// indented, and a blank line stay where they are. The caret ends after the new item's marker.
+// as they do when the editor's Enter splits the item there. Outside code and HTML such a line's
+// whole indent is written as spaces at its old column plus that width, as CommonMark reads only
+// its columns: a tab kept there would reach the next tab stop and put `Child` four columns in,
+// as code. A line the item reads lazily, less indented, and a blank line stay where they are. The
+// caret ends after the new item's marker.
 for (const [before, after, caret, items] of [
   [
     "9. Nine\n   1. Child",
     "9. Nine\n10. \n    1. Child",
+    12,
+    [
+      ["Nine", null, 1, null],
+      ["", null, 1, null],
+      ["Child", "", 2, null],
+    ],
+  ],
+  [
+    "9. Nine\n   \t- Child",
+    "9. Nine\n10. \n     - Child",
     12,
     [
       ["Nine", null, 1, null],
@@ -79,6 +98,114 @@ for (const [before, after, caret, items] of [
   test(`the newline key keeps a wider number's later lines in its item: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, before.indexOf("\n"))).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
+  });
+}
+
+/** The value of each code block and each HTML node GFM reads in `markdown`, in document order. */
+function blockValues(markdown: string): readonly string[] {
+  const visit = (node: MarkdownNode): readonly string[] =>
+    node.type === "code" || node.type === "html"
+      ? [node.value ?? ""]
+      : (node.children ?? []).flatMap(visit);
+  return visit(gfmTree(markdown));
+}
+
+// A line of only spaces or tabs inside code, or inside an HTML block that a blank line does not
+// end, as a `<pre>`, is a line of that block: its columns past the block's column are the block's.
+// So where a wider number moves the item's later lines right, that line moves with the block's
+// other lines, and each line of the block after its first keeps every byte past the item's content
+// column, a tab included, so the block keeps its code or HTML. A tab that the content column cuts
+// through keeps its columns past it as spaces. A line of only spaces or tabs anywhere else, one
+// that ends a `<div>` block included, is a blank line and stays as it is. A split inside the
+// words, before `at`, and one at their end move the later lines alike; the caret ends after the
+// new item's marker.
+for (const [before, at, after, caret, values, blocks] of [
+  [
+    "9. Alpha\n\n   ```\n   x\n      \n   ```",
+    "pha",
+    "9. Al\n10. pha\n\n    ```\n    x\n       \n    ```",
+    10,
+    ["x\n   "],
+    [["Al"], ["pha", "code"]],
+  ],
+  [
+    "9. Alpha\n\n   ```\n   x\n      \n   ```",
+    "\n",
+    "9. Alpha\n\n10. \n    ```\n    x\n       \n    ```",
+    14,
+    ["x\n   "],
+    [["Alpha"], ["code"]],
+  ],
+  [
+    "9. Alpha\n\n   <pre>\n   x\n      \n   </pre>",
+    "pha",
+    "9. Al\n10. pha\n\n    <pre>\n    x\n       \n    </pre>",
+    10,
+    ["<pre>\nx\n   \n</pre>"],
+    [["Al"], ["pha", "html"]],
+  ],
+  [
+    "9. Alpha\n\n   <pre>\n   x\n      \n   </pre>",
+    "\n",
+    "9. Alpha\n\n10. \n    <pre>\n    x\n       \n    </pre>",
+    14,
+    ["<pre>\nx\n   \n</pre>"],
+    [["Alpha"], ["html"]],
+  ],
+  [
+    "9. Alpha\n\n   ```\n   x\n\t\n   ```",
+    "pha",
+    "9. Al\n10. pha\n\n    ```\n    x\n     \n    ```",
+    10,
+    ["x\n "],
+    [["Al"], ["pha", "code"]],
+  ],
+  [
+    "9. Alpha\n\n   ```\n   x\n   \t\n   ```",
+    "pha",
+    "9. Al\n10. pha\n\n    ```\n    x\n    \t\n    ```",
+    10,
+    ["x\n\t"],
+    [["Al"], ["pha", "code"]],
+  ],
+  [
+    "9. Alpha\n\n   ```\n   \tx\n   ```",
+    "pha",
+    "9. Al\n10. pha\n\n    ```\n    \tx\n    ```",
+    10,
+    ["\tx"],
+    [["Al"], ["pha", "code"]],
+  ],
+  [
+    "> 9. Alpha\n>\n>    ```\n>    x\n>       \n>    ```",
+    "pha",
+    "> 9. Al\n> 10. pha\n>\n>     ```\n>     x\n>        \n>     ```",
+    14,
+    ["x\n   "],
+    [["Al"], ["pha", "code"]],
+  ],
+  [
+    "9. Alpha\n \t \n   more",
+    "pha",
+    "9. Al\n10. pha\n \t \n    more",
+    10,
+    [],
+    [["Al"], ["pha", "more"]],
+  ],
+  [
+    "9. Alpha\n\n   <div>\n   x\n      \n   more",
+    "pha",
+    "9. Al\n10. pha\n\n    <div>\n    x\n      \n    more",
+    10,
+    ["<div>\nx"],
+    [["Al"], ["pha", "html", "more"]],
+  ],
+] as const) {
+  test(`the newline key keeps the code and HTML of the later lines a wider number moves: ${JSON.stringify(before)} split before ${JSON.stringify(at)}`, () => {
+    expect(pressNewline(before, before.indexOf(at))).toEqual({ caret, text: after });
+    expect(blockValues(before)).toEqual(values);
+    expect(blockValues(after)).toEqual(values);
+    expect(listBlocks(after, blocks[0][0])).toEqual(blocks);
   });
 }
 
@@ -587,19 +714,30 @@ for (const [before, after, caret, items, typed] of [
 }
 
 // Putting the first sublist marker on the new item's line moves that item's later lines with its
-// content column, including the spaces-only line of its fenced code (`shiftLines`).
-test("the newline key keeps a spaces-only line in fenced code when moving a sublist's first marker", () => {
-  const before =
-    "-  Zed\n\n      2. Kid\n\n         ```\n         x\n             \n         ```\n- Charlie";
-  const after = "-  Zed\n-  2. Kid\n\n      ```\n      x\n          \n      ```\n- Charlie";
-  const made = pressNewline(before, before.indexOf("Zed") + 3);
-  expect(made).toEqual({ caret: 10, text: after });
-  if (made === undefined) throw new Error("The newline key was not taken");
-  for (const text of [before, made.text]) {
-    const kid = firstItem(gfmTree(text), (item) => itemWords(item) === "Kid");
-    expect(kid?.children?.find((block) => block.type === "code")?.value).toBe("x\n    ");
-  }
-});
+// content column (`shiftLines`), so its fenced code keeps a spaces-only line, and a tab past that
+// column stays a tab.
+for (const [before, after, code] of [
+  [
+    "-  Zed\n\n      2. Kid\n\n         ```\n         x\n             \n         ```\n- Charlie",
+    "-  Zed\n-  2. Kid\n\n      ```\n      x\n          \n      ```\n- Charlie",
+    "x\n    ",
+  ],
+  [
+    "-  Zed\n\n      2. Kid\n\n         ```\n         \tx\n         ```\n- Charlie",
+    "-  Zed\n-  2. Kid\n\n      ```\n      \tx\n      ```\n- Charlie",
+    "\tx",
+  ],
+] as const) {
+  test(`the newline key keeps the code of a sublist's first item when moving its marker: ${JSON.stringify(before)}`, () => {
+    const made = pressNewline(before, before.indexOf("Zed") + 3);
+    expect(made).toEqual({ caret: 10, text: after });
+    if (made === undefined) throw new Error("The newline key was not taken");
+    for (const text of [before, made.text]) {
+      const kid = firstItem(gfmTree(text), (item) => itemWords(item) === "Kid");
+      expect(kid?.children?.find((block) => block.type === "code")?.value).toBe(code);
+    }
+  });
+}
 
 // The blocks an item holds after such a sublist, at its content column, stay where they are, but
 // for the move a wider number gives the item's later lines, so they stay in the new item, after

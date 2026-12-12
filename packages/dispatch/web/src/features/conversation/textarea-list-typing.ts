@@ -1,4 +1,5 @@
 import {
+  blankStart,
   boxBlocks,
   caretLineItem,
   innerLead,
@@ -58,7 +59,7 @@ function sublistOpening(text: string, caret: number) {
       words?.type !== "paragraph" ||
       words.position?.start.offset !== place ||
       next.padding === "" ||
-      place + next.token.length + next.padding.length !== next.end
+      !blankStart(next)
     ) {
       return undefined;
     }

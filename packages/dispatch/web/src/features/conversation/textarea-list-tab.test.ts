@@ -68,12 +68,16 @@ function codeValues(markdown: string): readonly string[] {
   return visit(fromMarkdown(markdown));
 }
 
-// A line of only spaces or tabs inside fenced or indented code is a line of that code: its spaces
+// A line of only spaces or tabs inside fenced or indented code is a line of that code: its columns
 // past the code's column are code. Tab and Shift+Tab move it as far as the code's other lines, in
-// the moved item and in the parent's later blocks that Shift+Tab puts in the lifted item, in a
-// quote too, so the code keeps it. An empty line, and a line of only spaces or tabs outside code,
-// is a blank line and stays as it is. A caret at the end of the item's words and a selection of
-// them move it alike.
+// the moved item, in the items under it, in the later items Shift+Tab puts in the lifted item and
+// in the parent's later blocks that Shift+Tab puts there, in a quote too, so the code keeps it.
+// Each line whose indent is code, every line of indented code and each line of fenced code after
+// its opening fence, keeps every byte past the content column of the item that held it, so a tab
+// there stays a tab, and a tab that column cuts through keeps its columns past it as spaces.
+// An empty line, and a line of only spaces or tabs outside code, is a blank line and stays as it
+// is. A caret at the end of the item's words and a selection of them move it alike, one level in
+// for Tab and one level out for Shift+Tab.
 for (const [key, before, after, words, code] of [
   [
     "Shift+Tab",
@@ -131,9 +135,72 @@ for (const [key, before, after, words, code] of [
     "Bravo",
     "x\n    ",
   ],
+  [
+    "Tab",
+    "- a\n- b\n\n  ```\n  x\n  \t\n  ```",
+    "- a\n  - b\n\n    ```\n    x\n    \t\n    ```",
+    "b",
+    "x\n\t",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n  ```\n  \tx\n  ```",
+    "- a\n  - b\n\n    ```\n    \tx\n    ```",
+    "b",
+    "\tx",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n      \tx",
+    "- a\n  - b\n\n        \tx",
+    "b",
+    "\tx",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n      \tcode\n      more",
+    "- a\n  - b\n\n        \tcode\n        more",
+    "b",
+    "\tcode\nmore",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n  - c\n\n    ```\n    \tx\n    ```",
+    "- a\n  - b\n    - c\n\n      ```\n      \tx\n      ```",
+    "b",
+    "\tx",
+  ],
+  [
+    "Tab",
+    "1. a\n2. b\n\n   ```\n   \tx\n   ```",
+    "1. a\n   1. b\n\n      ```\n      \tx\n      ```",
+    "b",
+    "\tx",
+  ],
+  [
+    "Tab",
+    "> - a\n> - b\n>\n>   ```\n>   x\n>   \t\n>   ```",
+    "> - a\n>   - b\n>\n>     ```\n>     x\n>     \t\n>     ```",
+    "b",
+    "x\n\t",
+  ],
+  [
+    "Shift+Tab",
+    "1. Alpha\n   - Bravo\n   - Charlie\n\n     ```\n     x\n     \t\n     ```",
+    "1. Alpha\n- Bravo\n  - Charlie\n\n    ```\n    x\n    \t\n    ```",
+    "Bravo",
+    "x\n\t",
+  ],
+  [
+    "Shift+Tab",
+    "- Alpha\n  1. Bravo\n\n  ```\n  \tx\n  ```",
+    "- Alpha\n1. Bravo\n\n   ```\n   \tx\n   ```",
+    "Bravo",
+    "\tx",
+  ],
 ] as const) {
   for (const mode of ["caret", "selection"] as const) {
-    test(`${mode} ${key} moves a line of only spaces or tabs with the code that holds it: ${JSON.stringify(before)}`, () => {
+    test(`${mode} ${key} moves each line of code with the code that holds it: ${JSON.stringify(before)}`, () => {
       const from = before.indexOf(words);
       const to = from + words.length;
       const edit =
@@ -143,8 +210,160 @@ for (const [key, before, after, words, code] of [
       if (edit === undefined) throw new Error("The key was not taken");
       const moved = applyEdit(before, edit);
       expect(moved).toBe(after);
+      expect(itemDepth(moved, words)).toBe(itemDepth(before, words) + (key === "Tab" ? 1 : -1));
       expect(codeValues(before)).toEqual([code]);
       expect(codeValues(moved)).toEqual([code]);
+      expect(moved.slice(edit.map(from), edit.map(to))).toBe(words);
+    });
+  }
+}
+
+/** The HTML of each HTML node in `markdown`, in document order. */
+function htmlValues(markdown: string): readonly string[] {
+  const visit = (node: MarkdownNode): readonly string[] =>
+    node.type === "html" ? [node.value ?? ""] : (node.children ?? []).flatMap(visit);
+  return visit(fromMarkdown(markdown));
+}
+
+// A line of only spaces or tabs inside an HTML block that a blank line does not end, a `<pre>`,
+// `<script>`, `<style>` or `<textarea>`, a comment, a processing instruction, a declaration or
+// CDATA, is a line of that block, as in code: its columns past the block's column are HTML. Tab
+// and Shift+Tab move it as far as the block's other lines, in the moved item and in the later
+// items Shift+Tab puts in the lifted item, in a quote too, so the block keeps it. Such a line
+// ends any other HTML block, as a `<div>`: there it is a blank line and stays as it is. A caret
+// at the end of the item's words and a selection of them move it alike.
+for (const [key, before, after, words, html] of [
+  [
+    "Tab",
+    "- a\n- b\n\n  <pre>\n  x\n      \n  </pre>",
+    "- a\n  - b\n\n    <pre>\n    x\n        \n    </pre>",
+    "b",
+    "<pre>\nx\n    \n</pre>",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n  <script>\n  x\n      \n  </script>",
+    "- a\n  - b\n\n    <script>\n    x\n        \n    </script>",
+    "b",
+    "<script>\nx\n    \n</script>",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n  <style>\n  x\n      \n  </style>",
+    "- a\n  - b\n\n    <style>\n    x\n        \n    </style>",
+    "b",
+    "<style>\nx\n    \n</style>",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n  <textarea>\n  x\n      \n  </textarea>",
+    "- a\n  - b\n\n    <textarea>\n    x\n        \n    </textarea>",
+    "b",
+    "<textarea>\nx\n    \n</textarea>",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n  <!--\n  x\n      \n  -->",
+    "- a\n  - b\n\n    <!--\n    x\n        \n    -->",
+    "b",
+    "<!--\nx\n    \n-->",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n  <?php\n  x\n      \n  ?>",
+    "- a\n  - b\n\n    <?php\n    x\n        \n    ?>",
+    "b",
+    "<?php\nx\n    \n?>",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n  <!DOCTYPE html\n  x\n      \n  >",
+    "- a\n  - b\n\n    <!DOCTYPE html\n    x\n        \n    >",
+    "b",
+    "<!DOCTYPE html\nx\n    \n>",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n  <![CDATA[\n  x\n      \n  ]]>",
+    "- a\n  - b\n\n    <![CDATA[\n    x\n        \n    ]]>",
+    "b",
+    "<![CDATA[\nx\n    \n]]>",
+  ],
+  [
+    "Tab",
+    "> - a\n> - b\n>\n>   <!--\n>   x\n>       \n>   -->",
+    "> - a\n>   - b\n>\n>     <!--\n>     x\n>         \n>     -->",
+    "b",
+    "<!--\nx\n    \n-->",
+  ],
+  [
+    "Shift+Tab",
+    "1. Alpha\n   - Bravo\n   - Charlie\n\n     <pre>\n     x\n         \n     </pre>",
+    "1. Alpha\n- Bravo\n  - Charlie\n\n    <pre>\n    x\n        \n    </pre>",
+    "Bravo",
+    "<pre>\nx\n    \n</pre>",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n  <div>\n  x\n      \n  y",
+    "- a\n  - b\n\n    <div>\n    x\n      \n    y",
+    "b",
+    "<div>\nx",
+  ],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} ${key} moves a line of only spaces or tabs as its HTML block reads it: ${JSON.stringify(before)}`, () => {
+      const from = before.indexOf(words);
+      const to = from + words.length;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, to, key === "Shift+Tab")
+          : listSelectionTabEdit(before, from, to, key === "Shift+Tab");
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(itemDepth(moved, words)).toBe(itemDepth(before, words) + (key === "Tab" ? 1 : -1));
+      expect(htmlValues(before)).toEqual([html]);
+      expect(htmlValues(moved)).toEqual([html]);
+      expect(moved.slice(edit.map(from), edit.map(to))).toBe(words);
+    });
+  }
+}
+
+// A moved line outside code and HTML holds no content in its leading spaces and tabs: CommonMark
+// reads only their columns. So Tab writes its whole indent as spaces at its old column plus the
+// move, where a tab kept past the item's content column would reach the next tab stop: `code`
+// would read as indented code, and `c` as more of b's words. A caret at the end of the item's
+// words and a selection of them move it alike.
+for (const [before, after, words, was, blocks] of [
+  [
+    "- a\n- b\n\n  \tcode",
+    "- a\n  - b\n\n      code",
+    "b",
+    'list[item(p:"a"), item(p:"b", p:"code")]',
+    'list[item(p:"a", list[item(p:"b", p:"code")])]',
+  ],
+  [
+    "- a\n- b\n  \t- c",
+    "- a\n  - b\n      - c",
+    "b",
+    'list[item(p:"a"), item(p:"b", list[item(p:"c")])]',
+    'list[item(p:"a", list[item(p:"b", list[item(p:"c")])])]',
+  ],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Tab writes the indent of a moved line outside code and HTML as spaces: ${JSON.stringify(before)}`, () => {
+      const from = before.indexOf(words);
+      const to = from + words.length;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, to, false)
+          : listSelectionTabEdit(before, from, to, false);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(outline(before)).toBe(was);
+      expect(outline(moved)).toBe(blocks);
       expect(moved.slice(edit.map(from), edit.map(to))).toBe(words);
     });
   }

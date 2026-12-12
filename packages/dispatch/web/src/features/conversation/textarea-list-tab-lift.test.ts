@@ -950,7 +950,7 @@ for (const [before, after, caret, items, lifted] of [
   readonly [string, readonly string[]],
 ])[]) {
   for (const mode of ["caret", "selection"] as const) {
-    test(`${mode} Shift+Tab moves what an empty lifted item takes in to one column past its marker: ${JSON.stringify(before)}`, () => {
+    test(`${mode} Shift+Tab keeps what an empty lifted item takes in as far past its content column, one past its marker, as it stood past the parent's: ${JSON.stringify(before)}`, () => {
       // The empty item's line holds its marker and the spaces after it alone.
       const lines = before.split("\n");
       const index = lines.findIndex((line) => /^ *(?:-|\d+\.) *$/.test(line));

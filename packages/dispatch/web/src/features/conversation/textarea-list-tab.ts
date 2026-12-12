@@ -161,10 +161,11 @@ function toItemWords(
 /** Whether the selection, after its ends map to item words, holds part of the words of one of
  *  the item's own paragraphs, not of its nested lists, as the Proof editor's `touchesParagraph`
  *  reads it. A task's words start after its box. An item that opens with no words has one place,
- *  after its marker and box, or, for an empty non-task item, one character past its marker
- *  (`wordsPlace`): the selection touches it when it reaches that place, including when its
- *  original end stood at the item's line start. A line that is no list item line holds no words
- *  of the item (`lines`, `blockLines`): a selection that holds only such lines does not touch it.
+ *  after its marker and box, or, for an empty non-task item whose marker blanks follow, one
+ *  character past its marker, while a bare marker keeps its end (`wordsPlace`): the selection
+ *  touches it when it reaches that place, including when its original end stood at the item's
+ *  line start. A line that is no list item line holds no words of the item (`lines`,
+ *  `blockLines`): a selection that holds only such lines does not touch it.
  *  Where the item's marker line is such a line, as where a heading, a quote, code or a table opens
  *  the item there, the editor holds an empty first paragraph before that block: a selection
  *  touches the item's one place only where it reaches it from an earlier line, as the editor's

@@ -71,11 +71,15 @@ body: |-
   such as another sublist or a paragraph, in the moved item, as a document does. Their lines
   change indentation as far as the moved item's content column stands from the parent's, so the
   blocks keep their place in the moved item. Without a task box, an empty item's content column
-  is one column past its marker, however many spaces or tabs follow it. Tab and Shift+Tab move a
-  line of only spaces or tabs inside a code block with that code. Where the moved item is empty,
-  the blank lines between it and the first later sibling it takes in, or, where none follows it,
-  the parent's later blocks, go, as a blank line would end it. An empty task keeps those blank
-  lines, so words typed after its box stay in a paragraph of their own.
+  is one column past its marker, however many spaces or tabs follow it. Tab, Shift+Tab and the
+  newline key move a line of only spaces or tabs inside a code block, or inside an HTML block
+  that a blank line does not end, such as `<pre>` or a comment, with that block, and a moved line
+  inside a code block or an HTML block keeps every character past the content column of the item
+  that held it, a tab included; any other moved line gets its whole indent written as spaces at
+  its old column plus the move. Where the moved item is empty, the blank lines between it and the
+  first later sibling it takes in, or, where none follows it, the parent's later blocks, go, as a
+  blank line would end it. An empty task keeps those blank lines, so words typed after its box
+  stay in a paragraph of their own.
   Tab that puts an item into an empty item that a blank line ends removes those blank lines, so
   the item lands in the empty item, as a document does. Tab and Shift+Tab, and the newline key on
   an empty item, change only the lines of the items and blocks they move and those blank lines,
