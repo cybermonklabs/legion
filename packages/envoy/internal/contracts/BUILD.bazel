@@ -88,6 +88,7 @@ go_library(
         "dispatch_tool_dispatch_mark_document_read_generated.go",
         "dispatch_tool_dispatch_mark_inbox_read_generated.go",
         "dispatch_tool_dispatch_mark_thread_read_generated.go",
+        "dispatch_tool_dispatch_merge_bot_shadow_generated.go",
         "dispatch_tool_dispatch_message_generated.go",
         "dispatch_tool_dispatch_name_version_generated.go",
         "dispatch_tool_dispatch_open_asks_generated.go",

@@ -381,6 +381,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "mark-document-read": SESSION_COMMAND,
   "mark-inbox-read": SESSION_COMMAND,
   "mark-thread-read": SESSION_COMMAND,
+  "merge-bot-shadow": SESSION_COMMAND,
   message: SESSION_COMMAND,
   "name-version": SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
