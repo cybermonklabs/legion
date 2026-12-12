@@ -74,6 +74,12 @@ func (c *classCounter) snapshot() ClassCount {
 // classCounters holds one counter for each class of ClassTable.
 type classCounters [len(ClassTable)]classCounter
 
+// Counts is the pool's connection accounting, shared with dialled sessions.
+type Counts = classCounters
+
+// Counts returns the accounting shared with connections dialled outside the pool.
+func (p *Pool) Counts() *Counts { return &p.counts }
+
 // of is class's counter. A class the table does not name counts as unmarked.
 func (c *classCounters) of(class Class) *classCounter {
 	for i, spec := range ClassTable {

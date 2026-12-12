@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/lockwaittest"
 
@@ -268,25 +270,23 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 	// Each row takes a project of its own on the one database.
 	for _, row := range []struct {
 		name, project string
-		letGo         func(t *testing.T, hold *ProjectLock)
+		letGo         func(t *testing.T, hold *ProjectLock, transport net.Conn)
 		// atOnce is a row whose next take must be taken at its first try.
 		atOnce bool
 	}{
-		{name: "Release", project: "RELEASED", atOnce: true, letGo: func(t *testing.T, hold *ProjectLock) {
+		{name: "Release", project: "RELEASED", atOnce: true, letGo: func(t *testing.T, hold *ProjectLock, _ net.Conn) {
 			ctx, cancel := context.WithTimeout(context.Background(), checkBound)
 			defer cancel()
 			if err := hold.Release(ctx); err != nil {
 				t.Fatalf("release the hold: %v", err)
 			}
 		}},
-		{name: "the client closes its socket with no Terminate", project: "DROPPED", letGo: func(t *testing.T, hold *ProjectLock) {
-			hold.mu.Lock()
-			defer hold.mu.Unlock()
-			if err := hold.conn.PgConn().Conn().Close(); err != nil {
+		{name: "the client closes its socket with no Terminate", project: "DROPPED", letGo: func(t *testing.T, _ *ProjectLock, transport net.Conn) {
+			if err := transport.Close(); err != nil {
 				t.Fatalf("close the hold's socket: %v", err)
 			}
 		}},
-		{name: "pg_terminate_backend of the holder's backend", project: "TERMINATED", letGo: func(t *testing.T, hold *ProjectLock) {
+		{name: "pg_terminate_backend of the holder's backend", project: "TERMINATED", letGo: func(t *testing.T, hold *ProjectLock, _ net.Conn) {
 			var signalled bool
 			if err := observer.QueryRow(context.Background(), `select pg_terminate_backend($1)`, hold.ServerPID()).Scan(&signalled); err != nil || !signalled {
 				t.Fatalf("terminate the holder's backend: %v, %v", signalled, err)
@@ -294,8 +294,30 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			hold := takeHeld(t, st, row.project, holderOptions())
-			row.letGo(t, hold)
+			// Capture the transport from the connection configuration rather than exposing
+			// the hold's driver connection from the pg layer.
+			config := st.Pool().Config()
+			config.MinConns = 0
+			dial := config.ConnConfig.DialFunc
+			transports := make(chan net.Conn, 1)
+			config.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := dial(ctx, network, addr)
+				if err == nil {
+					select {
+					case transports <- conn:
+					default:
+					}
+				}
+				return conn, err
+			}
+			raw, err := pgxpool.NewWithConfig(context.Background(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			isolated := &Store{pool: NewPool(raw)}
+			t.Cleanup(isolated.Close)
+			hold := takeHeld(t, isolated, row.project, holderOptions())
+			row.letGo(t, hold, testwait.Receive(t, "the hold's client transport", transports))
 
 			take := func() bool {
 				ctx, cancel := context.WithTimeout(context.Background(), checkBound)
@@ -401,7 +423,7 @@ func TestAnOlderServerGivesTheHoldNoIdleBoundAndAWarning(t *testing.T) {
 	var log testlog.Buffer
 	options := holderOptions()
 	options.Log = slog.New(slog.NewTextHandler(&log, nil))
-	options.serverVersion = func(*pgx.Conn) string { return "13.16" }
+	options.serverVersion = func(*pg.Conn) string { return "13.16" }
 	hold := takeHeld(t, st, "LEGION", options)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -558,19 +580,24 @@ func TestACheckTellsItsOwnSessionByItsPidAndItsStart(t *testing.T) {
 			defer cancel()
 			_ = dialled.Close(ctx)
 		})
-		if !tryKey(t, dialled, "LEGION") {
-			t.Fatal("the dialled session did not take the key the hold's ended session let go")
+		taken, err := ReadOnly(dialling, dialled, "take the key", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			var taken bool
+			err := tx.QueryRow(ctx, `select pg_try_advisory_lock(hashtextextended('legion.daemon:' || $1::text, 0))`, "LEGION").Scan(&taken)
+			return taken, err
+		})
+		if err != nil || !taken {
+			t.Fatalf("the dialled session did not take the key: %v", err)
 		}
 
 		outcome, err := check(t, hold)
 		if err != nil {
 			t.Fatalf("the check while the dialled session holds the key answered %v, want no error", err)
 		}
-		if outcome.State != ProjectCheckOwnEarlierSession || outcome.ServerPID != serverPID(dialled) {
-			t.Fatalf("the check answered %+v, want a wait for the dialled session %d", outcome, serverPID(dialled))
+		if outcome.State != ProjectCheckOwnEarlierSession || outcome.ServerPID != int32(dialled.PID()) {
+			t.Fatalf("the check answered %+v, want a wait for the dialled session %d", outcome, dialled.PID())
 		}
 
-		pid := serverPID(dialled)
+		pid := int32(dialled.PID())
 		closing, cancelClose := context.WithTimeout(context.Background(), checkBound)
 		defer cancelClose()
 		if err := dialled.Close(closing); err != nil {

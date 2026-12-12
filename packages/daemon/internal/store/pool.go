@@ -53,10 +53,6 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	return p.pg.ExecText(ctx, sql, args...)
 }
 
-func (p *Pool) acquire(ctx context.Context) (*pgxpool.Conn, func(), error) {
-	return p.pg.Acquire(ctx)
-}
-
 func (p *Pool) Ping(ctx context.Context) error { return p.pg.Ping(ctx) }
 func (p *Pool) Close()                         { p.pg.Close() }
 func (p *Pool) Reset()                         { p.pg.Reset() }

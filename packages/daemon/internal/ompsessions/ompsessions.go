@@ -27,7 +27,6 @@ package ompsessions
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -43,6 +42,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // Oh My Pi's two session-storage variables (session-storage-config.ts): StorageVariable set to
@@ -76,7 +76,7 @@ var createTables = []string{
 // own. So one transaction closes at most 4 server connections, and none closes a login's whole
 // pool; where more hold what another client left, the caller's own retry takes over (the
 // launcher's lookups ask again until resumeLookupTimeout).
-const tries = 4
+const tries = pg.SessionStoreTries
 
 // closeBound bounds the Terminate inTransaction sends as it closes a connection it cannot repair.
 // Terminate is one short message, so a socket that takes longer has a peer that stopped reading,
@@ -208,25 +208,22 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 		defer cancel()
 		_ = conn.c.Close(closing)
 	}
-	for try := 1; ; try++ {
+	err := pg.UntilCommitted(ctx, pg.RetrySessionStore, nil, func(ctx context.Context, try int) error {
 		start := step{at: atStart, try: try, held: conn.closed, closed: conn.c.IsClosed(), ended: ctx.Err()}
-		start.busy = !start.closed && conn.c.PgConn().TxStatus() != 'I'
+		start.busy = !start.closed && conn.c.TxStatus() != 'I'
 		switch decide(start) {
 		case refuse:
 			if start.held {
 				return errHolderClosed
 			}
 			return fmt.Errorf("open a transaction on a connection already in a transaction (status %q): "+
-				"a call of the package runs on a connection of its own", conn.c.PgConn().TxStatus())
+				"a call of the package runs on a connection of its own", conn.c.TxStatus())
 		case closeAndReturn:
 			drop()
 			return failed("the call's context ended "+stageNames[atStart], start.ended, start.ended)
 		case reopen:
 			config := conn.c.Config()
-			// pgx put the closed connection's own notification buffer here when it opened it, which would
-			// keep that connection, and each one before it, reachable from the new one.
-			config.OnNotification = nil
-			reopened, err := pgx.ConnectConfig(ctx, config)
+			err := conn.c.Reopen(ctx)
 			s := step{at: atReopen, try: try, err: err, ended: ctx.Err()}
 			switch decide(s) {
 			case closeAndReturn:
@@ -235,7 +232,6 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 				return failed("open a new connection in place of the one that ended",
 					pgdsn.ConnectError(dsnFileSetting, config.ConnString(), err), nil)
 			}
-			conn.c = reopened
 		}
 		s := step{at: atOpening, try: try}
 		tx, err := conn.c.BeginTx(ctx, pgx.TxOptions{BeginQuery: opening})
@@ -273,13 +269,18 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 				return failed("the call's context ended "+stageNames[s.at], err, s.ended)
 			}
 			return commitFailed(err, s.closed)
-		case giveUp:
+		case giveUp, tryAgain:
 			drop()
-			return bounded(err)
+			return &pg.TryAgainError{Err: err}
+		default:
+			return fmt.Errorf("unexpected session retry decision: %d", decide(s))
 		}
-		// tryAgain: the next try opens a new connection in place of this one.
-		drop()
+	})
+	var spent *pg.TriesSpentError
+	if errors.As(err, &spent) {
+		return bounded(spent.Err)
 	}
+	return err
 }
 
 // stage is a step of one try of a transaction (inTransaction), in the order a try takes them.
@@ -345,70 +346,16 @@ const (
 	closeAndReturn
 )
 
-// decide is what inTransaction does after the stage s, read from s alone: it runs no statement and
-// reads nothing of the driver but the fields of the server's error, so
-// TestEachFailureOfATransactionIsClosedRetriedOrReturned holds it to the state table row by row. At
-// the start, a Conn its holder closed and a live connection already in a transaction are refused,
-// a context that ended closes the connection, and a connection pgx closed is opened again. After a
-// stage that met no error the try goes on, but for the read-only default, which rolls back. After
-// one that failed: a context that ended closes the connection; a refused reopen is returned; an
-// error once COMMIT was sent closes the connection and is returned; a failure on a connection the
-// client cannot repair (repairless) is tried again, and on the last try given up; and any other
-// error rolls back.
+// decide maps the session client's current stage to the shared layer's decision table.
 func decide(s step) verdict {
-	if s.at == atStart {
-		switch {
-		case s.held, s.busy:
-			return refuse
-		case s.ended != nil:
-			return closeAndReturn
-		case s.closed:
-			return reopen
-		}
-		return goOn
-	}
-	switch {
-	case s.err == nil && s.readOnlyDefault:
-		return rollBack
-	case s.err == nil:
-		return goOn
-	case s.ended != nil:
-		return closeAndReturn
-	case s.at == atReopen:
-		return refuse
-	case s.at == atCommit:
-		return closeAndReturn
-	case !repairless(s):
-		return rollBack
-	case s.try >= tries:
-		return giveUp
-	}
-	return tryAgain
+	return verdict(pg.DecideSessionStep(pg.SessionStep{
+		At: pg.SessionStage(s.at), Try: s.try, Err: s.err, Ended: s.ended,
+		HolderClosed: s.held, Busy: s.busy, Closed: s.closed, ReadOnlyDefault: s.readOnlyDefault,
+	}))
 }
 
-// repairless reports whether s, a stage before COMMIT that failed, met a server connection the
-// client cannot repair: one that refused the opening, with any error; one that ended, which pgx
-// closed, or which the server ended with a FATAL or PANIC error; or one that answered 25006 or
-// 42501. An error on a connection still open with no such server error is fn's own refusal (a
-// *MovedError), a row the statement did not find, or a value it could not read, and is no fault of
-// the connection.
-func repairless(s step) bool {
-	if s.at == atOpening || s.closed {
-		return true
-	}
-	var pgErr *pgconn.PgError
-	if !errors.As(s.err, &pgErr) {
-		return false
-	}
-	return fatal(pgErr) || pgErr.Code == readOnlySQLTransaction || pgErr.Code == insufficientPrivilege
-}
-
-// fatal reports whether pgErr is an error with which the server ends the connection: FATAL or
-// PANIC.
-func fatal(pgErr *pgconn.PgError) bool {
-	severity := cmp.Or(pgErr.SeverityUnlocalized, pgErr.Severity)
-	return severity == "FATAL" || severity == "PANIC"
-}
+// fatal reports whether a server error ends the connection.
+func fatal(err *pgconn.PgError) bool { return pg.SessionFatal(err) }
 
 // stepError is an error of one of inTransaction's own steps: the reopen, the opening, the
 // read-only check, COMMIT, the bound, or a context that ended. Its text names the SQLSTATE and
@@ -557,7 +504,7 @@ func ReadDSN(file string) (string, error) {
 // configuration, in place of one that ended or that it could not repair, so a caller keeps the
 // *Conn it holds across the close. closed is its holder's Close, which is final.
 type Conn struct {
-	c      *pgx.Conn
+	c      *pg.SessionStoreConn
 	closed bool
 }
 
@@ -605,8 +552,7 @@ func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(dsnFileSetting, dsn, err)
 	}
-	config.DefaultQueryExecMode = execMode
-	conn, err := pgx.ConnectConfig(ctx, config)
+	conn, err := pg.DialSessionStore(ctx, config, nil)
 	if err != nil {
 		return nil, pgdsn.ConnectError(dsnFileSetting, dsn, err)
 	}

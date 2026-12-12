@@ -7,7 +7,6 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
@@ -17,42 +16,35 @@ import (
 // for one request (TakeMergeReadSlot), reserves that request's attempt on its connection
 // (Transact), sends the request, and gives it back (Release) before it applies the answer.
 //
-// The connection counts as one the caller holds (acquire), so the guard refuses the caller a
-// second pooled connection while it holds the slot: a reader reads what it needs before it takes
-// the slot, and writes the answer after it gave the slot back.
+// The connection counts as one the caller holds (pg.Pool.Session), so the guard refuses the caller
+// a second pooled connection while it holds the slot.
 type MergeReadSlot struct {
-	conn    *pgxpool.Conn
-	release func()
+	session *pg.Session
 }
 
 // TakeMergeReadSlot takes the merge read's slot where no other holder has it
 // (pg_try_advisory_lock), and answers false, holding nothing, where one does: it never waits, so
 // a busy slot spends no request and no lease time of the caller's.
 func (p *Pool) TakeMergeReadSlot(ctx context.Context) (*MergeReadSlot, bool, error) {
-	conn, release, err := p.acquire(ctx)
+	session, err := p.pg.Session(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	taken, err := pg.TryLock(ctx, conn, pg.KeyMergeRead)
+	taken, err := session.TryLock(ctx, pg.KeyMergeRead)
 	if err != nil {
-		slot := &MergeReadSlot{conn: conn, release: release}
-		slot.close(ctx)
+		session.Close(ctx)
 		return nil, false, fmt.Errorf("take the merge read's slot: %w", err)
 	}
 	if !taken {
-		conn.Release()
-		release()
+		session.Release(ctx)
 		return nil, false, nil
 	}
-	return &MergeReadSlot{conn: conn, release: release}, true, nil
+	return &MergeReadSlot{session: session}, true, nil
 }
 
-// Transact runs write in one transaction on the slot's connection, through the boundary's own
-// begin (TransactWith), so write's hooks and bounds are those of every other transaction. It
-// commits before the request it reserves is sent: the reservation of the request's attempt
-// (CheckpointMergeRead), so a crash after the send cannot give a spent attempt back.
+// Transact runs write on the slot's session through the shared transaction machinery.
 func (s *MergeReadSlot) Transact(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return TransactWith(ctx, s.conn, pgx.TxOptions{}, write)
+	return s.session.Transact(ctx, write)
 }
 
 // Release gives the slot back once the request it held has ended, and runs once: a second call
@@ -64,32 +56,23 @@ func (s *MergeReadSlot) Transact(ctx context.Context, write func(ctx context.Con
 // logs a WARN that the lock ended before the request did and another holder may have taken the
 // slot, and closes the connection, which gives the lock back.
 func (s *MergeReadSlot) Release(ctx context.Context) {
-	if s.conn == nil {
+	if s.session == nil {
 		return
 	}
 	if ctx.Err() != nil {
-		s.close(ctx)
+		s.session.Close(ctx)
+		s.session = nil
 		return
 	}
-	unlocked, err := pg.Unlock(ctx, s.conn, pg.KeyMergeRead)
+	unlocked, err := s.session.Unlock(ctx, pg.KeyMergeRead)
 	if err != nil || !unlocked {
 		slog.Warn("store: the merge read's slot did not unlock, so its connection is closed, which gives the lock back; where the session had ended, the lock ended before the request did and another holder may have taken the slot",
 			"unlocked", unlocked, "error", err)
-		s.close(ctx)
-		return
+		s.session.Close(ctx)
+	} else {
+		s.session.Release(ctx)
 	}
-	s.conn.Release()
-	s.release()
-	s.conn = nil
-}
-
-// close closes the slot's connection, on a context ctx's end does not cancel, bounded by
-// sessionResetBound, removes it from the pool — the server ends the session, and the lock with
-// it — and clears conn, so a second Release does nothing.
-func (s *MergeReadSlot) close(ctx context.Context) {
-	closeHijacked(ctx, s.conn)
-	s.release()
-	s.conn = nil
+	s.session = nil
 }
 
 // CheckpointMergeRead writes progress, a merge read's saved progress (the record's

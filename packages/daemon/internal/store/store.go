@@ -11,8 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
-	"math"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -20,7 +18,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -28,13 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
-
-// sessionResetBound bounds each step that ends apply's hold on a migration's connection: the reset
-// of the connection's session, and the close of a connection whose reset failed
-// (releaseMigrationConn). Five seconds. Each step is one or two round trips to a server that has
-// just answered. So the bound stops only a wait for a server that no longer answers, and a longer
-// bound would only hold the boot.
-const sessionResetBound = 5 * time.Second
 
 // Store is the daemon's handle on its database. The pool is the guarded one (Pool): the pgx pool
 // it wraps is this package's alone, so no caller can ask for a connection past the refusal a
@@ -177,69 +167,7 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return s.migrate(ctx, all)
-}
-
-// migrate is Migrate over a given set of migrations, so a test can take a database through the
-// same read, transactions, lock and version rows with a set it crafts — a migration merged out of
-// order, say — rather than only the set the binary embeds.
-//
-// It reads every version schema_version records once, in one read-only transaction
-// (recordedVersions), and calls apply only for a migration that read does not show. A boot of a
-// database that records every migration therefore opens that one transaction and none for any
-// migration. An apply for each migration would spend a connection, a transaction, the lock and a
-// session reset on each of them, and under load that spends the boot's 30 s budget
-// (internal/daemon's bootTimeout) before the boot answers. The read is part of the boot, so a row
-// that an operator deleted by hand before the boot, as a migration's way back does to re-arm it
-// (20261111225552_phase_entry.up.sql), reads as missing, and its migration is applied.
-// A migration the read shows missing still goes through apply, which takes the lock and checks
-// the version inside its own transaction: when two daemons boot beside each other and both read a
-// migration as missing, the one that takes the lock second finds the version recorded, so no
-// migration is applied twice.
-func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, error) {
-	recorded, err := ReadOnly(ctx, s.pool, "read schema_version", recordedVersions)
-	if err != nil {
-		return 0, err
-	}
-	applied := 0
-	for _, migration := range all {
-		if recorded[migration.Version] {
-			continue
-		}
-		ran, err := s.apply(ctx, migration)
-		if err != nil {
-			return applied, fmt.Errorf("apply migration %s: %w", migration.Name, err)
-		}
-		if ran {
-			applied++
-		}
-	}
-	return applied, nil
-}
-
-// recordedVersions is every version schema_version records: the set migrate reads once, before
-// it applies anything. A database without the schema_version table records none: migration 1 is
-// what creates it. The cast holds the result at bigint whichever type the column has, as
-// schemaVersion's does, so a connection that read the versions before a timestamped migration
-// widened the column is not left with a cached plan whose result type changed.
-func recordedVersions(ctx context.Context, tx pgx.Tx) (map[int]bool, error) {
-	exists, err := schemaVersionExists(ctx, tx)
-	if err != nil || !exists {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, "select version::bigint from schema_version")
-	if err != nil {
-		return nil, fmt.Errorf("read schema_version: %w", err)
-	}
-	recorded := map[int]bool{}
-	var version int
-	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
-		recorded[version] = true
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read schema_version: %w", err)
-	}
-	return recorded, nil
+	return s.pool.pg.Migrate(ctx, all)
 }
 
 // SchemaVersion is the highest migration version this database has recorded —
@@ -255,7 +183,7 @@ func (s *Store) SchemaVersionTx(ctx context.Context, tx pgx.Tx) (int, error) {
 }
 
 func schemaVersion(ctx context.Context, tx pgx.Tx) (int, error) {
-	recorded, err := schemaVersionExists(ctx, tx)
+	recorded, err := pg.SchemaVersionExists(ctx, tx)
 	if err != nil {
 		return 0, err
 	}
@@ -382,168 +310,4 @@ func boots(ctx context.Context, tx pgx.Tx, project string) (int, time.Time, erro
 		return count, time.Time{}, nil
 	}
 	return count, *firstBootAt, nil
-}
-
-// apply runs one migration unless the database already records it, and reports
-// whether it ran. The check, the migration and the record share a transaction,
-// and the advisory lock is held to its end.
-//
-// The transaction runs on a connection that apply takes for itself (Pool.acquire), not through Tx,
-// because apply resets the connection's session before the connection returns to the pool.
-// releaseMigrationConn says why, and what a failed reset changes.
-func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool, error) {
-	// The migrator's connection counts in the boot class, whatever class its caller names.
-	conn, unmark, err := s.pool.acquire(pg.InClass(ctx, pg.ClassBoot))
-	if err != nil {
-		return false, err
-	}
-	// The mark clears only after the connection is back in the pool or closed, so the guard
-	// refuses this caller a second connection for as long as it holds this one.
-	defer func() {
-		releaseMigrationConn(ctx, conn, migration.Name)
-		unmark()
-	}()
-	ran := false
-	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := pg.TakeLock(ctx, tx, pg.KeyMigrate); err != nil {
-			return fmt.Errorf("lock the schema: %w", err)
-		}
-		recorded, err := versionRecorded(ctx, tx, migration.Version)
-		if err != nil {
-			return err
-		}
-		if recorded {
-			return nil
-		}
-		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-			return err
-		}
-		if migration.Version > math.MaxInt32 {
-			if err := widenSchemaVersion(ctx, tx); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version); err != nil {
-			return fmt.Errorf("record version %d: %w", migration.Version, err)
-		}
-		ran = true
-		return nil
-	})
-	if err != nil {
-		return false, err
-	}
-	return ran, nil
-}
-
-// releaseMigrationConn returns conn to the pool once apply's transaction has ended, and it resets
-// conn's session first. A migration's own text can run a SET without LOCAL, and its stored code
-// can call set_config(..., false). Either one stays on the session after the commit. Without the
-// reset, the pool's next caller would meet it. A statement_timeout would cancel its queries, or a
-// search_path would resolve its names to another schema's tables. No migration of the daemon does
-// either today. The reset protects the pool's next caller from a later migration that does.
-//
-// The reset runs DISCARD ALL and then pgx's DeallocateAll. DISCARD ALL gives each setting its
-// reset value, ends a SET ROLE, and drops temporary tables and the server's prepared statements.
-// It also releases the session's advisory locks. apply's lock is a transaction lock
-// (pg_advisory_xact_lock), which the commit or the rollback has already released, so no unlock
-// has to run before the reset. pgx caches prepared statements on each connection. After DISCARD
-// ALL, pgx would still name statements that the server has dropped, and the next cached query
-// would fail with SQLSTATE 26000. DeallocateAll empties pgx's caches, so that query prepares
-// again.
-//
-// The reset keeps the idle bound. Open gives idleBoundParam to each connection as a startup
-// parameter (RuntimeParams). DISCARD ALL gives such a setting the value of its startup parameter,
-// not the server's default. Measured on PostgreSQL 18.6, whose default there was 0: a connection
-// opened with 30000 as that startup parameter read 30s. After a session SET of 0 it read 0, and
-// after DISCARD ALL it read 30s again.
-//
-// The reset and the close run on contexts that a cancelled ctx does not cancel, each bounded by
-// sessionResetBound. A connection that pgx has already closed returns to the pool, which destroys
-// it. pgx closes a connection whose statement a cancelled ctx interrupted, or whose rollback
-// failed. A connection whose reset fails carries a session that nobody knows, so
-// releaseMigrationConn removes it from the pool (Hijack) and closes it. It never returns to the
-// pool. The failed reset does not change apply's answer: the migration has already committed or
-// rolled back, and no later caller meets the closed connection. So releaseMigrationConn logs the
-// failure at WARN with the migration's name, and apply returns what its transaction returned, a
-// migration's error included.
-func releaseMigrationConn(ctx context.Context, conn *pgxpool.Conn, migration string) {
-	if conn.Conn().IsClosed() {
-		conn.Release()
-		return
-	}
-	resetCtx, cancelReset := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
-	defer cancelReset()
-	_, err := conn.Exec(resetCtx, "discard all")
-	if err == nil {
-		err = conn.Conn().DeallocateAll(resetCtx)
-	}
-	if err == nil {
-		conn.Release()
-		return
-	}
-	slog.Warn("legion: the session reset of a migration's connection failed, so the connection is closed and not returned to the pool",
-		"migration", migration, "error", err)
-	closeHijacked(ctx, conn)
-}
-
-// closeHijacked removes conn from the pool (Hijack) and closes it, on a context that a cancelled
-// ctx does not cancel, bounded by sessionResetBound: the server ends the session the connection
-// held, and the connection never returns to the pool.
-func closeHijacked(ctx context.Context, conn *pgxpool.Conn) {
-	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
-	defer cancel()
-	_ = conn.Hijack().Close(closeCtx)
-}
-
-// widenSchemaVersion makes schema_version.version a bigint when it is still the
-// integer 0001_init created: a 14-digit timestamp version is past int4's
-// 2147483647, so the first such migration a database takes widens the column in
-// its own transaction, before its row goes in. A column already widened is left
-// alone, so this runs once however many timestamped migrations follow, and a
-// database that has yet to create the table (migration 1 is what creates it)
-// has nothing to widen.
-func widenSchemaVersion(ctx context.Context, tx pgx.Tx) error {
-	var dataType string
-	err := tx.QueryRow(ctx, `select data_type from information_schema.columns
-		where table_schema = current_schema() and table_name = 'schema_version' and column_name = 'version'`).Scan(&dataType)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read the type of schema_version.version: %w", err)
-	}
-	if dataType != "integer" {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
-		return fmt.Errorf("widen schema_version.version to bigint: %w", err)
-	}
-	return nil
-}
-
-// versionRecorded answers whether this database has already taken a migration.
-// A database without the schema_version table has taken none: migration 1 is
-// what creates it. The parameter is a bigint whatever the column still is: a
-// 14-digit version has to reach the comparison to answer that it was never
-// applied, which is what makes the widening below it run.
-func versionRecorded(ctx context.Context, tx pgx.Tx, version int) (bool, error) {
-	exists, err := schemaVersionExists(ctx, tx)
-	if err != nil || !exists {
-		return false, err
-	}
-	var recorded bool
-	if err := tx.QueryRow(ctx,
-		"select exists (select 1 from schema_version where version = $1::bigint)", version,
-	).Scan(&recorded); err != nil {
-		return false, fmt.Errorf("read schema_version: %w", err)
-	}
-	return recorded, nil
-}
-
-func schemaVersionExists(ctx context.Context, tx pgx.Tx) (bool, error) {
-	var exists bool
-	if err := tx.QueryRow(ctx, "select to_regclass('schema_version') is not null").Scan(&exists); err != nil {
-		return false, fmt.Errorf("look for schema_version: %w", err)
-	}
-	return exists, nil
 }
