@@ -901,10 +901,12 @@ defs.bzl names the first SDK that runs on the host, the one rules_go's go_bin_fo
 repository and the SDK's with `bazel mod dump_repo_mapping`, fetches both with
 `bazel fetch --repo` and reads the output base with `bazel info`: none of the three loads or
 analyses a target, so the step leaves the job's later Bazel commands no analysis to discard. The
-server it starts serves every later Bazel command of the job, bazel-select's queries and every
-bazel-test step included, because each of them reads the same ~/.bazelrc and none passes startup
-options of its own: setup-bazel writes the job's `startup-flags` there as a startup line. Where
-one step of a job needs a startup option, every command of the job takes it (the race jobs'
+server it starts serves every later Bazel command of the job, bazel-test's `bazel run` of
+bazel-shards, its build of bazel-cache, its `bazel info` and the test command bazel-shards runs
+included, because each of them reads the same ~/.bazelrc and none passes startup options of its
+own: setup-bazel writes the job's `startup-flags` there as a startup line, and no configuration of
+`.github/ci/configurations.json` that such a job executes carries `startup_flags`. Where one
+configuration of a job needs a startup option, every command of the job takes it (the race jobs'
 `--host_jvm_args=-Xmx1g`, their merge-order test's included). Then the step does what setup-go does:
 GOTOOLCHAIN=local for the job, the SDK's bin and the GOPATH bin first on PATH, and the version as
 the output go-version, the string setup-go's output of that name gives. A repository map that
