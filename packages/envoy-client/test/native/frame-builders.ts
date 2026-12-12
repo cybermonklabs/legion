@@ -1,0 +1,222 @@
+import {
+  buildFanoutCopyHeader,
+  buildRoleCopyHeader,
+  buildServiceFrame,
+  CATCHUP_REPLAY_HEADER,
+  contextId,
+  ENVOY_MAILBOXES_STREAM,
+  type FrameResult,
+  formatNatsTimeStamp,
+  formatSequence,
+  GAP_FROM_HEADER,
+  GAP_KIND_HEADER,
+  GAP_SEQ_HEADER,
+  GAP_THROUGH_HEADER,
+  MAILBOX_STREAM_ID_HEADER,
+  MARKER_HEADER,
+  NATS_LAST_SEQUENCE_HEADER,
+  NATS_SEQUENCE_HEADER,
+  NATS_STREAM_HEADER,
+  NATS_SUBJECT_HEADER,
+  NATS_TIME_STAMP_HEADER,
+  type NativeHeaders,
+  ROLE_PREDECESSOR_HEADER,
+  roleMailboxSubject,
+  sessionLiveSubject,
+  sessionMailboxSubject,
+} from "@legion/contracts";
+import type { LiveMessage } from "../../src/native/frame-acceptance";
+
+/**
+ * Frames for the native library's unit tests, each built by the contracts' own builders
+ * (`buildFanoutCopyHeader`, `buildRoleCopyHeader`, `buildServiceFrame`) and named by the
+ * contracts' header constants, so a frame here is one a writer of the contract would send. A role
+ * gap marker has no builder of its own: its stored headers are the marker's contract headers, and
+ * `buildServiceFrame` refuses any that `decodeFrame` would.
+ */
+
+export const SID = "sess-native-a";
+export const CTX = contextId(SID, "session", false, ["INFRA"]);
+export const OWN_MAILBOX = sessionMailboxSubject(SID, CTX);
+export const LIVE_SUBJECT = sessionLiveSubject(SID, CTX);
+/** Another context of the same session, which a replacement context reads. */
+export const SIBLING_MAILBOX = sessionMailboxSubject(SID, contextId(SID, "session", true, []));
+export const OTHER_SID = "sess-native-b";
+export const OTHER_CTX = contextId(OTHER_SID, "session", false, ["INFRA"]);
+/** Another session's mailbox: a predecessor's once the catch-up answer lists it. */
+export const OTHER_MAILBOX = sessionMailboxSubject(OTHER_SID, OTHER_CTX);
+export const ROLE_PROJECT = "INFRA";
+export const ROLE = "reviewer";
+export const ROLE_MAILBOX = roleMailboxSubject(ROLE_PROJECT, ROLE);
+export const IDENTITY_I = "1".repeat(32);
+export const IDENTITY_N = "2".repeat(32);
+export const IDENTITY_Y = "3".repeat(32);
+export const REQUEST_A = "a".repeat(32);
+export const REQUEST_B = "b".repeat(32);
+export const OPERATOR_REQUEST = "c".repeat(32);
+const STORED_AT_NS = 1_800_000_000_000_000_000n;
+
+/** The envelope bytes a frame carries. */
+export function envelope(seq: bigint): Uint8Array {
+  return new TextEncoder().encode(`{"seq":${seq}}`);
+}
+
+export interface CopyOptions {
+  readonly mailbox?: string;
+  readonly identity?: string;
+  readonly originSubject?: string;
+  readonly originProject?: string;
+}
+
+/** The headers fan-out stores on a session copy at `seq`. */
+export function sessionCopyHeaders(seq: bigint, options: CopyOptions = {}): NativeHeaders {
+  return buildFanoutCopyHeader({
+    sourceSubject: options.originSubject ?? "notifications.agent.INFRA.sess-native-a",
+    sourceStreamId: "f".repeat(32),
+    sourceSeq: 1000n + seq,
+    sourceHeaders: [],
+    sender: "sender-session",
+    publicationId: `p${seq}`.padEnd(32, "0"),
+    originProject: options.originProject ?? "INFRA",
+    mailboxSubject: options.mailbox ?? OWN_MAILBOX,
+    mailboxStreamId: options.identity ?? IDENTITY_I,
+    fencePartition: 0n,
+    fenceSeq: seq,
+  });
+}
+
+/** The headers the role service stores on a role copy at `seq` after `predecessor`. */
+export function roleCopyHeaders(predecessor: bigint, options: CopyOptions = {}): NativeHeaders {
+  return buildRoleCopyHeader({
+    originSubject: options.originSubject ?? "notifications.role.INFRA.reviewer",
+    sender: "sender-session",
+    publicationId: `r${predecessor}`.padEnd(32, "0"),
+    originProject: options.originProject ?? "INFRA",
+    mailboxSubject: options.mailbox ?? ROLE_MAILBOX,
+    mailboxStreamId: options.identity ?? IDENTITY_I,
+    predecessor,
+  });
+}
+
+export type RoleGapMarker =
+  | { readonly kind: "expired" | "lost" | "retention"; readonly covered?: bigint }
+  | { readonly kind: "retention"; readonly from: bigint; readonly through: bigint };
+
+/** The headers of a role gap marker after `predecessor`: a scalar gap covering `covered` (a lost
+ *  gap covers its own marker), or a retention descriptor (`from`, `through`]. */
+export function roleGapHeaders(predecessor: bigint, marker: RoleGapMarker): NativeHeaders {
+  const headers: [string, string][] = [
+    [MARKER_HEADER, "gap"],
+    [GAP_KIND_HEADER, marker.kind],
+    [ROLE_PREDECESSOR_HEADER, formatSequence(predecessor)],
+  ];
+  if ("from" in marker) {
+    headers.push([GAP_FROM_HEADER, formatSequence(marker.from)]);
+    headers.push([GAP_THROUGH_HEADER, formatSequence(marker.through)]);
+  } else if (marker.covered !== undefined) {
+    headers.push([GAP_SEQ_HEADER, formatSequence(marker.covered)]);
+  }
+  return headers;
+}
+
+/** The headers fan-out stores on a session mailbox's gap marker of `kind` under `identity`. */
+export function sessionGapHeaders(
+  kind: "retention" | "stream_replaced" | "repository_withheld",
+  identity = IDENTITY_I
+): NativeHeaders {
+  return [
+    [MARKER_HEADER, "gap"],
+    [GAP_KIND_HEADER, kind],
+    [MAILBOX_STREAM_ID_HEADER, identity],
+  ];
+}
+
+/** A frame NATS republishes from ENVOY_MAILBOXES: the stored copy's own headers, its `Nats-TTL`
+ *  among them, and the five NATS adds. */
+export function republished(
+  stored: NativeHeaders,
+  seq: bigint,
+  last: bigint,
+  options: { readonly mailbox?: string; readonly stream?: string } = {}
+): NativeHeaders {
+  return [
+    ...stored,
+    [NATS_STREAM_HEADER, options.stream ?? ENVOY_MAILBOXES_STREAM],
+    [NATS_SUBJECT_HEADER, options.mailbox ?? OWN_MAILBOX],
+    [NATS_SEQUENCE_HEADER, formatSequence(seq)],
+    [NATS_TIME_STAMP_HEADER, formatNatsTimeStamp(STORED_AT_NS + seq)],
+    [NATS_LAST_SEQUENCE_HEADER, formatSequence(last)],
+  ];
+}
+
+function built(result: FrameResult<NativeHeaders>): NativeHeaders {
+  if (!result.ok) {
+    throw new Error(`the contracts refused the frame: ${JSON.stringify(result.refusal)}`);
+  }
+  return result.value;
+}
+
+/** A catch-up frame of request `requestId` whose chain predecessor is `last`. */
+export function catchupFrame(
+  stored: NativeHeaders,
+  seq: bigint,
+  last: bigint,
+  options: {
+    readonly mailbox?: string;
+    readonly identity?: string;
+    readonly requestId?: string;
+  } = {}
+): NativeHeaders {
+  return built(
+    buildServiceFrame({
+      kind: "catchup",
+      stored: {
+        subject: options.mailbox ?? OWN_MAILBOX,
+        sequence: seq,
+        storedAtNs: STORED_AT_NS + seq,
+        headers: stored,
+      },
+      readStreamId: options.identity ?? IDENTITY_I,
+      requestId: options.requestId ?? REQUEST_A,
+      lastSequence: last,
+    })
+  );
+}
+
+/** A replay frame of the operator's request: a catch-up frame with `Envoy-Replay`. */
+export function replayFrame(stored: NativeHeaders, seq: bigint, last: bigint): NativeHeaders {
+  return [
+    ...catchupFrame(stored, seq, last, { requestId: OPERATOR_REQUEST }),
+    [CATCHUP_REPLAY_HEADER, "operator-1"],
+  ];
+}
+
+/** A live role frame of the role copy or marker stored at `seq`, from this session's lease. */
+export function roleFrame(
+  stored: NativeHeaders,
+  seq: bigint,
+  options: { readonly identity?: string } = {}
+): NativeHeaders {
+  return built(
+    buildServiceFrame({
+      kind: "role",
+      stored: {
+        subject: ROLE_MAILBOX,
+        sequence: seq,
+        storedAtNs: STORED_AT_NS + seq,
+        headers: stored,
+      },
+      readStreamId: options.identity ?? IDENTITY_I,
+      holder: SID,
+      holderGeneration: 1n,
+      holderEpoch: 1n,
+    })
+  );
+}
+
+/** A live message of the context's live subject carrying `headers`. */
+export function live(headers: NativeHeaders | undefined, payload = envelope(0n)): LiveMessage {
+  return headers === undefined
+    ? { subject: LIVE_SUBJECT, payload }
+    : { subject: LIVE_SUBJECT, headers, payload };
+}

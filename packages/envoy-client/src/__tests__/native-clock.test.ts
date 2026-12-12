@@ -1,0 +1,136 @@
+import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import {
+  CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
+  CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+  LISTENER_CALL_TIMEOUT_MS,
+  SESSION_HEARTBEAT_MS,
+} from "@legion/contracts";
+import { settled } from "@legion/test-fixtures/wait";
+import { drivenClock } from "../../test/native/driven-clock";
+import {
+  NATIVE_PERIOD_DEFAULTS,
+  NATIVE_TIMER_MAX_MS,
+  type NativePeriodName,
+  nativePeriods,
+  systemClock,
+  WATERMARK_MIN_INTERVAL_MS,
+} from "../native/clock";
+
+describe("the native periods", () => {
+  test("default to the contracts' timings, R at 30 minutes and the watermark at one hour", () => {
+    expect<Readonly<Record<NativePeriodName, number>>>(nativePeriods()).toEqual({
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      presenceMs: SESSION_HEARTBEAT_MS,
+      catchupAnswerWaitMs: CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
+      unavailableRetryMs: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+      reconnectMs: 2_000,
+      requestTimeoutMs: LISTENER_CALL_TIMEOUT_MS,
+      watermarkMinIntervalMs: WATERMARK_MIN_INTERVAL_MS,
+    });
+    expect(nativePeriods().catchupAnswerWaitMs).toBe(30 * 60 * 1000);
+    expect(nativePeriods().watermarkMinIntervalMs).toBe(60 * 60 * 1000);
+    expect(Object.keys(NATIVE_PERIOD_DEFAULTS).sort()).toEqual(Object.keys(nativePeriods()).sort());
+  });
+
+  test("take an override and keep every other default", () => {
+    const periods = nativePeriods({ heartbeatMs: 5, catchupAnswerWaitMs: 7 });
+    expect(periods.heartbeatMs).toBe(5);
+    expect(periods.catchupAnswerWaitMs).toBe(7);
+    expect(periods.presenceMs).toBe(SESSION_HEARTBEAT_MS);
+    expect(Object.isFrozen(periods)).toBe(true);
+  });
+
+  test("refuse a period that no timer can keep, a watermark under an hour and a misspelt name", () => {
+    for (const ms of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, NATIVE_TIMER_MAX_MS + 1]) {
+      expect(() => nativePeriods({ reconnectMs: ms })).toThrow(RangeError);
+    }
+    expect(() => nativePeriods({ watermarkMinIntervalMs: WATERMARK_MIN_INTERVAL_MS - 1 })).toThrow(
+      /under one hour/
+    );
+    expect(
+      nativePeriods({ watermarkMinIntervalMs: 2 * WATERMARK_MIN_INTERVAL_MS })
+        .watermarkMinIntervalMs
+    ).toBe(2 * WATERMARK_MIN_INTERVAL_MS);
+    expect(() => nativePeriods({ heartbeat: 1 } as never)).toThrow(/no period/);
+  });
+});
+
+describe("the system clock", () => {
+  test("fires a timer, never fires a cancelled one, and reads a clock that does not move back", async () => {
+    const fired: string[] = [];
+    const cancel = systemClock.setTimer(0, () => fired.push("cancelled"));
+    cancel();
+    cancel();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    systemClock.setTimer(1, () => {
+      fired.push("kept");
+      resolve();
+    });
+    await settled("the kept timer", promise);
+    // setTimeout runs due timers in due order, so the cancelled one would have fired first.
+    expect(fired).toEqual(["kept"]);
+    const first = systemClock.now();
+    expect(systemClock.now()).toBeGreaterThanOrEqual(first);
+    expect(first).toBeGreaterThan(Date.UTC(2020, 0, 1));
+  });
+
+  test("refuses a wait setTimeout would cut short", () => {
+    expect(() => systemClock.setTimer(NATIVE_TIMER_MAX_MS + 1, () => {})).toThrow(RangeError);
+    expect(() => systemClock.setTimer(-1, () => {})).toThrow(RangeError);
+  });
+});
+
+describe("the driven clock", () => {
+  test("fires due waits in due order, ties in arm order, each at its own due time", () => {
+    const clock = drivenClock(1_000);
+    const fired: string[] = [];
+    clock.setTimer(30, () => fired.push(`c@${clock.now()}`));
+    clock.setTimer(10, () => fired.push(`a@${clock.now()}`));
+    clock.setTimer(10, () => fired.push(`b@${clock.now()}`));
+    const cancel = clock.setTimer(20, () => fired.push("cancelled"));
+    cancel();
+    clock.advance(25);
+    expect(fired).toEqual(["a@1010", "b@1010"]);
+    expect(clock.now()).toBe(1_025);
+    expect(clock.pending()).toEqual([{ dueAt: 1_030, ms: 30 }]);
+    clock.advance(5);
+    expect(fired).toEqual(["a@1010", "b@1010", "c@1030"]);
+    expect(clock.pending()).toEqual([]);
+  });
+
+  test("fires within one move a wait that a fired wait armed", () => {
+    const clock = drivenClock();
+    const fired: number[] = [];
+    clock.setTimer(10, () => {
+      fired.push(clock.now());
+      clock.setTimer(10, () => fired.push(clock.now()));
+    });
+    clock.advance(60 * 60 * 1000);
+    expect(fired).toEqual([10, 20]);
+  });
+});
+
+test("no module of the native library reads a clock or arms a timer but the system clock", () => {
+  const nativeDir = path.join(import.meta.dir, "../native");
+  const files = [
+    path.join(import.meta.dir, "../native.ts"),
+    ...readdirSync(nativeDir).map((name) => path.join(nativeDir, name)),
+  ];
+  const direct = /\b(Date\.now|performance\.now|setTimeout|setInterval)\b/;
+  for (const file of files) {
+    let text = readFileSync(file, "utf8");
+    if (path.basename(file) === "clock.ts") {
+      const start = text.indexOf("export const systemClock");
+      const end = text.indexOf("\n};\n", start);
+      expect(start).toBeGreaterThan(0);
+      text = text.slice(0, start) + text.slice(end);
+    }
+    const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    expect({ file: path.basename(file), reads: direct.exec(code)?.[0] }).toEqual({
+      file: path.basename(file),
+      reads: undefined,
+    });
+  }
+});
