@@ -45,32 +45,56 @@ test("a selection's moves past maxLength are refused whole", () => {
   expect([field.selectionStart, field.selectionEnd]).toEqual([from, to]);
 });
 
-// Shift+Tab adopts the lifted item's later siblings. A first adopted item with nothing after its
-// marker, or with a marker after its own that cannot interrupt a paragraph, an empty item's or one
-// numbered other than 1, with words after it or none, needs a blank line after a paragraph, or
-// CommonMark loses it or its sublist: it reads that marker as the item's words. A task's box is
-// words to CommonMark, as is a marker that can interrupt a paragraph, and an existing blank or a
-// sublist already keeps the item separate. Both paths keep the same words selected and map
-// offsets after the blank.
+for (const [id, before, caret, after, placed] of [
+  ["L-empty", "- z\n  - a\n  -", 9, "- z\n- a\n  -", 7],
+  ["L-empty-quote", "- z\n  - a\n  -\n    > q", 9, "- z\n- a\n  -\n    > q", 7],
+  ["L-two-2", "- z\n  - a\n  - 2. x", 9, "- z\n  - a\n  - 2. x", 9],
+  ["L-chain-lift", "- z\n  - - a\n  - b", 11, "- z\n  -\n  - a\n  - b", 13],
+  ["L-chain-lift-lazy", "- y\n  z\n  - - a", 15, "- y\n  z\n  -\n  - a", 17],
+] as const) {
+  test(`${id}: Shift+Tab applies the plain lift or refuses it without inserting a blank line`, () => {
+    const edit = listTabEdit(before, caret, true);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+    expect(edit.map(caret)).toBe(placed);
+  });
+}
+
+for (const [before, caret, after, placed] of [
+  ["- z\n  - a\n  -\tb\n    -\tc", 9, "- z\n- a\n  -\tb\n    -\tc", 7],
+  ["> - z\n>   - a\n>   -\tb\n>       -\tc", 13, "> - z\n> - a\n>   -\tb\n>       -\tc", 11],
+] as const) {
+  test(`Shift+Tab keeps an adopted line at its unchanged column byte-for-byte: ${JSON.stringify(before)}`, () => {
+    const edit = listTabEdit(before, caret, true);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+    expect(edit.map(caret)).toBe(placed);
+  });
+}
+
+// Shift+Tab adopts the lifted item's later siblings and adds no blank line. A first adopted line of
+// bare markers right under the lifted item's words is an empty item to the box (`emptyItemChain`),
+// so it moves, although GFM reads those markers as a setext underline or more of the words
+// (`items`). An adopted `- 2. x` would lose its sublist there, so the read-back refuses the key and
+// nothing changes. A task's box is words to CommonMark, as is a marker that can interrupt a
+// paragraph, and an existing blank or a sublist already keeps the item separate. Both paths keep
+// the same words selected and map offsets.
 for (const [before, after, items] of [
   [
     "- Parent\n  - First\n  - \n  - Tail",
-    "- Parent\n- First\n\n  - \n  - Tail",
+    "- Parent\n- First\n  - \n  - Tail",
     [
       ["Parent", null],
-      ["First", null],
-      ["", "First"],
-      ["Tail", "First"],
+      ["", null],
+      ["Tail", ""],
     ],
   ],
   [
     "1. Parent\n   1. First\n   2. \n   3. Tail",
-    "1. Parent\n1. First\n\n   1. \n   2. Tail",
+    "1. Parent\n1. First\n   1. \n   2. Tail",
     [
       ["Parent", null],
-      ["First", null],
-      ["", "First"],
-      ["Tail", "First"],
+      ["First\n1.\n2. Tail", null],
     ],
   ],
   [
@@ -85,12 +109,11 @@ for (const [before, after, items] of [
   ],
   [
     "> - Parent\n>   - First\n>   - \n>   - Tail",
-    "> - Parent\n> - First\n>\n>   - \n>   - Tail",
+    "> - Parent\n> - First\n>   - \n>   - Tail",
     [
       ["Parent", null],
-      ["First", null],
-      ["", "First"],
-      ["Tail", "First"],
+      ["", null],
+      ["Tail", ""],
     ],
   ],
   [
@@ -106,12 +129,11 @@ for (const [before, after, items] of [
   ],
   [
     "- Parent\n  - First\n  -\n  - Tail",
-    "- Parent\n- First\n\n  -\n  - Tail",
+    "- Parent\n- First\n  -\n  - Tail",
     [
       ["Parent", null],
-      ["First", null],
-      ["", "First"],
-      ["Tail", "First"],
+      ["", null],
+      ["Tail", ""],
     ],
   ],
   [
@@ -126,23 +148,21 @@ for (const [before, after, items] of [
   ],
   [
     "- Parent\n  - First\n  - - \n  - Tail",
-    "- Parent\n- First\n\n  - - \n  - Tail",
+    "- Parent\n- First\n  - - \n  - Tail",
     [
       ["Parent", null],
       ["First", null],
-      ["", "First"],
-      ["", ""],
+      ["-", "First"],
       ["Tail", "First"],
     ],
   ],
   [
     "> - Parent\n>   - First\n>   - - \n>   - Tail",
-    "> - Parent\n> - First\n>\n>   - - \n>   - Tail",
+    "> - Parent\n> - First\n>   - - \n>   - Tail",
     [
       ["Parent", null],
       ["First", null],
-      ["", "First"],
-      ["", ""],
+      ["-", "First"],
       ["Tail", "First"],
     ],
   ],
@@ -159,13 +179,13 @@ for (const [before, after, items] of [
   ],
   [
     "- Parent\n  - First\n  - 2. x\n  - Tail",
-    "- Parent\n- First\n\n  - 2. x\n  - Tail",
+    "- Parent\n  - First\n  - 2. x\n  - Tail",
     [
       ["Parent", null],
-      ["First", null],
-      ["", "First"],
+      ["First", "Parent"],
+      ["", "Parent"],
       ["x", ""],
-      ["Tail", "First"],
+      ["Tail", "Parent"],
     ],
   ],
   [
@@ -200,62 +220,57 @@ for (const [before, after, items] of [
 }
 
 // Shift+Tab on the inner item of a line of two markers, Bravo in `  - - Bravo`, lifts Bravo beside
-// the outer item, whose line keeps its marker alone. Such an item cannot interrupt a paragraph:
-// right after Alpha's words CommonMark would read the bare `-` as a setext underline, and Alpha's
-// words would leave the list. So where the outer item opens its list right after a paragraph, a
-// blank line, inside the line's quotes, goes before its line, as the editor writes it; an item
-// before the outer one already keeps them apart. A caret at the start of Bravo's words and a
-// selection of them lift Bravo alike, and keep the same place and words.
+// the outer item, whose line keeps its marker alone, and adds no blank line. Right after an item's
+// words, the box reads that bare marker as an empty item (`emptyItemChain`), where GFM reads it as
+// a setext underline or more of the words (`items`). After a paragraph outside any item the box has
+// no such reading, so the read-back refuses the lift and nothing changes. A caret at the start of
+// Bravo's words and a selection of them lift Bravo alike, and keep the same place and words.
 for (const [before, after, items] of [
   [
     "- Alpha\n  - - Bravo\n  - Charlie\n- Delta",
-    "- Alpha\n\n  -\n  - Bravo\n  - Charlie\n- Delta",
+    "- Alpha\n  -\n  - Bravo\n  - Charlie\n- Delta",
     [
-      ["Alpha", null, 1, null],
-      ["", "Alpha", 2, null],
-      ["Bravo", "Alpha", 2, null],
-      ["Charlie", "Alpha", 2, null],
+      ["", null, 1, null],
+      ["Bravo", "", 2, null],
+      ["Charlie", "", 2, null],
       ["Delta", null, 1, null],
     ],
   ],
   [
     "1. Alpha\n   1. 1. Bravo\n   2. Charlie",
-    "1. Alpha\n\n   1.\n   1. Bravo\n   2. Charlie",
+    "1. Alpha\n   1.\n   1. Bravo\n   2. Charlie",
     [
-      ["Alpha", null, 1, null],
-      ["", "Alpha", 2, null],
-      ["Bravo", "Alpha", 2, null],
-      ["Charlie", "Alpha", 2, null],
+      ["Alpha\n1.", null, 1, null],
+      ["Bravo", "Alpha\n1.", 2, null],
+      ["Charlie", "Alpha\n1.", 2, null],
     ],
   ],
   [
     "- [ ] Alpha\n  - - [ ] Bravo\n  - [ ] Charlie\n- [ ] Delta",
-    "- [ ] Alpha\n\n  -\n  - [ ] Bravo\n  - [ ] Charlie\n- [ ] Delta",
+    "- [ ] Alpha\n  -\n  - [ ] Bravo\n  - [ ] Charlie\n- [ ] Delta",
     [
-      ["Alpha", null, 1, false],
-      ["", "Alpha", 2, null],
-      ["Bravo", "Alpha", 2, false],
-      ["Charlie", "Alpha", 2, false],
+      ["", null, 1, null],
+      ["Bravo", "", 2, false],
+      ["Charlie", "", 2, false],
       ["Delta", null, 1, false],
     ],
   ],
   [
     "> - Alpha\n>   - - Bravo\n>   - Charlie\n> - Delta",
-    "> - Alpha\n>\n>   -\n>   - Bravo\n>   - Charlie\n> - Delta",
+    "> - Alpha\n>   -\n>   - Bravo\n>   - Charlie\n> - Delta",
     [
-      ["Alpha", null, 1, null],
-      ["", "Alpha", 2, null],
-      ["Bravo", "Alpha", 2, null],
-      ["Charlie", "Alpha", 2, null],
+      ["", null, 1, null],
+      ["Bravo", "", 2, null],
+      ["Charlie", "", 2, null],
       ["Delta", null, 1, null],
     ],
   ],
   [
     "Para\n- - Bravo",
-    "Para\n\n-\n- Bravo",
+    "Para\n- - Bravo",
     [
       ["", null, 1, null],
-      ["Bravo", null, 1, null],
+      ["Bravo", "", 2, null],
     ],
   ],
   [
@@ -299,105 +314,96 @@ for (const [before, after, items] of [
 
 // On a line of three markers, Shift+Tab on the innermost item, Bravo in `  - - - Bravo`, lifts
 // Bravo beside its parent, the middle item, and leaves the line with the two outer markers, a line
-// of markers whose last item is empty. Such a line cannot interrupt a paragraph either: right
-// after Alpha's words GFM would read the markers as more of them. So where the line's first item
-// opens its list right after a paragraph, a blank line, inside the line's quotes, goes before the
-// line, as before a single marker; after an item's line at the first level, or after an item
-// before the line's first, the line can start, and none goes there. A caret at the start of
-// Bravo's words and a selection of them lift Bravo alike and keep the same place and words, where
-// `More` typed is the browser's own typing and goes into Bravo's words. GFM reads the editor's
-// items after the key (`items`) and after the typing (`typed`).
+// of markers whose last item is empty, with no blank line added. Right after an item's words the
+// box reads that line as its empty items (`emptyItemChain`), where GFM reads the inner marker as
+// the outer item's words (`items`). After a paragraph outside any item the box has no such reading,
+// so the read-back refuses the lift and nothing changes. A caret at the start of Bravo's words and
+// a selection of them lift Bravo alike and keep the same place and words, where `More` typed is
+// the browser's own typing and goes into Bravo's words. GFM reads the items after the key
+// (`items`) and after the typing (`typed`).
 for (const [before, after, items, typed] of [
   [
     "- Alpha\n  - - - Bravo\n  - Charlie\n- Delta",
-    "- Alpha\n\n  - -\n    - Bravo\n  - Charlie\n- Delta",
+    "- Alpha\n  - -\n    - Bravo\n  - Charlie\n- Delta",
     [
       ["Alpha", null, 1, null],
-      ["", "Alpha", 2, null],
-      ["", "", 3, null],
-      ["Bravo", "", 3, null],
+      ["-", "Alpha", 2, null],
+      ["Bravo", "-", 3, null],
       ["Charlie", "Alpha", 2, null],
       ["Delta", null, 1, null],
     ],
     [
       ["Alpha", null, 1, null],
-      ["", "Alpha", 2, null],
-      ["", "", 3, null],
-      ["MoreBravo", "", 3, null],
+      ["-", "Alpha", 2, null],
+      ["MoreBravo", "-", 3, null],
       ["Charlie", "Alpha", 2, null],
       ["Delta", null, 1, null],
     ],
   ],
   [
     "> - Alpha\n>   - - - Bravo\n>   - Charlie\n> - Delta",
-    "> - Alpha\n>\n>   - -\n>     - Bravo\n>   - Charlie\n> - Delta",
+    "> - Alpha\n>   - -\n>     - Bravo\n>   - Charlie\n> - Delta",
     [
       ["Alpha", null, 1, null],
-      ["", "Alpha", 2, null],
-      ["", "", 3, null],
-      ["Bravo", "", 3, null],
+      ["-", "Alpha", 2, null],
+      ["Bravo", "-", 3, null],
       ["Charlie", "Alpha", 2, null],
       ["Delta", null, 1, null],
     ],
     [
       ["Alpha", null, 1, null],
-      ["", "Alpha", 2, null],
-      ["", "", 3, null],
-      ["MoreBravo", "", 3, null],
+      ["-", "Alpha", 2, null],
+      ["MoreBravo", "-", 3, null],
       ["Charlie", "Alpha", 2, null],
       ["Delta", null, 1, null],
     ],
   ],
   [
     "1. Alpha\n   1. 1. 1. Bravo\n   2. Charlie",
-    "1. Alpha\n\n   1. 1.\n      1. Bravo\n   2. Charlie",
+    "1. Alpha\n   1. 1.\n      1. Bravo\n   2. Charlie",
     [
       ["Alpha", null, 1, null],
-      ["", "Alpha", 2, null],
-      ["", "", 3, null],
-      ["Bravo", "", 3, null],
+      ["1.", "Alpha", 2, null],
+      ["Bravo", "1.", 3, null],
       ["Charlie", "Alpha", 2, null],
     ],
     [
       ["Alpha", null, 1, null],
-      ["", "Alpha", 2, null],
-      ["", "", 3, null],
-      ["MoreBravo", "", 3, null],
+      ["1.", "Alpha", 2, null],
+      ["MoreBravo", "1.", 3, null],
       ["Charlie", "Alpha", 2, null],
     ],
   ],
   [
     "- [ ] Alpha\n  - - - [ ] Bravo\n  - [ ] Charlie\n- [ ] Delta",
-    "- [ ] Alpha\n\n  - -\n    - [ ] Bravo\n  - [ ] Charlie\n- [ ] Delta",
+    "- [ ] Alpha\n  - -\n    - [ ] Bravo\n  - [ ] Charlie\n- [ ] Delta",
     [
       ["Alpha", null, 1, false],
-      ["", "Alpha", 2, null],
-      ["", "", 3, null],
-      ["Bravo", "", 3, false],
+      ["-", "Alpha", 2, null],
+      ["Bravo", "-", 3, false],
       ["Charlie", "Alpha", 2, false],
       ["Delta", null, 1, false],
     ],
     [
       ["Alpha", null, 1, false],
-      ["", "Alpha", 2, null],
-      ["", "", 3, null],
-      ["MoreBravo", "", 3, false],
+      ["-", "Alpha", 2, null],
+      ["MoreBravo", "-", 3, false],
       ["Charlie", "Alpha", 2, false],
       ["Delta", null, 1, false],
     ],
   ],
   [
     "Para\n- - - Bravo",
-    "Para\n\n- -\n  - Bravo",
+    "Para\n- - - Bravo",
     [
       ["", null, 1, null],
       ["", "", 2, null],
-      ["Bravo", "", 2, null],
+      ["Bravo", "", 3, null],
     ],
     [
       ["", null, 1, null],
       ["", "", 2, null],
-      ["MoreBravo", "", 2, null],
+      ["MoreBravo", "", 3, null],
     ],
   ],
   [
@@ -471,15 +477,15 @@ function itemParagraphs(markdown: string, words: string): readonly string[] | un
 // lifted item, where the Proof editor puts them. Each of those blocks' lines moves as far as the
 // lifted item's content column stands from the parent's, so the blocks stand as far past the
 // lifted item's content column as they stood past the parent's: they stay where they are under a
-// parent of the same marker width, and move two columns left under `-   Alpha`. A sublist there
-// whose first item cannot interrupt a paragraph, an empty one or one numbered other than 1, would
-// come right under the lifted item's words and be more of them: a blank line, inside the line's
-// quotes, goes before it, as the editor writes it (`* Bravo\n\n  *`). A parent whose marker ends
-// its line has its content one column past the marker, whatever spaces follow it. A line of one
-// marker under the parent's later paragraph, which the box reads as an empty item there and GFM
-// as that paragraph's underline, goes in the lifted item with it. A caret in Bravo and a selection
-// from Alpha's line start into Bravo's words both lift Bravo alone, and each later word keeps its
-// characters.
+// parent of the same marker width, and move two columns left under `-   Alpha`. The lift adds no
+// blank line before a later sublist. A bare marker there, right under the lifted item's words, is
+// its empty item to the box (`emptyItemChain`), though GFM reads it as more of those words
+// (`items`); a list numbered from 2 would lose its item there, so the read-back refuses that lift.
+// A parent whose marker ends its line has its content one column past the marker, whatever spaces
+// follow it. A line of one marker under the parent's later paragraph, which the box reads as an
+// empty item there and GFM as that paragraph's underline, goes in the lifted item with it. A caret
+// in Bravo and a selection from Alpha's line start into Bravo's words both lift Bravo alone, and
+// each later word keeps its characters.
 for (const [before, after, items, paragraphs] of [
   [
     "- Alpha\n  - Bravo\n\n  Para",
@@ -530,38 +536,36 @@ for (const [before, after, items, paragraphs] of [
   ],
   [
     "- Alpha\n  - Bravo\n  +\n- Delta",
-    "- Alpha\n- Bravo\n\n  +\n- Delta",
+    "- Alpha\n- Bravo\n  +\n- Delta",
     [
       ["Alpha", null],
-      ["Bravo", null],
-      ["", "Bravo"],
+      ["Bravo\n+", null],
       ["Delta", null],
     ],
-    ["Bravo"],
+    undefined,
   ],
   [
     "- Alpha\n  - Bravo\n  2. Charlie\n- Delta",
-    "- Alpha\n- Bravo\n\n  2. Charlie\n- Delta",
+    "- Alpha\n  - Bravo\n  2. Charlie\n- Delta",
     [
       ["Alpha", null],
-      ["Bravo", null],
-      ["Charlie", "Bravo"],
+      ["Bravo", "Alpha"],
+      ["Charlie", "Alpha"],
       ["Delta", null],
     ],
     ["Bravo"],
   ],
   [
     "> - Alpha\n>   - Bravo\n>   +\n> - Delta",
-    "> - Alpha\n> - Bravo\n>\n>   +\n> - Delta",
+    "> - Alpha\n> - Bravo\n>   +\n> - Delta",
     [
       ["Alpha", null],
-      ["Bravo", null],
-      ["", "Bravo"],
+      ["Bravo\n+", null],
       ["Delta", null],
     ],
-    ["Bravo"],
+    undefined,
   ],
-] satisfies readonly (readonly [string, string, MarkdownItems, readonly string[]])[]) {
+] satisfies readonly (readonly [string, string, MarkdownItems, readonly string[] | undefined])[]) {
   for (const mode of ["caret", "selection"] as const) {
     test(`${mode} Shift+Tab keeps the parent's later blocks in the lifted item: ${JSON.stringify(before)}`, () => {
       const caret = before.indexOf("Bravo") + 3;
@@ -1284,30 +1288,14 @@ for (const [blanks, before, after, caret, items, typed] of [
   }
 }
 
-// A lifted item whose marker line holds a task's box alone, and so ends with the paragraph
-// CommonMark reads there, takes the parent's later list, which cannot interrupt that paragraph:
-// the blank lines between the item's line and the list go, and one blank line goes before the
-// list, so CommonMark keeps it a list in the item, once. The lift takes out lines before the line
-// it puts the blank line before, and the key makes its changes in order of where they start. The
-// editor stores `* P\n* \[ ]\n\n  2. x`, and GFM reads the items alike. The caret right after the
-// box, which ends its line, gets a space after the box and goes past it, so words typed there are
-// the task's (`needsSpaceAt`).
-test("Shift+Tab writes one blank line before a later list it keeps in a lifted box", () => {
+// A lifted item whose marker line holds a task's box alone takes the parent's later list only
+// without a new blank line. GFM would read `2. x` as more of the box's paragraph, so the read-back
+// refuses the lift: the text and the caret after the box stay.
+test("Shift+Tab refuses a lifted box whose later list would become its words", () => {
   const before = "- P\n  - [ ]\n  2. x";
   const caret = before.indexOf("]") + 1;
   const edit = listTabEdit(before, caret, true);
   if (edit === undefined) throw new Error("The key was not taken");
-  const moved = applyEdit(before, edit);
-  expect(moved).toBe("- P\n- [ ] \n\n  2. x");
-  expect(edit.map(caret)).toBe("- P\n- [ ] ".length);
-  expect(gfmItems(moved)).toEqual([
-    ["P", null, 1, null],
-    ["[ ]", null, 1, null],
-    ["x", "[ ]", 2, null],
-  ]);
-  expect(gfmItems(typeZed(moved, edit.map(caret)))).toEqual([
-    ["P", null, 1, null],
-    ["Zed", null, 1, false],
-    ["x", "Zed", 2, null],
-  ]);
+  expect(applyEdit(before, edit)).toBe(before);
+  expect(edit.map(caret)).toBe(caret);
 });

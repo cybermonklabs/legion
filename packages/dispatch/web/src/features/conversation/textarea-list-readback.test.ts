@@ -1,7 +1,51 @@
 import { expect, test } from "bun:test";
+import { parse, postprocess, preprocess } from "micromark";
+import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
+import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
+import { gfmTable } from "micromark-extension-gfm-table";
 
 import { type Destination, type MovedBlock, readsBack } from "./textarea-list-readback";
-import type { SourceEdit } from "./textarea-list-source";
+import { readEvents, type SourceEdit } from "./textarea-list-source";
+
+type Events = ReturnType<typeof readEvents>["events"];
+
+function eventSignatures(events: Events) {
+  return events.map(([kind, token, context]) => [
+    kind,
+    token.type,
+    { ...token.start },
+    { ...token.end },
+    context.sliceStream(token),
+  ]);
+}
+
+// The read-back's box reading comes from micromark's events. Observing each list item's size must
+// leave those events exactly as an unobserved parse gives them, in lazy lines, quotes, tables,
+// HTML, code and mixed tabs.
+for (const text of [
+  "- a\nlazy\n  - b\n\tc",
+  "> - q\n>   > - x\n>   lazy",
+  "- a\n\n  | h | i |\n  | - | - |\n  | c | d |\n- b",
+  "1. a\n\n   <div>\n\tx\n   </div>\n2. b",
+  "- ~~t~~ www.example.com\n-\n  -\t- x",
+  "* a\n\n      code\n* ```\n  f\n  ```",
+]) {
+  test(`observing list sizes leaves micromark's events unchanged: ${JSON.stringify(text)}`, () => {
+    const extensions = () => [gfmStrikethrough(), gfmAutolinkLiteral(), gfmTable()];
+    const plain = postprocess(
+      parse({ extensions: extensions() })
+        .document()
+        .write(preprocess()(text, undefined, true))
+    );
+    const observed = readEvents(text, extensions());
+    expect(eventSignatures(observed.events)).toEqual(eventSignatures(plain));
+    const prefixes = observed.events.filter(
+      ([kind, token]) => kind === "enter" && token.type === "listItemPrefix"
+    );
+    expect(prefixes.length).toBeGreaterThan(0);
+    for (const [, token] of prefixes) expect(observed.widths.get(token)).toBeGreaterThan(0);
+  });
+}
 
 /** The edit that puts `spaces` in at `at`, as an indent before a marker. */
 function indent(at: number, spaces: string): readonly SourceEdit[] {

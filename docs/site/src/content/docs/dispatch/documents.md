@@ -79,8 +79,10 @@ A selection of only a marker moves that item as the caret there does.
 An item with no words counts when the selection reaches the place after its marker and task box, including from the start of its line.
 An item and its descendants move together.
 `Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children, and puts the parent item's later blocks, such as another sublist or a paragraph, in the moved item: each of their lines moves as far as the moved item's content column stands from the parent item's, so the blocks keep their place in the moved item.
-When the first of those children has nothing after its marker, or has a marker after its own that cannot start a list there, such as the `2.` in `- 2. x`, and its line comes straight after the moved item's last paragraph, Dispatch writes a blank line before it so the Markdown keeps that item and its sublist.
-When the moved item's marker shared its line with its parent's, as Bravo's in `- - Bravo`, that line keeps the markers before Bravo's, with the parent's last, such as `- -` from `- - - Bravo`; where it comes straight after a paragraph, Dispatch writes a blank line before it too, so the Markdown keeps both the paragraph and the emptied parent item.
+`Shift+Tab` adds no blank line before those children or before the line it leaves.
+A line of only list markers right under the moved item's words stays as its empty items, even where Markdown reads the words above as a heading or the markers as more words.
+Where the plain move would turn an item into words, such as the child `- 2. x` under the moved item's words, or a line of markers after a paragraph outside a list, `Shift+Tab` changes nothing.
+When the moved item's marker shared its line with its parent's, as Bravo's in `- - Bravo`, that line keeps the markers before Bravo's, with the parent's last, such as `- -` from `- - - Bravo`.
 Without a task box, an empty item's content column is one column past its marker, however many spaces or tabs follow the marker.
 A textarea's newline key writes the new item's marker with one space after it; the original marker keeps its spelling.
 Later blocks move by the difference between the new and old content columns, including left when the new marker's padding is narrower.
@@ -93,6 +95,7 @@ On each moved line, the columns after each list marker and quote `>` up to the n
 This includes code and HTML that began on an earlier line.
 A tab cut by a boundary keeps its remaining columns as spaces too; every byte past the last boundary, including a tab after a task box, stays as written.
 An empty item's tab outside code and HTML stays as written.
+A moved item whose column, marker and words do not change keeps its line as written, tabs included.
 The keys read these boundaries from the whole box's Markdown, so a `>` that belongs to paragraph text is not treated as a quote marker, and its following tab stays literal.
 Missing quote markers on a lazy continuation do not turn its literal text into a new prefix.
 When the moved item is empty, Markdown would end it at a blank line, so Dispatch removes the blank lines between it and the first later sibling it takes in, or, where no later siblings follow it, the parent item's later blocks: they start on the line under its marker, and a paragraph there reads as the item's words.

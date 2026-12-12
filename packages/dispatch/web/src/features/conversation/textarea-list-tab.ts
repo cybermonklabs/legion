@@ -31,7 +31,6 @@ import {
   markerLine,
   needsSpaceAt,
   ownLineItem,
-  paragraphBeforeList,
   type SourceEdit,
   selectionMarker,
   wordsPlace,
@@ -370,12 +369,10 @@ function selectionTabEdit(
   const moved: MovedBlock[] = [];
   let touched = false;
   const lines = blockLines(text, tree);
-  /** Visits only unmoved original branches; their source spans remain disjoint. `parentParagraph`
-   *  is where the paragraph ends that `parent`'s line opens right after, if any (`liftItems`). */
+  /** Visits only unmoved original branches so their source spans remain disjoint. */
   const visit = (
     nodes: readonly Block[],
     parent: ListMarker | undefined,
-    parentParagraph: number | undefined,
     quotes: number,
     depth: number
   ): void => {
@@ -390,17 +387,7 @@ function selectionTabEdit(
       const before = { edits: edits.length, moved: moved.length };
       const after = nodes.slice(pending.at + 1, end);
       const { lifted, list } = pending;
-      const lift = liftItems(
-        text,
-        list,
-        lifted,
-        parent,
-        parentParagraph,
-        after,
-        quotes,
-        edits,
-        moved
-      );
+      const lift = liftItems(text, list, lifted, parent, after, quotes, edits, moved);
       if (lift === undefined) {
         edits.length = before.edits;
         moved.length = before.moved;
@@ -411,7 +398,7 @@ function selectionTabEdit(
       const start = node.position?.start;
       if (start?.offset !== undefined && start.offset - start.column + 1 > to) break;
       if (node.type === "blockquote") {
-        visit(node.children, undefined, undefined, quotes + 1, depth + 1);
+        visit(node.children, undefined, quotes + 1, depth + 1);
       }
       if (node.type !== "list") continue;
       const lifted: number[] = [];
@@ -449,13 +436,7 @@ function selectionTabEdit(
         target.other = item;
         target.otherHead = head;
         target.filled = false;
-        // An item whose marker follows `parent`'s on their line shares the line's paragraph
-        // (`lineParagraph`).
-        const opening =
-          head?.split === undefined
-            ? paragraphBeforeList(node.children[index - 1], nodes[at - 1])
-            : parentParagraph;
-        visit(item.children, head, opening, quotes, depth + 2);
+        visit(item.children, head, quotes, depth + 2);
       }
       if (parent !== undefined && lifted.length > 0) {
         // By then this list stands in the pending list's last lifted item, and the Proof editor
@@ -467,7 +448,7 @@ function selectionTabEdit(
     }
     liftPending(nodes.length);
   };
-  visit(tree, undefined, undefined, 0, 0);
+  visit(tree, undefined, 0, 0);
   if (!touched) return undefined;
   // A key that moves nothing leaves the text and the selection as they were.
   const still = {

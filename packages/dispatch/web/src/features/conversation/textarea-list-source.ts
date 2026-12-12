@@ -18,8 +18,8 @@ import { gfmTable } from "micromark-extension-gfm-table";
  * opens an item's words there (`markerLineBox`), a marker and its columns (`markerLine`, `marker`,
  * `selectionMarker`), the probes that show a bare marker's list context (`withProbes`), the lines
  * of markers alone the box reads as empty items under an item's words (`emptyItemChain`), the
- * paragraph an item's line opens right after or continues (`lineParagraph`,
- * `lineContinuesParagraph`), the blank line inside a line's quotes (`quotedBlankLine`), the
+ * paragraph an item's line opens right after (`lineParagraph`), the blank line inside a line's
+ * quotes (`quotedBlankLine`), the
  * lines that are no list item line (`blockLines`), and every line's structural pieces and block
  * content start (`sourceLine`). It plans no edit, but
  * names the shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan
@@ -263,7 +263,7 @@ function indentBefore(events: readonly Event[], prefix: Token): number {
  *  continuation, which go on tokenizing as they do, get a resolver that changes no event and runs
  *  as either succeeds. A token of a lookahead the parser takes back is kept too, but no event
  *  holds it. */
-function readEvents(text: string, extensions: Options["extensions"]) {
+export function readEvents(text: string, extensions: Options["extensions"]) {
   const parser = parse({ extensions });
   const widths = new WeakMap<Token, number>();
   const observe: Resolver = (events, context) => {
@@ -814,7 +814,7 @@ export function endingParagraph(item: Item): number | undefined {
 /** Where the paragraph ends that the list of an item opens right after: where the item is its
  *  list's first, with no item `previous` to it, and `before`, the block before its list, is a
  *  paragraph; undefined anywhere else. */
-export function paragraphBeforeList(
+function paragraphBeforeList(
   previous: Item | undefined,
   before: Block | undefined
 ): number | undefined {
@@ -851,29 +851,6 @@ export function continuesParagraph(
   paragraphEnd: number | undefined
 ): boolean {
   return followsParagraph(text, head, paragraphEnd) && blankStart(head);
-}
-
-/** Whether the line of the item whose marker is `head`, right after a paragraph that ends at
- *  `paragraphEnd`, holds a marker that cannot interrupt that paragraph: `head` with nothing after
- *  it (`continuesParagraph`), or a marker after it on the line, after any that can, that cannot
- *  (`interruptsParagraph`), with words after it or none. CommonMark reads each marker before it as
- *  an item, each in the one before, and it, with what follows it, as the words of the last of
- *  them: `Para\n- - ` as a list whose item holds `-`, and `Para\n- 2. x` as one whose item holds
- *  `2. x`. */
-export function lineContinuesParagraph(
-  text: string,
-  head: ListMarker,
-  paragraphEnd: number | undefined
-): boolean {
-  if (!followsParagraph(text, head, paragraphEnd)) return false;
-  let words = head.at + head.token.length + head.padding.length;
-  if (words === head.end) return true;
-  for (;;) {
-    const inner = markerAt(text, words);
-    if (inner?.at !== words) return false;
-    if (!interruptsParagraph(inner)) return true;
-    words = inner.at + inner.token.length + inner.padding.length;
-  }
 }
 
 /** The marker of the item after one marked `token` in its list: the same bullet, or the next

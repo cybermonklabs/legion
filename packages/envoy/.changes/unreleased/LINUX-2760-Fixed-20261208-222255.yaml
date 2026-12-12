@@ -64,14 +64,12 @@ body: |-
   writing box, Tab and Shift+Tab over a selection of list items move each item as they do in a
   document.
   Tab keeps an item and the box's focus unchanged when nesting it would exceed the shared limit.
-  When Shift+Tab puts later items under a moved item, and the first of them has nothing after its
-  marker, or holds a marker after its own that cannot start a list there, an empty one or one
-  numbered past 1, and comes straight after the moved item's last paragraph, Dispatch writes a
-  blank line before it so the Markdown keeps that item.
-  Shift+Tab on the inner item of a line of markers, such as Bravo in `- - Bravo`, also writes a
-  blank line before that line, which keeps the markers before Bravo's, where it comes straight
-  after a paragraph, so the Markdown keeps the paragraph and the emptied items, where the bare
-  marker made the paragraph a heading.
+  Shift+Tab adds no blank line before the later items it puts under a moved item, before a later
+  list it takes in, or before the line of markers it leaves. A line of only markers right under
+  an item's words stays as that item's empty items; where the plain move would turn an item into
+  words, such as `- 2. x`, or leave markers after a paragraph outside a list, Shift+Tab changes
+  nothing. A later item whose column, marker and words stay the same keeps its line as written,
+  tabs included.
   Shift+Tab in a writing box also puts the blocks that follow a moved item in its parent item,
   such as another sublist or a paragraph, in the moved item, as a document does. Their lines
   change indentation as far as the moved item's content column stands from the parent's, so the
