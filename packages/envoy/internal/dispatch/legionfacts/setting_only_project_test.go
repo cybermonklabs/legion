@@ -52,13 +52,14 @@ func TestAProjectNamingADaemonTheSamplerNeverReadGetsItsFacts(t *testing.T) {
 	}
 }
 
-// TestLegionProjectsTakesASnapshotRecordedProject: a project whose daemon answered a snapshot
-// request is recorded from that answer with no Legion setting, its cursor following the bus in the
-// store the read gave it, and Dispatch reads it as a Legion project (legion.ReadSourceOf). The pass
-// computes such a project as it computes one that names a daemon, though it holds no observation
-// and no stored row yet: one row for each issue with Legion phase work. A project whose cursor
-// follows the bus with no store, its daemon never having answered the starting read it still
-// owes, is no work of the loop while it holds neither an observation nor a row.
+// TestLegionProjectsTakesASnapshotRecordedProject: a project whose daemon gave a good answer to a
+// snapshot request is recorded from that answer with no Legion setting, its cursor following the
+// bus in the store the read gave it, and Dispatch reads it as a Legion project
+// (legion.ReadSourceOf). The pass computes such a project as it computes one that names a daemon,
+// though it holds no observation and no stored row yet: one row for each issue with Legion phase
+// work. A project whose cursor follows the bus with no store, its daemon never having answered the
+// starting read it still owes, is no work of the loop while it holds neither an observation nor a
+// row.
 func TestLegionProjectsTakesASnapshotRecordedProject(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 2)

@@ -284,10 +284,10 @@ func (in *Intake) answerRead(ctx context.Context, db Execer, attempt *messageAtt
 //     for a read (ReadReasonSchema) and is taken, as is every message that follows. A boot above
 //     the position of a project whose address is typed (ReadSource.typed) calls for a read
 //     (ReadReasonAddress) and is taken: the daemon that booted may be of a release that answers
-//     the snapshot request, whose answer retires the address (recordWhole). Either read is made
-//     where no sequence gap stands, so it keeps the cursor where it stands and its snapshot
-//     pending (cursor.keeps): the boot and the events after it are taken in their order, and the
-//     snapshot is recorded after the events at or below its sequence (applyBatch).
+//     the snapshot request, whose first good answer retires the address (recordWhole). Either read
+//     is made where no sequence gap stands, so it keeps the cursor where it stands and its
+//     snapshot pending (cursor.keeps): the boot and the events after it are taken in their order,
+//     and the snapshot is recorded after the events at or below its sequence (applyBatch).
 func judge(current cursor, held []part, source ReadSource, message stateMessage, readMade, readGood bool) (outcome, string) {
 	identity := source.Identity()
 	if current.drops(message, identity) {

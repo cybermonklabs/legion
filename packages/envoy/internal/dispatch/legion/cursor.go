@@ -1034,8 +1034,8 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {
 // keeps reports whether read, a good read made for owed, leaves the cursor where it stands: a read
 // whose every reason is one made where no sequence gap stands (noGapReason), of the source the
 // cursor follows, in the store the cursor holds, at a stateSeq past the cursor's. Such a read is
-// made at a boot that follows the cursor, or at a take-over: to retire a typed address once its
-// daemon answers a snapshot request (ReadReasonAddress), or to take what a migration of the
+// made at a boot that follows the cursor, or at a take-over: to retire a typed address at its
+// daemon's first good snapshot answer (ReadReasonAddress), or to take what a migration of the
 // daemon's store rewrote outside any event (ReadReasonSchema). The stream still holds every event
 // of the store above the cursor: the daemon commits each event before it publishes it, and
 // publishes every one. A snapshot carries each field at its current value alone

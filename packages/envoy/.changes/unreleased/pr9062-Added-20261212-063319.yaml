@@ -7,9 +7,10 @@ body: |-
   `legion-state-events` durable reads already. It waits 10 s for the answer to begin and 60 s more
   for its last part, and makes at most 8 whole reads at once. It reads the project's address over
   HTTP, as before, only where the project names one and no daemon accepted the request: an answer
-  `busy` or `budget`, a missing part or a slow transfer is a failed read, owed for retry, and reads
-  no address. A project with no address whose daemon has not answered is not configured until it
-  does.
+  `busy` or `budget`, a missing part or a slow transfer is a failed read, which reads no address
+  and is owed again, for retry, or for its own reasons where it was made for `address` or `schema`
+  alone (below). A project with no address is not configured until a good snapshot read of its
+  daemon is recorded.
 
   A project whose address is typed is read at its daemon's boot and at each take-over (reason
   `address`), and the daemon's first good snapshot retires the address (the new column
@@ -22,7 +23,10 @@ body: |-
   is nothing to forget. A read made for `address` or `schema` alone whose snapshot is past the
   project's cursor keeps the cursor and holds its observations in the new table
   `legion_pending_observations` until the stream's events reach the snapshot's sequence, so each
-  move between them is recorded as its own change. Both migrations,
+  move between them is recorded as its own change. A read made for `address` or `schema` alone
+  that is still in flight once 8 of its project's messages wait on its runner is cut short:
+  nothing of it is recorded, its reasons stay owed, and the messages behind it run in their
+  order. Both migrations,
   `20261212014541_legion_settings_retired_at` and `20261212023325_legion_pending_observations`,
   only expand.
 
@@ -31,6 +35,8 @@ body: |-
   `unaccepted`. New lines:
   `legion intake: the project's daemon answered the snapshot request, so its typed address is retired`,
   `legion intake: the project's daemon answered the snapshot request budget, so the whole read stays owed and no address is read`,
+  `legion intake: a whole read that keeps the cursor was cut short so the messages behind it run in their order`
+  (with the project, the read's `reasons`, how many messages were `waiting` and its `request`),
   `legion intake: publish a snapshot request; no daemon can accept it`,
   `legion intake: a snapshot part no whole read waits for is acknowledged`,
   `legion intake: decode a snapshot part; acknowledging it`, and

@@ -211,14 +211,14 @@ func seedFollowedAddress(t *testing.T, database *store.Store, project, stateURL 
 		values ($1, $2, 'run-1', 7, $3, 1)`, project, stateURL, snapshotStateID)
 }
 
-// retireLegionAddress retires project's typed address as its daemon's first snapshot answer does
-// (legion's recordWhole): the row stays, with retired_at set.
+// retireLegionAddress retires project's typed address as its daemon's first good snapshot answer
+// does (legion's recordWhole): the row stays, with retired_at set.
 func retireLegionAddress(t *testing.T, database *store.Store, project string) {
 	t.Helper()
 	legionExec(t, database, `update legion_settings set retired_at = now() where project = $1 and retired_at is null`, project)
 }
 
-// TestAGetOfARetiredAddressAnswersNull: once its daemon's first snapshot answer retired a
+// TestAGetOfARetiredAddressAnswersNull: once its daemon's first good snapshot answer retired a
 // project's typed address, the setting's GET answers null in both versions, as it answers a
 // project that names none, while a project whose address is still typed answers it.
 func TestAGetOfARetiredAddressAnswersNull(t *testing.T) {

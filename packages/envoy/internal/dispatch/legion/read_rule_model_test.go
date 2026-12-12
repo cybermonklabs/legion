@@ -1125,7 +1125,7 @@ func (m *readRuleModel) sourceStep() bool {
 // releaseStep: the project's daemon, the setting's, takes the release that answers the snapshot
 // request where answers is set, or rolls back to one that answers none, and boots under a new run
 // at its next sequence. A boot of a typed address calls for its read (ReadReasonAddress), which a
-// snapshot answer retires.
+// good snapshot answer retires.
 func (m *readRuleModel) releaseStep(answers bool) {
 	d, s := m.setting, m.setting.store
 	d.answers.Store(answers)

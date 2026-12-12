@@ -1,18 +1,17 @@
-// settings_legion.go serves a project's typed Legion daemon address (dispatch://INFRA-1077), a
-// named sub-resource of the project it serves: GET, PUT and DELETE
-// /api/v1/projects/{key}/legion/daemon, served at the same path under /api/v2 too, since they are
-// rows of the INFRA-979 tree (OfINFRA979).
-// No route lists every project's daemon: R26 of dispatch://INFRA-979's spec permits one
-// cross-project read, and this is not it, so a page that shows every daemon reads each project's.
+// settings_legion.go serves a project's typed Legion daemon address, a named sub-resource of the
+// project it serves: GET, PUT and DELETE /api/v1/projects/{key}/legion/daemon, served at the same
+// path under /api/v2 too, as every row marked OfINFRA979 is.
+// No route lists every project's daemon: the Legion routes permit one cross-project read, and
+// this is not it, so a page that shows every daemon reads each project's.
 //
-// Dispatch records a project from its daemon's first answer to a snapshot request over the bus,
-// with no address (internal/dispatch/legion, ReadSourceOf), so the routes are an override:
+// Dispatch records a project from its daemon's first good answer to a snapshot request over the
+// bus, with no address (internal/dispatch/legion, ReadSourceOf), so the routes are an override:
 //   - PUT names an address for a daemon whose release does not answer that request. Dispatch asks
 //     for a snapshot first at every whole read and reads the address only where no daemon accepts
-//     the request, and the daemon's first answer retires the address (legion_settings.retired_at),
-//     whose row stays the read's fallback after a rollback of the daemon. An address that won over
-//     the daemon's own answer would let a typed value overrule the daemon, so the override has
-//     this one meaning.
+//     the request, and the daemon's first good snapshot answer retires the address
+//     (legion_settings.retired_at), whose row stays the read's fallback after a rollback of the
+//     daemon. An address that won over the daemon's own answer would let a typed value overrule
+//     the daemon, so the override has this one meaning.
 //   - GET answers the typed address, and null for a retired one as for none.
 //   - DELETE forgets the project's daemon, an address, typed or retired, or a cursor that follows the
 //     bus (recorded from a snapshot, or still owing its starting read), and its next state message
@@ -48,9 +47,9 @@ import (
 // legionDaemonOverride is what each of the three daemon routes says of the override it is (their
 // row files, route_api_v2_projects_{key}_legion_daemon+*.go), in its description and so in the
 // OpenAPI documents: why an address is typed at all, when it retires, and why the routes stay.
-const legionDaemonOverride = " Dispatch records a project from its daemon's first answer to a snapshot request over the bus, with no address." +
+const legionDaemonOverride = " Dispatch records a project from its daemon's first good answer to a snapshot request over the bus, with no address." +
 	" An address is an override for a daemon whose release does not answer that request: Dispatch asks for a snapshot first at every whole read," +
-	" reads the address only where no daemon accepts the request, and retires the address at the daemon's first answer." +
+	" reads the address only where no daemon accepts the request, and retires the address at the daemon's first good snapshot answer." +
 	" The routes stay because the Legion section of the Settings page, which this server serves, calls them," +
 	" and a route goes only in the release after the one that stops calling it."
 

@@ -43,13 +43,13 @@ type projectStanding struct {
 // pass, and the moment the roll row holds after this page: now where the page finds a roll, and
 // rollAt, the moment the page read from it, otherwise. A project is one of them once Dispatch reads
 // a Legion daemon of it (legion.ReadSourceOf: its row of legion_settings, typed or retired, or a
-// cursor a snapshot read of its daemon recorded), once Dispatch has recorded that daemon's state
-// (its observations) or once it holds a stored row. The read source is enough on its own: a daemon
-// whose state Dispatch has never recorded is still a daemon working the project, whose issues
-// carry phase work the event log holds, and four of the six Legion evals (work time, phase time,
-// rework and splitting) read the facts of that work and no observation. An event of a project none
-// of the three answers for is no work of this loop: its read source or its first observation
-// brings the project in, and the whole read then computes it.
+// cursor a good snapshot read of its daemon recorded), once Dispatch has recorded that daemon's
+// state (its observations) or once it holds a stored row. The read source is enough on its own: a
+// daemon whose state Dispatch has never recorded is still a daemon working the project, whose
+// issues carry phase work the event log holds, and four of the six Legion evals (work time, phase
+// time, rework and splitting) read the facts of that work and no observation. An event of a
+// project none of the three answers for is no work of this loop: its read source or its first
+// observation brings the project in, and the whole read then computes it.
 //
 // A project is read whole - a pass of this same loop that runs ComputeProject over the project
 // rather than computeKeys over a key set - where no build has read it whole (it holds no record

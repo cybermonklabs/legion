@@ -34,10 +34,10 @@ type Settings struct {
 const settingsColumns = `project, state_url, created_by, updated_at, retired_at`
 
 // ErrNoSettings is "Dispatch reads no Legion daemon of this project" (ReadSourceOf): it has no
-// address, typed or retired, and no daemon of it has answered a snapshot request since it was
-// created or since a delete forgot its daemon (DeleteSettings). The board has nothing to show, and
-// an issue's own Legion read answers `configured` false rather than refusing (api/legion_issue.go).
-// GetSettings answers it for a project with no address.
+// address, typed or retired, and no good snapshot read of its daemon has been recorded since it
+// was created or since a delete forgot its daemon (DeleteSettings). The board has nothing to show,
+// and an issue's own Legion read answers `configured` false rather than refusing
+// (api/legion_issue.go). GetSettings answers it for a project with no address.
 var ErrNoSettings = errors.New("this project has no Legion daemon configured")
 
 // BusIdentity is the daemon the cursor of a project with no address follows once a good read has
@@ -80,7 +80,8 @@ func (s ReadSource) Identity() string {
 
 // typed reports whether the project's address is typed and not retired: the address a good
 // snapshot read retires (recordWhole), and that a boot of the project's daemon and each take-over
-// read the daemon whole for (ReadReasonAddress), so the address retires once the daemon answers.
+// read the daemon whole for (ReadReasonAddress), so the address retires at the daemon's first good
+// snapshot answer.
 func (s ReadSource) typed() bool {
 	return s.StateURL != "" && s.RetiredAt == nil
 }
@@ -150,11 +151,11 @@ func readSource(ctx context.Context, db store.Queryer, project string, locked bo
 // ReadSourceOf is project's read source for a reader of what the intake records: the board and its
 // live view, an issue's Legion read, the pull-request closer and the rest. A project is configured
 // where it has an address, typed or retired, or where its cursor follows BusIdentity with the store
-// a good read gave it (SnapshotRecordedCursor). A project with neither, whose daemon has not
-// answered a read since it was created or since a delete forgot its daemon, answers ErrNoSettings,
-// and so does a key that is no Dispatch project. It reads the address and the cursor in one
-// statement, so the two answer the same moment. db is the pool, or a transaction a reader holds
-// open so its other reads answer the same moment.
+// a good read gave it (SnapshotRecordedCursor). A project with neither, of whose daemon no good
+// snapshot read has been recorded since it was created or since a delete forgot its daemon,
+// answers ErrNoSettings, and so does a key that is no Dispatch project. It reads the address and
+// the cursor in one statement, so the two answer the same moment. db is the pool, or a transaction
+// a reader holds open so its other reads answer the same moment.
 func ReadSourceOf(ctx context.Context, db store.Queryer, project string) (ReadSource, error) {
 	source := ReadSource{Project: project}
 	var stateURL *string

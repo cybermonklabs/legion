@@ -726,13 +726,13 @@ func TestAWriteOfTheSameURLWhileAReadOfItIsInFlightTakesThatReadAsItsStartingPoi
 
 // TestASettingDeletedDuringAHoldDropsTheHeldMessage: a delete of the setting forgets the project's
 // daemon: it resets the project's cursor and keeps its row (settingWritten; read-rule-cases row
-// 6.5, the architect's ruling of 2026-11-25T06:25Z), and records no store as one of a daemon the
-// setting named before, since the project's source is the bus from then on (cursor.reset). INFRA's
-// daemon refuses every read after its good starting read, and a gap's message holds the owed read,
-// going back to the stream after each read it makes: the intake's clock jumps ReadRetryAfter less
-// holdAtLeast at each reading, so each hand-back is holdAtLeast long. Once it has gone back, the
-// setting is deleted: the message's next delivery is finished unapplied and acknowledged
-// (writeReleasedLine), which releases the durable's ack floor, and the message goes back no more.
+// 6.5), and records no store as one of a daemon the setting named before, since the project's
+// source is the bus from then on (cursor.reset). INFRA's daemon refuses every read after its good
+// starting read, and a gap's message holds the owed read, going back to the stream after each read
+// it makes: the intake's clock jumps ReadRetryAfter less holdAtLeast at each reading, so each
+// hand-back is holdAtLeast long. Once it has gone back, the setting is deleted: the message's next
+// delivery is finished unapplied and acknowledged (writeReleasedLine), which releases the durable's
+// ack floor, and the message goes back no more.
 // The cursor stays. It follows no daemon, owes nothing, names no holder, counts no hand-back, holds
 // no part, records no store of the daemon named before and marks no store: the delete recorded the
 // message's stream sequence as released (released_holders), and its next delivery took the record

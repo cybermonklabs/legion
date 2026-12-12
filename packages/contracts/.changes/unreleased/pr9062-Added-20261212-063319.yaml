@@ -17,9 +17,9 @@ body: |-
   20261211230120 state-snapshot adds its fixture, and `fixtures/daemon-api/state-snapshot.json`
   and `fixtures/daemon-api/state-snapshot-request.json` are the daemon's goldens of the answer and
   the request. The OpenAPI descriptions of `/api/v1/projects/{key}/legion/daemon` and its `/api/v2`
-  twin state that an address is an override, retired at the daemon's first snapshot answer, and
-  those of the routes that read a project's Legion state say that Dispatch reads a daemon of the
-  project, with or without an address.
+  twin state that an address is an override, retired at the daemon's first good snapshot answer,
+  and those of the routes that read a project's Legion state say that Dispatch reads a daemon of
+  the project, with or without an address.
 time: 2026-12-12T06:33:19Z
 custom:
   Issue: pr9062

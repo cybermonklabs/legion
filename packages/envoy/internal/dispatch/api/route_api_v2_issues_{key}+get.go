@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"referenced_by_count, how many references to it stand; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether Dispatch reads a Legion " +
-			"daemon of that project, by an address or by its daemon's answer to a snapshot request, state is null " +
+			"daemon of that project, by an address or by a good snapshot read of its daemon, state is null " +
 			"where the daemon does not record the issue, waiting_on in the shape GET " +
 			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +

@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A project whose daemon answered a snapshot request has no legion_settings row: Dispatch recorded
-// it from that answer, and its cursor follows legion.BusIdentity in the store the read gave it.
-// Every reader of what the Legion intake records takes the project's state from the one read
-// source (legion.ReadSourceOf), so each takes such a project as configured, as it takes a project
-// whose address is typed or retired. A project whose daemon has never answered a request and that
-// names no address stays not configured.
+// A project whose daemon gave a good answer to a snapshot request has no legion_settings row:
+// Dispatch recorded it from that answer, and its cursor follows legion.BusIdentity in the store the
+// read gave it. Every reader of what the Legion intake records takes the project's state from the
+// one read source (legion.ReadSourceOf), so each takes such a project as configured, as it takes a
+// project whose address is typed or retired. A project that names no address and of whose daemon
+// no good snapshot read has been recorded stays not configured.
 
 // snapshotStateID is the store a seeded snapshot read gave a project's cursor.
 const snapshotStateID = "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47"
@@ -69,9 +69,9 @@ func boardReader(prefix string) legionReader {
 	}
 }
 
-// TestEveryReaderTakesASnapshotRecordedProjectAsConfigured: SNAP's daemon answered a snapshot
-// request and SNAP names no address, RETIRED's daemon answered one and retired its typed address,
-// and NEVER's daemon never answered and NEVER names no address. Each reader takes SNAP and
+// TestEveryReaderTakesASnapshotRecordedProjectAsConfigured: SNAP's daemon gave a good answer to a
+// snapshot request and SNAP names no address, RETIRED's daemon gave one, which retired its typed
+// address, and NEVER's daemon never answered and NEVER names no address. Each reader takes SNAP and
 // RETIRED as projects Dispatch reads a daemon of, and NEVER as a project it reads none of: the
 // board answers NEVER 404 LEGION_NOT_CONFIGURED, its live view is refused that code, and its
 // issue's Legion read answers configured false.

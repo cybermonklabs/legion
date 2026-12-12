@@ -16,14 +16,14 @@
 // Legion board (api/legion_board.go) and the four metrics (legion/metrics) read Dispatch's own
 // tables rather than a daemon.
 //
-// Three bounds hold a read (the plan's D14, the spec's contract 6): the accept bound
-// (contracts.LegionStateSnapshotAccept) on a snapshot request's answer to begin, RequestTimeout
-// on the rest of the answer or on the HTTP call made in its place, so a read takes 70 s at the
-// most, and ResponseLimit, 64 MiB, on the body, by either transport. The read asks for the route's
-// observed view, which carries only the members Dispatch decodes (Client.State), and the snapshot
-// carries the same body. An answer over the cap is a failed read that names the cap and what the
-// read knows of the answer's size (readBounded, snapshotWait.state) — the board's header says so
-// and the last good observations stand — never a parse of the first 64 MiB.
+// Three bounds hold a read: the accept bound (contracts.LegionStateSnapshotAccept) on a snapshot
+// request's answer to begin, RequestTimeout on the rest of the answer or on the HTTP call made in
+// its place, so a read takes 70 s at the most, and ResponseLimit, 64 MiB, on the body, by either
+// transport. The read asks for the route's observed view, which carries only the members Dispatch
+// decodes (Client.State), and the snapshot carries the same body. An answer over the cap is a
+// failed read that names the cap and what the read knows of the answer's size (readBounded,
+// snapshotWait.state) — the board's header says so and the last good observations stand — never a
+// parse of the first 64 MiB.
 package legion
 
 import (

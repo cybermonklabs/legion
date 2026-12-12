@@ -50,9 +50,9 @@ interface LegionServer {
 
 /** The Legion daemon routes' server state as the Settings page reaches it: at most one row per
  *  project, read one project at a time, `null` for a project that names none and for one whose
- *  address its daemon's first answer retired (`retired`), as the route answers both; a save of a
- *  project moves its URL and types it again, and a removal drops the row, so the read a write
- *  settles into answers what the write did rather than the fixture it started from. */
+ *  address its daemon's first good snapshot answer retired (`retired`), as the route answers both;
+ *  a save of a project moves its URL and types it again, and a removal drops the row, so the read
+ *  a write settles into answers what the write did rather than the fixture it started from. */
 function legionServer(
   initial: readonly LegionSetting[],
   retired: readonly string[] = []
@@ -199,9 +199,10 @@ test("removing a project's daemon sends the DELETE and drops its row", async () 
   expect(await section.findByText("No project names a Legion daemon yet.")).toBeDefined();
 });
 
-// The routes answer an address its daemon's first answer retired as they answer none, `null`: the
-// daemon answers Dispatch's request, so nothing typed overrides it. The section shows no row and
-// offers no Remove for it, and naming the project's daemon again types the address, which lists it.
+// The routes answer an address its daemon's first good snapshot answer retired as they answer
+// none, `null`: the daemon answers Dispatch's request, so nothing typed overrides it. The section
+// shows no row and offers no Remove for it, and naming the project's daemon again types the
+// address, which lists it.
 test("a project whose address retired is no row, and naming its daemon again lists it", async () => {
   const user = userEvent.setup();
   const server = legionServer(

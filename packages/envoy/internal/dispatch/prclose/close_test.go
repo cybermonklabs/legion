@@ -234,12 +234,12 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 
 func waiting(r *rulesRig, key string) { r.admission(key, legion.Admission{Waiting: []string{key}}) }
 
-// TestLegionBusyTakesASnapshotRecordedProject: a project whose daemon answered a snapshot request
-// is recorded from that answer and names no address, and the closer reads it as a Legion project
-// all the same (legion.ReadSourceOf): the pull request of its backlog issue, which the daemon
-// records in implementing, stays open. A project whose daemon never answered and that names no
-// address is no Legion project, whatever observations of its issue Dispatch holds, so the same
-// pull request closes.
+// TestLegionBusyTakesASnapshotRecordedProject: a project whose daemon gave a good answer to a
+// snapshot request is recorded from that answer and names no address, and the closer reads it as a
+// Legion project all the same (legion.ReadSourceOf): the pull request of its backlog issue, which
+// the daemon records in implementing, stays open. A project whose daemon never answered and that
+// names no address is no Legion project, whatever observations of its issue Dispatch holds, so the
+// same pull request closes.
 func TestLegionBusyTakesASnapshotRecordedProject(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

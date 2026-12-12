@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/projects/{key}/legion/daemon", Auth: authAny,
 		Description: "Name the address of the Legion daemon this project's state is read from {state_url}: an absolute http(s) URL with a host, no path and no user, password, query or fragment, else 400 LEGION_SETTING_INPUT." +
-			" The address is written typed: a PUT of an address the daemon's answer retired names it again." +
+			" The address is written typed: a PUT of an address the daemon's first good snapshot answer retired names it again." +
 			legionDaemonOverride +
 			" With NATS, a write can have Dispatch read the daemon whole. While a message holds a full read, a PUT of the URL the setting names already, typed or retired, keeps that read." +
 			" Every other PUT, of another URL or of an address onto a project recorded from a snapshot among them," +

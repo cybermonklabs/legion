@@ -1297,15 +1297,14 @@ func TestATakeOverQueuesASnapshotRecordedProjectsStartingPoint(t *testing.T) {
 	}
 }
 
-// TestTheReadSourceStateTable is the read source of a project, row by row (S1 to S12 of the plan's
-// table), each on the rig's intake with real NATS and real Postgres: a project with no address, a
-// typed one or a retired one, and what its daemon answers the snapshot request with. Each row's
-// project is seeded once the intake has taken over, and its first state message makes the read
-// (ReadReasonStart), but S3's second row, whose good read comes first and whose gap read then
-// fails. Each row checks what Dispatch does (the read, its transport, its failure, what the
-// project's address served, the address's retirement) and what a reader takes (configured, and
-// whether the setting's GET answers null: no address, or a retired one). S12 then publishes parts
-// of an answer no read waits for.
+// TestTheReadSourceStateTable is the read source of a project, row by row (S1 to S12), each on the
+// rig's intake with real NATS and real Postgres: a project with no address, a typed one or a
+// retired one, and what its daemon answers the snapshot request with. Each row's project is seeded
+// once the intake has taken over, and its first state message makes the read (ReadReasonStart),
+// but S3's second row, whose good read comes first and whose gap read then fails. Each row checks
+// what Dispatch does (the read, its transport, its failure, what the project's address served, the
+// address's retirement) and what a reader takes (configured, and whether the setting's GET answers
+// null: no address, or a retired one). S12 then publishes parts of an answer no read waits for.
 func TestTheReadSourceStateTable(t *testing.T) {
 	t.Parallel()
 	const bound = 3 * time.Second
