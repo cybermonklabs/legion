@@ -164,31 +164,33 @@ pull request that no merger merges, and item 6 of part 2 of `legion-pr-state`. `
 takes it out with `unpatch`, so its tree is the head with those three files as they stood before
 the change, and every other text the head's.
 
-Two commits of the change's branch write those lines, and the patch is their diff together, from
-the parent of the first to the last. A squash merge keeps neither commit on `main`, so this
-section names the diff by those two commits on the branch.
+The change's branch wrote those lines in two commits, `f4b577948d7204b52765273c32c5729898a89e91`
+and `58e1914d115160db3fcecb497cb1cb8c94bcca62`, then merged `main` forward in
+`b76c93792e47002598c8514d09fbf319b540ec72`, whose second parent's `architect.md` rewrote the
+architect's bullet. The patch is that merge's change of the three files over `main`: the diff from
+its second parent to the merge. A squash merge keeps none of these commits on `main`, so this
+section names the diff by those commits on the branch.
 
-- The base, the parent of the first commit (`f4b577948d7204b52765273c32c5729898a89e91`):
-  `72f8c297e7f9f27260d0545a567995e6932a0631`. The last commit:
-  `58e1914d115160db3fcecb497cb1cb8c94bcca62`.
+- The base, the merge's second parent: `98dc38686e07e6db53f1f7cd16d9f3e9cef0e02a`. The merge:
+  `b76c93792e47002598c8514d09fbf319b540ec72`.
 - The command, in a checkout that holds both commits:
 
   ```bash
   git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ \
-    72f8c297e7f9 58e1914d1151 \
+    98dc38686e07 b76c93792e47 \
     -- packages/daemon/internal/prompts/roles/architect.md \
     packages/daemon/internal/prompts/roles/merger.md \
     skills/legion-pr-state/SKILL.md
   ```
 
-- `git apply --numstat` of the patch reads `1 1` for `architect.md`, `4 3` for `merger.md` and
-  `7 0` for `SKILL.md`, the same as `git diff --numstat` of the two commits. `--full-index` writes
-  each blob's whole id on the patch's `index` lines, so the command gives the same bytes in any
-  checkout. Its sha256 is `6785714da49d0a454216b08dca5e25f7974056a53add2994196cca3cdfa0d7da`.
-- `git apply -R --check` of the patch passes at the head, where the three files are the last
-  commit's blobs `d79e5c7db4e77c8f286e298d6c5afc3ab2ebe89c`,
+- `git apply --numstat` of the patch reads `2 2` for `architect.md`, `4 3` for `merger.md` and
+  `7 0` for `SKILL.md`. `--full-index` writes each blob's whole id on the patch's `index` lines, so
+  the command gives the same bytes in any checkout. Its sha256 is
+  `156fe8eae16e6bb9a13039342ca9e98afb2207d6879c92fd99ce0a0e981bcb9a`.
+- `git apply -R --check` of the patch passes at the head, where the three files are the merge's
+  blobs `a37347b0ed887d2a9553247c2e4c69c668e4d92d`,
   `4cc6796dfc57391c7f8151ad77eec79e216245fb` and `c78d8ea8fcf00aa5334f16d27cb6c0c10dcac178`;
-  `git apply -R` gives the base's, `7004f6c47bdd890b73445e67dd072670db776765`,
+  `git apply -R` gives the base's, `7d828820ced1d42a3d5bda832338d7da714c0e38`,
   `62e3364784ece209f680681a2b9e78a49718eaca` and `8d5e7b4dbaad5b29300953a38cd02432b57ba6c7`, as
   `git hash-object` of each result names them.
 
