@@ -1175,16 +1175,37 @@ func TestAdmissionPassLoadKeepsUp9x(t *testing.T) {
 	r.writeReport("c-keeps-up-9x", report)
 }
 
+// headOnlyRefusal is why a head-only check's run is no measurement, or "": it names no measured
+// GitHub mix, its window is not want, it is not at v8's run line (loadMeasuredShapeRefusal), or
+// its stated GitHub rate is not factor times the mix's (loadMixRateRefusal).
+func headOnlyRefusal(check string, run loadRun, window float64, want time.Duration, factor float64) string {
+	if run.GitHubMix == nil {
+		return "no measured GitHub mix"
+	}
+	if window != want.Seconds() {
+		return fmt.Sprintf("%s requires a %s load", check, want)
+	}
+	if why := loadMeasuredShapeRefusal(run.Scale, run.LiveIssuesSleep, run.PassReadSleep); why != "" {
+		return why
+	}
+	for _, rate := range run.Rates {
+		if rate.Kind == "github" {
+			return loadMixRateRefusal(rate.Stated, run.GitHubMix.Rate, factor)
+		}
+	}
+	return "the run recorded no GitHub rate"
+}
+
 func judgeKeepsUp9x(t *testing.T, dir string) []loadResult {
 	report, ok := readReport[loadNineXReport](t, dir, "head", "c-keeps-up-9x")
 	if !ok {
 		return nil
 	}
-	var pending []loadPendingReading
+	var readings []loadPendingReading
 	var summary []string
 	for _, minute := range report.Readings {
 		for _, sample := range minute {
-			pending = append(pending, loadPendingReading{At: sample.At, Consumer: sample.Consumer, Pending: sample.Pending})
+			readings = append(readings, loadPendingReading{At: sample.At, Consumer: sample.Consumer, Pending: sample.Pending, Age: sample.NextAge, Error: sample.Error})
 		}
 	}
 	if len(report.Readings) > 0 {
@@ -1192,17 +1213,14 @@ func judgeKeepsUp9x(t *testing.T, dir string) []loadResult {
 			summary = append(summary, fmt.Sprintf("%s age=%.3fs pending=%d error=%q", sample.Consumer, sample.NextAge, sample.Pending, sample.Error))
 		}
 	}
-	outcome, reason := judgeNineX(report.LoadStarted, report.LoadStarted.Add(time.Duration(report.Window*float64(time.Second))), report.Minutes, pending, loadConsumers)
+	outcome, reason := judgeNineX(report.LoadStarted, report.LoadStarted.Add(time.Duration(report.Window*float64(time.Second))), report.Minutes, readings, loadConsumers)
 	if why := notRun(report.loadRun); why != "" {
 		outcome, reason = "not-run", why+"; "+reason
 	}
-	if report.GitHubMix == nil {
-		outcome, reason = "not-run", "no measured GitHub mix; "+reason
+	if why := headOnlyRefusal("c-keeps-up-9x", report.loadRun, report.Window, 30*time.Minute, 9); why != "" {
+		outcome, reason = "not-run", why+"; "+reason
 	}
-	if report.Window != (30 * time.Minute).Seconds() {
-		outcome, reason = "not-run", "c-keeps-up-9x requires a 30-minute load; "+reason
-	}
-	return []loadResult{{"c-keeps-up-9x", "head", outcome, reason + "; JetStream: " + strings.Join(summary, ", ")}}
+	return []loadResult{{"c-keeps-up-9x", "head", outcome, reason + "; JetStream at the end: " + strings.Join(summary, ", ")}}
 }
 
 type loadHotTreeReport struct {
@@ -1213,6 +1231,9 @@ type loadHotTreeReport struct {
 	HotTree    string              `json:"hotTree"`
 	Events     []loadObservedEvent `json:"events"`
 	AckPatch   string              `json:"ackPatch"`
+	// StoppedAtBurstEnd is the stop-before-drain control (loadHotTreeStopEnv): the daemon stopped
+	// at the burst's end with no drain wait.
+	StoppedAtBurstEnd bool `json:"stoppedAtBurstEnd"`
 }
 
 func TestAdmissionPassLoadHotTree(t *testing.T) {
@@ -1223,7 +1244,8 @@ func TestAdmissionPassLoadHotTree(t *testing.T) {
 	if hot == nil || hot.pr == 0 {
 		t.Fatal("the first seeded tree has no pull request")
 	}
-	report := loadHotTreeReport{Window: window.Seconds(), HotTree: hot.tree, AckPatch: os.Getenv(loadAckPatchEnv)}
+	stop := os.Getenv(loadHotTreeStopEnv) == "burst-end"
+	report := loadHotTreeReport{Window: window.Seconds(), HotTree: hot.tree, AckPatch: os.Getenv(loadAckPatchEnv), StoppedAtBurstEnd: stop}
 	r.step("load", func() {
 		r.resetRates()
 		start := time.Now()
@@ -1246,17 +1268,29 @@ func TestAdmissionPassLoadHotTree(t *testing.T) {
 				r.publishChecksID(hot, n+1, fmt.Sprintf("hot-%d", n), "hot")
 			}
 		}()
-		r.load(window, loadMixOf(t), nil, time.Minute, nil)
-		// The run ends when every envelope published by the window's end has completed, or
-		// loadHotTreeDrain after it: an envelope published in the window's last second has had
-		// no time to complete, and one still without a completion then counts as a failure.
-		testwait.Holds(loadHotTreeDrain, 100*time.Millisecond, func() bool { return r.observer.unfinished() == 0 })
+		loaded := window
+		if stop {
+			// The control's publishers stop with the burst, and the daemon stops at once after:
+			// no drain wait, so whatever the burst left unfinished stays unfinished.
+			loaded = report.BurstEnd.Sub(start)
+		}
+		r.load(loaded, loadMixOf(t), nil, time.Minute, nil)
+		if stop {
+			<-burstDone
+			r.stop()
+		} else {
+			// The run ends when every envelope published by the window's end has completed, or
+			// loadHotTreeDrain after it: an envelope published in the window's last second has had
+			// no time to complete, and one still without a completion then counts as a failure.
+			testwait.Holds(loadHotTreeDrain, 100*time.Millisecond, func() bool { return r.observer.unfinished() == 0 })
+		}
 		cancel()
 		<-burstDone
 		<-observed
 		r.observeEventPoll(t.Context())
+		r.recordProcessedAt(t.Context())
 		report.Events = r.observer.snapshot()
-		run.Rates = r.rates(window)
+		run.Rates = r.rates(loaded)
 	})
 	r.finish(run)
 	report.loadRun = *run
@@ -1282,14 +1316,14 @@ func judgeHotTree(t *testing.T, dir string) []loadResult {
 	if len(failures) != 0 {
 		outcome, reason = "fail", strings.Join(failures, "; ")
 	}
+	if report.StoppedAtBurstEnd {
+		reason += "; the stop-before-drain control: the daemon stopped at the burst's end"
+	}
 	if why := notRun(report.loadRun); why != "" {
 		outcome, reason = "not-run", why+"; "+reason
 	}
-	if report.GitHubMix == nil && outcome == "pass" {
-		outcome, reason = "not-run", "no measured GitHub mix; "+reason
-	}
-	if report.Window != (20*time.Minute).Seconds() && outcome == "pass" {
-		outcome, reason = "not-run", "c-hot-tree requires a 20-minute load; "+reason
+	if why := headOnlyRefusal("c-hot-tree", report.loadRun, report.Window, 20*time.Minute, 1); why != "" {
+		outcome, reason = "not-run", why+"; "+reason
 	}
 	return []loadResult{{"c-hot-tree", "head", outcome, reason}}
 }

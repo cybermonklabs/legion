@@ -872,6 +872,8 @@ func readLoadLog(r io.Reader) (loadLog, error) {
 	return log, err
 }
 
+// The minute line here is hand-written from the spec's field list, unlike this file's captured
+// fixtures: no daemon at this commit writes it.
 func TestTheLoadRigReadsTreeMinuteLines(t *testing.T) {
 	t.Parallel()
 	log, err := readLoadLog(strings.NewReader(`{"time":"2026-01-01T00:01:00Z","level":"INFO","msg":"trees: facts in flight over the last minute","minute":"2026-01-01T00:00:00Z","revision":"abc","peak":2,"exclusiveWaits":0,"exclusiveWaitMaxSeconds":0,"exclusiveWaitingOldestSeconds":0,"consumers":{"legion-go-ACME-github":{"prefixLagSeconds":7}}}`))
@@ -886,6 +888,8 @@ func TestTheLoadRigReadsTreeMinuteLines(t *testing.T) {
 	}
 }
 
+// The acknowledgement line is the one admission-pass-load-ack.patch's logMessage call writes, by
+// hand: the daemon writes it only with that patch.
 func TestTheLoadRigReadsAcknowledgementLines(t *testing.T) {
 	t.Parallel()
 	log, err := readLoadLog(strings.NewReader(`{"time":"2026-01-01T00:01:00Z","level":"INFO","msg":"intake: rig acknowledgement","subject":"notifications.github.example.repo.workflow.ci_yaml.completed","stream_seq":42,"delivery_seq":7}`))
@@ -1154,13 +1158,14 @@ func TestTheLoadRigPublishesIssueAndBasePushShapes(t *testing.T) {
 // loadObservedEvent is one envelope the hot-tree rig published: its event id, the source and tree
 // it names (none for an envelope of no tree), its stream sequence, whether the rig expects a
 // processed_events row of it, its publish time, the first observer poll that found its row, its
-// acknowledgement in the rig's acknowledgement record, and the first poll at which its consumer's
-// acknowledgement floor covered it (context only).
+// acknowledgement in the rig's acknowledgement record, the first poll at which its consumer's
+// acknowledgement floor covered it (context only), and the row's processed_at, read once after the
+// window (evidence only: it is the transaction's start, never a completion).
 type loadObservedEvent struct {
-	ID, Source, Tree                          string
-	Sequence                                  uint64
-	Fact                                      bool
-	Published, Committed, Acknowledged, Floor time.Time
+	ID, Source, Tree                                       string
+	Sequence                                               uint64
+	Fact                                                   bool
+	Published, Committed, Acknowledged, Floor, ProcessedAt time.Time
 }
 
 // completed is when the envelope completed: the poll that found its processed_events row, else, for
@@ -1241,6 +1246,13 @@ func TestTheHotTreeJudgeIncludesUnfinishedAndSlowEvents(t *testing.T) {
 	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) == 0 {
 		t.Error("an unfinished event passed")
 	}
+	// processed_at is evidence only: a fact whose row the rig read once after the window, with no
+	// poll that found it in time, has no completion.
+	other.ProcessedAt = start.Add(time.Second)
+	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) == 0 {
+		t.Error("an event completed by its processed_at alone passed")
+	}
+	other.ProcessedAt = time.Time{}
 	hot.Committed = end.Add(11 * time.Minute)
 	other.Committed = start.Add(time.Second)
 	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) == 0 {
@@ -1258,42 +1270,112 @@ type loadAckReading struct {
 	Sequence uint64
 }
 
+// loadPendingReading is one per-minute JetStream read of a consumer (loadConsumerReading): when, its
+// pending count, how many seconds behind it is (its next message's age, NextAge), and the read's
+// error, set when the read failed and its numbers mean nothing.
 type loadPendingReading struct {
 	At       time.Time
 	Consumer string
 	Pending  uint64
+	Age      float64
+	Error    string
 }
 
-// judgeNineX applies c-load-github-9x's rule to a run of [start, end): each consumer's
-// prefixLagSeconds in the daemon's minute lines at most 10 s at every minute after minute 5, and no
-// consumer's JetStream pending count higher at the end than at minute 10. A broken pending rule or
-// lag bound fails the run whatever else is missing. A missing minute line, or a consumer a line
-// does not name, leaves the lag bound UNKNOWN and the run not-run; so do missing pending samples.
-// The reason names each consumer's pending count at minute 10 and at the end.
-func judgeNineX(start, end time.Time, minutes []loadMinuteReading, pending []loadPendingReading, consumers []string) (string, string) {
+// Verification v8's run line for c-load-github-9x and c-hot-tree: the full seed (scale 1) and the
+// 2de1253f run's read delays, Y in each live-records read and X in each pass read, in seconds.
+const (
+	loadMeasuredScale           = 1
+	loadMeasuredLiveIssuesSleep = 0.158
+	loadMeasuredPassReadSleep   = 1.5
+)
+
+// loadMeasuredShapeRefusal is why a head-only check's run is not at v8's run line, or "" when it is.
+func loadMeasuredShapeRefusal(scale, liveIssuesSleep, passReadSleep float64) string {
+	if scale != loadMeasuredScale || liveIssuesSleep != loadMeasuredLiveIssuesSleep || passReadSleep != loadMeasuredPassReadSleep {
+		return fmt.Sprintf("the run's scale %g, Y %gs and X %gs are not v8's %g, %gs and %gs", scale, liveIssuesSleep, passReadSleep,
+			float64(loadMeasuredScale), loadMeasuredLiveIssuesSleep, loadMeasuredPassReadSleep)
+	}
+	return ""
+}
+
+// loadMixRateRefusal is why a run's stated GitHub rate is not factor times its measured mix's rate
+// (9 for c-load-github-9x, 1 for c-hot-tree), or "" when it is.
+func loadMixRateRefusal(stated, mixRate, factor float64) string {
+	want := factor * mixRate
+	if math.Abs(stated-want) > 1e-9*max(1, want) {
+		return fmt.Sprintf("the stated GitHub rate %.6f/s is not %g times the measured mix's %.6f/s", stated, factor, mixRate)
+	}
+	return ""
+}
+
+// judgeNineX applies c-load-github-9x's rule to a run of [start, end) from its per-minute JetStream
+// reads and the daemon's minute lines:
+//   - the lag: every read at or after minute 5 has each consumer at most 10 s behind (its next
+//     message's age), and every minute from minute 5 to the end has a read of each consumer;
+//   - the second reading: each consumer's prefixLagSeconds in every minute line after minute 5 is at
+//     most 10 s; minute lines that are missing are named, and decide nothing;
+//   - the pending rule: no consumer's pending count is higher at its last read, at or after the end,
+//     than at its first read at or after minute 10.
+//
+// A read that failed is no sample: it is named, and a lag or pending rule it leaves unread is
+// unknown. A broken rule fails the run whatever else is unknown; an unknown one makes it not-run.
+func judgeNineX(start, end time.Time, minutes []loadMinuteReading, readings []loadPendingReading, consumers []string) (string, string) {
 	if len(consumers) == 0 {
 		return "not-run", "no consumers"
 	}
-	var failed, unknown, read []string
+	lagFrom, pendingFrom := start.Add(5*time.Minute), start.Add(10*time.Minute)
+	var failed, pendingFailed, unknown, notes, read []string
 	for _, consumer := range consumers {
-		var first, last *loadPendingReading
-		for n := range pending {
-			sample := &pending[n]
-			if sample.Consumer != consumer || sample.At.Before(start.Add(10*time.Minute)) {
+		var first, last, firstOver *loadPendingReading
+		covered := map[int]bool{}
+		over, judged, worst := 0, 0, 0.0
+		for n := range readings {
+			sample := &readings[n]
+			if sample.Consumer != consumer {
 				continue
 			}
-			if first == nil || sample.At.Before(first.At) {
-				first = sample
+			if sample.Error != "" {
+				if !sample.At.Before(lagFrom) {
+					unknown = append(unknown, fmt.Sprintf("JetStream read of %s at %s failed: %s", consumer, sample.At.UTC().Format(time.RFC3339), sample.Error))
+				}
+				continue
 			}
-			if last == nil || sample.At.After(last.At) {
-				last = sample
+			if !sample.At.Before(lagFrom) {
+				judged++
+				covered[int(sample.At.Sub(start)/time.Minute)] = true
+				worst = max(worst, sample.Age)
+				if sample.Age > 10 {
+					over++
+					if firstOver == nil || sample.At.Before(firstOver.At) {
+						firstOver = sample
+					}
+				}
 			}
+			if !sample.At.Before(pendingFrom) {
+				if first == nil || sample.At.Before(first.At) {
+					first = sample
+				}
+				if last == nil || sample.At.After(last.At) {
+					last = sample
+				}
+			}
+		}
+		for minute := int(lagFrom.Sub(start) / time.Minute); start.Add(time.Duration(minute+1)*time.Minute).Compare(end) <= 0; minute++ {
+			if !covered[minute] {
+				unknown = append(unknown, fmt.Sprintf("no JetStream read of %s between minute %d and %d", consumer, minute, minute+1))
+			}
+		}
+		switch {
+		case firstOver != nil:
+			failed = append(failed, fmt.Sprintf("%s %.3fs behind at %s (%d of %d reads above 10 s)", consumer, firstOver.Age, firstOver.At.UTC().Format(time.RFC3339), over, judged))
+		case judged > 0:
+			read = append(read, fmt.Sprintf("%s at most %.3fs behind", consumer, worst))
 		}
 		switch {
 		case first == nil || last.At.Before(end):
 			unknown = append(unknown, "pending of "+consumer+" was not read at minute 10 and at the end")
 		case last.Pending > first.Pending:
-			failed = append(failed, fmt.Sprintf("%s pending grew %d -> %d", consumer, first.Pending, last.Pending))
+			pendingFailed = append(pendingFailed, fmt.Sprintf("%s pending grew %d -> %d", consumer, first.Pending, last.Pending))
 		default:
 			read = append(read, fmt.Sprintf("%s pending %d -> %d", consumer, first.Pending, last.Pending))
 		}
@@ -1302,11 +1384,10 @@ func judgeNineX(start, end time.Time, minutes []loadMinuteReading, pending []loa
 	for _, minute := range minutes {
 		byMinute[minute.Minute.UTC()] = minute
 	}
-	firstMinute := start.Add(5 * time.Minute).Truncate(time.Minute)
-	if firstMinute.Before(start.Add(5 * time.Minute)) {
+	firstMinute := lagFrom.Truncate(time.Minute)
+	if firstMinute.Before(lagFrom) {
 		firstMinute = firstMinute.Add(time.Minute)
 	}
-	worst := map[string]float64{}
 	missing := 0
 	for at := firstMinute.UTC(); at.Add(time.Minute).Compare(end) <= 0; at = at.Add(time.Minute) {
 		minute, ok := byMinute[at]
@@ -1316,25 +1397,20 @@ func judgeNineX(start, end time.Time, minutes []loadMinuteReading, pending []loa
 		}
 		for _, consumer := range consumers {
 			lag, ok := minute.Consumers[consumer]
-			if !ok {
-				unknown = append(unknown, "the minute line of "+at.Format(time.RFC3339)+" names no "+consumer)
-				continue
-			}
-			worst[consumer] = max(worst[consumer], lag)
-			if lag > 10 {
-				failed = append(failed, fmt.Sprintf("%s prefix lag %.3fs at %s", consumer, lag, at.Format(time.RFC3339)))
+			switch {
+			case !ok:
+				notes = append(notes, "prefixLagSeconds: the minute line of "+at.Format(time.RFC3339)+" names no "+consumer)
+			case lag > 10:
+				failed = append(failed, fmt.Sprintf("%s prefixLagSeconds %.3fs at %s", consumer, lag, at.Format(time.RFC3339)))
 			}
 		}
 	}
 	if missing > 0 {
-		unknown = append(unknown, fmt.Sprintf("prefix lag UNKNOWN: %d minute lines missing after minute 5", missing))
+		notes = append(notes, fmt.Sprintf("prefixLagSeconds: %d minute lines missing after minute 5", missing))
 	}
-	for _, consumer := range consumers {
-		if lag, ok := worst[consumer]; ok {
-			read = append(read, fmt.Sprintf("%s prefix lag <= %.3fs", consumer, lag))
-		}
-	}
+	failed = append(failed, pendingFailed...)
 	reason := func(parts ...string) string {
+		parts = append(parts, notes...)
 		if len(read) > 0 {
 			parts = append(parts, strings.Join(read, ", "))
 		}
@@ -1349,7 +1425,28 @@ func judgeNineX(start, end time.Time, minutes []loadMinuteReading, pending []loa
 	return "pass", reason()
 }
 
-func TestNineXJudgeRejectsMissingLagAndGrowingBacklog(t *testing.T) {
+// nineXReadings is one JetStream read of consumer at the end of each minute of a 30-minute run from
+// start, and one at its end: age seconds behind and pending messages at each, from minute 10 on
+// pendingFrom10 and at the end pendingAtEnd.
+func nineXReadings(start time.Time, consumer string, age float64, pendingFrom10, pendingAtEnd uint64) []loadPendingReading {
+	var readings []loadPendingReading
+	for n := 1; n <= 30; n++ {
+		pending := uint64(1)
+		if n >= 10 {
+			pending = pendingFrom10
+		}
+		if n == 30 {
+			pending = pendingAtEnd
+		}
+		readings = append(readings, loadPendingReading{At: start.Add(time.Duration(n) * time.Minute), Consumer: consumer, Pending: pending, Age: age})
+	}
+	return readings
+}
+
+// c-load-github-9x's lag is each minute's JetStream read of how far behind a consumer is (its next
+// message's age), at most 10 s after minute 5; the daemon's own prefixLagSeconds is a second reading
+// that can also fail it. A read that failed is no sample.
+func TestNineXJudgeReadsJetStreamLagAndRefusesFailedReads(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	end := start.Add(30 * time.Minute)
@@ -1358,29 +1455,95 @@ func TestNineXJudgeRejectsMissingLagAndGrowingBacklog(t *testing.T) {
 	for n := 5; n < 30; n++ {
 		minutes = append(minutes, loadMinuteReading{Minute: start.Add(time.Duration(n) * time.Minute), Consumers: map[string]float64{"github": 2}})
 	}
-	pending := []loadPendingReading{{start.Add(10 * time.Minute), "github", 1}, {end, "github", 1}}
-	if got, reason := judgeNineX(start, end, minutes, pending, consumers); got != "pass" {
-		t.Fatalf("healthy input = %s %s", got, reason)
+	healthy := nineXReadings(start, "github", 2, 1, 1)
+	if got, reason := judgeNineX(start, end, minutes, healthy, consumers); got != "pass" {
+		t.Fatalf("healthy run = %s %q, want pass", got, reason)
 	}
-	if got, reason := judgeNineX(start, end, nil, pending, consumers); got != "not-run" || !strings.Contains(reason, "UNKNOWN") {
-		t.Errorf("missing minute lines = %s %q, want not-run naming UNKNOWN", got, reason)
+	// Main writes no minute lines: the JetStream lag alone decides, and main's run fails on it.
+	const mainReason = "github 449.000s behind at 2026-01-01T00:05:00Z (26 of 26 reads above 10 s); github pending grew 4895 -> 14800; prefixLagSeconds: 25 minute lines missing after minute 5"
+	if got, reason := judgeNineX(start, end, nil, nineXReadings(start, "github", 449, 4895, 14800), consumers); got != "fail" || reason != mainReason {
+		t.Errorf("main's run = %s %q, want fail %q", got, reason, mainReason)
 	}
-	if got, _ := judgeNineX(start, end, minutes[1:], pending, consumers); got != "not-run" {
-		t.Errorf("one missing minute line = %s, want not-run", got)
+	if got, reason := judgeNineX(start, end, nil, healthy, consumers); got != "pass" || !strings.Contains(reason, "25 minute lines missing") {
+		t.Errorf("a healthy run with no minute lines = %s %q, want pass naming the missing lines", got, reason)
 	}
-	grown := []loadPendingReading{pending[0], {end, "github", 2}}
-	const grownReason = "github pending grew 1 -> 2; prefix lag UNKNOWN: 25 minute lines missing after minute 5"
-	if got, reason := judgeNineX(start, end, nil, grown, consumers); got != "fail" || reason != grownReason {
-		t.Errorf("growing backlog with no minute lines = %s %q, want fail %q", got, reason, grownReason)
+	// The daemon's lines say 2 s while JetStream is 90 s behind and the backlog stays flat.
+	flat := nineXReadings(start, "github", 2, 3000, 3000)
+	for n := range flat {
+		if flat[n].At.Sub(start) >= 10*time.Minute {
+			flat[n].Age = 90
+		}
 	}
-	minutes[0].Consumers["github"] = 11
-	if got, _ := judgeNineX(start, end, minutes, pending, consumers); got != "fail" {
-		t.Errorf("lag above 10 s = %s, want fail", got)
+	if got, reason := judgeNineX(start, end, minutes, flat, consumers); got != "fail" || !strings.HasPrefix(reason, "github 90.000s behind at 2026-01-01T00:10:00Z") {
+		t.Errorf("minute lines 2 s, JetStream 90 s behind, pending flat = %s %q, want fail on the JetStream lag", got, reason)
 	}
-	minutes[0].Consumers["github"] = 2
-	pending[1].Pending = 2
-	if got, _ := judgeNineX(start, end, minutes, pending, consumers); got != "fail" {
-		t.Errorf("growing backlog = %s, want fail", got)
+	slowLines := slices.Clone(minutes)
+	slowLines[3] = loadMinuteReading{Minute: slowLines[3].Minute, Consumers: map[string]float64{"github": 11}}
+	if got, reason := judgeNineX(start, end, slowLines, healthy, consumers); got != "fail" || !strings.Contains(reason, "github prefixLagSeconds 11.000s at 2026-01-01T00:08:00Z") {
+		t.Errorf("a minute line above 10 s = %s %q, want fail", got, reason)
+	}
+	grown := nineXReadings(start, "github", 2, 1, 2)
+	if got, reason := judgeNineX(start, end, minutes, grown, consumers); got != "fail" || !strings.Contains(reason, "github pending grew 1 -> 2") {
+		t.Errorf("growing backlog = %s %q, want fail", got, reason)
+	}
+	// The end read failed: no end sample, so the pending rule is unknown, never "3000 -> 0".
+	failedEnd := nineXReadings(start, "github", 2, 3000, 3000)
+	failedEnd[len(failedEnd)-1] = loadPendingReading{At: end, Consumer: "github", Error: "context deadline exceeded"}
+	if got, reason := judgeNineX(start, end, minutes, failedEnd, consumers); got != "not-run" || strings.Contains(reason, "-> 0") || !strings.Contains(reason, "context deadline exceeded") {
+		t.Errorf("a failed end read = %s %q, want not-run naming the read's error", got, reason)
+	}
+	// A minute with no read at all after minute 5 leaves that minute's lag unknown: here the read
+	// at minute 12 is gone, so nothing was read between minute 12 and 13.
+	gap := slices.Delete(slices.Clone(healthy), 11, 12)
+	if got, reason := judgeNineX(start, end, minutes, gap, consumers); got != "not-run" || !strings.Contains(reason, "no JetStream read of github between minute 12 and 13") {
+		t.Errorf("a minute with no read = %s %q, want not-run", got, reason)
+	}
+	if got, _ := judgeNineX(start, end, minutes, nil, consumers); got != "not-run" {
+		t.Errorf("no reads = %s, want not-run", got)
+	}
+}
+
+// Both head-only checks run at v8's run line: the full seed and the 2de1253f run's read delays.
+func TestTheHeadOnlyChecksRefuseAnotherSeedOrDelay(t *testing.T) {
+	t.Parallel()
+	if got := loadMeasuredShapeRefusal(1, 0.158, 1.5); got != "" {
+		t.Errorf("v8's run line refused: %s", got)
+	}
+	for _, tc := range []struct {
+		name                        string
+		scale, liveIssues, passRead float64
+	}{
+		{"a 5% seed", 0.05, 0.158, 1.5},
+		{"no live-records delay", 1, 0, 1.5},
+		{"no pass-read delay", 1, 0.158, 0},
+	} {
+		if got := loadMeasuredShapeRefusal(tc.scale, tc.liveIssues, tc.passRead); got == "" {
+			t.Errorf("%s was accepted", tc.name)
+		}
+	}
+}
+
+// Each head-only check's stated GitHub rate is its multiple of the measured mix's rate.
+func TestTheHeadOnlyChecksHoldTheGitHubRateToTheMix(t *testing.T) {
+	t.Parallel()
+	const measured = 3.6602546296296294
+	if got := loadMixRateRefusal(9*measured, measured, 9); got != "" {
+		t.Errorf("nine times the mix refused: %s", got)
+	}
+	if got := loadMixRateRefusal(measured, measured, 1); got != "" {
+		t.Errorf("the mix's own rate refused: %s", got)
+	}
+	for _, tc := range []struct {
+		name           string
+		stated, factor float64
+	}{
+		{"the mix's rate in the 9x check", measured, 9},
+		{"the old 0.5/s in the hot-tree check", 0.5, 1},
+		{"nine times in the hot-tree check", 9 * measured, 1},
+	} {
+		if got := loadMixRateRefusal(tc.stated, measured, tc.factor); got == "" {
+			t.Errorf("%s was accepted", tc.name)
+		}
 	}
 }
 

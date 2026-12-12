@@ -121,6 +121,10 @@ const (
 	// loadAckPatchEnv is the sha256 of the rig-only patch that logs each acknowledgement, which
 	// c-hot-tree's daemon runs with (scripts/e2e/admission-pass-load-ack.patch), or none.
 	loadAckPatchEnv = "ADMISSION_LOAD_ACK_PATCH"
+	// loadHotTreeStopEnv set to burst-end is c-hot-tree's stop-before-drain control
+	// (LOAD_HOT_TREE_STOP): the publishers stop with the burst and the daemon stops at once, with no
+	// drain wait.
+	loadHotTreeStopEnv = "ADMISSION_LOAD_HOT_TREE_STOP"
 )
 
 // loadProject is the seeded project, the placeholder the fixtures captured from the rig name.
@@ -198,6 +202,9 @@ func loadInputsOf(t *testing.T) loadInputs {
 		}
 	} else if in.mode == "c-keeps-up-9x" || in.mode == "c-hot-tree" {
 		t.Fatalf("%s runs the measured GitHub mix: %s is required", in.mode, loadGitHubMixEnv)
+	}
+	if in.githubMix != nil && in.mode != "c-keeps-up-9x" && in.mode != "c-hot-tree" {
+		t.Fatalf("%s names a GitHub mix, which only c-keeps-up-9x and c-hot-tree read; the %q mode runs its own rates", loadGitHubMixEnv, in.mode)
 	}
 	for _, required := range []struct {
 		name string
@@ -616,13 +623,15 @@ func (r *loadRig) observeEvents(ctx context.Context) {
 
 // observeEventPoll is one poll of the hot-tree observer. A fact envelope completes at the first
 // poll that finds its processed_events row, which a transaction makes visible only at its commit;
-// the row's processed_at, the transaction's start, is never read. Each poll asks for at most the
-// 5,000 oldest envelopes still waiting for a row. An envelope with no fact transaction completes at
-// its acknowledgement, which the rig's acknowledgement record names by stream sequence; one the
-// rig expected a row of that was acknowledged a second ago with no row is left out of later
-// queries, since its commit would precede its acknowledgement. Each consumer's acknowledgement
-// floor is recorded as context only: it is the completed prefix, so it lags behind any unfinished
-// earlier message.
+// the row's processed_at, the transaction's start, is never read here (recordProcessedAt reads it
+// once after the window, as evidence). Each poll asks for at most the 5,000 oldest envelopes still
+// waiting for a row. An envelope with no fact transaction completes at its acknowledgement, which
+// the rig's acknowledgement record names by stream sequence. So does an envelope the rig labels a
+// fact that the daemon acknowledged over 1 s ago with no row, such as a settlement of a pull
+// request no issue records, which the daemon acknowledges with no fact transaction: a row is
+// committed before its envelope is acknowledged, so such a row would already have been found, and
+// the envelope leaves the polled set. Each consumer's acknowledgement floor is recorded as context
+// only: it is the completed prefix, so it lags behind any unfinished earlier message.
 func (r *loadRig) observeEventPoll(ctx context.Context) {
 	polled := time.Now()
 	events := r.observer.snapshot()
@@ -693,6 +702,48 @@ func (r *loadRig) observeEventPoll(ctx context.Context) {
 		if event.Floor.IsZero() && floors[event.Source] >= event.Sequence {
 			event.Floor = floorAt
 		}
+	}
+}
+
+// recordProcessedAt reads, once after the window, the processed_at of every fact envelope's
+// processed_events row onto its ProcessedAt: evidence only, the time its transaction started, so a
+// fact held between its start and its commit shows an early processed_at beside a late completion.
+// It never sets a completion.
+func (r *loadRig) recordProcessedAt(ctx context.Context) {
+	events := r.observer.snapshot()
+	var ids []string
+	for _, event := range events {
+		if event.Fact {
+			ids = append(ids, event.ID)
+		}
+	}
+	rows, err := r.pool.Query(ctx, "select source, event_id, processed_at from processed_events where event_id = any($1)", ids)
+	if err != nil {
+		r.t.Errorf("read the facts' processed_at: %v", err)
+		return
+	}
+	at := map[string]time.Time{}
+	for rows.Next() {
+		var source, id string
+		var processed time.Time
+		if err := rows.Scan(&source, &id, &processed); err != nil {
+			rows.Close()
+			r.t.Errorf("read the facts' processed_at: %v", err)
+			return
+		}
+		at[source+"\x00"+id] = processed
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		r.t.Errorf("read the facts' processed_at: %v", err)
+		return
+	}
+	r.observer.mu.Lock()
+	defer r.observer.mu.Unlock()
+	for n := range r.observer.events {
+		event := &r.observer.events[n]
+		event.ProcessedAt = at[event.Source+"\x00"+event.ID]
 	}
 }
 

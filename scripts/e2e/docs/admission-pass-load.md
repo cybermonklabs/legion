@@ -117,22 +117,30 @@ A smoke requires one such line of each arm that ran with the patch.
 
 - `c-keeps-up-9x`: the head arm alone, for 30 minutes: Dispatch events at 2/s, GitHub envelopes at
   nine times the measured rate in the measured mix (`LOAD_GITHUB_MIX_FILE`), and listener wakes at
-  1.5/s. After minute 5 each consumer's `prefixLagSeconds` in the daemon's minute lines must stay at
-  most 10 s, and no consumer's JetStream pending count may be higher at the end than at minute 10. A
-  daemon that writes no minute lines leaves the lag bound `UNKNOWN`: the result is `not-run` unless
-  the pending rule already failed, and its reason names each consumer's pending counts.
+  1.5/s. Each minute's JetStream read must show each consumer at most 10 s behind (its next
+  message's age) from minute 5 on, and no consumer's pending count may be higher at the end than at
+  minute 10. A failed read is no sample: a minute or the pending rule it leaves unread makes the
+  result `not-run`, unless a rule already failed. The daemon's own `prefixLagSeconds` in its minute
+  lines is a second reading: a line above 10 s fails the run, and missing lines are named but decide
+  nothing.
 
 - `c-hot-tree`: the head arm alone, for 20 minutes: Dispatch events at 1/s, GitHub envelopes at the
   measured rate in the measured mix, and listener wakes at 2/s, and from minute 5 a burst of 1,000
   check settlements for one tree in 60 s. The script applies
   `scripts/e2e/admission-pass-load-ack.patch`, so the daemon logs each acknowledgement with its
   stream sequence. A fact envelope completes at the first 100 ms poll that finds its
-  `processed_events` row (never its `processed_at`); an envelope with no fact completes at its
-  logged acknowledgement. Each consumer's acknowledgement floor is recorded as context only. After
-  the window the run waits up to 2 minutes for every published envelope to complete; an envelope
-  still without a completion then is a failure. The other trees' facts published during the burst
-  and the 10 minutes after it must complete within 10 s at p99, and the hot tree's backlog within
-  10 minutes after the burst.
+  `processed_events` row; an envelope with no fact completes at its logged acknowledgement. Each
+  consumer's acknowledgement floor is recorded as context only. After the window the run waits up
+  to 2 minutes for every published envelope to complete; an envelope still without a completion
+  then is a failure. The other trees' facts published during the burst and the 10 minutes after it
+  must complete within 10 s at p99, and the hot tree's backlog within 10 minutes after the burst.
+  Once after the window the rig reads each fact's `processed_at` into the report as evidence; it is
+  the transaction's start and never a completion.
+
+  Both modes run at Verification v8's run line, and anything else is `not-run`: scale 1,
+  `LOAD_LIVE_ISSUES_SLEEP=0.158s`, `LOAD_PASS_READ_SLEEP=1.5s`, and a stated GitHub rate of nine
+  times (`c-keeps-up-9x`) or once (`c-hot-tree`) the mix's rate. `LOAD_GITHUB_MIX_FILE` is refused
+  in every other mode.
 
   Make the measured mix just before the run with `python3 scripts/e2e/github_mix.py --to <T>`, where
   `<T>` is the run's start in UTC. The script counts the Envoy listener's `github published ...
@@ -208,6 +216,9 @@ Its report keeps the refresher's read, lock-wait and lock-held medians where the
 - `LOAD_GITHUB_MIX_FILE`: the measured GitHub mix `scripts/e2e/github_mix.py` wrote, which
   `c-keeps-up-9x` and `c-hot-tree` require; the head run and each planted-fault run read the same file.
 
+- `LOAD_HOT_TREE_STOP=burst-end` and `LOAD_ACK_RECORD=off`: `c-hot-tree`'s stop-before-drain and
+  acknowledgement-record controls ("Hot-tree controls" below); every other mode refuses them.
+
 - `LOAD_OUT_URL`: a `gs://` prefix each run's output is copied to as it ends.
 
 - `LEGION_E2E_NATS_BIN`: a nats-server in place of the pinned one.
@@ -257,22 +268,24 @@ A reading of `state-consumers.jsonl` whose state route answered other than 200 h
 
 Pipe the JSON array returned by `gcloud logging read --format=json` for the daemon's minute lines into
 `bash scripts/e2e/trees-in-flight-judge.sh --revision <revision> --from <start> --to <end>`.
-The interval is UTC, start inclusive and end exclusive. An empty log is `UNKNOWN` and exits nonzero.
-Run `bash scripts/e2e/trees-in-flight-judge-fixtures.sh` to exercise the passing day and fault cases.
+A line whose minute ends at or before `<start>` is refused; the minute the daemon booted in, which
+starts before `<start>`, is allowed. A line whose minute starts at or after `<end>` is refused.
+Each line must name every consumer: those `--consumers a,b,c` names, else every consumer any line
+names. An empty log is `UNKNOWN` and exits nonzero. Run
+`bash scripts/e2e/trees-in-flight-judge-fixtures.sh` to exercise the passing day and fault cases.
 
 ## Hot-tree controls
 
 The hot-tree commit-delay control applies `scripts/e2e/admission-pass-load-commit-delay.patch` to a
-scratch commit with `treelock.Take` before building its daemon. The patch refuses to apply where
-that insertion point is absent. It delays other trees by 30 seconds after their locks are taken;
-compare the observed completion times with `processed_events.processed_at`, which is the transaction
-start time, not the commit time. Run this control on the concurrent-trees head, not on main before
-the tree-lock module exists.
+scratch commit with `treelock.Take` before building its daemon; `git apply` refuses it where
+`internal/treelock/treelock.go` is absent, as on main. Every fact of a tree other than the hot tree
+then holds its keys 30 s before it commits: its completion in the report comes late while its
+`processed_at`, the transaction's start, stays early.
 
 For the one-key control, replace `hashtext('tree/' || t)` with `hashtext('tree/project')` in
-the tree-lock migration, leaving the write fence unchanged. For the stop-before-drain control,
-set `LOAD_WINDOW=6m`, so the run ends immediately after the burst. For the acknowledgement-record
-control, set `LOAD_ACK_RECORD=off`: the daemon logs no acknowledgement, so every envelope with no
-fact has no completion and counts as a failure. Run each control with the head run's
-`LOAD_GITHUB_MIX_FILE`, in a separate scratch change or load window, and keep its result with the
-ordinary run.
+the tree-lock migration, leaving the write fence unchanged. For the stop-before-drain control, set
+`LOAD_HOT_TREE_STOP=burst-end`: the publishers stop with the burst and the daemon stops at once,
+with no drain wait, so whatever the burst left unfinished counts as failures. For the
+acknowledgement-record control, set `LOAD_ACK_RECORD=off`: the daemon logs no acknowledgement, so
+every envelope with no fact has no completion and counts as a failure. Run each control with the
+head run's `LOAD_GITHUB_MIX_FILE`, and keep its result with the ordinary run.

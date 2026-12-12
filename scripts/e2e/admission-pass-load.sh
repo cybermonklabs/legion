@@ -60,6 +60,8 @@
 #   LOAD_WINDOW        a Go duration replacing each mode's own load window
 #   LOAD_GITHUB_MIX_FILE  measured GitHub mix JSON, reused for the head and controls
 #   LOAD_ACK_RECORD    off: c-hot-tree's daemon keeps no acknowledgement record (a control)
+#   LOAD_HOT_TREE_STOP burst-end: c-hot-tree stops the daemon at the burst's end, with no drain
+#                      wait (the stop-before-drain control)
 #   LOAD_OUT_URL       a gs:// prefix each run's output is copied to as it ends
 #   LEGION_E2E_NATS_BIN  a nats-server to run in place of the pinned one
 #   PGBIN              PostgreSQL's server programs (the newest /usr/lib/postgresql/*/bin)
@@ -120,7 +122,20 @@ case "$mode" in
     [ -f "$LOAD_GITHUB_MIX_FILE" ] || { echo "LOAD_GITHUB_MIX_FILE names no file: $LOAD_GITHUB_MIX_FILE" >&2; exit 2; }
     LOAD_GITHUB_MIX_FILE=$(cd "$(dirname "$LOAD_GITHUB_MIX_FILE")" && pwd)/$(basename "$LOAD_GITHUB_MIX_FILE")
     mix_hash=$(sha256sum "$LOAD_GITHUB_MIX_FILE" | awk '{print $1}')
+    ;;&
+  c-hot-tree) ;;
+  *)
+    [ "$mode" = c-keeps-up-9x ] || [ -z "${LOAD_GITHUB_MIX_FILE:-}" ] || { echo "LOAD_GITHUB_MIX_FILE is read only by c-keeps-up-9x and c-hot-tree; $mode runs its own rates" >&2; exit 2; }
+    [ -z "${LOAD_HOT_TREE_STOP:-}" ] && [ -z "${LOAD_ACK_RECORD:-}" ] || { echo "LOAD_HOT_TREE_STOP and LOAD_ACK_RECORD are c-hot-tree's controls" >&2; exit 2; }
     ;;
+esac
+case "${LOAD_HOT_TREE_STOP:-}" in
+  '' | burst-end) ;;
+  *) echo "LOAD_HOT_TREE_STOP is burst-end or unset, not $LOAD_HOT_TREE_STOP" >&2; exit 2 ;;
+esac
+case "${LOAD_ACK_RECORD:-on}" in
+  on | off) ;;
+  *) echo "LOAD_ACK_RECORD is on or off, not $LOAD_ACK_RECORD" >&2; exit 2 ;;
 esac
 if [ -z "${PGBIN:-}" ]; then
   PGBIN=$(find /usr/lib/postgresql -maxdepth 2 -name bin -type d 2>/dev/null | sort -V | tail -n 1)
@@ -329,7 +344,7 @@ run_arm() {
       ADMISSION_LOAD_COMMIT="$commit" \
       ADMISSION_LOAD_MODE="$mode" \
       ADMISSION_LOAD_ACK_PATCH="$ack_hash" \
-      ADMISSION_LOAD_GITHUB_MIX_FILE="${LOAD_GITHUB_MIX_FILE:-}" \
+      ADMISSION_LOAD_GITHUB_MIX_FILE="${LOAD_GITHUB_MIX_FILE:-}" ADMISSION_LOAD_HOT_TREE_STOP="${LOAD_HOT_TREE_STOP:-}" \
       ADMISSION_LOAD_SCALE="$scale" ADMISSION_LOAD_WINDOW="${LOAD_WINDOW:-}" ADMISSION_LOAD_NATS_PID="$nats_pid" TMPDIR="$work/tmp-$arm" \
       bash -c 'mkdir -p "$TMPDIR" && exec "$0" -test.count=1 -test.timeout=3h -test.v -test.run "^$1\$"' "$work/bin/driver.test" "$test_name") \
     2>&1 | tee "$dir/proof.log" || status=$?
