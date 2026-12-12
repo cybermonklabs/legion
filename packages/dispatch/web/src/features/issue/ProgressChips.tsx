@@ -1,4 +1,5 @@
 import { pillClassName } from "@legion/design/components/Pill";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import { surfaceMutedStrongBg } from "@legion/design/theme/classes";
 import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
@@ -51,32 +52,29 @@ export function ProgressChips({
     <>
       {counts.map(({ noun, count }) =>
         bar ? (
-          <span
-            className={`inline-flex shrink-0 items-center gap-2 text-xs ${textSecondaryOnSurface}`}
-            data-testid={`issue-progress-${noun}`}
-            key={noun}
-            title={countTitle(count, noun)}
-          >
+          <Tooltip content={countTitle(count, noun)} key={noun}>
             <span
-              aria-hidden="true"
-              className={`h-1.5 w-16 overflow-hidden rounded-full ${surfaceMutedStrongBg}`}
+              className={`inline-flex shrink-0 items-center gap-2 type-meta ${textSecondaryOnSurface}`}
+              data-testid={`issue-progress-${noun}`}
             >
               <span
-                className={`block h-full rounded-full ${progressBarFill}`}
-                style={{ width: `${count.total === 0 ? 0 : (100 * count.done) / count.total}%` }}
-              />
+                aria-hidden="true"
+                className={`h-1 w-16 overflow-hidden rounded-full ${surfaceMutedStrongBg}`}
+              >
+                <span
+                  className={`block h-full rounded-full ${progressBarFill}`}
+                  style={{ width: `${count.total === 0 ? 0 : (100 * count.done) / count.total}%` }}
+                />
+              </span>
+              <span className="whitespace-nowrap">{`${count.done}/${count.total} ${countNoun(count.total, noun)}`}</span>
             </span>
-            <span className="whitespace-nowrap">{`${count.done}/${count.total} ${countNoun(count.total, noun)}`}</span>
-          </span>
+          </Tooltip>
         ) : (
-          <span
-            className={pillClassName("label")}
-            data-testid={`issue-progress-${noun}`}
-            key={noun}
-            title={countTitle(count, noun)}
-          >
-            {`${count.done}/${count.total} ${countNoun(count.total, noun)}`}
-          </span>
+          <Tooltip content={countTitle(count, noun)} key={noun}>
+            <span className={pillClassName("label")} data-testid={`issue-progress-${noun}`}>
+              {`${count.done}/${count.total} ${countNoun(count.total, noun)}`}
+            </span>
+          </Tooltip>
         )
       )}
     </>

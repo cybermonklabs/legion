@@ -1,6 +1,6 @@
+import { Button } from "@legion/design";
 import { useKeymap } from "@legion/design/shell/keymap";
 import { useMediaQuery } from "@legion/design/shell/useDialog";
-import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -8,7 +8,7 @@ import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
-import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { issueAddress } from "../issue-address";
@@ -157,17 +157,16 @@ export function ThreadsView({
   const main = (
     <div className="flex min-w-0 flex-1 flex-col gap-3" data-thread-main="">
       {wide ? null : (
-        <button
-          className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
+        <Button
+          className="self-start"
           onClick={() => {
             setNewThread(false);
             if (record !== undefined) navigate(listPath);
           }}
-          type="button"
           {...pageChrome}
         >
           {THREADS_WORDS.back_to_list}
-        </button>
+        </Button>
       )}
       {record !== undefined ? (
         opened !== undefined ? (
@@ -181,7 +180,7 @@ export function ThreadsView({
             thread={thread}
           />
         ) : lookup.kind === "missing" ? (
-          <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
+          <p className={`type-body ${pageMutedText}`} {...pageChrome}>
             {ANSWER_LINES.threads_not_found}
           </p>
         ) : lookup.kind === "failed" ? (
@@ -201,7 +200,7 @@ export function ThreadsView({
           }}
         />
       ) : (
-        <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
+        <p className={`type-body ${pageMutedText}`} {...pageChrome}>
           {EMPTY_STATE_LINES.threads_none_open}
         </p>
       )}
@@ -210,10 +209,10 @@ export function ThreadsView({
   return (
     <section
       aria-label={PRESET_NAMES.threads}
-      className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
+      className="mx-auto flex w-full max-w-5xl min-w-0 gap-6 pb-6"
     >
       {wide || !open ? (
-        <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
+        <div className={wide ? "w-80 min-w-0 shrink-0" : "w-full min-w-0"}>
           <ThreadList
             issue={issue}
             lists={lists}

@@ -316,6 +316,22 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.ts`'s `CreateProofEditorOptions.onDefine` takes the same range, and its handle and its construction gain `setActionBarHost`, routed through that module's `setActionBarHost`, which keeps the host for the view, so the bar of each controller a change of the plugin set builds stands there too, and puts the bar back beside the editable for `null`; `destroy` releases the host before destroying the view.
     `tests/action-bar-host.test.ts` and `tests/define-selection.test.ts` hold both.
 
+85. The editor's DOM controls and design tokens.
+    `src/dispatch-action-bar.ts` imports `createButton` only from `@legion/design/dom` for its Comment, Suggest, Ask and optional Define buttons.
+    Their labels, order, pointer and click handlers, action path, host placement and rebuild-focus hand-off stay unchanged; the factory adds its shared classes and `data-control="button"`.
+    No React entry is imported, so the headless pmdoc fixture generator does not load React through these controls.
+    `src/lib.css` uses the shared sheet's four typography styles through its canonical `--type-*-size`, `--type-*-line-height` and `--type-*-weight` variables, and uses its spacing steps, three corners, sizes, colours, popup shadow and named layers directly.
+    It declares no private control token table: off-scale compact metrics are replaced by approved sheet values, not preserved through aliases or arithmetic.
+    Relative document heading/code sizes and prose margins, percentage positioning, safe-area calculations, the mobile Undo offset and the collaborator caret's physical offset remain expressed directly as document and viewport geometry.
+    The four named layer roles replace the editor's numeric layers: popup controls, the modal link address box, popup controls inside a modal, and transient notices or the drop indicator.
+    The link dialog keeps `.proof-link-box` on the factory's dialog frame and places its native submitting form inside it; the factories supply classes and ARIA while the stylesheet uses the sheet's field, action and menu metrics.
+    `tests/design-dom-controls.test.ts` checks the selection buttons, menu trigger/list/items, hidden image chooser, link dialog/field/actions and outliner handle against the DOM factories.
+    Hosts supply `--color-mark-insert-bg`, `--color-mark-delete-bg`, `--color-mark-compose-bg` and `--color-mark-ask-bg` in their approved feature-colour block.
+    These mark backgrounds have no library-defined tint or fallback: a standalone host must supply them to paint the backgrounds; mark borders, deletion strikethrough and text styles still render without them.
+    Optional `--color-selection-bar`, `--color-selection-bar-ink` and `--color-selection-bar-tint` select the host's action-bar palette; without them, selection bars use sheet surface/text/hover roles, and the link action uses the sheet's fixed dark rail pair.
+    The optional `--color-details-scrim` supplies the mark-popover backdrop; without it that backdrop is transparent.
+    The original `--a0-color` through `--a4-color` attestation defaults and existing host-overridable editor theme aliases remain separate from these feature colours.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

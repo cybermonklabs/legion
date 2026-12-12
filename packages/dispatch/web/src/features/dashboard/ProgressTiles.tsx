@@ -1,3 +1,4 @@
+import { Button } from "@legion/design";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -6,7 +7,6 @@ import { MOVING_STATUSES } from "../../components/status-glyph";
 import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
   pageInkText,
-  pageLineBorder,
   pageMutedText,
   pageQuietText,
   pageSegmentDoneBg,
@@ -160,7 +160,7 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
   const { left, shown } = tileList(tile.entries, pages);
   return (
     <div className="mt-2 space-y-2">
-      <ul aria-label={name} className="space-y-1 text-sm" id={id}>
+      <ul aria-label={name} className="space-y-1 type-body" id={id}>
         {shown.map((entry) => {
           const route = parseNodeReference(entry.ref);
           const href = route === undefined ? undefined : referenceHref(route);
@@ -186,16 +186,11 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
         })}
       </ul>
       {left > 0 ? (
-        <button
-          className={`rounded-lg border px-3 py-1 text-xs font-medium ${pageLineBorder} ${pageMutedText}`}
-          onClick={() => setPages((count) => count + 1)}
-          type="button"
-          {...pageChrome}
-        >
+        <Button onClick={() => setPages((count) => count + 1)} type="button" {...pageChrome}>
           {`${DASHBOARD_WORDS.next_twenty} · `}
           <span {...authorText}>{left}</span>
           {` ${DASHBOARD_WORDS.left}`}
-        </button>
+        </Button>
       ) : null}
     </div>
   );
@@ -206,31 +201,29 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
   const listId = useId();
   const name = DASHBOARD_WORDS.tiles[tile.key];
   return (
-    <div className={`rounded-xl border p-3 ${pageHairBorder}`}>
-      <button
+    <div className={`rounded-card border p-3 ${pageHairBorder}`}>
+      <Button
         aria-controls={open ? listId : undefined}
         aria-expanded={open}
-        className="flex w-full flex-col items-start gap-2 text-left"
+        className="w-full flex-col items-start text-left"
         onClick={() => setOpen((shown) => !shown)}
         type="button"
+        variant="ghost"
       >
-        <span className={`text-xs font-medium ${pageMutedText}`} {...pageChrome}>
+        <span className={`type-meta font-medium ${pageMutedText}`} {...pageChrome}>
           {name}
         </span>
         <span className="flex items-baseline gap-1">
-          <span
-            className={`text-2xl leading-none font-semibold tabular-nums ${pageInkText}`}
-            {...authorText}
-          >
+          <span className={`type-title font-semibold tabular-nums ${pageInkText}`} {...authorText}>
             {tile.count}
           </span>
-          <span className={`text-xs tabular-nums ${pageQuietText}`} {...pageChrome}>
+          <span className={`type-meta tabular-nums ${pageQuietText}`} {...pageChrome}>
             {" / "}
             <span {...authorText}>{tile.whole}</span>
           </span>
         </span>
         <Bar name={name} tile={tile} />
-      </button>
+      </Button>
       {open ? <TileList id={listId} name={name} tile={tile} /> : null}
     </div>
   );
@@ -251,7 +244,7 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
   return (
     <section aria-label={DASHBOARD_WORDS.parts.progress} className="space-y-2">
       <h2
-        className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
+        className={`type-meta font-semibold tracking-wide uppercase ${pageQuietText}`}
         {...pageChrome}
       >
         {DASHBOARD_WORDS.parts.progress}

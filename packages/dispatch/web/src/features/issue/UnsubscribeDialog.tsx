@@ -1,16 +1,6 @@
-import { useDialog } from "@legion/design/shell/useDialog";
-import {
-  backdrop40,
-  dangerHoverBorder,
-  hoverToDangerText,
-  textPrimaryOnSurface,
-} from "@legion/design/theme/classes";
-import {
-  card,
-  secondaryButtonBorder,
-  secondaryButtonText,
-  textMutedHoverToSecondary,
-} from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design/components/Button";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import type { ReactNode } from "react";
 
 export interface UnsubscribeDialogProps {
@@ -33,38 +23,20 @@ export function UnsubscribeDialog({
   onCancel,
   onConfirm,
 }: UnsubscribeDialogProps): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose: onCancel, open: true });
-
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop40}`} onClick={onCancel} />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center p-4">
-        <div
-          aria-label={label}
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-4 rounded-lg border p-4 shadow-xl ${card}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <p className={`text-sm ${textPrimaryOnSurface}`}>{message}</p>
-          <div className="flex justify-end gap-2">
-            <button
-              className={`rounded border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${textMutedHoverToSecondary}`}
-              onClick={onCancel}
-              type="button"
-            >
-              Cancel
-            </button>
-            <button
-              className={`rounded border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${hoverToDangerText} ${dangerHoverBorder}`}
-              onClick={onConfirm}
-              type="button"
-            >
-              Confirm
-            </button>
-          </div>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onCancel();
+      }}
+    >
+      <DialogPopup aria-label={label} className="w-full max-w-sm space-y-4 p-4">
+        <p className={`type-body ${textPrimaryOnSurface}`}>{message}</p>
+        <div className="flex justify-end gap-2">
+          <Button onClick={onCancel}>Cancel</Button>
+          <Button variant="danger" onClick={onConfirm}>Confirm</Button>
         </div>
-      </div>
-    </>
+      </DialogPopup>
+    </Dialog>
   );
 }

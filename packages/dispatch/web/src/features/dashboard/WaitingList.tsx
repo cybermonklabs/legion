@@ -1,14 +1,10 @@
+import { Button } from "@legion/design";
 import { type FocusEvent, type ReactNode, useMemo, useState } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import { pageHairBorder } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import type { AskPalette } from "../ask-body/ask-text";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
@@ -110,7 +106,7 @@ function StaleItem({
 }): ReactNode {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <span className={`text-sm font-medium ${pageInkText}`} {...pageChrome}>
+      <span className={`type-body font-medium ${pageInkText}`} {...pageChrome}>
         {document.id === issue.primary_artifact_id ? PRESET_NAMES.spec : PRESET_NAMES.verification}
       </span>
       {/* The one approval control draws its own words, not the page's: a hosted control, marked
@@ -292,7 +288,7 @@ export function WaitingList({
       <div className="flex items-baseline gap-3">
         {items === undefined ? null : (
           <p
-            className={`text-3xl leading-none font-semibold tabular-nums ${pageInkText}`}
+            className={`type-title font-semibold tabular-nums ${pageInkText}`}
             data-testid="dashboard-waiting-count"
             {...{ elementtiming: "issue-page-content" }}
             {...authorText}
@@ -300,19 +296,19 @@ export function WaitingList({
             {items.length}
           </p>
         )}
-        <h2 className={`text-base font-semibold ${pageInkText}`} {...pageChrome}>
+        <h2 className={`type-body font-semibold ${pageInkText}`} {...pageChrome}>
           {DASHBOARD_WORDS.parts.waiting}
         </h2>
       </div>
       {items === undefined || issue === undefined ? null : items.length === 0 ? (
-        <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
+        <p className={`type-body ${pageMutedText}`} {...pageChrome}>
           {EMPTY_STATE_LINES.dashboard}
         </p>
       ) : (
         <ol className="space-y-3">
           {shown.map((item) => (
             <li
-              className={`rounded-xl border p-3 ${pageHairBorder}`}
+              className={`rounded-card border p-3 ${pageHairBorder}`}
               data-testid={`dashboard-item-${item.kind}-${item.id}`}
               key={`${item.kind}-${item.id}`}
             >
@@ -322,19 +318,14 @@ export function WaitingList({
         </ol>
       )}
       {left > 0 ? (
-        <button
-          className={`rounded-lg border px-3 py-1 text-sm font-medium ${pageLineBorder} ${pageMutedText}`}
-          onClick={onMore}
-          type="button"
-          {...pageChrome}
-        >
+        <Button onClick={onMore} type="button" {...pageChrome}>
           {DASHBOARD_WORDS.next_five}
           <span className={pageQuietText}>
             {" · "}
             <span {...authorText}>{left}</span>
             {` ${DASHBOARD_WORDS.left}`}
           </span>
-        </button>
+        </Button>
       ) : null}
     </section>
   );

@@ -93,6 +93,19 @@
   --color-root-ink: var(--color-text);
   --color-root-canvas: var(--color-bg);
 
+  --type-title-size: 20px;
+  --type-title-line-height: 28px;
+  --type-title-weight: 600;
+  --type-body-size: 14px;
+  --type-body-line-height: 20px;
+  --type-body-weight: 400;
+  --type-prose-size: 14px;
+  --type-prose-line-height: 22px;
+  --type-prose-weight: 400;
+  --type-meta-size: 12px;
+  --type-meta-line-height: 16px;
+  --type-meta-weight: 400;
+
   --radius-control: 6px;
   --radius-card: 8px;
   --radius-full: 9999px;
@@ -150,27 +163,27 @@
 }
 
 @utility type-title {
-  font-size: 20px;
-  line-height: 28px;
-  font-weight: 600;
+  font-size: var(--type-title-size);
+  line-height: var(--type-title-line-height);
+  font-weight: var(--type-title-weight);
 }
 
 @utility type-body {
-  font-size: 14px;
-  line-height: 20px;
-  font-weight: 400;
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line-height);
+  font-weight: var(--type-body-weight);
 }
 
 @utility type-prose {
-  font-size: 14px;
-  line-height: 22px;
-  font-weight: 400;
+  font-size: var(--type-prose-size);
+  line-height: var(--type-prose-line-height);
+  font-weight: var(--type-prose-weight);
 }
 
 @utility type-meta {
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 400;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line-height);
+  font-weight: var(--type-meta-weight);
 }
 
 @utility z-popup {

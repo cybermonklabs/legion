@@ -1,3 +1,4 @@
+import { createButton, createMenuItem, createMenuList } from "@legion/design/dom";
 import { keydownHandler } from "@milkdown/prose/keymap";
 import type { EditorState } from "@milkdown/prose/state";
 import type { EditorView } from "@milkdown/prose/view";
@@ -36,14 +37,16 @@ export interface MenuChoice {
 
 export function insertControl(box: HTMLElement, name: string, iconPath: string): HTMLButtonElement {
   const { ownerDocument: doc } = box;
-  const button = doc.createElement("button");
-  button.type = "button";
-  button.tabIndex = -1;
-  button.className = "proof-editor-menu-trigger";
+  const button = createButton(doc, {
+    ariaLabel: name,
+    haspopup: "menu",
+    expanded: false,
+    iconOnly: true,
+    tabIndex: -1,
+    keepFocus: true,
+    className: "proof-editor-menu-trigger",
+  });
   button.hidden = true;
-  button.setAttribute("aria-label", name);
-  button.setAttribute("aria-haspopup", "menu");
-  button.setAttribute("aria-expanded", "false");
   const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("viewBox", "0 0 20 20");
@@ -51,15 +54,8 @@ export function insertControl(box: HTMLElement, name: string, iconPath: string):
   path.setAttribute("d", iconPath);
   svg.append(path);
   button.append(svg);
-  keepEditorFocus(button);
   box.append(button);
   return button;
-}
-
-function keepEditorFocus(button: HTMLButtonElement): void {
-  const keep = (event: Event) => event.preventDefault();
-  button.addEventListener("pointerdown", keep);
-  button.addEventListener("mousedown", keep);
 }
 
 export function positionMenuControl(
@@ -103,10 +99,10 @@ export class EditorMenu {
     menus.get(view)?.close();
     this.view = view;
     this.trigger = trigger;
-    this.dom = box.ownerDocument.createElement("div");
-    this.dom.className = "proof-editor-menu";
-    this.dom.setAttribute("role", "menu");
-    this.dom.setAttribute("aria-label", trigger.getAttribute("aria-label") ?? "");
+    this.dom = createMenuList(box.ownerDocument, {
+      className: "proof-editor-menu",
+      ariaLabel: trigger.getAttribute("aria-label") ?? "",
+    });
     box.append(this.dom);
     trigger.setAttribute("aria-expanded", "true");
     menus.set(view, this);
@@ -125,12 +121,10 @@ export class EditorMenu {
       const prior = this.choices[this.active];
       this.choices = choices;
       this.buttons = choices.map((item, i) => {
-        const button = this.dom.ownerDocument.createElement("button");
-        button.type = "button";
-        button.tabIndex = -1;
-        button.setAttribute("role", "menuitem");
-        button.textContent = item.label;
-        keepEditorFocus(button);
+        const button = createMenuItem(this.dom.ownerDocument, {
+          label: item.label,
+          keepFocus: true,
+        });
         button.addEventListener("click", () => {
           if (this.buttons[i] === button) this.pick(i);
         });

@@ -169,7 +169,7 @@ export function PriorityEditor({
         >
           {variant === "header" ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-[5px] text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center gap-1 type-body font-semibold [overflow-wrap:anywhere] ${
                 priority === null ? pageQuietText : pageInkText
               }`}
               {...mark}
@@ -187,7 +187,7 @@ export function PriorityEditor({
           )}
         </MultiSelect>
         <PrioritySource
-          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "header" ? "text-sm leading-5" : "text-xs"}`}
+          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "header" ? "type-body" : "type-meta"}`}
           from={from}
         />
         {inheritedWords === null ? null : (
@@ -219,7 +219,7 @@ function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNo
         { height: 11, x: 10, y: 2 },
       ].map((bar, index) => (
         <rect
-          className={index < filled ? "fill-page-ink" : "fill-page-hair"}
+          className={index < filled ? "fill-text" : "fill-border"}
           height={bar.height}
           key={bar.x}
           rx="1"

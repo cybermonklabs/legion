@@ -139,7 +139,10 @@ export function ShortcutHelp({
       <DialogPopup
         aria-label="Keyboard shortcuts"
         className="max-h-dvh w-full overflow-hidden xl:max-h-[calc(100dvh-var(--space-8))] xl:max-w-2xl"
-        initialFocus={filterRef}
+        initialFocus={() => {
+          filterRef.current?.focus({ preventScroll: true });
+          return false;
+        }}
       >
         <div className="flex items-center gap-3">
           <DialogTitle>Keyboard shortcuts</DialogTitle>

@@ -24,7 +24,12 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./DueDateControl";
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
-import { HeaderDetails } from "./HeaderDetails";
+import {
+  HeaderDetails,
+  HeaderDetailsPanel,
+  HeaderDetailsRow,
+  HeaderDetailsToggle,
+} from "./HeaderDetails";
 
 // The day the issue holds is 2026-12-03.
 
@@ -99,10 +104,17 @@ function renderControl(
   const view = render(
     <QueryClientProvider client={client}>
       {inHeaderDetails ? (
-        <HeaderDetails
-          leading={<span>Labels</span>}
-          rows={[{ id: "due-date", label: "Due date", value: host }]}
-        />
+        <HeaderDetails>
+          <span>Labels</span>
+          <HeaderDetailsToggle />
+          <HeaderDetailsPanel>
+            <dl>
+              <HeaderDetailsRow id="due-date" label="Due date">
+                {host}
+              </HeaderDetailsRow>
+            </dl>
+          </HeaderDetailsPanel>
+        </HeaderDetails>
       ) : (
         host
       )}

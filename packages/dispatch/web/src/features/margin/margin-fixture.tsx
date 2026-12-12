@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { type ReactNode, useCallback, useState } from "react";
+import { createPortal } from "react-dom";
+import { type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { Artifact, Ask, Comment, IssueDetails } from "../../api/types";
@@ -342,4 +343,47 @@ export function resizableViewport(widthPx: number): {
       else Object.defineProperty(window, "innerWidth", innerWidth);
     },
   };
+}
+
+/** The fixture's selection-bar controls use the editor's public host registration. Only this
+ *  retained bar moves into Review; document content and external drivers stay outside it.
+ *  React owns one inner root, so removing an individual source control leaves the portal root
+ *  intact for React's teardown. */
+export function DocumentActionBar({ children }: { children: ReactNode }): ReactNode {
+  const { registerActionBar } = useMargin();
+  const [bar] = useState(() => document.createElement("div"));
+  const homeRef = useCallback(
+    (home: HTMLDivElement | null) => {
+      if (home === null) return;
+      return registerActionBar({
+        setActionBarHost(host) {
+          const target = host ?? home;
+          if (bar.parentElement !== target) target.append(bar);
+        },
+      });
+    },
+    [bar, registerActionBar]
+  );
+  return (
+    <>
+      <div ref={homeRef} />
+      {createPortal(<div className="contents">{children}</div>, bar)}
+    </>
+  );
+}
+
+export interface MarginNavigationDriver {
+  navigate?: NavigateFunction;
+}
+
+/** An external route transition, not a reader control under a modal's backdrop. */
+export function MarginNavigation({ driver }: { driver: MarginNavigationDriver }): null {
+  driver.navigate = useNavigate();
+  return null;
+}
+
+/** Delivers the route transition without inventing a click or moving the reader's focus. */
+export function navigateMargin(driver: MarginNavigationDriver, key: string): void {
+  if (driver.navigate === undefined) throw new Error("the margin navigation driver is not mounted");
+  driver.navigate(buildIssuePath({ key, kind: "issue" }));
 }
