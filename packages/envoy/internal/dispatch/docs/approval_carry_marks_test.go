@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -213,8 +214,11 @@ func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
 // Alice approves a document of an unmarked check block and an ask block. The agent names one
 // version after the check gains both marks and one after alice answers the ask, in either order,
 // and her approval carries to each: each carried review records the version she approved
-// (carries_version). The last version holds both marks and the ask block's state, answerer and
-// time, which a version keeps of an answer (keptAskState).
+// (carries_version), and its reason opens on that version (carriedReasonPrefix). The first reason
+// ends on the changes since that approval (carriedReasonEnd), and the second names the version
+// the approval was carried to, the one its changes are since (carriedChainReasonEnd). The last
+// version holds both marks and the ask block's state, answerer and time, which a version keeps of
+// an answer (keptAskState).
 func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T) {
 	t.Parallel()
 	gainMarks := func(t *testing.T, service *Service, artifactID string) {
@@ -245,12 +249,20 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 			database, service, artifactID := seededCheckAndAskDocument(t)
 			approved := latestVersionNumber(t, service, artifactID)
 			approveStoredVersion(t, database, artifactID, approved, "alice")
+			opening := fmt.Sprintf(carriedReasonPrefix, approved)
+			requireCarriedReason := func(version int, end string) {
+				t.Helper()
+				if reason := approvedReasonAt(t, service, artifactID, version); !strings.HasPrefix(reason, opening) || !strings.HasSuffix(reason, end) {
+					t.Fatalf("the review carried to version %d reads %q, want it to open with %q and end with %q", version, reason, opening, end)
+				}
+			}
 
 			row.first(t, service, artifactID)
 			if first := namedVersionByTheAgent(t, service, artifactID, "The first change"); first != approved+1 {
 				t.Fatalf("the latest version is %d after the first named version, want %d", first, approved+1)
 			}
 			requireCarriesVersion(t, database, artifactID, approved+1, approved)
+			requireCarriedReason(approved+1, carriedReasonEnd)
 
 			row.second(t, service, artifactID)
 			if second := namedVersionByTheAgent(t, service, artifactID, "The second change"); second != approved+2 {
@@ -265,6 +277,7 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version %d and then to version %d", reviews, approvals, approved+1, approved+2)
 			}
 			requireCarriesVersion(t, database, artifactID, approved+2, approved)
+			requireCarriedReason(approved+2, fmt.Sprintf(carriedChainReasonEnd, approved+1))
 		})
 	}
 }
