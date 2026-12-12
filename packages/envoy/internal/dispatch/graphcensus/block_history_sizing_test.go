@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -261,17 +262,23 @@ func censusSizing(t *testing.T, database *store.Store, report *StoreReport) size
 	if view {
 		relation = blockHistoryView
 	}
-	rows, err := tx.Query(ctx, replayVersionsQuery(blockHistoryRows(relation)))
+	form, err := versions.ReadForm(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the database's version form: %v", err)
+	}
+	rows, err := tx.Query(ctx, replayVersionsQuery(form, blockHistoryRows(relation)))
 	if err != nil {
 		t.Fatalf("this build's replay statement: %v", err)
 	}
 	for number := 0; rows.Next(); number++ {
 		var artifactID string
-		var version, part int
+		var version, part, declared int
 		var refKey, markdown, blockID, text, before *string
-		if err := rows.Scan(&artifactID, &version, &part, &refKey, &markdown, &blockID, &text, &before); err != nil {
+		if err := rows.Scan(&artifactID, &version, &part, &refKey, &markdown, &declared, &blockID, &text, &before); err != nil {
 			t.Fatalf("this build's replay statement: %v", err)
 		}
+		// The schema version a version declares is no column of main's statement, so the rows
+		// compare without it.
 		answers[fmt.Sprintf("replay row %05d", number)] = writtenReplayRow(artifactID, version, part, refKey, markdown, blockID, text, before)
 	}
 	if err := rows.Err(); err != nil {
