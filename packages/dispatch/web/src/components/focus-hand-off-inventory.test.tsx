@@ -61,10 +61,10 @@ import { useTableLayout } from "./table-layout";
 // answered it before it had a hand-off. Each case draws the real component, makes one press of one
 // of its controls through the event path a reader's press takes - a click, a pick, or a key the
 // press acts at - and reads the hand-off at once: nothing of that control's was armed before the
-// press, and the press armed it. A press whose control arms nothing fails here. The pages' members
-// are drawn on the pages themselves, in the shell's main content, as their own test files draw
-// them, and their cases at the end of this file also follow the press to where its commit hands
-// the focus.
+// press, and the press armed it, unless the case names an exception. DisplayMenu choices that
+// close the panel arm nothing. The pages' members are drawn on the pages themselves, in the
+// shell's main content, as their own test files draw them, and their cases at the end of this file
+// also follow the press to where its commit hands the focus.
 
 /** Puts back what a case replaced, after it. */
 const restores: (() => void)[] = [];
@@ -322,10 +322,17 @@ test("PanelTrigger: a control in the panel arms the panel's hand-off", async () 
 });
 
 /** The display menu at a row's end, which draws its panel through `PanelTrigger`. */
-function ViewMenu(): ReactNode {
+function ViewMenu({
+  closeOnChoice = false,
+  onChoice = () => undefined,
+}: {
+  readonly closeOnChoice?: boolean;
+  readonly onChoice?: (value: string) => void;
+}): ReactNode {
   const [open, setOpen] = useState(false);
   return (
     <DisplayMenu
+      closeOnChoice={closeOnChoice}
       label="View"
       onOpenChange={setOpen}
       open={open}
@@ -333,7 +340,8 @@ function ViewMenu(): ReactNode {
         {
           id: "sort",
           label: "Sort by",
-          onChange: () => undefined,
+          onChange: onChoice,
+          onChosenPress: onChoice,
           options: [
             { label: "Newest first", value: "newest" },
             { label: "Urgency", value: "urgency" },
@@ -351,6 +359,31 @@ test("DisplayMenu: a choice in its panel, made through PanelTrigger, arms the pa
   await user.click(screen.getByRole("button", { name: "View" }));
   expectArms(screen.getByRole("radio", { name: "Newest first" }));
 });
+
+test.each(["pointer", "Enter", "Space", "ArrowUp"] as const)(
+  "DisplayMenu: a closeOnChoice choice does not arm the panel's hand-off: %s",
+  async (press) => {
+    const user = userEvent.setup();
+    const choices: { armed: boolean; value: string }[] = [];
+    const noteChoice = (value: string) => {
+      const panel = screen.getByRole("dialog", { name: "View" });
+      choices.push({ armed: causedByReader(panel), value });
+    };
+    draw(<ViewMenu closeOnChoice onChoice={noteChoice} />);
+    await user.click(screen.getByRole("button", { name: "View" }));
+    const panel = screen.getByRole("dialog", { name: "View" });
+    expect(causedByReader(panel)).toBe(false);
+    if (press === "pointer") {
+      await user.click(screen.getByRole("radio", { name: "Newest first" }));
+    } else if (press === "Enter") {
+      act(() => screen.getByRole("radio", { name: "Newest first" }).focus());
+      await user.keyboard("{Enter}");
+    } else {
+      await user.keyboard(press === "Space" ? " " : "{ArrowUp}");
+    }
+    expect(choices).toEqual([{ armed: false, value: press === "Space" ? "urgency" : "newest" }]);
+  }
+);
 
 /** Three rows of a list, each carrying the row marker and its mark, and the bar over them with
  *  Clear selection, as `SelectionBar.test.tsx`'s marked table draws them. */

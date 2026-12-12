@@ -15,9 +15,10 @@
  *  three fakes, a sign-in and a database reset, and R1 holds the lane to 150 of them. The rest
  *  of the lane is the stubbed layer, which pays none of that.
  *
- *  A row with no `@pr` tag is not lost: it runs on the full lane, which `ci.yaml` runs for every
- *  merge group and `.github/workflows/dispatch-browser-nightly.yaml` runs daily, so `main` is
- *  gated exactly as it was. What such a row loses is feedback on the pull request itself.
+ *  Except for the manual-only view-switch timing rows, a row with no `@pr` tag runs on the full
+ *  lane, which `ci.yaml` runs for every merge group and
+ *  `.github/workflows/dispatch-browser-nightly.yaml` runs daily, so `main` is gated exactly as it
+ *  was. What such a full-lane row loses is feedback on the pull request itself.
  */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
