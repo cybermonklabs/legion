@@ -85,7 +85,7 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root stri
 		select $1::text, 'architect', `+gateApprovals+`, false, $3::timestamptz
 		from design_gates where issue = $2::text
 		  and step = any($4::text[]) -- kept for one release: design-gate-rows
-		on conflict (issue, audience, agent) do nothing`, issue, root, at, StepNames(DesignSteps)); err != nil {
+		on conflict (issue, audience, agent) do nothing`, issue, root, at, StepNames(DesignSteps())); err != nil {
 		return fmt.Errorf("write the baseline %s's architect takes from %s's gate: %w", issue, root, err)
 	}
 	return nil
@@ -167,7 +167,7 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 			on conflict (issue, audience, agent) do update set session = excluded.session, versions = excluded.versions,
 				unreached = '[]'::jsonb, opening_owed = excluded.opening_owed, opening_seq = excluded.opening_seq,
 				opening_mark = 0, told_at = excluded.told_at`,
-			issue, string(agent.Name), agent.Session, at, root, StepNames(DesignSteps)); err != nil {
+			issue, string(agent.Name), agent.Session, at, root, StepNames(DesignSteps())); err != nil {
 			return fmt.Errorf("write the record %s's fresh agent %s starts from %s's gate: %w", issue, agent.Name, root, err)
 		}
 		return nil

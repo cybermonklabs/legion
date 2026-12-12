@@ -3092,11 +3092,6 @@ const (
 // registers, keyed by the issue and the step: each step the deployment gates, and criteria where
 // its architect registers the Verification document beside a deployment that gates spec alone of
 // the two (TreeSteps).
-//
-// The type lives in this package rather than beside the `gates.design` list that declares it,
-// because internal/classify answers the questions the steps raise and may import no package of
-// this module but this one (TestClassifyImportsArePure in internal/textcheck, which reads
-// internal/classify's source).
 type DesignStep string
 
 const (
@@ -3107,10 +3102,8 @@ const (
 	DesignStepSpec DesignStep = "spec"
 )
 
-// DesignSteps is every step, in the order a deployment that gates both takes them: the criteria
-// first, then the spec they judge. The `decisions` step is gone, since a person's decisions are
-// nodes of the spec (`gates.design` refuses it by name, config's readDesignSteps).
-var DesignSteps = []DesignStep{DesignStepCriteria, DesignStepSpec}
+// DesignSteps returns each step in the order a deployment gates them.
+func DesignSteps() []DesignStep { return []DesignStep{DesignStepCriteria, DesignStepSpec} }
 
 // OrSpec is step itself, and DesignStepSpec when step is empty. A fact, a request or a row built
 // with no step is of the spec step: spec is the step every deployment requires — `root-issues`
@@ -3128,7 +3121,7 @@ func (step DesignStep) OrSpec() DesignStep {
 // step this refuses: the store keeps the rows an earlier release wrote of it and hands none of them
 // to a reader (Postgres.GatesOf).
 func (step DesignStep) Valid() bool {
-	return slices.Contains(DesignSteps, step)
+	return slices.Contains(DesignSteps(), step)
 }
 
 // Document is the document of its issue the step records, as a refusal or a task names it. The
@@ -3156,7 +3149,7 @@ func StepNames(steps []DesignStep) []string {
 // the step list a daemon answers the controller with - says this, so no refusal spells the names
 // of its own.
 func StepWords() string {
-	quoted := StepNames(DesignSteps)
+	quoted := StepNames(DesignSteps())
 	for i, name := range quoted {
 		quoted[i] = "'" + name + "'"
 	}

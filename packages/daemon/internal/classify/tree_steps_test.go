@@ -119,7 +119,7 @@ func TestTheGateRulesHoldARegisteredCriteriaRowUnderSpecAlone(t *testing.T) {
 // stepsOf is the steps rows holds, in the order a gate runs them.
 func stepsOf(rows map[record.DesignStep]record.DesignGate) []record.DesignStep {
 	var steps []record.DesignStep
-	for _, step := range record.DesignSteps {
+	for _, step := range record.DesignSteps() {
 		if _, ok := rows[step]; ok {
 			steps = append(steps, step)
 		}
