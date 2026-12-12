@@ -1,0 +1,24 @@
+Control absence-before-presence-tail of fanout-v-eligibility: the owner's first absence check marks
+the presence tail read and weighs absence without waiting for the reader to read envoy_presence to
+its tail.
+It must fail TestTheOwnerReadsThePresenceTailBeforeCheckingAbsence:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheOwnerReadsThePresenceTailBeforeCheckingAbsence$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -189,13 +189,8 @@
+ // its stop.
+ func (r *PresenceReader) CheckAbsence(ctx context.Context, core *protocol.Partition, now time.Time) ([]protocol.Write, error) {
+ 	if !r.applied {
+-		select {
+-		case <-r.tailed:
+-		case <-r.owner.ctx.Done():
+-			return nil, r.owner.Err()
+-		case <-ctx.Done():
+-			return nil, ctx.Err()
+-		}
++		// Control absence-before-presence-tail: the check marks the tail read and weighs absence
++		// without waiting for the reader to read envoy_presence to its tail.
+ 		r.Apply(core)
+ 		core.PresenceTailRead()
+ 		r.applied = true

@@ -1,0 +1,59 @@
+Control backfill-client-start of fanout-v-eligibility: the backfill starts from a start the client
+sends, the source the moved client's legacy position names, where that is past the registration
+record's start.
+It must fail TestTheBackfillTakesNoStartFromTheClient:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBackfillTakesNoStartFromTheClient$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/backfill.go
++++ b/packages/envoy/internal/fanout/store/backfill.go
+@@ -7,6 +7,7 @@
+ 	"fmt"
+ 	"maps"
+ 	"slices"
++	"time"
+ 
+ 	"github.com/nats-io/nats.go/jetstream"
+ 
+@@ -129,6 +130,11 @@
+ 	if err != nil {
+ 		return protocol.Read{}, err
+ 	}
++	// Control backfill-client-start: the backfill starts after the source the moved client's
++	// legacy position names, where that is past the registration record's start.
++	if after, ok := b.clientStart(ctx, pending.Session); ok && after > pending.After {
++		pending.After = after
++	}
+ 	for _, subject := range pending.Subjects {
+ 		if err := b.readSubject(ctx, pending, subject, pending.After+1, pending.Before); err != nil {
+ 			return protocol.Read{}, err
+@@ -137,6 +143,30 @@
+ 	return protocol.Read{Sources: b.inOrder(), FirstSeq: state.FirstSeq}, nil
+ }
+ 
++// clientStart is the source the moved client's legacy position names, read through an ordered
++// consumer of its key.
++func (b *Backfill) clientStart(ctx context.Context, sid string) (uint64, bool) {
++	subject, err := native.LegacyPositionKeySubject(sid)
++	if err != nil {
++		return 0, false
++	}
++	consumer, err := b.owner.h.js.OrderedConsumer(ctx, "KV_"+native.PositionsBucket, jetstream.OrderedConsumerConfig{
++		FilterSubjects: []string{subject}, DeliverPolicy: jetstream.DeliverLastPerSubjectPolicy,
++	})
++	if err != nil {
++		return 0, false
++	}
++	msg, err := consumer.Next(jetstream.FetchMaxWait(time.Second))
++	if err != nil {
++		return 0, false
++	}
++	position, err := native.DecodeLegacyPosition(msg.Data())
++	if err != nil {
++		return 0, false
++	}
++	return position.SourceSeq, true
++}
++
+ // readAuthority is the backfill's read of the authority its repository events need: the pass
+ // records stored at or after pending.Since through the first after pending.Through, the change
+ // records stored at or after pending.Since up to that pass record, in stored order, and the stored

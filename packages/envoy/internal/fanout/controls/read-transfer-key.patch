@@ -1,0 +1,29 @@
+Control read-transfer-key of fanout-v-eligibility: the backfill reads the moved session's transfer
+key in envoy_transfers itself, which fan-out's storage user may not read, so its connection
+records a permissions violation.
+It must fail TestTheBackfillReadsNoTransferKey:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBackfillReadsNoTransferKey$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/backfill.go
++++ b/packages/envoy/internal/fanout/store/backfill.go
+@@ -7,6 +7,7 @@
+ 	"fmt"
+ 	"maps"
+ 	"slices"
++	"time"
+ 
+ 	"github.com/nats-io/nats.go/jetstream"
+ 
+@@ -129,6 +130,12 @@
+ 	if err != nil {
+ 		return protocol.Read{}, err
+ 	}
++	// Control read-transfer-key: the backfill reads the moved session's transfer key itself.
++	transferCtx, cancel := context.WithTimeout(ctx, time.Second)
++	if transfers, err := b.owner.h.js.KeyValue(transferCtx, native.TransfersBucket); err == nil {
++		_, _ = transfers.Get(transferCtx, pending.Session)
++	}
++	cancel()
+ 	for _, subject := range pending.Subjects {
+ 		if err := b.readSubject(ctx, pending, subject, pending.After+1, pending.Before); err != nil {
+ 			return protocol.Read{}, err

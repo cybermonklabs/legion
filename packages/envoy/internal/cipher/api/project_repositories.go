@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // EdgeListener is one edge listener's entry of BROKER_NATS_SERVICES as the broker's API reads it
@@ -34,15 +35,9 @@ type ProjectRepositoriesReader interface {
 // edge listener hold 16 × N calls on Dispatch.
 const maxRepositoryCallsInFlight = 16
 
-// projectRepositoriesResponse is GET /v1/project-repositories's answer: Dispatch's, relayed as it
-// came.
-type projectRepositoriesResponse struct {
-	// The project asked about.
-	Project string `json:"project"`
-	// Each repository, as owner/name, that an issue of the project resolves to, as Dispatch lists
-	// them: sorted, each once, and [] for none.
-	Repositories []string `json:"repositories"`
-}
+// projectRepositoriesResponse is GET /v1/project-repositories's answer (wire's, which the edge
+// listener and fan-out's authority writer read).
+type projectRepositoriesResponse = wire.ProjectRepositoriesResponse
 
 // projectRepositories answers edge, an edge listener, the repositories the issues of the one
 // project ?project= names resolve to, read from Dispatch now (Deps.ProjectRepositories). The

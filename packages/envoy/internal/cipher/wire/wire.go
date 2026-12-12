@@ -3,10 +3,13 @@
 // the shapes its relay routes answer. Dispatch relays them with relayBrokerResponse
 // (packages/envoy/internal/dispatch/api/credential_requests.go), which writes the broker's bytes
 // unparsed, so the shape a generated client is given has to be named from the broker's own
-// declaration rather than read off the relay. It also holds how long the broker works on one
-// request (RequestDeadline, RequestWriteMargin), which cmd/cipherd serves by and a caller of the
-// broker can count on, so the two read one figure, and the shorter bounds of the routes whose
-// callers give up before RequestDeadline (ReleaseDeadline, RelayedDeadline, OAuthDeadline).
+// declaration rather than read off the relay. It holds, too, the answer of GET
+// /v1/project-repositories, which services other than Dispatch read (ProjectRepositoriesResponse),
+// so the broker and each of its readers decode one declaration. It also holds how long the broker
+// works on one request (RequestDeadline, RequestWriteMargin), which cmd/cipherd serves by and a
+// caller of the broker can count on, so the two read one figure, and the shorter bounds of the
+// routes whose callers give up before RequestDeadline (ReleaseDeadline, RelayedDeadline,
+// OAuthDeadline).
 //
 // It is a leaf: data and its doc comments, importing nothing of the broker's API package and
 // nothing holding a store, an OAuth client or a database.
@@ -458,4 +461,16 @@ type StateResponse struct {
 type MachineLookupRequest struct {
 	// The XXXX-XXXX confirmation code the machine shows, as the approver typed it.
 	Code string `json:"code" required:"true"`
+}
+
+// ProjectRepositoriesResponse is GET /v1/project-repositories's answer: Dispatch's, relayed as it
+// came. An edge-listener entry of BROKER_NATS_SERVICES asks it, and two services read it: the edge
+// listener (cmd/listener's edgeRepositories) and fan-out's repository authority writer
+// (internal/fanout/store's AuthorityWriter).
+type ProjectRepositoriesResponse struct {
+	// The project asked about.
+	Project string `json:"project"`
+	// Each repository, as owner/name, that an issue of the project resolves to, as Dispatch lists
+	// them: sorted, each once, and [] for none.
+	Repositories []string `json:"repositories"`
 }

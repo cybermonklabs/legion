@@ -56,12 +56,12 @@ func TestTheListenerPublishesItsWakeReportsAsTheSharedType(t *testing.T) {
 	// The text each report's payload held as the listener wrote it before the shape was shared,
 	// with its at in place of %d.
 	texts := map[string]string{
-		listenerwire.WakeKindRoleMessage + " " + sentRole:      `{"kind":"role_message","role":"` + sentRole + `","at":%d}`,
-		listenerwire.WakeKindRoleMessage + " " + sweptRole:     `{"kind":"role_message","role":"` + sweptRole + `","at":%d}`,
-		listenerwire.WakeKindAgentMessage + " " + sentAgent:    `{"kind":"agent_message","session":"` + sentAgent + `","at":%d}`,
-		listenerwire.WakeKindAgentMessage + " " + delivered:    `{"kind":"agent_message","session":"` + delivered + `","at":%d}`,
-		listenerwire.WakeKindFollowedTopic + " " + follower:    `{"kind":"followed_topic","session":"` + follower + `","topic":"` + followTopic + `","at":%d}`,
-		listenerwire.WakeKindListenerReady + " ":                `{"kind":"listener_ready","at":%d}`,
+		listenerwire.WakeKindRoleMessage + " " + sentRole:   `{"kind":"role_message","role":"` + sentRole + `","at":%d}`,
+		listenerwire.WakeKindRoleMessage + " " + sweptRole:  `{"kind":"role_message","role":"` + sweptRole + `","at":%d}`,
+		listenerwire.WakeKindAgentMessage + " " + sentAgent: `{"kind":"agent_message","session":"` + sentAgent + `","at":%d}`,
+		listenerwire.WakeKindAgentMessage + " " + delivered: `{"kind":"agent_message","session":"` + delivered + `","at":%d}`,
+		listenerwire.WakeKindFollowedTopic + " " + follower: `{"kind":"followed_topic","session":"` + follower + `","topic":"` + followTopic + `","at":%d}`,
+		listenerwire.WakeKindListenerReady + " ":            `{"kind":"listener_ready","at":%d}`,
 	}
 
 	reporting, stopReporting := context.WithCancel(context.Background())

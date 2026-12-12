@@ -1,0 +1,19 @@
+Control mailbox-only-receipts of fanout-v-ops-replay: the position reader counts a receipt only
+for a handled write that raises mailbox_seq, so a handled copy from another mailbox, which raises
+only read_seq and source_seq, counts none.
+It must fail TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition, its row of a handled
+copy from another mailbox:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -280,7 +280,8 @@
+ 	}
+ 	switch next.Outcome {
+ 	case native.OutcomeHandled:
+-		if next.ReadSeq > before.ReadSeq || next.MailboxSeq > before.MailboxSeq {
++		// Control mailbox-only-receipts: only a write that raises mailbox_seq counts a receipt.
++		if next.MailboxSeq > before.MailboxSeq {
+ 			r.receipts.Add(1)
+ 		}
+ 	case native.OutcomeRefused:

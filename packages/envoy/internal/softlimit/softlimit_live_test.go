@@ -4,8 +4,11 @@ package softlimit_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
@@ -405,18 +409,43 @@ type classRow struct {
 	class softlimit.Class
 	write func(t *testing.T) error
 	held  func(t *testing.T) bool
-	// pending names the plan's task whose code writes the kind, where no code writes it yet.
-	pending string
+	// heldBack says why no code writes the kind, where the plan holds its writer.
+	heldBack string
 }
+
+// cipherAnswers stands in for Cipher's GET /v1/project-repositories, answering each project's
+// repositories in Cipher's own declaration of the body (wire.ProjectRepositoriesResponse).
+func cipherAnswers(t *testing.T, answers map[string][]string) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/project-repositories" {
+			http.NotFound(w, r)
+			return
+		}
+		project := r.URL.Query().Get("project")
+		repositories := answers[project]
+		if repositories == nil {
+			repositories = []string{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(wire.ProjectRepositoriesResponse{Project: project, Repositories: repositories})
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// bearer is fan-out's account as the stand-in of Cipher takes it: any token.
+type bearer string
+
+func (b bearer) Read() (string, error) { return string(b), nil }
 
 // Every kind of write fan-out makes, in its closed list (fanouttest.WriteKinds), has an admission
 // class, and a write of each kind, made through the code that writes it with both streams past the
-// owner's soft limits, is admitted as that class says: a session copy and each marker kind is an
-// ordinary write, refused with nothing stored; each fence record is a settling write from its
-// stream's reserve, stored; and a sender notice's copy, the one session copy the protocol core
-// marks settling, is stored. The control records of the authority writer, the context rewrite
-// and absence retirement are ordinary rows whose writer the plan's task f-control builds; each is
-// skipped by name until then.
+// owner's soft limits, is admitted as that class says: a session copy, each marker kind and the
+// authority writer's change and pass records are ordinary writes, refused with nothing stored;
+// each fence record is a settling write from its stream's reserve, stored; and a sender notice's
+// copy, the one session copy the protocol core marks settling, is stored. The context rewrite and
+// the owner retirement are ordinary rows whose writers are held; each is skipped naming why.
 func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -465,7 +494,26 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			},
 		}
 	}
-	const controlTask = "f-control"
+	cipherURL := cipherAnswers(t, map[string][]string{"P01": {"acme/kinds"}})
+	// authority is a pass of partition 0's authority writer of project, which reads the stand-in
+	// of Cipher, refused, and whether an authority record of any kind is stored.
+	authority := func(project string) classRow {
+		return classRow{
+			class: softlimit.Ordinary,
+			write: func(t *testing.T) error {
+				writer, err := a.AuthorityWriter(store.AuthorityConfig{Projects: []string{project}, CipherURL: cipherURL, CipherAccount: bearer("fanout")})
+				if err != nil {
+					t.Fatalf("partition 0's authority writer: %v", err)
+				}
+				return writer.Pass(testnats.Context(t))
+			},
+			held: func(t *testing.T) bool {
+				return len(w.messagesOn(t, bus.Stream, "notifications.envoy.authority.>")) > 0
+			},
+		}
+	}
+	const contextHeld = "the context record's redesign replaces the 24-hour context rewrite, so no code writes it"
+	const retirementHeld = "only the protocol core's decision that a retirement is owed is built: no retirement record is written until the context record's redesign"
 	rows := map[string]classRow{
 		"session copy": {
 			class: softlimit.Ordinary,
@@ -482,10 +530,12 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 		"repository_withheld marker": marker(store.Marker{Kind: native.GapKindRepositoryWithheld, Gap: src.Position()}),
 		"copy-fence record":          fence(bus.Stream, native.CopyFenceSubject(p), a.CopyFence),
 		"mailbox-fence record":       fence(native.MailboxStream, native.MailboxFenceSubject(p), a.MailboxFence),
-		"authority change":           {class: softlimit.Ordinary, pending: controlTask},
-		"pass record":                {class: softlimit.Ordinary, pending: controlTask},
-		"context rewrite":            {class: softlimit.Ordinary, pending: controlTask},
-		"owner retirement":           {class: softlimit.Ordinary, pending: controlTask},
+		// P01's answer owes a change record, which comes first; P02's owes none, so its pass
+		// stores its pass record alone.
+		"authority change": authority("P01"),
+		"pass record":      authority("P02"),
+		"context rewrite":  {class: softlimit.Ordinary, heldBack: contextHeld},
+		"owner retirement": {class: softlimit.Ordinary, heldBack: retirementHeld},
 	}
 
 	for _, kind := range fanouttest.WriteKinds() {
@@ -494,8 +544,8 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			if !ok || row.class == "" {
 				t.Fatalf("the write kind %q has no admission class", kind)
 			}
-			if row.pending != "" {
-				t.Skipf("no code writes the kind %q yet: the plan's task %s writes it, as a %s write", kind, row.pending, row.class)
+			if row.heldBack != "" {
+				t.Skipf("the kind %q, of class %s, is held: %s", kind, row.class, row.heldBack)
 			}
 			err := row.write(t)
 			switch row.class {

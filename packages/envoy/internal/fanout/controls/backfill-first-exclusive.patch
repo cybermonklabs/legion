@@ -2,6 +2,8 @@ Control backfill-first-exclusive of fanout-v-eligibility: under floor_unknown th
 exclusive start is the stream's first sequence, so the first retained source is skipped.
 It must fail TestTheBackfillPlansEachCase, its floor_unknown row:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBackfillPlansEachCase$/under_floor_unknown' ./internal/fanout/protocol/
+and TestUnderFloorUnknownTheFirstRetainedSourceIsCopied, the backfill executor's case:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestUnderFloorUnknownTheFirstRetainedSourceIsCopied$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/protocol/backfill.go
 +++ b/packages/envoy/internal/fanout/protocol/backfill.go

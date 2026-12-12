@@ -20,6 +20,7 @@ go_test(
     deps = [
         ":softlimit",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/protocol",

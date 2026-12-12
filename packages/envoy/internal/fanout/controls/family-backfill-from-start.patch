@@ -2,6 +2,8 @@ Control family-backfill-from-start of fanout-v-eligibility: the family's activat
 starts at the transfer's start.
 It must fail TestTheBackfillPlansEachCase, its row of a family message before the transfer start:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBackfillPlansEachCase$/family_message_before_the_transfer_start:_a_family' ./internal/fanout/protocol/
+and TestTheActivationBackfillCopiesAFamilyMessageBeforeTheTransferStart, the backfill executor's case:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheActivationBackfillCopiesAFamilyMessageBeforeTheTransferStart$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/protocol/backfill.go
 +++ b/packages/envoy/internal/fanout/protocol/backfill.go

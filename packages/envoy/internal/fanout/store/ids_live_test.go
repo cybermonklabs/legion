@@ -40,8 +40,8 @@ type writeKindRow struct {
 	// name after envoy-fanout: (for idDerived), and the subject and sequence its condition must
 	// name, the subject "" where it is the write's own.
 	write func(t *testing.T) (msg *jetstream.RawStreamMsg, id, subject string, seq uint64)
-	// pending names the plan's task whose code writes the kind, where no code writes it yet.
-	pending string
+	// held says why no code writes the kind, where the plan holds its writer.
+	held string
 }
 
 // Every kind of write the prototypes make, in their closed list (fanouttest.WriteKinds), has a row
@@ -49,8 +49,9 @@ type writeKindRow struct {
 // writes it and read back at its stream's leader, carries that id form and that condition: a
 // session copy and each marker kind under envoy-fanout: and its copy or marker id, conditional on
 // the partition's mailbox fence; each fence record with no Nats-Msg-Id, conditional on its own
-// subject's last sequence. The control records of the authority writer and of absence retirement
-// are rows whose writer the plan's task f-control builds; each is skipped by name until then.
+// subject's last sequence; and the authority writer's change and pass records with no
+// Nats-Msg-Id, conditional on the partition's copy fence. The context rewrite and the owner
+// retirement are rows whose writers are held; each is skipped naming why.
 func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -93,7 +94,19 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			},
 		}
 	}
-	const controlTask = "f-control"
+	cipher := startCipher(t, project)
+	cipher.dispatch.answer(project, "acme/kinds")
+	authority := authorityWriter(t, a, cipher, store.AuthorityConfig{}, project)
+	// authorityWrite makes one authority pass and answers the record of it that pick chooses.
+	authorityWrite := func(pick func(records []authorityRecord) authorityRecord) func(t *testing.T) (*jetstream.RawStreamMsg, string, string, uint64) {
+		return func(t *testing.T) (*jetstream.RawStreamMsg, string, string, uint64) {
+			after := w.lastSeq(t)
+			pass(t, authority)
+			return pick(w.authorityRecords(t, after)).msg, "", native.CopyFenceSubject(p), a.CopyFence().Seq
+		}
+	}
+	const contextHeld = "the context record's redesign replaces the 24-hour context rewrite, so no code writes it"
+	const retirementHeld = "only the protocol core's decision that a retirement is owed is built: no retirement record is written until the context record's redesign"
 	rows := map[string]writeKindRow{
 		"session copy": {
 			form: idDerived, condition: "the partition's mailbox fence",
@@ -120,10 +133,16 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			native.FanoutMarker{Kind: native.GapKindRepositoryWithheld, GapStreamID: notifications, GapFirstSeq: source.Seq}),
 		"copy-fence record":    fence(bus.Stream, native.CopyFenceSubject),
 		"mailbox-fence record": fence(native.MailboxStream, native.MailboxFenceSubject),
-		"authority change":     {form: idNone, condition: "the partition's copy fence", pending: controlTask},
-		"pass record":          {form: idNone, condition: "the partition's copy fence", pending: controlTask},
-		"context rewrite":      {form: idNone, condition: "its context subject's last sequence", pending: controlTask},
-		"owner retirement":     {form: idNone, condition: "the partition's copy fence", pending: controlTask},
+		"authority change": {
+			form: idNone, condition: "the partition's copy fence",
+			write: authorityWrite(func(records []authorityRecord) authorityRecord { return records[0] }),
+		},
+		"pass record": {
+			form: idNone, condition: "the partition's copy fence",
+			write: authorityWrite(func(records []authorityRecord) authorityRecord { return records[len(records)-1] }),
+		},
+		"context rewrite":  {form: idNone, condition: "its context subject's last sequence", held: contextHeld},
+		"owner retirement": {form: idNone, condition: "the partition's copy fence", held: retirementHeld},
 	}
 
 	for _, kind := range fanouttest.WriteKinds() {
@@ -132,8 +151,8 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			if !ok || row.form == "" || row.condition == "" {
 				t.Fatalf("the write kind %q has no row naming its id form and its condition", kind)
 			}
-			if row.pending != "" {
-				t.Skipf("no code writes the kind %q yet: the plan's task %s writes it, with %s as its id form and %s as its condition", kind, row.pending, row.form, row.condition)
+			if row.held != "" {
+				t.Skipf("the kind %q, with %s as its id form and %s as its condition, is held: %s", kind, row.form, row.condition, row.held)
 			}
 			msg, id, subject, seq := row.write(t)
 			if msg == nil {

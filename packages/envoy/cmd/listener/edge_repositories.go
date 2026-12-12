@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -198,29 +199,28 @@ func (e *edgeRepositories) read(ctx context.Context, project string) ([]string, 
 	if len(body) > edgeRepositoryBodyLimit {
 		return nil, fmt.Errorf("%w: the broker's answer is longer than %d bytes", errRepositoriesUnknown, edgeRepositoryBodyLimit)
 	}
-	var answer struct {
-		Project      string    `json:"project"`
-		Repositories *[]string `json:"repositories"`
-	}
+	// The broker's own declaration of its answer (wire.ProjectRepositoriesResponse): a missing or
+	// null list decodes as nil, which is no list, and [] as an empty one.
+	var answer wire.ProjectRepositoriesResponse
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return nil, fmt.Errorf("%w: decode the broker's answer: %w", errRepositoriesUnknown, err)
 	}
 	if answer.Project != project || answer.Repositories == nil {
 		return nil, fmt.Errorf("%w: the broker answered for project %q with repositories %v, not a list for %s", errRepositoriesUnknown, answer.Project, answer.Repositories, project)
 	}
-	for _, repository := range *answer.Repositories {
+	for _, repository := range answer.Repositories {
 		if owner, name, ok := strings.Cut(repository, "/"); !ok || owner == "" || name == "" || strings.Contains(name, "/") {
 			return nil, fmt.Errorf("%w: the broker's answer names %q, which is no owner/name", errRepositoriesUnknown, repository)
 		}
 	}
 	e.mu.Lock()
-	e.answers[project] = repositoryAnswer{repositories: *answer.Repositories, readAt: e.now()}
+	e.answers[project] = repositoryAnswer{repositories: answer.Repositories, readAt: e.now()}
 	delete(e.notBefore, project)
 	e.mu.Unlock()
 	// A good read ends the project's run of failed refresh reads, whoever made it: a
 	// registration's read keeps an answer as a refresh's does (noteRefresh).
 	e.noteRefresh(project, nil)
-	return *answer.Repositories, nil
+	return answer.Repositories, nil
 }
 
 // readFresh reads the answer of each of projects now, for a registration: the union of their
