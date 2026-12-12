@@ -10,13 +10,12 @@ name: CI job pi-shared
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and attempt-orders runs the model rows and
 # transition covers of the model packages/pi-shared/test/attempt-table.ts holds.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. A change to this
-# file runs these two jobs whole wherever each runs, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. On a pull request pi-shared runs, a slow suite the lane terms hold back there, test
-# among them, runs only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request), and
-# attempt-orders runs under no label: no pull request's own push runs it
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# That policy holds the whole attempt-orders caller, so no pull request runs it
 # (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
@@ -54,12 +53,7 @@ jobs:
     timeout-minutes: 11
     env:
       JOB_TIMEOUT_MINUTES: 11 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: pi-shared/pi-shared
-      BAZEL_TARGETS: >-
-        //packages/pi-shared:typecheck
-        //packages/pi-shared:bun_test
-        //packages/pi-shared:bun_test_jj_attribution
-        //.github/ci/jobs:pi-shared_steps
+      CONFIGURED_GROUP: pi-shared/pi-shared
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,10 +89,13 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
+  # Each leg runs its share of the targets of the configured group attempt-orders/orders and, on
+  # the daily run, its share of attempt-orders/orders-new-seed's; .github/ci/configurations.json
+  # holds both groups' targets and flags. The matrix is the fixed pass's legs in `bazel_units`.
   # why: .github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each
   attempt-orders:
-    if: inputs.job == 'attempt-orders'
     name: attempt-orders (share ${{ matrix.leg }})
+    if: inputs.job == 'attempt-orders'
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
@@ -107,137 +104,8 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: attempt-orders/orders[64]
-      BAZEL_TARGETS: >-
-        //.github/ci/jobs:attempt-orders_steps
-        //packages/claude-envoy:bun_test_orders_claude_0
-        //packages/claude-envoy:bun_test_orders_claude_1
-        //packages/claude-envoy:bun_test_orders_claude_2
-        //packages/claude-envoy:bun_test_orders_claude_3
-        //packages/claude-envoy:bun_test_orders_claude_4
-        //packages/claude-envoy:bun_test_orders_claude_5
-        //packages/claude-envoy:bun_test_orders_claude_6
-        //packages/claude-envoy:bun_test_orders_claude_7
-        //packages/claude-envoy:bun_test_orders_claude_8
-        //packages/claude-envoy:bun_test_orders_claude_9
-        //packages/claude-envoy:bun_test_orders_claude_10
-        //packages/claude-envoy:bun_test_orders_claude_11
-        //packages/claude-envoy:bun_test_orders_claude_12
-        //packages/claude-envoy:bun_test_orders_claude_13
-        //packages/claude-envoy:bun_test_orders_claude_14
-        //packages/claude-envoy:bun_test_orders_claude_15
-        //packages/claude-envoy:bun_test_orders_claude_16
-        //packages/claude-envoy:bun_test_orders_claude_17
-        //packages/claude-envoy:bun_test_orders_claude_18
-        //packages/claude-envoy:bun_test_orders_claude_19
-        //packages/claude-envoy:bun_test_orders_claude_20
-        //packages/claude-envoy:bun_test_orders_claude_21
-        //packages/claude-envoy:bun_test_orders_claude_22
-        //packages/claude-envoy:bun_test_orders_claude_23
-        //packages/claude-envoy:bun_test_orders_claude_24
-        //packages/claude-envoy:bun_test_orders_claude_25
-        //packages/claude-envoy:bun_test_orders_claude_26
-        //packages/claude-envoy:bun_test_orders_claude_27
-        //packages/claude-envoy:bun_test_orders_claude_28
-        //packages/claude-envoy:bun_test_orders_claude_29
-        //packages/claude-envoy:bun_test_orders_claude_30
-        //packages/claude-envoy:bun_test_orders_claude_31
-        //packages/claude-envoy:bun_test_orders_claude_32
-        //packages/claude-envoy:bun_test_orders_claude_33
-        //packages/claude-envoy:bun_test_orders_claude_34
-        //packages/claude-envoy:bun_test_orders_claude_35
-        //packages/claude-envoy:bun_test_orders_claude_36
-        //packages/claude-envoy:bun_test_orders_claude_37
-        //packages/claude-envoy:bun_test_orders_claude_38
-        //packages/claude-envoy:bun_test_orders_claude_39
-        //packages/claude-envoy:bun_test_orders_claude_40
-        //packages/claude-envoy:bun_test_orders_claude_41
-        //packages/claude-envoy:bun_test_orders_claude_42
-        //packages/claude-envoy:bun_test_orders_claude_43
-        //packages/claude-envoy:bun_test_orders_codex_0
-        //packages/claude-envoy:bun_test_orders_codex_1
-        //packages/claude-envoy:bun_test_orders_codex_2
-        //packages/claude-envoy:bun_test_orders_codex_3
-        //packages/claude-envoy:bun_test_orders_codex_4
-        //packages/claude-envoy:bun_test_orders_codex_5
-        //packages/claude-envoy:bun_test_orders_codex_6
-        //packages/claude-envoy:bun_test_orders_codex_7
-        //packages/pi-envoy:bun_test_orders_pi_0
-        //packages/pi-envoy:bun_test_orders_pi_1
-        //packages/pi-envoy:bun_test_orders_pi_2
-        //packages/pi-envoy:bun_test_orders_pi_3
-        //packages/pi-envoy:bun_test_orders_pi_4
-        //packages/pi-envoy:bun_test_orders_pi_5
-        //packages/pi-envoy:bun_test_orders_pi_6
-        //packages/pi-envoy:bun_test_orders_pi_7
-        //packages/pi-envoy:bun_test_orders_pi_8
-        //packages/pi-shared:bun_test_models_claude
-        //packages/pi-shared:bun_test_models_codex
-        //packages/pi-shared:bun_test_models_pi
-      BAZEL_UNIT_2: attempt-orders/orders-new-seed[64]
-      BAZEL_TARGETS_2: >-
-        //.github/ci/jobs:attempt-orders_steps
-        //packages/claude-envoy:bun_test_orders_claude_0
-        //packages/claude-envoy:bun_test_orders_claude_1
-        //packages/claude-envoy:bun_test_orders_claude_2
-        //packages/claude-envoy:bun_test_orders_claude_3
-        //packages/claude-envoy:bun_test_orders_claude_4
-        //packages/claude-envoy:bun_test_orders_claude_5
-        //packages/claude-envoy:bun_test_orders_claude_6
-        //packages/claude-envoy:bun_test_orders_claude_7
-        //packages/claude-envoy:bun_test_orders_claude_8
-        //packages/claude-envoy:bun_test_orders_claude_9
-        //packages/claude-envoy:bun_test_orders_claude_10
-        //packages/claude-envoy:bun_test_orders_claude_11
-        //packages/claude-envoy:bun_test_orders_claude_12
-        //packages/claude-envoy:bun_test_orders_claude_13
-        //packages/claude-envoy:bun_test_orders_claude_14
-        //packages/claude-envoy:bun_test_orders_claude_15
-        //packages/claude-envoy:bun_test_orders_claude_16
-        //packages/claude-envoy:bun_test_orders_claude_17
-        //packages/claude-envoy:bun_test_orders_claude_18
-        //packages/claude-envoy:bun_test_orders_claude_19
-        //packages/claude-envoy:bun_test_orders_claude_20
-        //packages/claude-envoy:bun_test_orders_claude_21
-        //packages/claude-envoy:bun_test_orders_claude_22
-        //packages/claude-envoy:bun_test_orders_claude_23
-        //packages/claude-envoy:bun_test_orders_claude_24
-        //packages/claude-envoy:bun_test_orders_claude_25
-        //packages/claude-envoy:bun_test_orders_claude_26
-        //packages/claude-envoy:bun_test_orders_claude_27
-        //packages/claude-envoy:bun_test_orders_claude_28
-        //packages/claude-envoy:bun_test_orders_claude_29
-        //packages/claude-envoy:bun_test_orders_claude_30
-        //packages/claude-envoy:bun_test_orders_claude_31
-        //packages/claude-envoy:bun_test_orders_claude_32
-        //packages/claude-envoy:bun_test_orders_claude_33
-        //packages/claude-envoy:bun_test_orders_claude_34
-        //packages/claude-envoy:bun_test_orders_claude_35
-        //packages/claude-envoy:bun_test_orders_claude_36
-        //packages/claude-envoy:bun_test_orders_claude_37
-        //packages/claude-envoy:bun_test_orders_claude_38
-        //packages/claude-envoy:bun_test_orders_claude_39
-        //packages/claude-envoy:bun_test_orders_claude_40
-        //packages/claude-envoy:bun_test_orders_claude_41
-        //packages/claude-envoy:bun_test_orders_claude_42
-        //packages/claude-envoy:bun_test_orders_claude_43
-        //packages/claude-envoy:bun_test_orders_codex_0
-        //packages/claude-envoy:bun_test_orders_codex_1
-        //packages/claude-envoy:bun_test_orders_codex_2
-        //packages/claude-envoy:bun_test_orders_codex_3
-        //packages/claude-envoy:bun_test_orders_codex_4
-        //packages/claude-envoy:bun_test_orders_codex_5
-        //packages/claude-envoy:bun_test_orders_codex_6
-        //packages/claude-envoy:bun_test_orders_codex_7
-        //packages/pi-envoy:bun_test_orders_pi_0
-        //packages/pi-envoy:bun_test_orders_pi_1
-        //packages/pi-envoy:bun_test_orders_pi_2
-        //packages/pi-envoy:bun_test_orders_pi_3
-        //packages/pi-envoy:bun_test_orders_pi_4
-        //packages/pi-envoy:bun_test_orders_pi_5
-        //packages/pi-envoy:bun_test_orders_pi_6
-        //packages/pi-envoy:bun_test_orders_pi_7
-        //packages/pi-envoy:bun_test_orders_pi_8
+      CONFIGURED_GROUP: attempt-orders/orders
+      CONFIGURED_GROUP_2: attempt-orders/orders-new-seed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -246,6 +114,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: attempt-orders
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       - name: Test this share's attempt-order model or transition-cover shard under the fixed seed
         uses: ./.github/actions/bazel-test
         with:
@@ -254,7 +125,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: orders
           leg: ${{ matrix.leg }}
-          flags: --test_timeout=480 --test_env=ATTEMPT_ORDERS_SEED=2471
 
       # An uncached second pass draws and prints a fresh seed, even after the fixed pass failed.
       # A distinct unit keeps the fixed seed's BEP, test log and JUnit report from being replaced.
@@ -267,7 +137,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: orders-new-seed
           leg: ${{ matrix.leg }}
-          flags: --test_timeout=480 --test_env=ATTEMPT_ORDERS_SELECTION=random --nocache_test_results
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

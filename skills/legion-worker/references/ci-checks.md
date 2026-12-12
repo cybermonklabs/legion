@@ -52,9 +52,8 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
   If adding a label does not start a run, start the pull request's own run as the repository documents for the current head, such as a push or a close and reopen of the pull request.
   A `ci_check` reads the named run at each head, so the label of a job that a `ci_check` of the issue names stays on while the check names it.
 
-- A slow suite with no label term, such as `attempt-orders`, never runs on a pull request's push, and no label turns it on.
-  A `ci_check` reads only the runs at the pull request's head, and the merge group and the schedule run that job on other commits.
-  Its only run at a pull request's head is a large pull request's approval run, `approval / <job> / …`, which starts after the approval, and a hand-started run of `ci.yaml`, which the repository asks you not to start (`.github/ci-notes/ci.md`).
+- A job the repository's pull-request policy holds back whole, such as `attempt-orders` (`.github/ci/pull-request-held-back.json`), never runs in a pull request's own runs, and no label turns it on.
+  A `ci_check` reads only the runs at the pull request's head, while the merge group and the daily run run that job on other commits, and ci-ok reports it as held.
   So no `before_merge` `ci_check` names such a job: prove the behavior with a check whose `run` replays a shard of it by its shard and seed, as `ATTEMPT_ORDERS_SHARD=<i>/<n> ATTEMPT_ORDERS_SEED=<seed> bun run test:orders:<host>` does in `packages/claude-envoy` and `packages/pi-envoy`.
 
 ## A name that no run answers
@@ -67,7 +66,7 @@ When the head's checks have settled and no run of the name answers:
    The check's name is right: the implementer adds the label and starts the pull request's own run as the repository's documents specify.
    Each other role sends the issue back to the implementer for it, as for any check with no pass.
 
-3. Otherwise the check's name is wrong, as a called workflow's job named without its caller is (`<job>` for `<caller> / <job>`), or the check names a slow suite with no label term, which no `before_merge` `ci_check` names (the slow-suite bullet above).
+3. Otherwise the check's name is wrong, as a called workflow's job named without its caller is (`<job>` for `<caller> / <job>`), or the check names a job the pull-request policy holds back whole, which no `before_merge` `ci_check` names (the policy bullet above).
    Each tester and reviewer step sends it to the architect as a finding with `envoy_publish`; with neither step, the implementer sends it during retro.
    No role fails the round or requests changes for it.
 

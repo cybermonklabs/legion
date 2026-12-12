@@ -8,18 +8,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
-- A pull request runs the fast checks, and the merge queue runs a slow suite when Bazel (`bazel/affected.sh`, running bazel-diff) reaches one of its targets against the queue's base.
-  Add a `lane:<output>` label, which runs that one slow suite on the pull request, only for a need the pull request's body names: a `ci_check` of the issue names its job, a test only that suite runs is the change's proof, or the change fixes that suite's failure that took the pull request out of the queue.
-  A slow suite with no label term, such as `attempt-orders`, never runs on a pull request's push, and no label turns it on.
-  A `ci_check` reads only the runs at the pull request's head, and the merge group and the schedule run that job on other commits.
-  Its only run at a pull request's head is a large pull request's approval run, `approval / <job> / …`, which starts after the approval, and a hand-started run of `ci.yaml`, which the repository asks you not to start (`.github/ci-notes/ci.md`).
-  So no `before_merge` `ci_check` names such a job: prove the behavior with a check whose `run` replays a shard of it by its shard and seed, as `ATTEMPT_ORDERS_SHARD=<i>/<n> ATTEMPT_ORDERS_SEED=<seed> bun run test:orders:<host>` does in `packages/claude-envoy` and `packages/pi-envoy`.
-  No label runs every slow suite: before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, add the `lane:<output>` label of each suite the changes job's log says the run held back, and the merge queue runs every other reached suite on the tree that lands.
-  `.github/ci-notes/ci.md` says when to take a lane label off.
+- A pull request runs graph-reached work admitted by the measured policy in `.github/ci/pull-request-held-back.json`, including fast siblings of held producers.
+  `bazel-shards plan` reads target membership only from `.github/ci/configurations.json`.
+  Merge groups, scheduled runs and ordinary `workflow_dispatch` trains request the full eligible configured population; labels do not override placement.
+  Specialized two-build and deep-model dispatches retain their explicit scope.
+  A job the policy holds back whole, such as `attempt-orders`, never runs in a pull request's own runs: the merge group and the daily run run it on other commits, and ci-ok reports it as held.
+  A `ci_check` reads only the runs at the pull request's head, so no `before_merge` `ci_check` names such a job: prove the behavior with a check whose `run` replays a shard of it by its shard and seed, as `ATTEMPT_ORDERS_SHARD=<i>/<n> ATTEMPT_ORDERS_SEED=<seed> bun run test:orders:<host>` does in `packages/claude-envoy` and `packages/pi-envoy`.
 
-- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
-  The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.
-  `.github/ci-notes/ci.md` says how both work.
+- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.
+  In the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.
+  A pull request skips this job and has no `quality-report` check.
+  `.github/ci-notes/ci.md` describes the lint checks.
 
 - A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
   When it names one, wait for that pull request to merge, then merge `main` and resolve the conflict.

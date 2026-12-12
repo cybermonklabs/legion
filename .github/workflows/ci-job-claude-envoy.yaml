@@ -5,12 +5,12 @@ name: CI job claude-envoy
 # `if:` that decides whether this file runs at all. Inside it, each of the two jobs below reads
 # its own unit's presence in the `changes` job's `bazel_units`.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The file holds two jobs, and both run under ci.yaml's claude-envoy at once, each on a runner of
 # its own: claude-envoy runs the lint, the typecheck, the release's build and check, the test
@@ -49,14 +49,7 @@ jobs:
     timeout-minutes: 12 # about 339 s from the 2e6642c9 run's step times (rows 262.7 s), < 576 s, 80% of 720 s
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: claude-envoy/claude-envoy
-      BAZEL_TARGETS: >-
-        //packages/claude-envoy:lint
-        //packages/claude-envoy:typecheck
-        //packages/claude-envoy:verify_build
-        //packages/claude-envoy:bun_test
-        //packages/claude-envoy:pack
-        //.github/ci/jobs:claude-envoy_steps
+      CONFIGURED_GROUP: claude-envoy/claude-envoy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -156,8 +149,7 @@ jobs:
     timeout-minutes: 12 # about 406 s from the 2e6642c9 run's step times (rows 328.3 s), < 576 s, 80% of 720 s
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: claude-envoy/claude-envoy-long
-      BAZEL_TARGETS: //packages/claude-envoy:bun_test_long
+      CONFIGURED_GROUP: claude-envoy/claude-envoy-long
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -182,7 +174,8 @@ jobs:
       - *setup_bazel
       # The test files of the package's test:long, over the build the target makes and checks in
       # its own copy first, on Bazel's own Bun and install. --config=ci passes the tests
-      # LEGION_TEST_CLAUDE, and this step's flag passes them LEGION_TEST_CODEX.
+      # LEGION_TEST_CLAUDE, and the unit's flag in .github/ci/configurations.json (configuration
+      # claude-envoy-long) passes them LEGION_TEST_CODEX.
       - name: Run the reached long Claude Envoy tests with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -190,7 +183,6 @@ jobs:
           job: claude-envoy
           changes: ${{ inputs.ci-ok-changes }}
           unit: claude-envoy-long
-          flags: --test_env=LEGION_TEST_CODEX
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
