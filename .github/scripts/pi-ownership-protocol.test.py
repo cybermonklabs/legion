@@ -41,7 +41,7 @@ class Protocol(unittest.TestCase):
         event.write_text(json.dumps({"inputs": {"every-job": "false"}}))
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         self.env = dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch",
-                        GITHUB_REF="refs/heads/scratch/infra-8856-baseline-pi-envoy-1bc4efa8",
+                        GITHUB_REF=pilot.DIAGNOSTIC_REF,
                         GITHUB_SHA=head, GITHUB_RUN_ID="4242", GITHUB_RUN_ATTEMPT="1",
                         GITHUB_EVENT_PATH=str(event), GITHUB_OUTPUT=str(self.directory / "outputs"),
                         RUNNER_TEMP=str(self.directory), PI_OWNERSHIP_OUT=str(self.out),
@@ -125,6 +125,8 @@ for label in matches[0]:
         admitted = json.loads(self.plan.read_text())
         self.assertEqual(admitted["requested"], pilot.REQUESTED)
         self.assertEqual(admitted["outputs"]["pi_legion"], "false")
+        self.assertEqual(admitted["outputs"]["text_checks"], "false")
+        self.assertEqual((self.plan.parent / "configured-plan-labels/text-checks-1-text-checks.txt").read_bytes(), b"")
         self.assertEqual(admitted["entries"][0]["groups"][0]["flags"], pilot.CONTROLS)
         self.assertEqual((self.plan.parent / "configured-plan-labels/pi-legion-1-pi-legion.txt").read_bytes(), b"")
         raw = json.loads((self.directory / "configured-plan-unmasked/configured-plan.json").read_text())
@@ -140,6 +142,16 @@ for label in matches[0]:
         labels.chmod(0o644)
         labels.write_text("//packages/pi-envoy:typecheck\n")
         self.assertNotEqual(self.native().returncode, 0)
+
+    def test_old_scratch_ref_keeps_the_ordinary_native_population(self):
+        self.env["GITHUB_REF"] = "refs/heads/scratch/infra-8856-baseline-pi-envoy-1bc4efa8"
+        self.admit()
+        self.assertEqual(set(self.document["requested"]), set(self.query_labels))
+        pi = next(entry for entry in self.document["entries"] if entry["caller"] == "pi-envoy")
+        self.assertEqual(pi["groups"][0]["flags"], [])
+        selected = self.native()
+        self.assertEqual(selected.returncode, 0, selected.stdout + selected.stderr)
+        self.assertEqual(json.loads(selected.stdout)["labels"], self.query_labels["pi-envoy"])
 
     def test_absent_pi_is_not_manufactured(self):
         self.catalog_document["configurations"] = self.catalog_document["configurations"][1:]

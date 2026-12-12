@@ -22,6 +22,11 @@ pilot_pending_signal=
 pilot_pending_status=
 pilot_cleanup_status=0
 pilot_finished=false
+pilot_diagnostic_state="$RUNNER_TEMP/pi-ownership-diagnostic-$JOB-$UNIT-$LEG"
+pilot_restriction_start=
+pilot_restriction_applied=
+pilot_restoration_start=
+pilot_restoration_end=
 
 pilot_snapshot() {
   local phase=$1 failed=0
@@ -37,8 +42,11 @@ pilot_restore() {
   [ "$pilot_restored" != true ] || return 0
   # Both families are attempted even if a snapshot or one restore fails.
   pilot_snapshot restricted-end || captured=1
+  # Builtin timestamps only: no diagnostic reader runs before network restoration.
+  [ -n "$pilot_restoration_start" ] || TZ=UTC printf -v pilot_restoration_start '%(%Y-%m-%dT%H:%M:%SZ)T' -1
   sudo -n iptables-restore -w 5 -c <"$pilot_proof/before.v4.rules" 2>"$pilot_proof/restore.v4.stderr" || v4=$?
   sudo -n ip6tables-restore -w 5 -c <"$pilot_proof/before.v6.rules" 2>"$pilot_proof/restore.v6.stderr" || v6=$?
+  TZ=UTC printf -v pilot_restoration_end '%(%Y-%m-%dT%H:%M:%SZ)T' -1
   pilot_snapshot after || captured=1
   jq -n --argjson ipv4_status "$v4" --argjson ipv6_status "$v6" --argjson snapshot_status "$captured" \
     '{ipv4_status:$ipv4_status,ipv6_status:$ipv6_status,snapshot_status:$snapshot_status}' >"$pilot_proof/restoration.json"
@@ -208,6 +216,13 @@ pilot_exit() {
     [ "$status" -ne 0 ] || status=1
   fi
   if [ "$cleanup" -ne 0 ] && [ "$status" -eq 0 ]; then status=1; fi
+  # Diagnostic failures never replace the native/cancellation or cleanup status.
+  python3 .github/scripts/pi-ownership-diagnostics.py runner --out "$out" --state "$pilot_diagnostic_state" \
+    --phase after-restoration --restriction-start "$pilot_restriction_start" \
+    --restriction-applied "$pilot_restriction_applied" --restoration-start "$pilot_restoration_start" \
+    --restoration-end "$pilot_restoration_end" || :
+  python3 .github/scripts/pi-ownership-diagnostics.py collect --out "$out" --state "$pilot_diagnostic_state" \
+    --status "$status" || :
   exit "$status"
 }
 
@@ -218,7 +233,7 @@ trap 'pilot_signal TERM 143' TERM
 
 pilot_prepare() {
   local tool source_head try warm_status=0
-  local -a warm startup_args=()
+  local -a warm startup_args=() missing_sources=()
   [ "$JOB/$UNIT/$LEG/$COMMAND" = pi-envoy/pi-envoy/1/test ]
   printf '%s\n' "$SERVICES_JSON" >"$pilot_proof/job-services.json"
   jq -e '. == null or (type == "object" and length == 0)' "$pilot_proof/job-services.json" >/dev/null
@@ -231,10 +246,14 @@ pilot_prepare() {
   # Re-read the source definition; the image is a proof canary, not a Pi Envoy dependency.
   [ "$pilot_canary_image" = "$(bash packages/pi-legion/scripts/skill-scenarios/rig.sh judge-inputs | jq -er '.images.judge')" ]
   timeout 20 docker image inspect "$pilot_canary_image" --format '{{json .Id}}' >"$pilot_proof/canary-image-id.json"
-  source_head=1bc4efa855394db9ebcb133d0130a9d1f8c2124f
-  # checkout is shallow. Fetch the named source object, not a moving ref, before restriction.
-  if ! git cat-file -e "$source_head^{commit}" 2>/dev/null; then
-    git fetch --no-tags --depth=1 origin "$source_head" >"$pilot_proof/source-fetch.log" 2>&1
+  for source_head in 1bc4efa855394db9ebcb133d0130a9d1f8c2124f 733604809f3b804441fdc361346696188fd0c4d3; do
+    # Collect only missing exact objects; fetch both together before restriction.
+    if ! git cat-file -e "$source_head^{commit}" 2>/dev/null; then
+      missing_sources+=("$source_head")
+    fi
+  done
+  if [ "${#missing_sources[@]}" -ne 0 ]; then
+    git fetch --no-tags --depth=1 origin "${missing_sources[@]}" >>"$pilot_proof/source-fetch.log" 2>&1
   fi
   python3 .github/scripts/pi-ownership-pilot.py context --out "$pilot_proof"
   cp "$RUNNER_TEMP/configured-plan/configured-plan.json" "$pilot_proof/admitted-plan.json"
@@ -264,9 +283,12 @@ pilot_prepare() {
   declared_digest=$(sha256sum -- "${declared_natsd[0]}")
   jq -n --arg path "$(realpath "${declared_natsd[0]}")" --arg sha256 "${declared_digest%% *}" \
     '{target:"//packages/envoy/internal/testnats/cmd/natsd",path:$path,sha256:$sha256}' >"$pilot_proof/declared-natsd.json"
-  python3 .github/scripts/own-servers-capture.py metadata \
+  python3 .github/scripts/pi-ownership-pilot.py metadata \
     --workflow "$WORKFLOW_FILE" --out "$out/pre-test" --targets "$out/targets.txt" \
     --bazel-command "$COMMAND" -- "${flags[@]}"
+  # The private execution-root locator is not part of the artifact directory.
+  python3 .github/scripts/pi-ownership-diagnostics.py bind --out "$out" --state "$pilot_diagnostic_state" \
+    --execution-root "$execution_root" || :
   pilot_server_command before
   pilot_launch_starting=true
   sh -c "$record_pid_sh" record-pid "$pilot_proof/collector.identity" \
@@ -310,8 +332,12 @@ pilot_family_rules() {
 }
 
 pilot_enter() {
+  python3 .github/scripts/pi-ownership-diagnostics.py runner --out "$out" --state "$pilot_diagnostic_state" \
+    --phase before-restriction || :
+  TZ=UTC printf -v pilot_restriction_start '%(%Y-%m-%dT%H:%M:%SZ)T' -1
   pilot_family_rules iptables 4
   pilot_family_rules ip6tables 6
+  TZ=UTC printf -v pilot_restriction_applied '%(%Y-%m-%dT%H:%M:%SZ)T' -1
   pilot_snapshot during
   python3 .github/scripts/pi-ownership-canary.py --phase during --image "$pilot_canary_image" --out "$pilot_proof/canaries"
 }

@@ -433,6 +433,16 @@ exports_files(
     ],
 )
 
+# The diagnostic procedure and this source declaration are hashed by the Pi pilot context.
+# keep
+exports_files(
+    [
+        "BUILD.bazel",
+        "docs/testing/which-tests-a-ci-job-ran.md",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # The shared cancellation contract read by the Go case-table tests and both shell harnesses.
 # The cancel-act harness also runs the removal workflow's step.
 # keep

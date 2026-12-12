@@ -122,7 +122,7 @@ runs:
         fi
         bazel build --config=ci //tools/bazelci/cmd/bazel-cache
         reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
-        if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-baseline-pi-envoy-1bc4efa8 ] && [ "$JOB/$UNIT/$LEG" = pi-envoy/pi-envoy/1 ]; then
+        if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480 ] && [ "$JOB/$UNIT/$LEG" = pi-envoy/pi-envoy/1 ]; then
           export PI_OWNERSHIP_OUT="$out"
           # Own the pinned Bazel client itself, not bazelisk's forwarding process.
           # Both locator and digest are the actual setup-bazel outputs, not another pin.
@@ -136,16 +136,23 @@ runs:
             --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader" \
             --bazel "$GITHUB_WORKSPACE/.github/scripts/pi-ownership-invocation.py"
         fi
-        if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-baseline-pi-envoy-1bc4efa8 ] && [ "$JOB/$UNIT/$LEG" = text-checks/text-checks/1 ]; then
-          status=0
-          "${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
-            --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader" || status=$?
-          # No preparation exists on this original ARM leg.
-          python3 .github/scripts/pi-ownership-receipts.py bep-environment --out "$out" --phase measured || status=1
-          exit "$status"
-        fi
         "${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
           --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader"
+
+    # Host-side always() runs after the test step's late timeout/cancellation log.
+    # Only typed runner records and allowlisted native files enter the existing upload.
+    - name: Keep diagnostic-only partial native files and runner classifications
+      if: >-
+        always() && inputs.list-only != 'true' && github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480' &&
+        inputs.job == 'pi-envoy' && inputs.unit == 'pi-envoy' && inputs.leg == '1'
+      shell: bash
+      env:
+        OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+        STATE: ${{ runner.temp }}/pi-ownership-diagnostic-${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+      run: |
+        python3 .github/scripts/pi-ownership-diagnostics.py runner --out "$OUT" --state "$STATE" --phase post-test || :
+        python3 .github/scripts/pi-ownership-diagnostics.py collect --out "$OUT" --state "$STATE" || :
 
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
@@ -264,3 +271,4 @@ runs:
         include-hidden-files: true
         if-no-files-found: ignore
         overwrite: true
+        retention-days: ${{ github.ref == 'refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480' && 7 || 0 }}

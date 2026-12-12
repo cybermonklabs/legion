@@ -145,7 +145,7 @@ jobs:
       held_back: ${{ steps.select.outputs.held_back }}
       pull_request_legs: ${{ steps.select.outputs.pull_request_legs }}
       ref_is_main: ${{ steps.ref.outputs.is_main }}
-      # Proof steps read this recorded scope; no job predicate selects with it.
+      # The exact diagnostic ref alone suppresses the three native fallback lanes.
       pi_envoy_pilot: ${{ steps.scope.outputs.pi_envoy_pilot }}
       pull_request: ${{ github.event_name == 'pull_request' && 'true' || '' }}
       base: ${{ steps.base.outputs.sha }}
@@ -168,7 +168,7 @@ jobs:
         run: |
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
           # Record exact scratch scope even when input validation below fails.
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-baseline-pi-envoy-1bc4efa8 ]; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480 ]; then
             echo "pi_envoy_pilot=true" >> "$GITHUB_OUTPUT"
           fi
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then

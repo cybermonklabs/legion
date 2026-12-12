@@ -23,13 +23,30 @@ SOURCE = "1bc4efa855394db9ebcb133d0130a9d1f8c2124f"
 RECIPE_SOURCE = "fa97284d3b8ba1e49bb800afb7435f6073af7cc4"
 RECIPE_COMMIT = "ec9e040e9e617a88dd67e5eb078a9beaf2e9ecf4"
 PREPARATION_MERGE = "cd3e64d25d3440a33f7dfe43e0e90c16ef7dc50f"
+DIAGNOSTIC_BASE = "733604809f3b804441fdc361346696188fd0c4d3"
+DIAGNOSTIC_REF = "refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480"
+DIAGNOSTIC_FILES = (
+    "BUILD.bazel",
+    ".github/scripts/pi-ownership-diagnostics.py",
+    ".github/scripts/pi-ownership-diagnostics.test.py",
+    ".github/scripts/pi-ownership-pilot.sh",
+    ".github/scripts/pi-ownership-pilot.py",
+    ".github/scripts/pi-ownership-protocol.test.py",
+    ".github/actions/bazel-test/action.yml",
+    ".github/workflows/ci.yaml",
+    "tools/bazelci/cmd/bazel-shards/plan.go",
+    "tools/bazelci/cmd/bazel-shards/plan_test.go",
+    ".github/ci/jobs/BUILD.bazel",
+    ".github/scripts/BUILD.bazel",
+    "docs/testing/which-tests-a-ci-job-ran.md",
+)
 LABEL = "//packages/pi-envoy:bun_test"
 CAPTURE_SHA256 = "f06285a8275b46f0f7b79cb1d50f8cd65fe1f36a54cefc089ee05403abd0b222"
 PLAN = "dispatch://INFRA-8856/artifact/plan-md@v23"
 OWNER_PLAN = "dispatch://INFRA-8856/artifact/plan-md@v24"
 HEADER_AUTHORITY = "dispatch://INFRA-8856/comment/e251dc10-2baa-4f93-be2b-610f38d5fa26"
 INITIAL_CAPTURE = "4c712ebd0612d97c607f25f692b3aa0e05eb5bff"
-REQUESTED = {"pi-envoy": {"pi-envoy": [1]}, "text-checks": {"text-checks": [1]}}
+REQUESTED = {"pi-envoy": {"pi-envoy": [1]}}
 CONTROLS = ["--nocache_test_results", "--noremote_accept_cached",
             "--noremote_upload_local_results", "--remote_download_outputs=all"]
 
@@ -46,11 +63,14 @@ def capture():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.manifest(module.DEFAULT_EXPECTED)
+    # Adapt only the frozen module's ref locator; its source/manifest bytes stay
+    # frozen. Every entry point below first requires the exact diagnostic ref.
+    module.REF_PREFIX = DIAGNOSTIC_REF
     return module
 
 
 def require_pilot(module):
-    if os.environ.get("GITHUB_REF") != "refs/heads/scratch/infra-8856-baseline-pi-envoy-1bc4efa8":
+    if os.environ.get("GITHUB_REF") != DIAGNOSTIC_REF:
         raise ValueError("Pi pilot requires its exact source-bound scratch ref")
     if module.require_scratch():
         raise ValueError("Pi pilot requires empty as-pull-request-labels, not []")
@@ -135,6 +155,12 @@ def context(args):
     if head != os.environ["GITHUB_SHA"] or head == SOURCE:
         raise ValueError("pilot needs its actual committed instrumented head")
     subprocess.run(["git", "cat-file", "-e", SOURCE + "^{commit}"], cwd=ROOT, check=True)
+    subprocess.run(["git", "cat-file", "-e", DIAGNOSTIC_BASE + "^{commit}"], cwd=ROOT, check=True)
+    changed = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--name-only", "-z", DIAGNOSTIC_BASE, head], cwd=ROOT).split(b"\0")
+    diagnostic_files = [os.fsdecode(name) for name in changed if name]
+    if not diagnostic_files or any(name not in DIAGNOSTIC_FILES for name in diagnostic_files):
+        raise ValueError("diagnostic patch exceeds its source closure")
     patch = subprocess.check_output(["git", "diff", "--binary", "--full-index", SOURCE, head], cwd=ROOT)
     if not patch:
         raise ValueError("source-to-instrumented patch is empty")
@@ -149,18 +175,24 @@ def context(args):
         "scratch_patch": {"file": "source-to-instrumented.patch", "sha256": digest(patch), "bytes": len(patch),
                           "recipe": ["git", "diff", "--binary", "--full-index", SOURCE, head]},
         "instrumentation_hashes": {file: digest((ROOT / file).read_bytes()) for file in files},
-        "selected_jobs": ["pi-envoy", "text-checks"], "requested": REQUESTED, "labels": [
-            LABEL, "//tools/bazelci/runtimeinputs:runtimeinputs_test",
-            "//tools/bazelci/inputidentity:inputidentity_test",
-            "//tools/bazelci/cmd/runtime-inputs:runtime-inputs_test"],
+        "selected_jobs": ["pi-envoy"], "requested": REQUESTED, "labels": [LABEL],
+        "diagnostic_base": DIAGNOSTIC_BASE, "diagnostic_files": diagnostic_files,
+        "diagnostic_only": True,
         "recipe_source": RECIPE_SOURCE, "recipe_commit": RECIPE_COMMIT,
         "header_authority": HEADER_AUTHORITY, "initial_capture": INITIAL_CAPTURE,
         "frozen_recipe_origin": {"capture_sha256": CAPTURE_SHA256, "version": module.CAPTURE_VERSION,
                                   "preparation_base": module.PREPARATION_BASE, "plan_sha256": module.PLAN_SHA256},
         "native_invocation": "native-invocation.json", "actual_metadata": "../pre-test/metadata.json",
-        "claim": "current source binding only; native ownership, keys, all-27 and daily proofs remain separate",
+        "claim": "diagnostic only; no ownership, full-target, CI, keys, all-27 or daily proof",
     })
     return 0
+
+
+def metadata(args):
+    module = capture()
+    require_pilot(module)
+    args.expected = module.DEFAULT_EXPECTED
+    return module.metadata(args)
 
 
 def main():
@@ -178,6 +210,13 @@ def main():
     identity = sub.add_parser("context")
     identity.add_argument("--out", required=True)
     identity.set_defaults(function=context)
+    declared = sub.add_parser("metadata")
+    declared.add_argument("--workflow", required=True)
+    declared.add_argument("--out", required=True)
+    declared.add_argument("--targets", required=True)
+    declared.add_argument("--bazel-command", choices=("test", "build"), required=True)
+    declared.add_argument("flags", nargs=argparse.REMAINDER)
+    declared.set_defaults(function=metadata)
     args = parser.parse_args()
     try:
         os.chdir(ROOT)

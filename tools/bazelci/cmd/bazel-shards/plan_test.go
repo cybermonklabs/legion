@@ -845,6 +845,9 @@ func ownershipPilotFixture(t *testing.T) (*shardPlan, *configurations.File) {
 	p, err := plan(file, planOptions{head: testHead, base: testBase, event: "workflow_dispatch", mode: "head"},
 		dependencies{query: func(expression string) ([]target, error) {
 			labels := []target{{Label: "//other:unselected_test"}}
+			if strings.Contains(expression, "//text-checks/") {
+				labels = append(labels, target{Label: "//tools/bazelci/runtimeinputs:runtimeinputs_test"})
+			}
 			for caller, wanted := range pilotLabels {
 				if strings.Contains(expression, "//"+caller+"/") {
 					for _, label := range wanted {
@@ -887,18 +890,18 @@ func TestPlanOwnershipPilotPrewriteAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]map[string][]int{"pi-envoy": {"pi-envoy": {1}}, "text-checks": {"text-checks": {1}}}
-	if !reflect.DeepEqual(got.Requested, want) || got.Outputs["bazel_units"] != `{"pi-envoy":{"pi-envoy":[1]},"text-checks":{"text-checks":[1]}}` ||
+	want := map[string]map[string][]int{"pi-envoy": {"pi-envoy": {1}}}
+	if !reflect.DeepEqual(got.Requested, want) || got.Outputs["bazel_units"] != `{"pi-envoy":{"pi-envoy":[1]}}` ||
 		got.Outputs["raw_bazel_units"] != originalOutputs || got.Head != testHead || got.CIBaseSHA != testBase ||
 		got.Event != "workflow_dispatch" || got.RunID != "4242" || got.Attempt != "1" {
 		t.Fatalf("native provenance/projections changed: %+v", got)
 	}
-	for _, key := range []string{"tool_fallback", "go_notices", "dispatch_two_builds_go"} {
+	for _, key := range []string{"tool_fallback", "go_notices", "dispatch_two_builds_go", "text_checks"} {
 		if got.Outputs[key] != "false" {
 			t.Fatalf("stale caller output %s=%s", key, got.Outputs[key])
 		}
 	}
-	for _, key := range []string{"pi_envoy", "text_checks"} {
+	for _, key := range []string{"pi_envoy"} {
 		if got.Outputs[key] != "true" {
 			t.Fatalf("admitted caller output %s=%s", key, got.Outputs[key])
 		}
@@ -965,7 +968,7 @@ func TestPlanOwnershipPilotRefusesChangedSources(t *testing.T) {
 			case "runner":
 				file.Configurations[0].Executor.Runner = "ubuntu-24.04-arm"
 			case "flags":
-				p.Entries[1].Groups[0].Flags = []string{"--test_filter=one"}
+				p.Entries[0].Groups[0].Flags = []string{"--test_filter=one"}
 			case "held-source":
 				p.Entries[0].Selected = false
 			}

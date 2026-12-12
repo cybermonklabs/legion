@@ -413,17 +413,12 @@ func callerOutput(caller string) string {
 	}
 }
 
-const pilotRef = "refs/heads/scratch/infra-8856-baseline-pi-envoy-1bc4efa8"
+const pilotRef = "refs/heads/scratch/infra-8856-diagnostic-pi-envoy-73360480"
 
 var pilotProofFlags = []string{"--nocache_test_results", "--noremote_accept_cached", "--noremote_upload_local_results", "--remote_download_outputs=all"}
 
 var pilotLabels = map[string][]string{
 	"pi-envoy": {"//packages/pi-envoy:bun_test"},
-	"text-checks": {
-		"//tools/bazelci/cmd/runtime-inputs:runtime-inputs_test",
-		"//tools/bazelci/inputidentity:inputidentity_test",
-		"//tools/bazelci/runtimeinputs:runtimeinputs_test",
-	},
 }
 
 func prepareOwnershipPilot(p *shardPlan, file *configurations.File, path, eventPath string) error {
@@ -486,10 +481,6 @@ func (p *shardPlan) admitOwnershipPilot(file *configurations.File) error {
 		}
 		architecture, runner := "x86-64", "ubuntu-24.04"
 		flags := []string{}
-		if e.Caller == "text-checks" {
-			architecture, runner = "arm64", "ubuntu-24.04-arm"
-			flags = []string{"--test_timeout=900"}
-		}
 		if found[e.Caller] || !e.Selected || e.Entry != e.Caller+"-1" ||
 			e.Architecture != architecture || e.Workflow != ".github/workflows/ci-job-"+e.Caller+".yaml" ||
 			e.Job != e.Caller || e.Matrix == nil || len(e.Matrix) != 0 || e.DeadlineMinutes != 15 || len(e.Groups) != 1 {
@@ -528,7 +519,7 @@ func (p *shardPlan) admitOwnershipPilot(file *configurations.File) error {
 		found[e.Caller] = true
 	}
 	if len(found) != len(pilotLabels) {
-		return fmt.Errorf("ownership pilot requires both original source legs")
+		return fmt.Errorf("ownership diagnostic requires the original Pi Envoy source leg")
 	}
 	for i := range p.Entries {
 		e := &p.Entries[i]

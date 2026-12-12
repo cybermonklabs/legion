@@ -51,3 +51,116 @@ Only if the digest matches, extract the `gotestsum` member into a directory on y
 Anyone can download this repository's artifacts for 90 days, its default retention, and GitHub's log masking does not reach them:
 the test logs and events hold every test's output, the `t.Log` lines of a passing test among them.
 So a test target or step gives its tests no secret, whether through the workflow's, the job's or the step's `env`, through `$GITHUB_ENV`, or in a file that an earlier step writes.
+
+## Diagnostic-only partial native and runner records
+
+The scratch diagnostic's exact ref, product source, frozen native revision and selected population are pinned by `DIAGNOSTIC_REF`, `SOURCE`, `DIAGNOSTIC_BASE`, `LABEL` and `REQUESTED` in `.github/scripts/pi-ownership-pilot.py`.
+The native planner's matching admission in `tools/bazelci/cmd/bazel-shards/plan.go` runs in memory before its normal immutable plan writer.
+The pilot's `metadata --bazel-command` accepts only `test` or `build`, matching the frozen capture CLI.
+Only the original full Pi Envoy target in its existing x86-64 leg is admitted; the three runtime Go targets are not repeated.
+The job's 15-minute deadline, native command, cases, guards, host and Docker restrictions, cancellation statuses and restoration sequence do not change.
+Ordinary predicates and fail-open behavior do not change; the original always-run checks can still run.
+
+`.github/scripts/pi-ownership-diagnostics.py` keeps records only under the leg artifact's `ownership/diagnostic-only/`.
+No normal verdict reader reads this subtree.
+Every record says `diagnostic_only: true` and `verdict: "UNKNOWN"`.
+A retained file, a classified runner event or a collector exit of zero proves neither ownership nor a native test, full target or CI pass.
+Do not move these files into `testlogs/`, synthesize a `TestResult`, or use them to fill a missing terminal result.
+The existing artifact upload retains this diagnostic ref's files for seven days; other refs keep the repository's default retention.
+
+### Declared partial native files
+
+Before execution, the pilot binds the already recorded `pre-test/aquery.json` and the actual execution root.
+The root locator lives in a mode-0700 private state directory outside the upload, not in diagnostic records.
+The collector selects actual `TestRunner` actions for the exact public label, resolves `outputIds` through `artifacts` and `pathFragments`, and keeps action ordinals and configuration IDs distinct.
+It never guesses a `k8` directory and never needs a completed BEP result.
+Changed aquery bytes, missing declarations, malformed IDs or paths, missing files and partial files remain unknown.
+
+Only declared `test.log`, `test.xml`, and allowlisted native files under the declared `test.outputs` tree are eligible.
+The allowlist covers the package's Bun `test.xml` and `.run`, `.exit`, `.t` sidecars, NATS logs and native launch receipts, and `services-lifecycle.jsonl` and `services-start.jsonl`.
+It does not walk arbitrary subtrees or retain runfiles, homes, stores, transcripts, configuration files or keys.
+Every directory and file component is checked before a non-following, nonblocking open, then checked again for kind and device/inode identity; only regular, single-link files are copied.
+FIFOs, sockets, devices, directories in place of files and hard links are refused.
+The receipts list each eligible file's retained byte range, length and SHA-256, or a fixed unavailable/refusal reason.
+Nonallowlisted tree entries are counted without publishing their names.
+
+The script's `MAX_ACTIONS`, `MAX_ENTRIES`, `MAX_FILE`, `MAX_TOTAL`, `MAX_JSON` and `MAX_ROWS` constants bound actions, directory listings, retained bytes and aquery input.
+Oversized files retain an explicitly marked prefix; growing files and all refusals are marked.
+The shell's exit snapshot and the host's final snapshot have separate immutable byte directories and separate manifests.
+These are collection bounds, not test timeouts.
+
+The real collector CLI can also inspect a disposable, genuinely cancelled Bazel/Bun `TestRunner`.
+Use the real pre-execution aquery and execution root from that same invocation.
+For a throwaway label, pass `--label` explicitly; the binding and manifest record that override.
+The default label is the full Pi label.
+Keep a raw throwaway aquery outside the upload, since it can contain argument and environment values:
+
+```sh
+python3 -B .github/scripts/pi-ownership-diagnostics.py bind \
+  --out "$out" --state "$private_state" --execution-root "$execution_root" \
+  --aquery "$private_aquery" --label "$disposable_label"
+# After the real cancelled invocation and its existing cleanup:
+python3 -B .github/scripts/pi-ownership-diagnostics.py collect \
+  --out "$out" --state "$private_state" --status "$original_status"
+```
+
+The automatic pilot omits `--aquery` and uses its existing sanitized pre-test aquery.
+`bind` exits 0 for valid locators/declarations and 2 for unknown/refused input.
+`collect --status N` returns the original nonzero status unchanged, including 130 and 143, even if collection fails.
+For a supplied zero or no `--status`, it exits 0 for an observed/partial collection and 2 if declaration/root collection is unknown.
+Omitting `--status` makes a final snapshot and preserves an earlier recorded original status, or null when none was observed; its own exit is a collection status, not a replay of cancellation.
+The shell and host diagnostic hooks ignore diagnostic exit statuses and leave the original native, cancellation and cleanup result unchanged.
+Normal successful calls print nothing; errors use a fixed unknown message without input values or paths.
+
+`binding.json` records the label, explicit-label flag, timestamp and declared action/configuration/output IDs and relative paths.
+`partial-native-exit.json` and `partial-native-final.json` record `original_status`, `collection` (`OBSERVED`, `PARTIAL`, `UNKNOWN`), limits, actions, files, fixed reasons and a snapshot directory when files could be inspected.
+Each file has `status` (`RETAINED`, `TRUNCATED`, `UNKNOWN`); retained bytes have their exact length, range and digest, plus source-size/change observations.
+Missing Bun `.exit` or JUnit files are not inferred from logs or from another action.
+The Bun suffixes come from `REPORT`, `MARKER`, `EXIT` and `PATTERN` in `.github/scripts/bun_test_record.py`.
+The pattern sidecar is optional: an absent `.t` stays `status: "UNKNOWN"`, `reason: "unavailable"`, `optional: true`, without making collection `PARTIAL` solely for that absence.
+An unsafe or truncated optional file still makes collection `PARTIAL`.
+Absence does not establish an unfiltered run or full-target completeness; `verdict` remains `UNKNOWN`.
+
+### Typed runner events and the restriction interval
+
+The runner collector follows `/proc` parent links to the current `Runner.Worker` and derives `_diag` from that worker's executable installation.
+It reads only local `Runner_*.log` and `Worker_*.log` files, privately.
+It never reads process command lines or environment dumps, copies raw runner logs, or forwards redacted runner text.
+The reducer constructs validated UTC timestamps, listener/worker roles, fixed event enums, bounded numeric grace/signal/exit fields, and byte-range digests, lengths and coverage.
+It retains no raw message, exception, stack, URL, host, query, argument or environment value, extracted-value hash, credential, runner filename or absolute diagnostic path.
+Byte-range hashes cover scanned bytes, not extracted message fields.
+No debug flag, HTTP tracing, token or permission increase is needed.
+
+The fixed event templates come from Actions runner commit `d1eb12d4b115c301201de27d667284e1a80f2ab5`.
+They distinguish lease-renewal success, renewal error/retry/exhaustion and terminal lease states; message-channel errors and expected local-status cancellation; cancellation receipt and its grace; worker cancellation/shutdown; explicit step timeout and step cancellation; shutdown enums; and process signal/exit mechanics.
+Unknown templates and shutdown reasons do not acquire inferred causes.
+SIGINT is a cancellation mechanism, not its cause.
+Cancellation-grace minutes are not the job's runtime budget.
+Request retries or local-token status cancellation alone do not prove a control-connection outage.
+
+The pilot reduces runner logs before installing the unchanged restriction.
+Builtin UTC timestamps record the first rule attempt, completion of both families, start of restoration attempts and completion of both restore commands.
+No diagnostic reader runs before or between those restore commands.
+After restoration and the existing BEP audit and pilot-status recording, the shell reads the interval's accumulated runner records, then collects partial native files.
+An `always()` host step reads again after the test step so late Worker timeout/cancellation classifications can be retained.
+These observations do not extend a deadline or change restoration order.
+
+`runner-before-restriction.json`, `runner-after-restoration.json` and `runner-post-test.json` contain the phase, observed UTC time, observed interval bounds, fixed reasons, and per-stream numbered byte ranges and typed events.
+`connectivity` and `verdict` remain `UNKNOWN`.
+Read/classification `coverage` is `UNKNOWN` for missing, unreadable, rotated, truncated, unrecognized or incomplete input.
+Ordinary runner lines outside the fixed event catalogue can keep coverage `UNKNOWN`, even when recognized events provide individual positive evidence.
+The reader preserves cursors privately, checks file identities and a bounded preceding-byte anchor, and reads new bytes rather than forwarding old text.
+Only LF advances a complete-record cursor; CRLF is accepted, bare CR remains input, and a final LF-less tail is explicit.
+Absolute `byte_start` and `byte_end` identify scanned ranges; `omitted_prefix_bytes` counts bytes skipped since the verified prior cursor, or zero origin for a new or replaced stream.
+Alignment bytes and rotation/truncation gaps are recorded separately.
+The reader considers all listener rotations since its baseline.
+`MAX_ENTRIES`, `MAX_RUNNER_FILES`, `MAX_RUNNER_BYTES`, `MAX_LINE` and `MAX_EVENTS` bound enumeration, tracked streams, reads, lines and events.
+`runner` exits 0 only for observed coverage and 2 for unknown coverage; neither result is a connectivity verdict.
+
+Before a diagnostic CI execution, exercise the real collector against an actual disposable cancelled Bazel/Bun invocation and confirm that the native partial files survived.
+Run the isolated controls by filename: `python3 -B .github/scripts/pi-ownership-diagnostics.test.py -v`.
+Synthetic log and filesystem controls do not replace that real cancellation exercise.
+Then join runner event timestamps and observed restriction bounds with the actual GitHub step start/end timestamps and the reviewed workflow `timeout-minutes`.
+A successful lease renewal inside the restriction is positive evidence for that renewal; absence alone is not evidence of an outage or of survival.
+Missing cancellation/deadline evidence stays unknown.
+If the evidence establishes control-connection loss, obtain review of a restriction-rule design before implementing any such change.

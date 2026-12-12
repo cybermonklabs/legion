@@ -1327,6 +1327,8 @@ exports_files(
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",
         "pi-legion-runtime-inputs.sh",
+        "pi-ownership-diagnostics.py",
+        "pi-ownership-invocation.py",
         "post-check-run.sh",
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
@@ -1392,3 +1394,33 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+
+# Scratch-only transport and diagnostic source closure; no native test selection.
+filegroup(
+    name = "pi_ownership_diagnostic_inputs",
+    srcs = [
+        "BUILD.bazel",
+        "bun_test_record.py",
+        "bun_test_run.py",
+        "own-servers-capture.py",
+        "own-servers-targets.json",
+        "pi-ownership-bazel.sh",
+        "pi-ownership-canary.py",
+        "pi-ownership-delayed-stop.py",
+        "pi-ownership-diagnostics.py",
+        "pi-ownership-diagnostics.test.py",
+        "pi-ownership-invocation.py",
+        "pi-ownership-pilot.py",
+        "pi-ownership-pilot.sh",
+        "pi-ownership-protocol.test.py",
+        "pi-ownership-receipts.py",
+        "//bazel:all_files",
+        "//bazel/bun:all_files",
+        "//bazel/nats:all_files",
+        "//packages/dispatch:e2e_files",
+        "//packages/envoy-client:test_support",
+        "//packages/pi-envoy:all_files",
+        "//scripts/e2e/lib:process-tree.sh",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
