@@ -888,20 +888,31 @@ what they did, so a live run that ran nothing cannot read as a pass. Run it from
 ```bash
 BROKER_GCP_LIVE_PROJECT=<project number> BROKER_GCP_LIVE_KMS_KEY=<key name> \
   scripts/store-live-check.sh gcp
+BROKER_ONEPASSWORD_LIVE_VAULT=<test vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-write token> \
+  OP_SERVICE_ACCOUNT_TOKEN_READONLY=<read-only token> scripts/store-live-check.sh onepassword
 ```
 
-The store is named by its registry id. Today the one store with live tests is `gcp`
-(`go test -tags gcplive -run Live ./internal/cipher/secretstore/gcp/`), whose
-`TestGCPLiveRunsTheStoreContract` and `TestGCPLiveRunsTheWriterContract` make each contract
+The store is named by its registry id. Two stores have live tests. `gcp`
+(`go test -tags gcplive -run Live ./internal/cipher/secretstore/gcp/`) runs
+`TestGCPLiveRunsTheStoreContract` and `TestGCPLiveRunsTheWriterContract`, which make each contract
 case's secrets under a random `broker-live-<hex>-` prefix of that project and delete them when
 the case ends. The writer contract signs in from the environment, as `agent-secrets` does, and
-arms its lost answers and refusals between the writer and the wire.
+arms its lost answers and refusals between the writer and the wire. `onepassword`
+(`go test -tags onepasswordlive -run Live ./internal/cipher/secretstore/onepassword/`) runs
+`TestOnePasswordLiveRunsTheStoreContract` and `TestOnePasswordLiveRunsTheWriterContract` against
+the vault `BROKER_ONEPASSWORD_LIVE_VAULT` names, under a random `cipher-live-<hex>-` title prefix,
+beside its read-only token's denial and its two concurrent-write cases. The tests refuse the
+vault named `Agent`, by name or by id, and the `op` case needs `op` on `PATH`. Each store's run
+gets a `go test -timeout` of its own: `gcp` 10 minutes, `go test`'s default, and `onepassword`
+30 minutes. Its store contract waits out the store's read lag, and a run against the test vault
+took 907 s, so the default would cut it off as a failure.
 
 It prints `passed=N skipped=M failed=K`, each skipped or failed test's name, how many cases
 of each of the store's two live contracts passed, and where the event stream is kept
 (`STORE_LIVE_CHECK_EVENTS`, else a file of its own). It exits 0 only when N is above zero, M
 and K are both zero, and each live contract (`TestGCPLiveRunsTheStoreContract` and
-`TestGCPLiveRunsTheWriterContract` for `gcp`) passed with its store's level and at least one
+`TestGCPLiveRunsTheWriterContract` for `gcp`, `TestOnePasswordLiveRunsTheStoreContract` and
+`TestOnePasswordLiveRunsTheWriterContract` for `onepassword`) passed with its store's level and at least one
 case, so a run of some other live test alone, or of one contract alone, a contract renamed or
 deleted, is no pass. A skip counts as a failure because a
 live test skips when its variables are unset, which is the shape a live run fails in: the
@@ -913,50 +924,10 @@ a run whose store variables are unset is refused by name before go test runs.
 passed, with each contract's cases counted and its events kept, also with no events path set;
 one of another live test alone; one of the read contract alone; one of the contract with no
 case; one with a skip; one with a failed case; one that wrote no event; one with the store's
-variables unset; one naming no store; and one naming a store with no live tests.
-
-## store-forms-check.sh
-
-Runs every secret form of `agent-secrets` against a running broker on one store, the surface
-check of the CLI and the broker reading the same store:
-
-```bash
-packages/envoy/scripts/store-forms-check.sh --store memory
-DEV_BROKER_GCP_PREFIX=projects/<number>/secrets/<id prefix> DEV_BROKER_GCP_KMS_KEY_NAME=<key name> \
-  packages/envoy/scripts/store-forms-check.sh --store gcp
-```
-
-It starts `dev-broker.sh` in that store's mode and waits for the banner's last line.
-The check then reads only that block through `lib/rig-banner.sh` and takes its exports, decoding `printf %q` path values without `eval`.
-The reader refuses a repeated opening line with status 3 before setting any value; the check then exits 1 without running a form.
-With those exports, the check enrolls a pod session
-under the stack's registrar (`dev-airlock-stands enroll-pod`, as the banner's own example does)
-whose key directory `AGENT_SECRETS_KEY_DIR` names, and with the `agent-secrets` the stack built
-runs, on a fresh name `STORE_CHECK_<hex>`: `secret create` (the value piped in), `show`, `list
---json`, `set`, `retag --tier human`, `delete` and `restore`. Each write's reread is signed with
-that session, so the broker answers it with what it now serves, and a write's row needs that
-answer: `broker: serving ...` after create, set, retag and restore, `broker: ... is deleted in
-...` after delete. A reread the broker only accepted (HTTP 202, `broker: rereading ...`), its
-answer to an unsigned call, fails the row. The row also reads the write's effect back: `secret
-show --json` shows the tier retag set, the deletion delete scheduled and restore cleared (a
-restore only after a deletion is read), and the store itself, read without the CLI (the memory
-secrets file, or Secret Manager through `gcloud`), holds the value create and set wrote. `show`
-and `list --json` must name the secret. It prints `PASS <row>` (a write's with what it observed)
-or `FAIL <row>: <why>` per form and `store-forms-check: <n> rows ran, <m> passed`, and exits 0
-only when all seven passed; a stack that printed no banner, or that the session could not be
-enrolled in, runs no row and exits 1. `--control vanished` removes the secret behind the CLI's
-back after `create` (memory: from the file the broker follows; gcp: `gcloud secrets delete`), and
-the run must then fail on `show`. The GCP run leaves its secret deleted in Secret Manager's own
-sense (an expire time 30 days out); `gcloud secrets delete` removes it outright. It needs bash,
-jq and setsid (the stack runs in a session of its own), what `dev-broker.sh` needs, and for
-`--store gcp` gcloud; a missing one of jq, setsid or gcloud is refused by name, exit 2, before
-anything starts.
-`store-forms-check.test.sh` holds it to eight controls behind stand-ins for `dev-broker.sh`,
-`dev-airlock-stands` and `agent-secrets` on `PATH`, which `envoy-go-checks` runs as "Isolation
-test for store-forms-check.sh": a full pass on the broker's answers, a failed `show`, a banner
-without its exports, the vanished control, writes that change nothing, writes that take effect
-while the broker only accepts each reread, a stack the session cannot be enrolled in, and a
-machine without setsid.
+variables unset; one naming no store; one naming a store with no live tests; and the
+`onepassword` row's own: a run of both its contracts, which also reads that the stub `go` was
+given `-timeout 30m`, one of its read contract alone, one whose live tests skipped, and one with
+its three variables unset.
 
 ## aws-moto-check.sh
 
