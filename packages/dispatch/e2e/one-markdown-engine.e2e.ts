@@ -1540,30 +1540,39 @@ test("a message whose answer carries no tree draws each sample as the server's d
   });
 });
 
-/** The words a reader of the server's tree reads the link to `href` in, as one line: each text run
- *  under that link, and a hard break between two of them as a space, the link mark left out. */
+/** The words of the first run of the link to `href` in the server's tree, as a pill reads a link
+ *  (`linkWordsAt`, `markdown-engine.ts`): from the first text node under the link, each text node
+ *  under it and each hard break between two of them as a space, up to the first node that is
+ *  neither, the link mark left out. */
 function linkReading(tree: DocumentJSON | undefined, href: string): Reading[] {
-  const runs: Run[] = [];
   const linked = (node: DocumentJSON | undefined) =>
     (node?.marks ?? []).some(({ attrs, type }) => type === "link" && attrs?.href === href);
-  const visit = (node: DocumentJSON): void => {
+  const firstRun = (node: DocumentJSON): Run[] | undefined => {
     const children = node.content ?? [];
-    for (const [at, child] of children.entries()) {
-      if (linked(child) && child.text !== undefined) {
+    const start = children.findIndex((child) => linked(child) && child.text !== undefined);
+    if (start < 0) {
+      for (const child of children) {
+        const run = firstRun(child);
+        if (run !== undefined) return run;
+      }
+      return undefined;
+    }
+    const runs: Run[] = [];
+    for (let at = start; at < children.length; at += 1) {
+      const child = children[at];
+      if (child !== undefined && linked(child) && child.text !== undefined) {
         const marks = (child.marks ?? []).filter(({ type }) => type !== "link");
         runs.push({ marks: marks.map(({ type }) => type), text: child.text });
-      } else if (
-        child.type === "hardbreak" &&
-        linked(children[at - 1]) &&
-        linked(children[at + 1])
-      ) {
+      } else if (child?.type === "hardbreak" && linked(children[at + 1])) {
         runs.push({ marks: [], text: " " });
+      } else {
+        break;
       }
-      visit(child);
     }
+    return runs;
   };
-  if (tree !== undefined) visit(tree);
-  return runs.length === 0 ? [] : inlineReadings([readingOf(runs)]);
+  const runs = tree === undefined ? undefined : firstRun(tree);
+  return runs === undefined || runs.length === 0 ? [] : inlineReadings([readingOf(runs)]);
 }
 
 /** Whether `tree` holds the address `href` in a text node outside code: a reference of its own,
@@ -1596,10 +1605,11 @@ function lineWords(readings: readonly Reading[]): { text: string; marks: string[
 // the draft writes, read through the page's own parse (`draft-pills.tsx`, `draftReading`), on one
 // line. Each sample is written as a link's words to the issue `PILL-1`, and the same text is
 // stored. Where the server's display tree of it holds the link, the draft draws one pill to that
-// issue, with the link's words and their marks. Where it holds none, as for a sample of more than
-// one paragraph, the address stands as bare words, a reference of its own outside code, and the
-// draft draws one pill to that issue; where it holds neither, the draft draws none. Each named
-// sample's tree holds the link.
+// issue with the words of the link's first run (`linkReading`); a pill draws those words as plain
+// text (`DraftReading.words`, `parsed-references.ts`), so their marks are recorded, not compared.
+// Where it holds none, as for a sample of more than one paragraph, the address stands as bare
+// words, a reference of its own outside code, and the draft draws one pill to that issue; where it
+// holds neither, the draft draws none. Each named sample's tree holds the link.
 // SLOW(>=2s): every corpus and inventory sample stored, and a draft typed and its pills settled.
 test("a draft's reference pill reads each sample's words as the server's display tree of the same text does", async ({
   page,
@@ -1649,9 +1659,9 @@ test("a draft's reference pill reads each sample's words as the server's display
     }
     if (server.length > 0) {
       soft(
-        drawn.map(({ words }) => words),
+        drawn.map(({ words }) => words.text),
         `${name}: the pill against the server's link words`
-      ).toEqual([lineWords(server)]);
+      ).toEqual([lineWords(server).text]);
     } else {
       soft(
         drawn.length,
