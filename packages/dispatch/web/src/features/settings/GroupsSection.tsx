@@ -27,7 +27,7 @@ type GroupChange =
   | { name: string; members: string[]; owner?: string }
   | { name: string; members?: never };
 
-type GroupWriteAnswer = AccessGroup | WriteEmptyResponse;
+type GroupWriteAnswer = AccessGroup | WriteEmptyResponse | undefined;
 
 /** The group list contains member emails, which Dispatch only serves to full members. */
 export function GroupsSection(): ReactNode {

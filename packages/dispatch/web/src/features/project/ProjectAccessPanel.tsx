@@ -209,7 +209,7 @@ export function ProjectAccessPanel({ project }: { project: string }): ReactNode 
   const [owner, setOwner] = useState("");
   const [confirm, setConfirm] = useState<ConfirmedChange>();
   const visibilityReason = useId();
-  const action = useKeyedWrite<ProjectAccess | WriteEmptyResponse, AccessChange>({
+  const action = useKeyedWrite<ProjectAccess | WriteEmptyResponse | undefined, AccessChange>({
     inline: true,
     label: () => `${project} access`,
     method: (change) => methods[change.kind],

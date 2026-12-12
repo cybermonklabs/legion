@@ -38,13 +38,18 @@ export type Json201<O> = O extends {
   ? R
   : never;
 
+/** `undefined` for an operation that declares a `204`, whose answer has no body, and `never` for
+ *  one that declares none. */
+type NoContent<O> = O extends { responses: { 204: unknown } } ? undefined : never;
+
 /** What an operation answers a caller that reads its body: its `200`, its `201`, or both where it
- *  answers either (a create whose `201` carries the server's write advice). `undefined` for an
- *  operation whose only success is a `204`, which carries no body — which is what the transport
- *  resolves with for an empty answer. */
+ *  answers either (a create whose `201` carries the server's write advice), and `undefined` beside
+ *  them where it also declares a `204`, since the transport resolves an empty answer with
+ *  `undefined`. `undefined` alone for an operation that declares no JSON `200` or `201`, such as
+ *  one whose only success is a `204`. */
 export type Answer<O> = [Json200<O> | Json201<O>] extends [never]
   ? undefined
-  : Json200<O> | Json201<O>;
+  : Json200<O> | Json201<O> | NoContent<O>;
 
 /** An operation's path parameters, under the names the document gives them; `{}` for a route
  *  pattern that holds none. The `object &` is what lets `routeUrl` read the record's entries
