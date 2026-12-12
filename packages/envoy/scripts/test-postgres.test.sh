@@ -101,9 +101,11 @@ case $1 in
       }
       filter=${2#label=}
     fi
-    # FAKE_PS_GATE holds each lookup until the gate exists, as a daemon that does not answer would;
-    # FAKE_PS_DELAY slows each lookup; FAKE_PS_FAIL_AFTER fails every lookup after that many.
-    if [ -n "${FAKE_PS_GATE:-}" ] && [ ! -e "$FAKE_PS_GATE" ]; then
+    # FAKE_PS_GATE holds each lookup until the gate exists, as a daemon that does not answer would,
+    # or only the reaper's lookups with FAKE_PS_GATE_FOR=reaper; FAKE_PS_DELAY slows each lookup;
+    # FAKE_PS_FAIL_AFTER fails every lookup after that many.
+    if [ -n "${FAKE_PS_GATE:-}" ] && [ ! -e "$FAKE_PS_GATE" ] \
+      && { [ "${FAKE_PS_GATE_FOR:-all}" = all ] || [ "$PPID" = "$(cat "$state/reaper")" ]; }; then
       : >"$state/ps-held"
       python3 - "$FAKE_PS_GATE" <<'PY' || exit $?
 import pathlib, signal, sys, time
@@ -766,10 +768,11 @@ try:
         if took > 16:
             raise RuntimeError(f"{case}: an unanswered lookup held cleanup for {took:.1f} s")
     elif args.case == "second-interrupt-abandons-cleanup":
-        # The reaper's lookup never answers, so cleanup waits; one interrupt does not stop it, a
-        # second one does and names the label to inspect. The reaper then finishes on its own.
+        # Only the reaper's lookup never answers, so cleanup waits for the reaper; one interrupt
+        # does not stop it, a second one does and names the label to inspect. The reaper then
+        # finishes on its own.
         ps_gate = where / "ps-gate"
-        proc = start(gated_command, FAKE_PS_GATE=str(ps_gate))
+        proc = start(gated_command, FAKE_PS_GATE=str(ps_gate), FAKE_PS_GATE_FOR="reaper")
         until("the command", lambda: (where / "command-started").exists(), proc)
         command_gate.touch()
         until("the held lookup", lambda: (state / "ps-held").exists(), proc)
@@ -781,6 +784,8 @@ try:
         if status != 130:
             raise RuntimeError(f"{case}: status {status} after a second interrupt; stderr: {stderr.decode()}")
         require(stderr, f"inspect with: docker ps -a --filter label={owner()}")
+        if not (state / "exists").exists():
+            raise RuntimeError(f"{case}: the container was gone, so cleanup was not waiting for the reaper")
         ps_gate.touch()
         until("the reaper's own removal", lambda: not (state / "exists").exists(), None)
         for name in ("sentinel-labelled", "sentinel-unlabelled"):
