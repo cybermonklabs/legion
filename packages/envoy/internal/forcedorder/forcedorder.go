@@ -12,6 +12,7 @@
 package forcedorder
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -123,23 +124,26 @@ func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream s
 // information names, its leader and its replicas, read on conn. A consumer created a moment ago can
 // answer its info before its replica group has formed, with no cluster information or no leader,
 // so Hosts reads it again until the group names a leader and every replica the topology stores,
-// for up to 30 s.
+// for up to 30 s. Each read is sent again while no member answers it (testnats.ReadAgain): a new
+// group's info can draw no answer at all, and one send waited out the whole 30 s.
 func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string) []*testnats.Server {
 	t.Helper()
 	if s.Cluster == nil {
 		return s.Servers
 	}
-	js, err := conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	reads := testnats.NewReadLimit()
 	for {
-		hosts, why := s.hostsOf(js, stream, consumer)
+		hosts, why := s.hostsOf(ctx, js, reads, stream, consumer)
 		if why == "" {
 			return hosts
 		}
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil {
 			t.Fatalf("%s's replica group did not form within 30 s: %s", consumer, why)
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -148,8 +152,10 @@ func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string
 
 // hostsOf is one read of Hosts: the members consumer's cluster information names, or why it names
 // no leader, a member the cluster does not have, or fewer members than the topology stores.
-func (s *Servers) hostsOf(js natsgo.JetStreamContext, stream, consumer string) ([]*testnats.Server, string) {
-	info, err := js.ConsumerInfo(stream, consumer)
+func (s *Servers) hostsOf(ctx context.Context, js natsgo.JetStreamContext, reads *testnats.ReadLimit, stream, consumer string) ([]*testnats.Server, string) {
+	info, err := testnats.ReadAgain(ctx, reads, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+		return js.ConsumerInfo(stream, consumer, natsgo.Context(ctx))
+	})
 	switch {
 	case err != nil:
 		return nil, err.Error()

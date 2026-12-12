@@ -338,6 +338,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	defer func() { _ = sub.Unsubscribe() }()
 	var got []uint64
 	deadline := time.Now().Add(forcedWindow)
+	reads := testnats.NewReadLimit()
 	for time.Now().Before(deadline) {
 		msgs, _ := sub.Fetch(forcedMessages, natsgo.MaxWait(time.Second))
 		for _, msg := range msgs {
@@ -346,7 +347,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 			}
 			_ = msg.Ack()
 		}
-		if drained(js, name, seqs[len(seqs)-1], r.Cluster != nil, deadline) {
+		if drained(js, name, seqs[len(seqs)-1], r.Cluster != nil, reads, deadline) {
 			break
 		}
 	}
@@ -368,13 +369,15 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 // the info must name the consumer's leader: a member that has not created the consumer's Raft group
 // yet answers the info from its assignment alone, with no cluster information and every count and
 // sequence 0 (nats-server v2.15.1 jetstream_api.go:5685-5701), which is no state of the consumer's.
-// An info not answered by deadline reports nothing.
-func drained(js natsgo.JetStreamContext, name string, last uint64, clustered bool, deadline time.Time) bool {
-	left := time.Until(deadline)
-	if left <= 0 {
-		return false
-	}
-	info, err := js.ConsumerInfo(Stream, name, natsgo.MaxWait(left))
+// Its read is one send, bounded by reads' run (testnats.ReadWithin) as well as by deadline: a send
+// the server leaves unanswered reports nothing at the end of that bound, and the read goes on
+// fetching rather than waiting out the rest of the window with its fetches stopped.
+func drained(js natsgo.JetStreamContext, name string, last uint64, clustered bool, reads *testnats.ReadLimit, deadline time.Time) bool {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	info, err := testnats.ReadWithin(ctx, reads, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+		return js.ConsumerInfo(Stream, name, natsgo.Context(ctx))
+	})
 	if err != nil || clustered && (info.Cluster == nil || info.Cluster.Leader == "") {
 		return false
 	}

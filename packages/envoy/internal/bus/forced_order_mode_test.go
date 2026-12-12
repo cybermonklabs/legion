@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // The steps of the forced-order rows that name the consumer naming mode: everything else in the
@@ -61,25 +62,21 @@ func forcedName(start SessionConsumerStart, _ string) string { return start.Name
 // a consumer that delivers nothing until it is led
 // (TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs).
 //
-// Each read of the info is sent again while the server leaves it unanswered (readAgain), as a
-// start's reads of a stream are. nats-server v2.15.1 answers a CONSUMER.INFO from no member while
-// the consumer's new group has no leader and its preferred member has not applied the assignment:
-// a member that has made the group and is not the preferred one bails with no answer
-// (jetstream_api.go:5706-5716), and a member that has not applied the assignment answers nothing
-// while the meta group has a leader (:5641-5646). nats.go sends a request once, so a read sent
-// into that moment drew no answer within the whole of ctx, which read as a consumer with no
-// leader: the registration row waited out forcedLed, 60 s, and a read inside delivered's window
-// closed it with nothing delivered.
+// Each read of the info is sent again while the server leaves it unanswered (testnats.ReadAgain,
+// which names the moments nats-server v2.15.1 answers a CONSUMER.INFO from no member). nats.go
+// sends a request once, so a read sent into such a moment, bound to the whole of ctx, drew no
+// answer within it, which read as a consumer with no leader: the registration row waited out
+// forcedLed, 60 s, and a read inside delivered's window closed it with nothing delivered.
 func forcedPull(ctx context.Context, consumers *SessionConsumers, start SessionConsumerStart, sessionID string) (*SessionPull, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, forcedLed)
 		defer cancel()
 	}
-	limit := readLimitOf(ctx)
-	read := func() (*jetstream.ConsumerInfo, error) { return consumers.info(ctx, start.Name) }
+	limit := testnats.NewReadLimit()
+	read := func(ctx context.Context) (*jetstream.ConsumerInfo, error) { return consumers.info(ctx, start.Name) }
 	for {
-		info, err := readAgain(ctx, consumers.logger, "the CONSUMER.INFO of "+start.Name, limit, read)
+		info, err := testnats.ReadAgain(ctx, limit, read)
 		if err == nil && consumerLed(consumers, info) {
 			return consumers.Pull(ctx, sessionID, start.Name)
 		}

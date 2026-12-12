@@ -135,7 +135,10 @@ func (r *protocolRig) releaseAndRestart(t *testing.T, mark int, held forcedorder
 }
 
 // delivered reads consumer name for protocolWindow, acking each, until it has every one of until,
-// and answers the stream sequences, sorted and once each.
+// and answers the stream sequences, sorted and once each. Its read of the consumer is sent again
+// while no member answers it (testnats.ReadAgain), each send bounded by one run of reads, so a
+// CONSUMER.INFO the server leaves unanswered costs that bound rather than the rest of the window.
+// internal/bus's forcedPull reads its consumer the same way.
 func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uint64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), protocolWindow)
@@ -149,8 +152,12 @@ func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uin
 		}
 		return true
 	}
+	reads := testnats.NewReadLimit()
+	read := func(ctx context.Context) (jetstream.Consumer, error) {
+		return r.live.js.Consumer(ctx, testStream, name)
+	}
 	for ctx.Err() == nil && !complete() {
-		consumer, err := r.live.js.Consumer(ctx, testStream, name)
+		consumer, err := testnats.ReadAgain(ctx, reads, read)
 		if err != nil {
 			time.Sleep(100 * time.Millisecond)
 			continue
