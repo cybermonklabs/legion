@@ -793,8 +793,52 @@ func TestAddedNamesEachNewOperationWithItsCaller(t *testing.T) {
 			"func (s *Service) save(ctx context.Context) error {\n\tack, err := s.store.Store(ctx, \"subject\", bus.PublicationID(\"id\"))\n\t_ = ack.Sequence\n\treturn err\n}\n",
 	}, "head")
 	want := "bus Client.Store: packages/envoy/internal/caller/save.go\n" +
-		"bus PublicationID: packages/envoy/internal/caller/save.go\n" +
-		"bus StoredAck: packages/envoy/internal/caller/save.go\n" +
+		"bus PublicationID: packages/envoy/internal/caller/save.go (not an operation)\n" +
+		"bus StoredAck: packages/envoy/internal/caller/save.go (not an operation)\n" +
+		"each added operation has a caller\n"
+	if out, code := runIn(t, dir, "added", base, head); code != 0 || out != want {
+		t.Errorf("added exited %d:\n%s\nwant 0:\n%s", code, out, want)
+	}
+}
+
+func TestAddedListsANewErrorValueWithoutFailing(t *testing.T) {
+	files := addedBase()
+	dir, base := newRepository(t, files)
+	head := commitFiles(t, dir, map[string]string{
+		busDir + "/client.go": replaceOnce(t, files[busDir+"/client.go"], "error { return nil }", "error { return ErrNoStreamResponder }"),
+		busDir + "/refusal.go": `package bus
+
+type noStreamResponder struct{}
+
+func (noStreamResponder) Error() string { return "no stream responder" }
+
+func (*noStreamResponder) Unwrap() error { return nil }
+
+func (*noStreamResponder) Is(target error) bool {
+	_, ok := target.(*noStreamResponder)
+	return ok
+}
+
+var ErrNoStreamResponder = &noStreamResponder{}
+`,
+	}, "return a new error value")
+	want := "bus ErrNoStreamResponder: no caller (not an operation)\n" +
+		"bus noStreamResponder.Error: no caller (not an operation)\n" +
+		"bus noStreamResponder.Is: no caller (not an operation)\n" +
+		"bus noStreamResponder.Unwrap: no caller (not an operation)\n" +
+		"each added operation has a caller\n"
+	if out, code := runIn(t, dir, "added", base, head); code != 0 || out != want {
+		t.Errorf("added exited %d:\n%s\nwant 0:\n%s", code, out, want)
+	}
+}
+
+func TestAddedListsUnusedTypesAndConstantsWithoutFailing(t *testing.T) {
+	dir, base := newRepository(t, addedBase())
+	head := commitFiles(t, dir, map[string]string{
+		busDir + "/status.go": "package bus\n\ntype StreamState int\n\nconst StreamUnavailable StreamState = 1\n",
+	}, "add result declarations")
+	want := "bus StreamState: no caller (not an operation)\n" +
+		"bus StreamUnavailable: no caller (not an operation)\n" +
 		"each added operation has a caller\n"
 	if out, code := runIn(t, dir, "added", base, head); code != 0 || out != want {
 		t.Errorf("added exited %d:\n%s\nwant 0:\n%s", code, out, want)
@@ -807,11 +851,12 @@ func TestAddedFailsOnAnOperationWithNoCaller(t *testing.T) {
 	dir, base := newRepository(t, addedBase())
 	head := commitFiles(t, dir, map[string]string{
 		busDir + "/consume.go":                        "package bus\n\n// Consume takes each message.\nfunc (c *Client) Consume() error { return nil }\n\nfunc (c *Client) drain() error { return c.Consume() }\n",
+		busDir + "/consume_options.go":                "package bus\n\ntype consumeOption func()\n\nfunc WithSlots(slots chan struct{}) consumeOption { return func() {} }\n",
 		busDir + "/bustest/bustest.go":                "package bustest\n\nimport \"github.com/sjawhar/envoy/internal/bus\"\n\n// Drain consumes on c.\nfunc Drain(c *bus.Client) error { return c.Consume() }\n",
 		envoyDir + "/internal/caller/service_test.go": "package caller\n\nimport \"testing\"\n\nfunc TestConsume(t *testing.T) { _ = (&Service{}).store.Consume() }\n",
 		envoyDir + "/internal/caller/queue.go":        "package caller\n\ntype queue struct{}\n\nfunc (queue) Consume() error { return nil }\n\nfunc (s *Service) next() error { return queue{}.Consume() }\n",
 	}, "head")
-	if out, code := runIn(t, dir, "added", base, head); code != exitDifferent || out != "bus Client.Consume: no caller\n" {
+	if out, code := runIn(t, dir, "added", base, head); code != exitDifferent || out != "bus Client.Consume: no caller\nbus WithSlots: no caller\n" {
 		t.Errorf("added exited %d:\n%s", code, out)
 	}
 }

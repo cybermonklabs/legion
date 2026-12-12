@@ -23,8 +23,8 @@ const (
 
 // added prints each exported declaration of package bus and of envoybus that head has and base
 // lacks, and for each of bus's the files of packages/envoy outside internal/bus that use it at
-// head, tests left out. It reports false on an envoybus addition and on a bus addition that no
-// such file uses; otherwise it prints "each added operation has a caller".
+// head, tests left out. It reports false on an envoybus addition or an added bus operation that no
+// such file uses; non-operations are listed without requiring a user.
 func added(r repository, base, head string, stdout io.Writer) (bool, error) {
 	b, err := r.commit(base)
 	if err != nil {
@@ -35,6 +35,7 @@ func added(r repository, base, head string, stdout io.Writer) (bool, error) {
 		return false, err
 	}
 	additions := map[string][]string{}
+	var operations map[string]bool
 	for _, dir := range []string{busDir, envoybusDir} {
 		var keys [2]map[string]bool
 		for i, commit := range []string{b, h} {
@@ -47,9 +48,12 @@ func added(r repository, base, head string, stdout io.Writer) (bool, error) {
 			}
 		}
 		for _, key := range slices.Sorted(maps.Keys(keys[1])) {
-			if !keys[0][key] {
+			if _, exists := keys[0][key]; !exists {
 				additions[dir] = append(additions[dir], key)
 			}
+		}
+		if dir == busDir {
+			operations = keys[1]
 		}
 	}
 	users := map[string]map[string]bool{}
@@ -60,12 +64,18 @@ func added(r repository, base, head string, stdout io.Writer) (bool, error) {
 	}
 	ok := true
 	for _, key := range additions[busDir] {
+		callers := "no caller"
 		if files := users[key]; len(files) > 0 {
-			fmt.Fprintf(stdout, "bus %s: %s\n", key, strings.Join(slices.Sorted(maps.Keys(files)), " "))
-		} else {
-			ok = false
-			fmt.Fprintf(stdout, "bus %s: no caller\n", key)
+			callers = strings.Join(slices.Sorted(maps.Keys(files)), " ")
 		}
+		if !operations[key] {
+			fmt.Fprintf(stdout, "bus %s: %s (not an operation)\n", key, callers)
+			continue
+		}
+		if len(users[key]) == 0 {
+			ok = false
+		}
+		fmt.Fprintf(stdout, "bus %s: %s\n", key, callers)
 	}
 	for _, key := range additions[envoybusDir] {
 		ok = false
@@ -77,8 +87,8 @@ func added(r repository, base, head string, stdout io.Writer) (bool, error) {
 	return ok, nil
 }
 
-// exportedKeys are the keys of the exported declarations of sources: each function's name, each
-// method's Receiver.Name, and each name of a const, var or type group.
+// exportedKeys maps each exported declaration's key to whether it is an operation: a function or
+// a method of an exported type. Error methods of unexported result types add no operation.
 func exportedKeys(sources map[string][]byte) (map[string]bool, error) {
 	keys := map[string]bool{}
 	for file, src := range sources {
@@ -90,19 +100,19 @@ func exportedKeys(sources map[string][]byte) (map[string]bool, error) {
 			switch d := d.(type) {
 			case *ast.FuncDecl:
 				if d.Name.IsExported() {
-					keys[declarationKey(d)] = true
+					keys[declarationKey(d)] = d.Recv == nil || ast.IsExported(receiverName(d.Recv.List[0].Type))
 				}
 			case *ast.GenDecl:
 				for _, s := range d.Specs {
 					switch s := s.(type) {
 					case *ast.TypeSpec:
 						if s.Name.IsExported() {
-							keys[s.Name.Name] = true
+							keys[s.Name.Name] = false
 						}
 					case *ast.ValueSpec:
 						for _, n := range s.Names {
 							if n.IsExported() {
-								keys[n.Name] = true
+								keys[n.Name] = false
 							}
 						}
 					}
