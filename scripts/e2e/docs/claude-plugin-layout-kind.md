@@ -23,6 +23,20 @@ The script saves that manifest and hooks file verbatim.
 The head image must name the checkout's commit.
 Neither image's plugins or other image files are replaced.
 
+## Configuration without a cluster
+
+`TestTheClaudePluginLayoutProofsFilesLoad` in `packages/daemon/internal/daemon/claude_plugin_layout_config_test.go` writes the older boot's configuration, then replaces it at the same path with the head boot's, through the same untagged writer the live driver uses.
+It loads each file through the real configuration loader with an isolated environment lookup.
+It checks the latest worker image, the complete setup argv and wrapper bytes, the Claude backend and model environment, and the release clocks.
+The YAML encoder uses two-space indentation and writes the opaque setup script as an explicitly double-quoted string to preserve every byte, including its initial newline.
+Two-space indentation alone does not preserve that newline in yaml.v3's literal form.
+
+```sh
+go -C packages/daemon test -count=1 -timeout=150s -run '^TestTheClaudePluginLayoutProofsFilesLoad$' ./internal/daemon
+```
+
+This check starts no daemon or cluster and gives no plugin, hook or argv verdict for a live launch.
+
 ## Runtime and launches
 
 The script uses the pinned kind, node image, Agent Sandbox v1.0.3 and gVisor of [`lib/kind-sandbox.sh`](lib/kind-sandbox.md).
