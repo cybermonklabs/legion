@@ -340,6 +340,9 @@ func (s *server) writingRulesAuthorization(r *http.Request, route apiRoute, acto
 		if err := json.Unmarshal(body, &input); err != nil {
 			return err
 		}
+		if err := input.validateJSONBody(body); err != nil {
+			return err
+		}
 		return s.writingRulesIssuePatch(r, &input)
 	case rulesCheckResult:
 		caller, scoped := s.callerProject(r)
@@ -420,7 +423,7 @@ func (s *server) writingRulesIssueCreate(r *http.Request, actor model.Actor, inp
 	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer); err != nil {
 		return err
 	}
-	blockers, err := normalizeIssueBlockers(input.BlockedBy)
+	waits, err := resolveIssueWaits(input.waits)
 	if err != nil {
 		return err
 	}
@@ -451,7 +454,7 @@ func (s *server) writingRulesIssueCreate(r *http.Request, actor model.Actor, inp
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	if writer.callerProject != "" {
-		if err := checkIssueCreateAccess(ctx, pool, writer.callerProject, project, parent, blockers); err != nil {
+		if err := checkIssueCreateAccess(ctx, pool, writer.callerProject, project, parent, waits); err != nil {
 			return err
 		}
 	}
@@ -510,19 +513,16 @@ func (s *server) writingRulesIssuePatch(r *http.Request, input *updateIssueInput
 	if err != nil {
 		return err
 	}
-	var blockers []string
-	if input.BlockedBy != nil {
-		blockers, err = normalizeIssueBlockers(*input.BlockedBy)
-		if err != nil {
-			return err
-		}
+	waits, err := resolveIssueWaits(input.waits)
+	if err != nil {
+		return err
 	}
 	parentKey := ""
 	if parent != nil {
 		parentKey = *parent
 	}
-	if writer.callerProject != "" && (parentKey != "" || len(blockers) != 0) {
-		if _, err := foreignDependencyTargets(ctx, pool, writer.callerProject, writer.callerProject, blockers, parentKey); err != nil {
+	if writer.callerProject != "" && (parentKey != "" || len(waits.targets) != 0) {
+		if _, err := foreignDependencyTargets(ctx, pool, writer.callerProject, writer.callerProject, waits, parentKey); err != nil {
 			return err
 		}
 	}

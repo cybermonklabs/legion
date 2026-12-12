@@ -205,6 +205,7 @@ func TestTheWritingRulesAuthorizePrivateProjectsAndParentsBeforeReturningAReader
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{writingRules: WritingRulesConfig{Extra: []reviewer.RuleSet{reviewer.RuleReaderWords}}})
 	private := rig.issue(t, privateTestProject, "Private reader", nil)
+	own := rig.issue(t, brokerTestProject, "Public reader", nil)
 	rig.makePrivate(t)
 	before := rig.written(t, private)
 	for _, version := range []string{"/api/v1", "/api/v2"} {
@@ -215,6 +216,10 @@ func TestTheWritingRulesAuthorizePrivateProjectsAndParentsBeforeReturningAReader
 			{"POST " + version + "/issues", map[string]any{"project": privateTestProject, "title": "Not permitted"}},
 			{"POST " + version + "/issues", map[string]any{"project": brokerTestProject, "title": "Not permitted", "parent": private}},
 			{"POST " + version + "/issues/" + private + "/comments", map[string]any{"body": "Not permitted"}},
+			{"POST " + version + "/issues", map[string]any{"project": brokerTestProject, "title": "Not permitted", "blocked_by": []string{private}}},
+			{"POST " + version + "/issues", map[string]any{"project": brokerTestProject, "title": "Not permitted", "needs": []string{private}, "blocked_by": []string{own}}},
+			{"PATCH " + version + "/issues/" + own, map[string]any{"title": "Not permitted", "blocked_by": []string{private}}},
+			{"PATCH " + version + "/issues/" + own, map[string]any{"title": "Not permitted", "needs": []string{private}, "blocked_by": []string{own}}},
 		} {
 			want := rig.send(t, scopedToken, strings.Fields(target.route)[0], strings.Fields(target.route)[1], target.body)
 			answer := rig.send(t, scopedToken, http.MethodPost, version+"/writing-rules", map[string]any{"route": target.route, "body": target.body})

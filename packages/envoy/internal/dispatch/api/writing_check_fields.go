@@ -86,7 +86,7 @@ var proseRegistry = map[reflect.Type]map[string]proseMark{
 	reflect.TypeFor[writingRulesInput](): {"route": markConfig, "body": markRulesDraft},
 	reflect.TypeFor[createIssueInput](): {
 		"title": markProse, "spec": markProse, "components": rawAs[issueComponentsInput](),
-		"project": markIdentifier, "parent": markIdentifier, "blocked_by": markIdentifier,
+		"project": markIdentifier, "parent": markIdentifier, "blocked_by": markIdentifier, "needs": markIdentifier,
 		"external": markIdentifier, "labels": markName, "priority": markRawPayload,
 		"assignee": markPerson, "repo": markConfig, "advances": markIdentifier, "due_date": markTime,
 	},
@@ -94,7 +94,7 @@ var proseRegistry = map[reflect.Type]map[string]proseMark{
 		"title": markProse, "components": rawAs[issueComponentsInput](),
 		"status": markEnum, "labels": markName, "labels_add": markName, "priority": markRawPayload,
 		"route": markPerson, "assignee": markPerson, "parent": markIdentifier,
-		"blocked_by": markIdentifier, "repo": markConfig, "advances": markIdentifier, "due_date": markTime,
+		"blocked_by": markIdentifier, "needs": markIdentifier, "repo": markConfig, "advances": markIdentifier, "due_date": markTime,
 	},
 	reflect.TypeFor[issueComponentsInput]():    {"reason": markProse, "mode": markEnum, "ids": markIdentifier},
 	reflect.TypeFor[rankInput]():               {"before": markIdentifier, "after": markIdentifier},

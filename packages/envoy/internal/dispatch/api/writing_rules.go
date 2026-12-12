@@ -261,8 +261,13 @@ func pendingWriteInput(rule readerRule, body json.RawMessage) (any, error) {
 
 func decodedAs[T any](body json.RawMessage) (any, error) {
 	var input T
-	err := json.Unmarshal(body, &input)
-	return input, err
+	if err := json.Unmarshal(body, &input); err != nil {
+		return input, err
+	}
+	if checked, ok := any(&input).(interface{ validateJSONBody([]byte) error }); ok {
+		return input, checked.validateJSONBody(body)
+	}
+	return input, nil
 }
 
 type pendingWriteKey struct{}

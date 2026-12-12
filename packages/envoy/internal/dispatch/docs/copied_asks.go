@@ -389,9 +389,11 @@ type documentAsks struct {
 // for the ask it closes (SettleCopiesOf), whose copies then show it. The boot's restoration finds
 // the copies of every ask it restores the same way and marks them with the asks' own documents
 // (owedSettlementsOfRestored). The pending rows (markSettlementPending, one statement however many
-// copies there are) keep the debt across a restart, for the resumption to arm.
-func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
-	copies, err := lockedCopiesOf(ctx, tx, documents...)
+// copies there are) keep the debt across a restart, for the resumption to arm. ahead, where it is
+// set, is the reads an answer's or a resolution's write of its block makes next, which the copies
+// read takes with it (lockedCopiesOf, blockWriteReads).
+func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, documents ...documentAsks) ([]string, error) {
+	copies, err := lockedCopiesOf(ctx, tx, ahead, documents...)
 	if err != nil || len(copies) == 0 {
 		return nil, err
 	}
@@ -414,7 +416,12 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]
 // The caller has taken no pending row and appended no event. A copy's settlement waits on the row
 // this marks holding its own owner lock and room lock, which the caller never takes, and deletes
 // its own row before it appends an event, so the two can wait on each other in only one direction.
-func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
+//
+// Where ahead is set, the copies reads go out after the copy locks in one batch with the reads
+// ahead queues (blockWriteReads), one round trip, and ahead keeps what those found once it has run;
+// the batch's results are read in order, and the first that fails is the error answered. Where
+// it is nil, each document's copies are read in a statement of their own (copiesOf).
+func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, documents ...documentAsks) ([]string, error) {
 	var projects []string
 	for _, document := range documents {
 		if document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask model.Ask) bool { return ask.BlockID != nil }) {
@@ -431,12 +438,26 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) (
 		}
 	}
 	var copies []string
-	for _, document := range documents {
-		found, err := copiesOf(ctx, tx, document)
-		if err != nil {
+	// kept for one release: roll-window-attributes
+	// kept for one release: stored-ask-state
+	if ahead != nil {
+		b := &pgx.Batch{}
+		for _, document := range documents {
+			queueCopiesOf(b, document, &copies)
+		}
+		ahead.queue(b)
+		if err := tx.SendBatch(ctx, b).Close(); err != nil {
 			return nil, err
 		}
-		copies = append(copies, found...)
+		ahead.keep()
+	} else {
+		for _, document := range documents {
+			found, err := copiesOf(ctx, tx, document)
+			if err != nil {
+				return nil, err
+			}
+			copies = append(copies, found...)
+		}
 	}
 	slices.Sort(copies)
 	return slices.Compact(copies), nil
@@ -464,21 +485,13 @@ func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]s
 }
 
 // copiesOf reads the other documents of document's owner holding the block of one of its asks with
-// no ask of their own under that block's id (owedCopiesQuery), with the block ids and their
-// opener's patterns paired as copyOpenerArgs pairs them.
+// no ask of their own under that block's id (copiesStatement).
 func copiesOf(ctx context.Context, tx store.Queryer, document documentAsks) ([]string, error) {
-	var blockIDs []string
-	for _, ask := range document.asks {
-		if ask.BlockID != nil {
-			blockIDs = append(blockIDs, *ask.BlockID)
-		}
-	}
-	if len(blockIDs) == 0 {
+	query, args, blocks := copiesStatement(document)
+	if !blocks {
 		return nil, nil
 	}
-	ids, patterns := copyOpenerArgs(blockIDs...)
-	query, ownerKey := owedCopiesQuery(document.owner)
-	rows, err := tx.Query(ctx, query, ids, document.artifactID, ownerKey, patterns)
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("find copies of asks: %w", err)
 	}
@@ -487,6 +500,41 @@ func copiesOf(ctx context.Context, tx store.Queryer, document documentAsks) ([]s
 		return nil, fmt.Errorf("read copies of asks: %w", err)
 	}
 	return copies, nil
+}
+
+// queueCopiesOf queues copiesOf's read of document in b, which adds what it finds to copies once
+// b has run.
+func queueCopiesOf(b *pgx.Batch, document documentAsks, copies *[]string) {
+	query, args, blocks := copiesStatement(document)
+	if !blocks {
+		return
+	}
+	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
+		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("read copies of asks: %w", err)
+		}
+		*copies = append(*copies, found...)
+		return nil
+	})
+}
+
+// copiesStatement is the read of the copies of document's asks (owedCopiesQuery) and what it
+// binds, the block ids and their opener's patterns paired as copyOpenerArgs pairs them; false
+// where no ask of document has a block, which has no copy to read.
+func copiesStatement(document documentAsks) (string, []any, bool) {
+	var blockIDs []string
+	for _, ask := range document.asks {
+		if ask.BlockID != nil {
+			blockIDs = append(blockIDs, *ask.BlockID)
+		}
+	}
+	if len(blockIDs) == 0 {
+		return "", nil, false
+	}
+	ids, patterns := copyOpenerArgs(blockIDs...)
+	query, ownerKey := owedCopiesQuery(document.owner)
+	return query, []any{ids, document.artifactID, ownerKey, patterns}, true
 }
 
 // copyOpenerArgs is what owedCopiesQuery binds for the openers of the ask blocks under blockIDs,
@@ -519,10 +567,11 @@ func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
 // documentOwner reads the owner of the document artifactID without locking it: the owner this
 // transaction recorded for an artifacts row it is creating (Ledger.RegisterPendingArtifact), whose
 // insert is queued and which no read of the transaction finds before its write phase, else the
-// stored row's. A read of which ask a new document's blocks have (readBlockAsks) can run before
-// that insert, and reads the owner whose documents a copy's source is looked for among, as
-// addressOfDocument answers for its address.
-func documentOwner(ctx context.Context, tx store.Queryer, artifactID string) (artifactOwner, error) {
+// stored row's: as the read phase read it beside the document's ask (Ledger.RegisterArtifactOwner),
+// on a ledger that queues tx's writes, or read here. A read of which ask a new document's blocks
+// have (readBlockAsks) can run before that insert, and reads the owner whose documents a copy's
+// source is looked for among, as addressOfDocument answers for its address.
+func documentOwner(ctx context.Context, q store.Queryer, artifactID string) (artifactOwner, error) {
 	if address, pending := pendingArtifact(ctx, artifactID); pending {
 		owner := artifactOwner{Project: address.Project}
 		if address.IssueKey != "" {
@@ -530,8 +579,13 @@ func documentOwner(ctx context.Context, tx store.Queryer, artifactID string) (ar
 		}
 		return owner, nil
 	}
+	if tx, joined := q.(pgx.Tx); joined {
+		if registered, read := queueFor(ctx, tx).registeredOwner(artifactID); read {
+			return artifactOwner{IssueKey: registered.IssueKey, Project: registered.Project}, nil
+		}
+	}
 	var owner artifactOwner
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select issue_key, coalesce(project_key, '') from artifacts where id = $1
 	`, artifactID).Scan(&owner.IssueKey, &owner.Project); err != nil {
 		return artifactOwner{}, fmt.Errorf("load the document's owner: %w", err)
@@ -545,13 +599,23 @@ func documentOwner(ctx context.Context, tx store.Queryer, artifactID string) (ar
 // it, rather than at its own next edit. ask is a block ask, its BlockID and BlockArtifactID set.
 // The caller holds ask's owner lock, under which it read the ask, and calls this before it writes
 // the source's block or appends an event: the copy lock and the copies' pending rows come before
-// the source's room lock, its own pending row and its events.
+// the source's room lock, its own pending row and its events. Every caller writes ask's block
+// right after it (KeepAskBlockInStep), so on a ledger that queues its writes this first takes the
+// document owner's lock with the read of the issue's state and the retirement beside it, which
+// that write's retire check takes from the ledger, and sends the reads that write makes next with
+// the copies read, in one batch after the copy lock (readAheadOfBlockWrite).
 func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	tx, document, err := blockAskDocument(ctx, ask)
 	if err != nil {
 		return err
 	}
-	copies, err := owedCopiesOf(ctx, tx, document)
+	// kept for one release: roll-window-attributes
+	// kept for one release: stored-ask-state
+	ahead, err := readAheadOfBlockWrite(ctx, tx, document.artifactID)
+	if err != nil {
+		return err
+	}
+	copies, err := owedCopiesOf(ctx, tx, ahead, document)
 	if err != nil {
 		return err
 	}
@@ -572,7 +636,7 @@ func (s *Service) CopiesOf(ctx context.Context, ask model.Ask) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	return lockedCopiesOf(ctx, tx, document)
+	return lockedCopiesOf(ctx, tx, nil, document)
 }
 
 // ReadCopiesOf answers what CopiesOf answers, read from the pool with no transaction, lock or

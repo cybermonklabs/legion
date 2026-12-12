@@ -247,6 +247,7 @@ const updatedIssue = writeObject({
   due_date: issueFields.due_date,
   labels: issueFields.labels.nullish(),
   blocked_by: issueFields.blocked_by.nullish(),
+  needs: issueFields.needs.nullish(),
   advances: z.array(advance).nullable().optional(),
   external_links: z.array(externalLink).nullish(),
   advice,
