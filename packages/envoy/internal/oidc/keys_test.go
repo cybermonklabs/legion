@@ -200,16 +200,29 @@ func TestAKeysDeadlineCutsTheReadOfAnOldSetToTheCachedKey(t *testing.T) {
 	keys.Lifetime, keys.MinRefresh = time.Millisecond, time.Millisecond
 	fake.Advance(10 * time.Millisecond)
 	issuer.HoldKeys(t)
-	deadline, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	deadline, cancel := fake.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	ctx := WithKeysDeadline(context.Background(), deadline)
-	start := time.Now()
-	key, err := keys.Key(ctx, "exchange-key", testAlgorithm)
-	if err != nil || key == nil {
-		t.Fatalf("Key on a set past Lifetime + MinRefresh, its read slower than the keys deadline: %v, want the cached key", err)
+	type answer struct {
+		key crypto.PublicKey
+		err error
 	}
-	if elapsed := time.Since(start); elapsed < 40*time.Millisecond || elapsed > 500*time.Millisecond {
-		t.Fatalf("Key answered after %s, want it at its 50 ms keys deadline, after waiting on the read", elapsed.Round(time.Millisecond))
+	answered := make(chan answer, 1)
+	go func() {
+		key, err := keys.Key(ctx, "exchange-key", testAlgorithm)
+		answered <- answer{key, err}
+	}()
+	testwait.Until(t, "the old set's refresh to reach the held issuer", func() (int, bool) {
+		fetches := issuer.JWKSFetches()
+		return fetches, fetches >= 2
+	})
+	fake.Advance(50 * time.Millisecond)
+	got := testwait.Receive(t, "the old set to answer at the keys deadline while its refresh is held", answered)
+	if got.err != nil || got.key == nil {
+		t.Fatalf("Key on a set past Lifetime + MinRefresh, its read held past the keys deadline: %v, want the cached key", got.err)
+	}
+	if ctx.Err() != nil || !errors.Is(deadline.Err(), context.DeadlineExceeded) || inFlight(keys) == nil {
+		t.Fatalf("Key answered with caller error %v, keys deadline %v and read in flight %t, want a live caller, a passed deadline and the held read", ctx.Err(), deadline.Err(), inFlight(keys) != nil)
 	}
 }
 
@@ -402,29 +415,40 @@ func TestASecondTokenForANewKeyJoinsTheReadUnderWay(t *testing.T) {
 func TestCallersWithAKeysDeadlineShareOneReadThatIsKept(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, _ := keysFor(t, issuer, "exchange-key")
-	issuer.DelayKeys(500 * time.Millisecond)
+	release := issuer.HoldKeys(t)
+	fake := clocktest.New(time.Now())
 	const callers = 50
 	var wg sync.WaitGroup
 	errs := make([]error, callers)
 	live := make([]error, callers)
 	start := make(chan struct{})
+	waiting := make(chan struct{}, callers)
 	for i := range callers {
+		deadline, cancel := fake.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		ctx := &heldWait{Context: WithKeysDeadline(context.Background(), deadline), hold: func() {
+			waiting <- struct{}{}
+		}}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-start
-			deadline, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-			defer cancel()
-			ctx := WithKeysDeadline(context.Background(), deadline)
 			_, errs[i] = keys.Key(ctx, "exchange-key", testAlgorithm)
 			live[i] = ctx.Err()
 		}()
 	}
-	began := time.Now()
 	close(start)
-	wg.Wait()
-	if waited := time.Since(began); waited > 400*time.Millisecond {
-		t.Fatalf("the callers took %s to leave, want each at its 100 ms keys deadline, before the 500 ms read ends", waited.Round(time.Millisecond))
+	for range callers {
+		testwait.Receive(t, "a caller to join the shared key-set read", waiting)
+	}
+	testwait.Until(t, "the shared key-set read to reach the held issuer", func() (int, bool) {
+		fetches := issuer.JWKSFetches()
+		return fetches, fetches >= 1
+	})
+	fake.Advance(100 * time.Millisecond)
+	testwait.Returns(t, "all callers to leave at their keys deadlines", wg.Wait)
+	if inFlight(keys) == nil {
+		t.Fatal("the shared key-set read ended before the issuer released it")
 	}
 	for i, err := range errs {
 		if !errors.Is(err, ErrKeySet) || live[i] != nil {
@@ -434,11 +458,11 @@ func TestCallersWithAKeysDeadlineShareOneReadThatIsKept(t *testing.T) {
 	if fetches := issuer.JWKSFetches(); fetches != 1 {
 		t.Fatalf("key set read %d times for %d callers, want 1", fetches, callers)
 	}
+	release()
 	testwait.Until(t, "the read the callers shared to land", func() (time.Time, bool) {
 		_, fetched := keys.state()
 		return fetched, !fetched.IsZero()
 	})
-	issuer.DelayKeys(0)
 	if _, err := keys.Key(context.Background(), "exchange-key", testAlgorithm); err != nil {
 		t.Fatalf("a plain Key once the background read has landed: %v, want the kept set", err)
 	}
@@ -448,8 +472,8 @@ func TestCallersWithAKeysDeadlineShareOneReadThatIsKept(t *testing.T) {
 }
 
 // A stale set (older than Lifetime, by less than MinRefresh) that holds the key asked for answers
-// at once, with no wait for its refresh from a key set 500 ms slow: the refresh runs in the
-// background, and the set it reads is kept.
+// without waiting for either its held refresh or its unpassed keys deadline. The refresh runs in
+// the background, and the set it reads is kept.
 func TestAStaleSetThatHoldsTheKeyAnswersAtOnceAndRefreshesInTheBackground(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, _ := keysFor(t, issuer, "exchange-key")
@@ -461,28 +485,31 @@ func TestAStaleSetThatHoldsTheKeyAnswersAtOnceAndRefreshesInTheBackground(t *tes
 	_, first := keys.state()
 	keys.Lifetime = time.Millisecond
 	fake.Advance(keys.Lifetime)
-	issuer.DelayKeys(500 * time.Millisecond)
-	budget, cancel := context.WithTimeout(context.Background(), time.Second)
+	release := issuer.HoldKeys(t)
+	budget, cancel := fake.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	ctx := WithKeysDeadline(context.Background(), budget)
-	start := time.Now()
-	key, err := keys.Key(ctx, "exchange-key", testAlgorithm)
-	if err != nil || key == nil {
-		t.Fatalf("Key with a stale set that holds the key: %v, want the cached key", err)
+	type answer struct {
+		key crypto.PublicKey
+		err error
 	}
-	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
-		t.Fatalf("Key answered after %s, want at once from the cached set, not after the refresh or the keys deadline", elapsed.Round(time.Millisecond))
+	answered := make(chan answer, 1)
+	go func() {
+		key, err := keys.Key(ctx, "exchange-key", testAlgorithm)
+		answered <- answer{key, err}
+	}()
+	got := testwait.Receive(t, "the stale set to answer before its held refresh or keys deadline ends", answered)
+	if got.err != nil || got.key == nil {
+		t.Fatalf("Key with a stale set that holds the key: %v, want the cached key", got.err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, fetched := keys.state(); fetched.After(first) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the background refresh never landed within 5 s (key set read %d times)", issuer.JWKSFetches())
-		}
-		time.Sleep(20 * time.Millisecond)
+	if budget.Err() != nil || inFlight(keys) == nil {
+		t.Fatalf("Key answered with keys deadline %v and read in flight %t, want an unpassed deadline and the held refresh", budget.Err(), inFlight(keys) != nil)
 	}
+	release()
+	testwait.Until(t, "the background refresh to keep the set it read", func() (time.Time, bool) {
+		_, fetched := keys.state()
+		return fetched, fetched.After(first)
+	})
 	if fetches := issuer.JWKSFetches(); fetches != 2 {
 		t.Fatalf("key set read %d times, want 2: the first read and one background refresh", fetches)
 	}
@@ -909,22 +936,30 @@ func TestAKeysDeadlineEndsTheWaitAsUnavailable(t *testing.T) {
 	keys, signing := keysFor(t, issuer, "signing-key")
 	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
 	sound := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
-	issuer.DelayKeys(3 * time.Second)
-
-	deadline, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	issuer.HoldKeys(t)
+	fake := clocktest.New(time.Now())
+	deadline, cancel := fake.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	ctx := WithKeysDeadline(context.Background(), deadline)
-	start := time.Now()
-	_, err := verifier.Verify(ctx, sound)
-	elapsed := time.Since(start)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := verifier.Verify(ctx, sound)
+		answered <- err
+	}()
+	testwait.Until(t, "the verification's key-set read to reach the held issuer", func() (int, bool) {
+		fetches := issuer.JWKSFetches()
+		return fetches, fetches >= 1
+	})
+	fake.Advance(200 * time.Millisecond)
+	err := testwait.Receive(t, "the verification to leave at its keys deadline", answered)
 	if !errors.Is(err, ErrIssuerUnavailable) || errors.Is(err, ErrCancelled) || errors.Is(err, ErrSignature) {
 		t.Fatalf("Verify past its keys deadline = %v, want ErrIssuerUnavailable and neither ErrCancelled nor ErrSignature", err)
 	}
 	if ctx.Err() != nil {
 		t.Fatalf("the keys deadline ended the caller's context: %v", ctx.Err())
 	}
-	if elapsed > time.Second {
-		t.Fatalf("Verify answered after %s, want it at its 200 ms keys deadline, not the read's end", elapsed.Round(time.Millisecond))
+	if !errors.Is(deadline.Err(), context.DeadlineExceeded) || inFlight(keys) == nil {
+		t.Fatalf("Verify answered with keys deadline %v and read in flight %t, want a passed deadline and the held read", deadline.Err(), inFlight(keys) != nil)
 	}
 }
 
