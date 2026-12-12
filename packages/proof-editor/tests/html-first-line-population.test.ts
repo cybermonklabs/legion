@@ -336,11 +336,10 @@ async function holdToTree(
   name: string,
   writer: Writer | "Go",
   first: string,
-  tree: DocumentJSON,
+  want: string,
   into: Failure[]
 ): Promise<void> {
   const writerName = writer === "Go" ? writer : writer.name;
-  const want = treeJSON(engine, tree);
   const reading = engineRead(engine, first);
   if (!("json" in reading) || reading.json !== want) {
     into.push(
@@ -419,17 +418,18 @@ async function writeValue(
     const tree = rowTree(shape, row, follower);
     opensInEngine.go[at] = opens(goSites[at]);
     if (opensInEngine.go[at] || opensInGo.go[at]) {
-      const want = wantTree(shape, row, follower, false);
+      const want = treeJSON(tool.engine, wantTree(shape, row, follower, false));
       await holdToTree(tool.engine, value, name, "Go", goWritings[at] ?? "", want, into);
     }
-    const want = wantTree(shape, row, follower, true);
+    let editorWant: string | undefined;
     for (const writer of [writers.live, writers.headless]) {
       const key = writer === writers.live ? "live" : "headless";
       const writing = await write(name, writer, tree);
       written[key][at] = writing;
       opensInEngine[key][at] = opens(sites[key][at]);
       if (opensInEngine[key][at] || (sites.goVerdicts && opensInGo[key][at])) {
-        await holdToTree(tool.engine, value, name, writer, writing, want, into);
+        editorWant ??= treeJSON(tool.engine, wantTree(shape, row, follower, true));
+        await holdToTree(tool.engine, value, name, writer, writing, editorWant, into);
       } else if (!sites.goVerdicts) {
         undecided++;
       }
