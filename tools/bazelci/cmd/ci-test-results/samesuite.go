@@ -140,7 +140,7 @@ type sameSuitePair struct {
 	Head        []suiteUnit `json:"head"`
 	HeadResult  string      `json:"head_result"`
 	UnitChanged bool        `json:"unit_changed"`
-	// Status is same or declared, which pass, or missing, unit-changed or no-step, which fail.
+	// Status is same or declared, which pass, or missing or no-step, which fail.
 	Status string `json:"status"`
 	key    string
 }
@@ -239,8 +239,8 @@ func unitSet(us []suiteUnit) []string {
 
 // sameSuite finds, for each moved test, each suite that ran it at the base and requires the test
 // to pass at the head in a report of that suite, in the test's new package. A Bazel unit's pair
-// also needs the same race setting and tags. A native pair needs the same unit and each report's
-// producing step: it is DECLARED, never compared on flags.
+// also needs the same race setting and tags. A native pair needs each report's producing step: it
+// is DECLARED, never compared on flags. Either may run in another unit of the suite at the head.
 func sameSuite(m *proofManifest, reports []sameSuiteReport) []sameSuiteMove {
 	var moves []sameSuiteMove
 	for _, mv := range m.Moves {
@@ -296,8 +296,6 @@ func sameSuite(m *proofManifest, reports []sameSuiteReport) []sameSuiteMove {
 				pair.Status = "missing"
 			case !pair.Native:
 				pair.Status = "same"
-			case pair.UnitChanged:
-				pair.Status = "unit-changed"
 			default:
 				pair.Status = "declared"
 			}
@@ -313,19 +311,32 @@ func sameSuite(m *proofManifest, reports []sameSuiteReport) []sameSuiteMove {
 	return moves
 }
 
-// declaredLine is a native pair's DECLARED row: the declared command and producing step of its
-// base report and, where they differ, of its head report.
+// declaredLine is a native pair's DECLARED row: the declared command, unit and producing step of
+// its base reports and, where they differ, of its head reports.
 func declaredLine(move sameSuiteMove, pair sameSuitePair) string {
-	b, h := pair.Base[0], pair.Head[0]
-	line := fmt.Sprintf("DECLARED %s suite=%s unit=%q native_command=%q", move.Test, pair.Suite, b.unit(), strings.Join(b.Native.Command, " "))
-	if !slices.Equal(b.Native.Command, h.Native.Command) {
-		line += fmt.Sprintf(" head_native_command=%q", strings.Join(h.Native.Command, " "))
+	native := func(us []suiteUnit, field func(*nativeStep) string) string {
+		var values []string
+		for _, u := range us {
+			values = append(values, field(u.Native))
+		}
+		slices.Sort(values)
+		return strings.Join(slices.Compact(values), "|")
 	}
-	line += fmt.Sprintf(" step=%q", b.Native.Step)
-	if b.Native.Step != h.Native.Step {
-		line += fmt.Sprintf(" head_step=%q", h.Native.Step)
+	command := func(n *nativeStep) string { return strings.Join(n.Command, " ") }
+	step := func(n *nativeStep) string { return n.Step }
+	line := fmt.Sprintf("DECLARED %s suite=%s unit=%q", move.Test, pair.Suite, units(pair.Base))
+	if pair.UnitChanged {
+		line += fmt.Sprintf(" head_unit=%q", units(pair.Head))
 	}
-	return line + fmt.Sprintf(" base=%s head=%s", b.Commit, h.Commit)
+	line += fmt.Sprintf(" native_command=%q", native(pair.Base, command))
+	if h := native(pair.Head, command); h != native(pair.Base, command) {
+		line += fmt.Sprintf(" head_native_command=%q", h)
+	}
+	line += fmt.Sprintf(" step=%q", native(pair.Base, step))
+	if h := native(pair.Head, step); h != native(pair.Base, step) {
+		line += fmt.Sprintf(" head_step=%q", h)
+	}
+	return line + fmt.Sprintf(" base=%s head=%s", pair.Base[0].Commit, pair.Head[0].Commit)
 }
 
 // baseSteps names the producing step of each native base report of a failing pair, so a consumer
@@ -373,8 +384,6 @@ func runSameSuite(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 				lines = append(lines, declaredLine(move, pair))
 			case "missing":
 				lines = append(lines, "MISSING "+line+baseSteps(pair)+" result="+pair.HeadResult)
-			case "unit-changed":
-				lines = append(lines, "UNIT "+line+baseSteps(pair))
 			case "no-step":
 				var problems []string
 				for _, u := range append(slices.Clone(pair.Base), pair.Head...) {

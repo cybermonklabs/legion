@@ -3,11 +3,12 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_test(
     name = "ci-test-results_test",
     srcs = [
+        "measurement_test.go",
         "reports_test.go",
         "samesuite_test.go",
-        "source_test.go",
     ],
     embed = [":ci-test-results_lib"],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )
 
 go_library(
@@ -15,6 +16,7 @@ go_library(
     srcs = [
         "main.go",
         "manifest.go",
+        "measurement.go",
         "race.go",
         "readers.go",
         "reports.go",
@@ -33,6 +35,8 @@ go_library(
     deps = [
         "//tools/bazelci/bep",
         "//tools/bazelci/github",
+        "@com_github_bazelbuild_buildtools//build",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 

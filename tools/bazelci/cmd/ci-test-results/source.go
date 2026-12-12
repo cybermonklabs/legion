@@ -3,13 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -166,6 +164,23 @@ func (r *sourceRepo) blob(ctx context.Context, oid string) ([]byte, error) {
 	return r.git(ctx, "--git-dir="+r.dir, "cat-file", "blob", oid)
 }
 
+// prefetch fetches the blobs a proof is about to read in one request, the request Git's lazy fetch
+// of a partial clone makes for one object at a time. A diagnostic reads only local objects.
+func (r *sourceRepo) prefetch(ctx context.Context, oids []string) error {
+	if !r.live || len(oids) == 0 {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "git", "--git-dir="+r.dir, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin")
+	cmd.Env = childEnv("GIT_TERMINAL_PROMPT=0")
+	cmd.Stdin = strings.NewReader(strings.Join(oids, "\n") + "\n")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git fetch of %d blobs: %w: %s", len(oids), err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
 type buildFile struct {
 	path    string
 	content []byte
@@ -238,29 +253,18 @@ func (r *sourceRepo) targetAttributes(ctx context.Context, sha, directory string
 	return nil
 }
 
-// changed lists the paths whose entries differ between two commits' trees, with their status.
-func (r *sourceRepo) changed(ctx context.Context, from, to string) ([]string, error) {
-	for _, sha := range []string{from, to} {
-		if err := r.have(ctx, sha); err != nil {
-			return nil, err
-		}
-	}
-	out, err := r.git(ctx, "--git-dir="+r.dir, "diff-tree", "-r", "-z", "--no-renames", "--name-status", from, to)
+// fileAt reads the file at a path of the commit's tree.
+func (r *sourceRepo) fileAt(ctx context.Context, sha, file string) ([]byte, error) {
+	entries, err := r.entries(ctx, sha, path.Dir(file))
 	if err != nil {
 		return nil, err
 	}
-	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
-	if len(fields) == 1 && fields[0] == "" {
-		return nil, nil
+	for _, e := range entries {
+		if e.Path == file && e.Type == "blob" {
+			return r.blob(ctx, e.OID)
+		}
 	}
-	if len(fields)%2 != 0 {
-		return nil, errors.New("unexpected diff-tree output")
-	}
-	var changes []string
-	for i := 0; i < len(fields); i += 2 {
-		changes = append(changes, fields[i]+" "+fields[i+1])
-	}
-	return changes, nil
+	return nil, fmt.Errorf("commit %s has no file %s", sha, file)
 }
 
 // localCandidate reads, in a diagnostic, the pull request's head and its merge base from the local
@@ -282,120 +286,4 @@ func (r *sourceRepo) localCandidate(ctx context.Context, number int64, baseRef s
 		return "", "", err
 	}
 	return refs[0], strings.TrimSpace(string(base)), nil
-}
-
-// hunkRecord is one hunk of a measurement commit's diff against its base and the class the
-// provider gives it: an `external` test-selection tag in a BUILD file, the go-test-events-upload
-// step added to a workflow, or other.
-type hunkRecord struct {
-	Path  string `json:"path"`
-	Class string `json:"class"`
-}
-
-// measurementHunks reads the complete diff from base to commit and classifies every hunk.
-func (r *sourceRepo) measurementHunks(ctx context.Context, base, commit string) ([]hunkRecord, error) {
-	for _, sha := range []string{base, commit} {
-		if err := r.have(ctx, sha); err != nil {
-			return nil, err
-		}
-	}
-	out, err := r.git(ctx, "--git-dir="+r.dir, "diff", "--no-color", "--no-renames", "--no-ext-diff", "--unified=0", base, commit)
-	if err != nil {
-		return nil, err
-	}
-	return diffHunks(out), nil
-}
-
-// diffHunks classifies each hunk of a `git diff --unified=0`. A file change that has no text
-// hunk, such as a mode change or a binary file, is other.
-func diffHunks(diff []byte) []hunkRecord {
-	var hunks []hunkRecord
-	var file string
-	var removed, added []string
-	inHunk, fileHunks := false, 0
-	flush := func() {
-		if inHunk {
-			hunks = append(hunks, hunkRecord{file, classifyHunk(file, removed, added)})
-			fileHunks++
-		}
-		inHunk, removed, added = false, nil, nil
-	}
-	endFile := func() {
-		flush()
-		if file != "" && fileHunks == 0 {
-			hunks = append(hunks, hunkRecord{file, "other"})
-		}
-		fileHunks = 0
-	}
-	for _, line := range strings.Split(string(diff), "\n") {
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			endFile()
-			_, b, _ := strings.Cut(line, " b/")
-			file = b
-		case strings.HasPrefix(line, "@@"):
-			flush()
-			inHunk = true
-		case inHunk && strings.HasPrefix(line, "-"):
-			removed = append(removed, line[1:])
-		case inHunk && strings.HasPrefix(line, "+"):
-			added = append(added, line[1:])
-		}
-	}
-	endFile()
-	return hunks
-}
-
-// otherPaths names, once each and in diff order, the paths of the hunks classified other.
-func otherPaths(hunks []hunkRecord) []string {
-	var paths []string
-	for _, h := range hunks {
-		if h.Class == "other" && !slices.Contains(paths, h.Path) {
-			paths = append(paths, h.Path)
-		}
-	}
-	return paths
-}
-
-// uploadLines are the lines of the go-test-events-upload step a measurement may add to a job.
-var uploadLines = regexp.MustCompile(`^(|#.*|- name: .*|if: .*|uses: \./\.github/actions/go-test-events-upload|with:|check-run-id: \$\{\{ job\.check_run_id \}\})$`)
-
-func classifyHunk(file string, removed, added []string) string {
-	if name := path.Base(file); name == "BUILD.bazel" || name == "BUILD" {
-		strip := func(lines []string) (string, bool) {
-			s := strings.Join(lines, "")
-			had := strings.Contains(s, `"external"`)
-			s = strings.ReplaceAll(s, `"external"`, "")
-			s = strings.Map(func(r rune) rune {
-				if r == ' ' || r == '\t' || r == ',' {
-					return -1
-				}
-				return r
-			}, s)
-			// A tags attribute added for the tag alone, and Gazelle's `# keep` marker on it, are part
-			// of the tag change.
-			return strings.ReplaceAll(strings.ReplaceAll(s, "#keep", ""), "tags=[]", ""), had
-		}
-		r, rh := strip(removed)
-		a, ah := strip(added)
-		if r == a && (rh || ah) {
-			return "external-tag"
-		}
-	}
-	if strings.HasPrefix(file, ".github/workflows/") && len(removed) == 0 && len(added) > 0 {
-		uses := 0
-		for _, l := range added {
-			t := strings.TrimSpace(l)
-			if !uploadLines.MatchString(t) {
-				return "other"
-			}
-			if strings.HasPrefix(t, "uses: ") {
-				uses++
-			}
-		}
-		if uses == 1 {
-			return "upload-overlay"
-		}
-	}
-	return "other"
 }

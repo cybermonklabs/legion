@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	gh "github.com/sjawhar/legion/tools/bazelci/github"
+	"gopkg.in/yaml.v3"
 )
 
 // eventFields is ci.yaml's event-fields.json: the event, commit, pull request and dispatch
@@ -42,8 +44,8 @@ type checkoutRecord struct {
 }
 
 type measurementRecord struct {
-	Parents []string     `json:"parents"`
-	Hunks   []hunkRecord `json:"hunks"`
+	Parents []string          `json:"parents"`
+	Files   []measurementFile `json:"files"`
 }
 
 // candidateRecord is the pull request the runs are proof for: its current head and the merge base
@@ -60,23 +62,26 @@ type candidateRecord struct {
 // runRecord is one run attempt joined to the commit it claims, its event and selection, the
 // checkout of each counted job, its jobs and the executed reports it supplied.
 type runRecord struct {
-	RunID       int64              `json:"run_id"`
-	Attempt     int                `json:"attempt"`
-	Side        string             `json:"side"`
-	Commit      string             `json:"commit"`
-	Tree        string             `json:"tree,omitempty"`
-	Path        string             `json:"path,omitempty"`
-	Event       string             `json:"event"`
-	Conclusion  string             `json:"conclusion,omitempty"`
-	CreatedAt   *time.Time         `json:"created_at,omitempty"`
-	Selection   *eventFields       `json:"selection,omitempty"`
-	Suites      []string           `json:"suites"`
-	Checkouts   []checkoutRecord   `json:"checkouts"`
-	Jobs        []jobObservation   `json:"jobs,omitempty"`
-	Reports     []string           `json:"reports"`
-	Measurement *measurementRecord `json:"measurement,omitempty"`
-	Problems    []string           `json:"problems"`
-	reports     []preparedReport
+	RunID      int64        `json:"run_id"`
+	Attempt    int          `json:"attempt"`
+	Side       string       `json:"side"`
+	Commit     string       `json:"commit"`
+	Tree       string       `json:"tree,omitempty"`
+	Path       string       `json:"path,omitempty"`
+	Event      string       `json:"event"`
+	Conclusion string       `json:"conclusion,omitempty"`
+	CreatedAt  *time.Time   `json:"created_at,omitempty"`
+	Selection  *eventFields `json:"selection,omitempty"`
+	// InputsCommit is the run's creation commit, whose ci.yaml declares its inputs' defaults.
+	InputsCommit string             `json:"inputs_commit,omitempty"`
+	Inputs       map[string]string  `json:"effective_inputs,omitempty"`
+	Suites       []string           `json:"suites"`
+	Checkouts    []checkoutRecord   `json:"checkouts"`
+	Jobs         []jobObservation   `json:"jobs,omitempty"`
+	Reports      []string           `json:"reports"`
+	Measurement  *measurementRecord `json:"measurement,omitempty"`
+	Problems     []string           `json:"problems"`
+	reports      []preparedReport
 }
 
 // scanLog calls each with every line of a job log, without the runner's timestamp and byte-order
@@ -224,22 +229,55 @@ func (f *eventFields) labels() []string {
 	return slices.Compact(labels)
 }
 
-// differentInputs names the dispatch inputs whose values differ between two runs.
-func differentInputs(a, b *eventFields) []string {
-	var keys []string
-	for k := range a.Inputs {
-		keys = append(keys, k)
+// dispatchDefaults reads the workflow_dispatch inputs a ci.yaml declares, each with its default
+// as the run receives it: a declared default as text, else empty.
+func dispatchDefaults(content []byte) (map[string]string, error) {
+	var w struct {
+		On struct {
+			WorkflowDispatch struct {
+				Inputs map[string]struct {
+					Default any `yaml:"default"`
+				} `yaml:"inputs"`
+			} `yaml:"workflow_dispatch"`
+		} `yaml:"on"`
 	}
-	for k := range b.Inputs {
-		keys = append(keys, k)
+	if err := yaml.Unmarshal(content, &w); err != nil {
+		return nil, err
 	}
+	defaults := make(map[string]string, len(w.On.WorkflowDispatch.Inputs))
+	for name, input := range w.On.WorkflowDispatch.Inputs {
+		defaults[name] = ""
+		if input.Default != nil {
+			defaults[name] = fmt.Sprint(input.Default)
+		}
+	}
+	return defaults, nil
+}
+
+// effectiveInputs are the inputs a run ran with: ci.yaml's dispatch defaults at its creation
+// commit, overridden by the dispatch inputs its event fields record. A pull-request run records
+// none and runs with the defaults.
+func effectiveInputs(defaults map[string]string, sel *eventFields) map[string]string {
+	effective := maps.Clone(defaults)
+	for name, raw := range sel.Inputs {
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			value = string(raw)
+		}
+		effective[name] = value
+	}
+	return effective
+}
+
+// differentInputs names the inputs whose effective values differ between two runs.
+func differentInputs(a, b map[string]string) []string {
+	keys := slices.AppendSeq(slices.Collect(maps.Keys(a)), maps.Keys(b))
 	slices.Sort(keys)
-	keys = slices.Compact(keys)
 	var differ []string
-	for _, k := range keys {
-		x, xok := a.Inputs[k]
-		y, yok := b.Inputs[k]
-		if xok != yok || string(x) != string(y) {
+	for _, k := range slices.Compact(keys) {
+		x, xok := a[k]
+		y, yok := b[k]
+		if xok != yok || x != y {
 			differ = append(differ, k)
 		}
 	}
@@ -452,6 +490,19 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 		default:
 			r.Problems = append(r.Problems, fmt.Sprintf("a %s run supplies no %s evidence", r.Event, r.Side))
 		}
+		// The run's creation commit is the commit its event fields name: a dispatch's own commit, or
+		// a pull-request run's merge commit, whose ci.yaml the run read.
+		r.InputsCommit = sel.SHA
+		ci, err := src.fileAt(ctx, sel.SHA, gh.CIWorkflow)
+		var defaults map[string]string
+		if err == nil {
+			defaults, err = dispatchDefaults(ci)
+		}
+		if err != nil {
+			r.Problems = append(r.Problems, fmt.Sprintf("its inputs are unread: ci.yaml's dispatch inputs at its creation commit %s: %v", sel.SHA, err))
+		} else {
+			r.Inputs = effectiveInputs(defaults, sel)
+		}
 		// The route each head suite takes, by the class the consumer declares for it.
 		if r.Side == "head" {
 			for _, suite := range r.Suites {
@@ -473,16 +524,16 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 			if err != nil {
 				return nil, err
 			}
-			hunks, err := src.measurementHunks(ctx, m.BaseSHA, r.Commit)
+			changes, err := src.measurementFiles(ctx, m.BaseSHA, r.Commit)
 			if err != nil {
 				return nil, err
 			}
-			r.Measurement = &measurementRecord{Parents: info.Parents, Hunks: hunks}
+			r.Measurement = &measurementRecord{Parents: info.Parents, Files: changes}
 			if len(info.Parents) != 1 || info.Parents[0] != m.BaseSHA {
 				r.Problems = append(r.Problems, fmt.Sprintf("measurement commit has parents %v, not the sole parent base_sha", info.Parents))
 			}
-			if other := otherPaths(hunks); len(other) > 0 {
-				r.Problems = append(r.Problems, "measurement has other hunks, beyond an external tag or the upload overlay, in "+strings.Join(other, ", "))
+			if other := otherPaths(changes); len(other) > 0 {
+				r.Problems = append(r.Problems, "measurement changes more than an external tag or the upload overlay: "+strings.Join(other, "; "))
 			}
 		}
 	}
@@ -490,19 +541,20 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 	return runs, nil
 }
 
-// checkInputs requires equal dispatch inputs between each base and head dispatch that supply
-// reports of one suite. A difference stands only in keys an input exception names, for the
-// native envoy-go and envoy-go-race-docs leg reports it names.
+// checkInputs requires equal effective inputs between each head run, a pull-request run or a
+// dispatch, and each base dispatch that supply reports of one suite. A difference stands only in
+// keys an input exception names, for the native envoy-go and envoy-go-race-docs leg reports it
+// names.
 func checkInputs(m *proofManifest, runs []*runRecord) {
 	for _, h := range runs {
-		if h.Side != "head" || h.Event != "workflow_dispatch" || h.Selection == nil {
+		if h.Side != "head" || h.Inputs == nil {
 			continue
 		}
 		for _, b := range runs {
-			if (b.Side != "base" && b.Side != "measurement") || b.Event != "workflow_dispatch" || b.Selection == nil {
+			if (b.Side != "base" && b.Side != "measurement") || b.Inputs == nil {
 				continue
 			}
-			differ := differentInputs(b.Selection, h.Selection)
+			differ := differentInputs(b.Inputs, h.Inputs)
 			if len(differ) == 0 {
 				continue
 			}

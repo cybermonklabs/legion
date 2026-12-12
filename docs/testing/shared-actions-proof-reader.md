@@ -177,11 +177,14 @@ The provider retains these declarations; it does not approve a measurement overl
 A head report's source head must equal `head_sha`.
 A base report's source head must equal `base_sha`, or the bound `measurement_commit`.
 For a base report from the measurement commit, the provider requires `original_base_sha` to equal `base_sha` and reads the commit itself: its only parent must be `base_sha`.
-It also reads the complete `git diff --unified=0` from `base_sha` to the measurement commit and classifies every hunk.
-A hunk of a `BUILD.bazel` or `BUILD` file is `external-tag` when it adds or removes the `external` tag and nothing else: removing every `"external"`, blank, comma, empty `tags = []` and Gazelle `# keep` marker leaves its removed and added lines equal.
-A hunk that only adds lines to a file under `.github/workflows/` is `upload-overlay` when its lines are only the `go-test-events-upload` step: a `- name:`, `if:`, `with:`, comment or blank line, one `uses: ./.github/actions/go-test-events-upload` and `check-run-id: ${{ job.check_run_id }}`.
-Every other hunk, and a file change with no text hunk such as a mode change or binary file, is `other`.
-Any `other` hunk refuses a base report from the measurement commit before any comparison, and fails a runs-recorded measurement row, naming each path that holds one.
+It also lists every file the measurement commit changes against `base_sha`, with no rename or copy detection, and classifies each file from its parsed contents at both commits.
+A file that is added, deleted or of another type, or whose mode changes or is not `100644`, is `other`, also when its text change alone would be allowed.
+A `BUILD.bazel` or `BUILD` file, parsed with Bazel's `buildtools` `build` package, is `external-tag` only when exactly one statement differs and that statement is one test rule, a rule whose kind ends in `_test` or holds `_test_`.
+That rule's only difference must be the string `"external"` added to its `tags`, as a new element of its `tags` list or as a new `tags` attribute; every other argument, comment and element stays the same, except that Gazelle's `# keep` comment may come with the tag.
+A workflow file under `.github/workflows/`, parsed with `gopkg.in/yaml.v3`, is `upload-overlay` only when one job's `steps` list gains exactly one step and every other key and step stays the same; comments and layout are not keys.
+The added step must equal a `go-test-events-upload` step that some workflow at `base_sha` declares, with the same keys and values.
+Every other file is `other`.
+Any `other` file refuses a base report from the measurement commit before any comparison, and fails a runs-recorded measurement row, naming each such file and why.
 `runner_jobs` cannot exceed 98.
 Supplied seeds are distinct and nonnegative; kept requires a report for every declared seed, package and side, except the base side of a package the provider found absent at the base, so a 30-seed daemon population is not silently shortened.
 Counts have names and nonnegative values.
@@ -244,8 +247,8 @@ With no test target at the base, the package stays in `--packages` and has no ba
 `invocation.json` lists each such package, its directory and the commits read under `absent_base`.
 The provider invents no base events and drops no package.
 
-Besides the manifest's commit, the provider reads the base, head, measurement and checked-out commits a profile names with native Git from the public repository, with no token.
-It fetches each such commit's trees alone, and only the `BUILD` files it reads, into a repository in its private temporary directory.
+Besides the manifest's commit, the provider reads the base, head, measurement, checked-out and run-creation commits a profile names with native Git from the public repository, with no token.
+It fetches each such commit's trees alone, and only the files it reads (`BUILD` files, `ci.yaml`, a measurement's changed files and the base's workflows), into a repository in its private temporary directory; a measurement's blobs and the base's workflows come in one fetch each.
 
 ### Individual BEP result binding
 
@@ -328,17 +331,17 @@ A report has no step identity when its job has no bound log, the log has no `Use
 
 For each move, every base report whose package is `from` and where the test passed or failed names a suite and, for a Bazel unit, a race setting and tag set that ran it; the native base reports of one suite form one native pair.
 For each of these, the head reports of that suite, and for a Bazel pair of that race setting and tag set, whose package is `to` must hold a `pass` of the test and no `fail`.
-A native pair also needs the same units at both commits and a step identity for every report.
+A native pair also needs a step identity for every report; like a Bazel pair, it may run in another unit of the suite at the head.
 `report.txt` prints one line for each pair:
 
 - `SAME` for a passing Bazel pair, with `unit=changed` where the units differ.
 
-- `DECLARED <test> suite=<suite> unit="<unit>" native_command="<declared command>" step="<step>" base=<commit> head=<commit>` for a passing native pair, adding `head_native_command=` or `head_step=` where the head's differ.
+- `DECLARED <test> suite=<suite> unit="<unit>" native_command="<declared command>" step="<step>" base=<commit> head=<commit>` for a passing native pair, adding `head_unit=` where the test runs in another unit of the suite at the head, and `head_native_command=` or `head_step=` where the head's differ.
   A `DECLARED` row passes and claims no flag read: the consumer reads the named step's source at both commits and records that read.
 
 - `MISSING` with `result=` the head's result (`absent`, `fail`, `skip` or `unfinished`) where the test does not pass there; a native pair's line adds each base report's `base_step=`.
 
-- `UNIT` for a native pair whose units differ, and `NOSTEP` for a native pair with a report that has no step identity, naming why.
+- `NOSTEP` for a native pair with a report that has no step identity, naming why.
 
 - `NOBASE` for a move no base report ran.
 
@@ -376,7 +379,10 @@ No rule fails an executed job outside the declared suites, because every pull-re
 A proof keeps every job of the attempt in `runs.json`, and the `RUN` line prints `executed_jobs=<n>`, the jobs that did not conclude `skipped`; a diagnostic has no job listing and prints `executed_jobs=unread`.
 The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here: `ci.yaml` on `main` declares no `job` input, so the slow-suite route is `as-pull-request-labels` as above, and a `job` input on `main` needs a rule of its own here before this profile can judge such a run.
 
-A base dispatch and a head dispatch that supply reports of one suite need equal dispatch inputs.
+Each run's effective inputs are the `on.workflow_dispatch.inputs` that `ci.yaml` declares at the run's creation commit, each with its declared default (empty where it declares none), overridden by the dispatch inputs its event fields record.
+The creation commit is the commit the event fields name: a dispatch's own commit, or a pull-request run's merge commit, whose `ci.yaml` that run read; a pull-request run records no dispatch inputs and runs with the defaults.
+A head run, a pull-request run or a dispatch, and a base dispatch that supply reports of one suite need equal effective inputs.
+A row whose `ci.yaml` inputs cannot be read fails.
 A difference stands only in the keys an `input_exceptions` entry names for a report.
 Those keys may be only `as-pull-request-labels` and `migration-base`, and the report must be a native report of an `envoy-go` or `envoy-go-race-docs` leg job, `<suite> / <job> (leg <n>)`.
 That covers the ruling that these two inputs may differ between one base run and one head run of those native legs, and names no run.
@@ -386,12 +392,12 @@ Each job-log source is a counted job: every commit actions/checkout printed in i
 A run with no job-log source fails, each report's job needs its own job-log source, each counted job must supply an executed report, and a report's side must match its run.
 A proof also fails a row whose attempt or counted job did not conclude `success`.
 Every report is executed evidence, as the report rules above require: a reused BEP result or a native command without `-count=1` is refused before any row.
-A measurement run's commit must have `base_sha` as its only parent, its diff must have no `other` hunk, as above, and the binding must name `base_sha` as its original base and sole parent.
+A measurement run's commit must have `base_sha` as its only parent, its diff must have no `other` file, as above, and the binding must name `base_sha` as its original base and sole parent.
 A proof row also keeps the run's path, event and creation time.
 `report.txt` prints the `CANDIDATE` line, the `SUITES` line and one `RUN` line for each row, `ok` or `FAIL` with its reasons, and last `RUNS-RECORDED runs=<n> failed=<n>`, counting the candidate and each row that failed; the exit status is 0 only when nothing failed.
-`runs.json` keeps the candidate, the declared suites and each row with its selection: event, commit, pull request number, labels, `selects_as_pull_request` and inputs, but not the ref, which can name a private branch.
+`runs.json` keeps the candidate, the declared suites and each row with its selection: event, commit, pull request number, labels, `selects_as_pull_request` and inputs, but not the ref, which can name a private branch; and its creation commit as `inputs_commit` and its `effective_inputs`.
 
-The profile does not read the inputs `ci.yaml` declared at the run's commit, the suite classes `ci.yaml` gives or the run's title: those are source and metadata reads the consumer makes itself, and a title can hold a private identifier.
+The profile does not read the suite classes `ci.yaml` gives or the run's title: those are source and metadata reads the consumer makes itself, and a title can hold a private identifier.
 
 ## Outputs and failures
 

@@ -553,7 +553,7 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 
 // verifyMeasurement reads the bound measurement commit itself: a measurement report stands on the
 // base side only for a commit whose sole parent is the exact merge base, base_sha, and whose every
-// diff hunk against it is an `external` selection tag or the go-test-events-upload overlay.
+// changed file is an `external` selection tag or the go-test-events-upload overlay.
 func verifyMeasurement(ctx context.Context, m *proofManifest, src *sourceRepo) error {
 	b := m.Binding
 	if b.OriginalBaseSHA != m.BaseSHA {
@@ -566,12 +566,12 @@ func verifyMeasurement(ctx context.Context, m *proofManifest, src *sourceRepo) e
 	if len(commit.Parents) != 1 || commit.Parents[0] != m.BaseSHA {
 		return fmt.Errorf("measurement commit %s has parents %v, not the sole parent %s", b.MeasurementCommit, commit.Parents, m.BaseSHA)
 	}
-	hunks, err := src.measurementHunks(ctx, m.BaseSHA, b.MeasurementCommit)
+	changes, err := src.measurementFiles(ctx, m.BaseSHA, b.MeasurementCommit)
 	if err != nil {
 		return err
 	}
-	if other := otherPaths(hunks); len(other) > 0 {
-		return fmt.Errorf("measurement commit %s has other hunks, beyond an external tag or the upload overlay, in %s", b.MeasurementCommit, strings.Join(other, ", "))
+	if other := otherPaths(changes); len(other) > 0 {
+		return fmt.Errorf("measurement commit %s changes more than an external tag or the upload overlay: %s", b.MeasurementCommit, strings.Join(other, "; "))
 	}
 	return nil
 }

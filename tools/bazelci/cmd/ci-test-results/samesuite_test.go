@@ -71,35 +71,43 @@ func TestProducingStepNamesTheLogSectionThatPrintedTheCommand(t *testing.T) {
 	}
 }
 
+const raceDocsBase, raceDocsHead = "b7563a8277b6f7c0f422231635dc920d5f053ce0", "562b084399cb3344f8f5047e139893c21ccee60d"
+
+func raceDocsStep(job string) string {
+	return ".github/workflows/ci-job-envoy-go-race-docs.yaml:" + job + ":Run set -o pipefail"
+}
+
+// nativeReport is a native report of TestA in a job of a suite, with its step identity or the
+// problem that leaves it without one.
+func nativeReport(side, pkg, suite, job, commit, problem, action string) sameSuiteReport {
+	n := &nativeStep{Command: raceDocsCommand, Step: raceDocsStep(job), Problem: problem}
+	if problem != "" {
+		n.Step = ""
+	}
+	u := suiteUnit{Report: side, Suite: suite, Job: job, Commit: commit, Native: n}
+	return sameSuiteReport{unit: u, side: side, pkg: pkg, key: suite + " native", actions: map[string]map[string]bool{"TestA": {action: true}}}
+}
+
+var docsMove = &proofManifest{Moves: []moveInput{{Test: "TestA", From: "internal/dispatch/docs", To: "internal/dispatch/docsview"}}}
+
 // A native pair is DECLARED, never compared on flags: it passes with the head's report of the
-// same unit passing the test and a step identity on each side, and fails without them.
+// suite passing the test and a step identity on each side, and fails without them.
 func TestSameSuiteDeclaresANativePairWithItsSteps(t *testing.T) {
 	t.Parallel()
-	const base, head = "b7563a8277b6f7c0f422231635dc920d5f053ce0", "562b084399cb3344f8f5047e139893c21ccee60d"
-	step := ".github/workflows/ci-job-envoy-go-race-docs.yaml:" + raceDocsJob + ":Run set -o pipefail"
-	m := &proofManifest{Moves: []moveInput{{Test: "TestA", From: "internal/dispatch/docs", To: "internal/dispatch/docsview"}}}
-	native := func(side, pkg, job, commit, problem string, action string) sameSuiteReport {
-		n := &nativeStep{Command: raceDocsCommand, Step: step, Problem: problem}
-		if problem != "" {
-			n.Step = ""
-		}
-		u := suiteUnit{Report: side, Suite: "envoy-go-race-docs", Job: job, Commit: commit, Native: n}
-		return sameSuiteReport{unit: u, side: side, pkg: pkg, key: "envoy-go-race-docs native", actions: map[string]map[string]bool{"TestA": {action: true}}}
-	}
-	baseReport := native("base", "internal/dispatch/docs", raceDocsJob, base, "", "pass")
+	baseReport := nativeReport("base", "internal/dispatch/docs", "envoy-go-race-docs", raceDocsJob, raceDocsBase, "", "pass")
 	for _, c := range []struct {
 		name   string
 		head   sameSuiteReport
 		status string
 		line   string
 	}{
-		{"declared", native("head", "internal/dispatch/docsview", raceDocsJob, head, "", "pass"), "declared",
-			`DECLARED TestA suite=envoy-go-race-docs unit="` + raceDocsJob + `" native_command="go test -json -race -count=1 -timeout 60m" step="` + step + `" base=` + base + ` head=` + head},
-		{"no step identity", native("head", "internal/dispatch/docsview", raceDocsJob, head, "no step identity: no job log of job 1 is bound", "pass"), "no-step", ""},
-		{"another unit", native("head", "internal/dispatch/docsview", "envoy-go-race-docs / envoy-go-race-docs (leg 2)", head, "", "pass"), "unit-changed", ""},
-		{"not passing", native("head", "internal/dispatch/docsview", raceDocsJob, head, "", "fail"), "missing", ""},
+		{"declared", nativeReport("head", "internal/dispatch/docsview", "envoy-go-race-docs", raceDocsJob, raceDocsHead, "", "pass"), "declared",
+			`DECLARED TestA suite=envoy-go-race-docs unit="` + raceDocsJob + `" native_command="go test -json -race -count=1 -timeout 60m" step="` + raceDocsStep(raceDocsJob) + `" base=` + raceDocsBase + ` head=` + raceDocsHead},
+		{"no step identity", nativeReport("head", "internal/dispatch/docsview", "envoy-go-race-docs", raceDocsJob, raceDocsHead, "no step identity: no job log of job 1 is bound", "pass"), "no-step", ""},
+		{"another suite", nativeReport("head", "internal/dispatch/docsview", "envoy-go", "envoy-go / envoy-go (leg 1)", raceDocsHead, "", "pass"), "missing", ""},
+		{"not passing", nativeReport("head", "internal/dispatch/docsview", "envoy-go-race-docs", raceDocsJob, raceDocsHead, "", "fail"), "missing", ""},
 	} {
-		moves := sameSuite(m, []sameSuiteReport{baseReport, c.head})
+		moves := sameSuite(docsMove, []sameSuiteReport{baseReport, c.head})
 		pair := moves[0].Pairs[0]
 		if pair.Status != c.status || (c.status == "declared") != (moves[0].Status == "declared") {
 			t.Errorf("%s: pair %s, move %s; want pair %s", c.name, pair.Status, moves[0].Status, c.status)
@@ -109,5 +117,24 @@ func TestSameSuiteDeclaresANativePairWithItsSteps(t *testing.T) {
 				t.Errorf("%s: row\n%s\nwant\n%s", c.name, got, c.line)
 			}
 		}
+	}
+}
+
+// A native test that moves to another unit of the same suite passes, and its row names the old
+// and the new unit and step.
+func TestSameSuiteDeclaresANativeMoveToAnotherUnitOfTheSuite(t *testing.T) {
+	t.Parallel()
+	leg2 := "envoy-go-race-docs / envoy-go-race-docs (leg 2)"
+	moves := sameSuite(docsMove, []sameSuiteReport{
+		nativeReport("base", "internal/dispatch/docs", "envoy-go-race-docs", raceDocsJob, raceDocsBase, "", "pass"),
+		nativeReport("head", "internal/dispatch/docsview", "envoy-go-race-docs", leg2, raceDocsHead, "", "pass"),
+	})
+	pair := moves[0].Pairs[0]
+	want := `DECLARED TestA suite=envoy-go-race-docs unit="` + raceDocsJob + `" head_unit="` + leg2 + `" native_command="go test -json -race -count=1 -timeout 60m" step="` + raceDocsStep(raceDocsJob) + `" head_step="` + raceDocsStep(leg2) + `" base=` + raceDocsBase + ` head=` + raceDocsHead
+	if pair.Status != "declared" || moves[0].Status != "declared" || !pair.UnitChanged {
+		t.Errorf("pair %s, move %s, unit changed %t; want declared, declared, true", pair.Status, moves[0].Status, pair.UnitChanged)
+	}
+	if got := declaredLine(moves[0], pair); got != want {
+		t.Errorf("row\n%s\nwant\n%s", got, want)
 	}
 }
