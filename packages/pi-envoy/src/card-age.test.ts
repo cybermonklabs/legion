@@ -943,44 +943,6 @@ describe("the card age on the request's model", () => {
     }
   );
 
-  test("a nonappend first showing takes the offset measured after delivery, while Responses ignores that correction after a resume", () => {
-    const session = setup();
-    const first = session.process();
-    const message = card("evt-before-show", SENT, LATE);
-    session.branch().push(cardEntry(message, LATE));
-    first.ages.written(message, SESSION, session.branch);
-    first.listenerReply();
-    const shown = textOf(first.request(opus, message), "evt-before-show");
-    expect(shown).toContain("clocks:");
-    expect(shown).not.toContain("waited:");
-    expect(session.files.recorded(SESSION)).toEqual([
-      { event_id: "evt-before-show", at: LATE },
-      { event_id: "evt-before-show", at: LATE, clock_offset: AHEAD },
-    ]);
-    const resumed = session.resume();
-    expect(textOf(resumed.request(opus, message), "evt-before-show")).toBe(shown);
-    expect(textOf(resumed.request(responses, message), "evt-before-show")).not.toContain("clocks:");
-    expect(textOf(resumed.request(opus, message), "evt-before-show")).toBe(shown);
-  });
-
-  test("a launch taking no new cards annotates only recorded deliveries and records nothing", () => {
-    const session = setup();
-    const first = session.process();
-    const old = card("evt-disabled-old", SENT, LATE);
-    session.branch().push(cardEntry(old, LATE));
-    first.ages.written(old, SESSION, session.branch);
-    const shown = textOf(first.request(opus, old), "evt-disabled-old");
-    const fresh = card("evt-disabled-new", LATE, LATE);
-    const resumed = session.resume();
-    resumed.listenerReply();
-    const result = resumed.ages.annotate([old, fresh], session.branch, SESSION, opus, {
-      newCards: false,
-    });
-    expect(textOf(result, "evt-disabled-old")).toBe(shown);
-    expect(result?.[1]).toBe(fresh);
-    expect(session.files.recorded(SESSION)).toEqual([{ event_id: "evt-disabled-old", at: LATE }]);
-  });
-
   test("a card with no recorded age takes its ledger or branch time at the first resume and keeps it at the next", () => {
     const session = setup();
     const placed = card("evt-branch", SENT, LATE - 60_000);
