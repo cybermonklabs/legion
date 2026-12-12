@@ -1,0 +1,12 @@
+{
+  "census": {
+    "nonce": "US6MC66AWUEYG3O53IAOXFPPGJ",
+    "first_seq": 8,
+    "last_seq": 10
+  },
+  "stored": [
+    8,
+    9,
+    10
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "method": "GET",
+  "url": "http://127.89.83.4:45247/test/events?after=0",
+  "status": 200,
+  "header": {
+    "Content-Length": [
+      "946"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Date": [
+      "Sat, 12 Dec 2026 08:18:36 GMT"
+    ]
+  },
+  "body": "{\"events\":[{\"seq\":1,\"kind\":\"passed\",\"barrier\":\"api-attempt-recorded\",\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"api\":{\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"code\":\"none\"}},{\"seq\":2,\"kind\":\"passed\",\"barrier\":\"api-answer-before-accounting\",\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"api\":{\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"code\":\"none\"}},{\"seq\":3,\"kind\":\"passed\",\"barrier\":\"api-answer-accounted\",\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"api\":{\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"code\":\"none\"}},{\"seq\":4,\"kind\":\"passed\",\"barrier\":\"api-operation-settled\",\"caller\":\"stream_subjects\",\"api\":{\"caller\":\"stream_subjects\",\"code\":\"none\",\"kind\":\"api\",\"outcome\":\"success\"}},{\"seq\":5,\"kind\":\"passed\",\"barrier\":\"api-attempt-recorded\",\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"api\":{\"family\":\"STREAM.INFO\",\"origin\":\"sdk\",\"caller\":\"none\",\"code\":\"none\"}}]}\n",
+  "started_at": "2026-12-12T08:18:36.46322295Z",
+  "ended_at": "2026-12-12T08:18:36.46373745Z"
+}

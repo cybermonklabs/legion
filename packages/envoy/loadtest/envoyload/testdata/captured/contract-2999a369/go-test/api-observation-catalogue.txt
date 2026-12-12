@@ -1,0 +1,7 @@
+=== RUN   TestCaptureAPIObservationCatalogue
+=== PAUSE TestCaptureAPIObservationCatalogue
+=== CONT  TestCaptureAPIObservationCatalogue
+    jsapi_catalogue_capture_test.go:121: wrote /work/run/contract/catalogue.json at 2999a36956be97c70950027fa4d2560259b30ea6
+--- PASS: <removed> (0.04s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/bus	0.056s

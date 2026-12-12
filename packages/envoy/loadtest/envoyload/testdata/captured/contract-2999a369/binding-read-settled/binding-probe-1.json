@@ -1,0 +1,16 @@
+{
+  "method": "POST",
+  "url": "http://127.172.177.97:46783/test/binding-probe",
+  "status": 202,
+  "header": {
+    "Content-Length": [
+      "0"
+    ],
+    "Date": [
+      "Sat, 12 Dec 2026 08:17:10 GMT"
+    ]
+  },
+  "body": "",
+  "started_at": "2026-12-12T08:17:10.297951656Z",
+  "ended_at": "2026-12-12T08:17:10.298080176Z"
+}

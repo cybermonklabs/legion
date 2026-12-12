@@ -1,0 +1,20 @@
+{
+  "method": "POST",
+  "url": "http://127.78.40.37:42823/test/jsapi",
+  "request_body": "{\"action\":\"call\",\"call\":\"contract-consumer-info-missing\",\"client\":\"fixture\",\"method\":\"legacy_consumer_info\",\"name\":\"contract-missing\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"timeout\":\"10s\"}",
+  "status": 200,
+  "header": {
+    "Content-Length": [
+      "169"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Date": [
+      "Sat, 12 Dec 2026 08:16:18 GMT"
+    ]
+  },
+  "body": "{\"error\":\"nats: consumer not found\",\"draining\":false,\"max_payload\":false,\"reconnect_buffer\":false,\"canceled\":false,\"closed\":false,\"deadline\":false,\"status\":\"CONNECTED\"}\n",
+  "started_at": "2026-12-12T08:16:18.564394846Z",
+  "ended_at": "2026-12-12T08:16:18.564810916Z"
+}

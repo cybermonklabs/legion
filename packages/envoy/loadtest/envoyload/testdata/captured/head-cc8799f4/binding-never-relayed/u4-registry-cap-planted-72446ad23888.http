@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:39:20 GMT
+Content-Length: 434
+
+{"session_id":"cap-planted-72446ad23888","state":"live","machine_id":"machine-3","host":"machine-3","dir":"/work/cap-planted-72446ad23888","port":0,"title":"capture cap-planted-72446ad23888","capabilities":[],"self_subscribed":true,"topics":["notifications.agent.cap-planted-72446ad23888"],"roles":[],"updated_at":1797064759823,"last_seen":1797064759823,"delivery":"consumer","client_instance_id":"cap-planted-72446ad23888-instance"}

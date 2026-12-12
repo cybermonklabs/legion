@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:32:15 GMT
+Content-Length: 298
+
+{"session_id":"cap-confirm-1","machine_id":"ctl-0","dir":"","topics":["notifications.agent.cap-confirm-1"],"updated_at":1797064335298,"delivery":{"mode":"consumer","subject":"notifications.envoy.deliver.cap-confirm-1","stream_id":"b5afcdeee33aeea4f7daac93cf91a44f","gap":false,"consumer_start":6}}

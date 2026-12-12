@@ -1,0 +1,20 @@
+{
+  "method": "POST",
+  "url": "http://127.149.192.96:46371/test/holds",
+  "request_body": "{\"barrier\":\"census-before-fetch\"}",
+  "status": 201,
+  "header": {
+    "Content-Length": [
+      "71"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Date": [
+      "Sat, 12 Dec 2026 08:18:20 GMT"
+    ]
+  },
+  "body": "{\"id\":\"h1\",\"barrier\":\"census-before-fetch\",\"selector\":{},\"reached\":[]}\n",
+  "started_at": "2026-12-12T08:18:20.802332694Z",
+  "ended_at": "2026-12-12T08:18:20.802751283Z"
+}

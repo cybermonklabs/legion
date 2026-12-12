@@ -140,7 +140,37 @@ The `baseline` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-bas
 
 The run file marks both builds `before_counters: true`, so the capture records the probe and each route those builds do not serve as absent, and holds the cluster, its users and the role sends of the listener and Dispatch before the two changes.
 
+## Side B's head capture (`head-cc8799f4/`)
+
+The `head` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-head.yaml` through side A's external-test executor, against the listener, the probe and Dispatch built from the harness commit `cc8799f4f42dbe5807c923c186f34c4c2949458b`, the listener and the probe in their observation build.
+
+- Job: `envoy-harness-capture-head-261212-082549-302e-k225f` (UID `38639242-eec9-4216-9aad-131b5b041cc4`), run `capture-head-261212-082549-302e`
+- Pod: `envoy-harness-capture-head-261212-082549-302e-k225f-4dx22` (UID `30f6ff02-8fed-4091-baa7-6f82119ce097`) on cluster `theorem-us-central1`, node pool `nap-c4d-highcpu` (the node's name in the pod's Cloud Logging entries)
+- Worker image: `worker-infra@sha256:46d485faf9aea294e64b007255f7c93d2f3844d90fa492f0497f37166a48d081`
+- Timing (UTC): created `2026-12-12T08:25:49Z`, attempt `2026-12-12T08:30:26.05808937Z` to `2026-12-12T08:39:39.026768686Z`, manager Job condition `Complete=True`; the run's record reads `complete` with no error
+- Storage: `artifacts/head.tgz` (`1,904,002` bytes, generation `1797064774920322`, SHA-256 `3ac6950e417a2bce894138fe3b4051a3b2d9488ef1efa9d563bedb4c7f1a4df3`), read back by the issue pod
+- Scrubbed with the command below and the private rules file, at `a2b24afe8c7c5cbb1f2d4ef7ba60fbeeae0ce135`: `2611` credentials removed and no other replacement
+
+## Side B's contract capture (`contract-2999a369/`)
+
+The `contract` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-contract.yaml` through side A's external-test executor at the harness commit `2999a36956be97c70950027fa4d2560259b30ea6`: the inherited J1 to J10 test with its API proof sink, the producer's capture helpers and `TestCaptureConsumerContractShapes`, each against the Job's own Postgres and NATS.
+
+- Job: `envoy-harness-capture-contract-261212-080754-fd61-dzqhf` (UID `3d16a900-6c79-4dc8-8e60-78cf4aefb6fe`), run `capture-contract-261212-080754-fd61`
+- Pod: `envoy-harness-capture-contract-261212-080754-fd61-dzqhf-jgzd4` (UID `9a929b64-dcae-41a0-a0f2-f91faa7ed1e9`) on cluster `theorem-us-central1`, node pool `nap-c3d-highcpu` (the node's name in the pod's Cloud Logging entries)
+- Worker image: `worker-infra@sha256:46d485faf9aea294e64b007255f7c93d2f3844d90fa492f0497f37166a48d081`
+- Timing (UTC): created `2026-12-12T08:07:54Z`, attempt `2026-12-12T08:12:20.115178072Z` to `2026-12-12T08:19:16.418221549Z`, manager Job condition `Complete=True`; the run's record reads `complete` with no error
+- Storage: `artifacts/contract.tgz` (`6,763,615` bytes, generation `1797063554020316`, SHA-256 `29212bc1330408c56a32df9c7aa3fdb5d566c7178a9ff0d231f8186d45cb1085`), read back by the issue pod
+- Scrubbed with the command below and the private rules file, at `a2b24afe8c7c5cbb1f2d4ef7ba60fbeeae0ce135`: `78` credentials removed and no other replacement
+- Not committed: the 876 `/metrics` answers of the API proof export under `metrics/` (34 MiB), which stay in `artifacts/contract.tgz`; `api-proof.jsonl.gz` names each by its path and SHA-256
+
+## Large files of side B's captures
+
+A file of side B's captures larger than 64 KiB is stored losslessly gzipped (`gzip -n -9`) as `<name>.gz`, so the captures stay small and every committed file stays under jj's 1 MiB snapshot limit.
+Its entry in `scrub-manifest.json` gives the gzip's bytes and SHA-256, and `gzip_of` gives the bytes and SHA-256 of the scrubbed file it holds.
+
 ## Scrubbed command
+
+Side B's three captures were scrubbed with the scrub of `capture_scrub.go` at `a2b24afe8c7c5cbb1f2d4ef7ba60fbeeae0ce135`, whose rule also removes the value of every upper-case setting whose name ends in `_TOKEN`, `_SECRET`, `_PASSWORD` or `_KEY`.
 
 ```sh
 go run ./loadtest envoy-capture scrub -in <raw-side-a-dir> -out loadtest/envoyload/testdata/captured -rules <private-rules-file>

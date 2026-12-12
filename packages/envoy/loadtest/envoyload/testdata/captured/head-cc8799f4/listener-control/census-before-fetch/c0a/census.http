@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:32:25 GMT
+Content-Length: 281
+
+{"served":true,"bucket":"2026-12-12T08:32:08.115921818Z","record":{"revision":3,"nonce":"WGAHGWSIXZZXDN5IOZKRNQTNXC","stream":"b5afcdeee33aeea4f7daac93cf91a44f","baseline_sequence":1,"baseline_written_at":"2026-12-12T08:32:08.194811498Z","frontier":10,"awaited":[],"uncounted":0}}
