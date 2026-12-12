@@ -3,21 +3,29 @@
 - `admission-continuation.sh`
 
   Started runs return at a full ceiling without readmission, while every configured signal and the ceiling hold new runs.
+  The proof retains the original three live scenarios and adds all five complete reference entries before any compiled fault.
+  Those entries compare highest-eligible-first ordering, transitive rank inheritance and its removal, continuation in-process and across a current-process restart, and finite-capacity progress.
   The proof uses the real daemon, scratch Dispatch HTTP writes, PostgreSQL and JetStream.
   It records actual agent-runtime requests, task deliveries and committed transitions, and uses the real Sandbox runtime to inspect pod priority metadata after ordinary P0/P3 edits.
-  No live model service, Docker, cluster or deployed service.
+  The restart uses the current `legion` executable, private tmux and the existing RPC agent stand-in.
+  No live model service, Docker invocation, cluster or deployed service is needed.
 
   See [admission-continuation.sh](#admission-continuationsh).
 
-Build each program separately before the timed run.
-The driver accepts prebuilt inputs and never builds Dispatch or an agent fixture inside a test.
+Build each current program separately before a prepared run.
+The script requires a prebuilt Dispatch and accepts the existing prebuilt driver, current `legion` and RPC stand-in inputs.
+It builds an absent optional input once before the live tests; no Go comparison builds a missing program during its deadline.
+The compiled controls rebuild only the production producer changed by each patch.
 
 ```sh
 export LEGION_E2E_ADMISSION_DISPATCH_BIN="$TMPDIR/dispatch"
+export LEGION_E2E_ADMISSION_CURRENT_BIN="$TMPDIR/legion"
+export LEGION_E2E_ADMISSION_OMP_STANDIN="$TMPDIR/omp-standin"
 GOMAXPROCS=2 go -C packages/envoy build -p=1 -o "$LEGION_E2E_ADMISSION_DISPATCH_BIN" ./cmd/dispatch
+GOMAXPROCS=2 go -C packages/daemon build -p=1 -o "$LEGION_E2E_ADMISSION_CURRENT_BIN" ./cmd/legion
+GOMAXPROCS=2 go -C packages/daemon build -p=1 -o "$LEGION_E2E_ADMISSION_OMP_STANDIN" ./internal/runtime/tmux/testdata/omp-standin.go
 GOMAXPROCS=2 go -C packages/daemon test -p=1 -c -o "$TMPDIR/admission.test" ./internal/daemon
 LEGION_TEST_PG_DSN='<loopback PostgreSQL with pgvector and pg_textsearch>' \
-  LEGION_E2E_NATS_BIN='<prebuilt nats-server>' \
   ADMISSION_CONTINUATION_DRIVER="$TMPDIR/admission.test" \
   ADMISSION_CONTINUATION_EVIDENCE_DIR="$TMPDIR/admission-evidence" \
   bash scripts/e2e/admission-continuation.sh
@@ -28,18 +36,41 @@ The delivery-rank driver requires that tag.
 
 In a shared issue pod, a build that takes over 180 seconds runs outside the pod.
 Run the builds and proofs one at a time.
-The script checks the PostgreSQL address with `lib/live-daemon-proof.sh`, starts its own JetStream server on a kernel-assigned port, and uses that helper's normal 20-minute deadline.
-`ADMISSION_CONTINUATION_TIMEOUT` changes that deadline.
-Without `ADMISSION_CONTINUATION_DRIVER` the helper builds the driver once before running it.
+The script checks the PostgreSQL address with `lib/live-daemon-proof.sh` and keeps that helper's normal 20-minute deadline for the original live test.
+`ADMISSION_CONTINUATION_TIMEOUT` changes only that original deadline.
+Each reference entry runs separately with its existing 150-second test deadline and an exact top-level selector, with no subcase omitted.
+All builds run serially, using one build cache and one stable scratch source path.
 `LEGION_E2E_ADMISSION_DISPATCH_BIN` is required.
-Hosted CI's `e2e.yaml` proof job builds this executable from the job's own checkout before it runs the script.
-The proof passes it to `scratchDispatchOptions.binary`.
-All proof inputs use the `LEGION_E2E_` prefix so `fixtureenv.Guard` keeps them without restoring the pod's environment.
-For a prepared 180-second outer bound, set `ADMISSION_CONTINUATION_TIMEOUT=170s` and run the script under `timeout 180s`.
+Hosted CI's existing `Build Dispatch for the admission continuation proof` preparation step builds this executable from the job's own checkout and keeps its command, raw exit, duration and complete output in `preparation-dispatch.log`.
+The fixtures pass the selected executable to `scratchDispatchOptions.binary`, including the rebuilt Dispatch in each transitive-rank control.
+Fixture inputs keep the `LEGION_E2E_` names that `fixtureenv.Guard` preserves.
+
+When `LEGION_E2E_NATS_BIN` names no executable, the script selects the existing `.github/ci-tools.yaml` `nats-server` or `nats-server-aarch64` row.
+It uses `.github/scripts/ci-tools.sh`'s `ci_tools_fetch` to verify the pinned archive and `ci_tools_field` to derive its pinned member for `ci_tools_extract`.
+The current rows pin version 2.15.3; there is no new version, digest or fetch policy in this proof.
+A supplied `LEGION_E2E_NATS_BIN` must also satisfy the existing `testnats` minimum of 2.15.3.
+The same compatible executable is passed to the original live helper, rather than using its older default.
+
+The original live proof still gets its own helper-owned broker through `LEGION_E2E_NATS_URL`.
+After it ends, the script claims another private loopback address with the existing NATS-host helper and starts a JetStream broker with both client and HTTP-monitor ports assigned by the kernel.
+It exports both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` for every reference run and clears the live-only URL from those runs.
+This is required even for the synchronous order and inheritance fixtures, which call `testnats.URL` directly.
+One test-server URL without its monitor is an error, and omitting both would let that pool start Docker.
+The pool retains its own external-server serialization, reset and leak checks; the shell copies none of them.
+Both bound URLs, the owned PID and the complete server log are kept as evidence.
+
+The existing workflow is `.github/workflows/e2e.yaml`, named `E2E proofs`, with job `proof`, matrix proof `admission-continuation` and existing step `Run the proof`.
+That step runs `bash scripts/e2e/admission-continuation.sh`, with `ADMISSION_CONTINUATION_EVIDENCE_DIR` set to the job's `EVIDENCE_DIR`.
+Select only this proof at the issue branch with `gh workflow run e2e.yaml --ref '<branch>' -f script=admission-continuation`.
+The existing hosted row remains at `timeout_minutes: 25`; this extension adds no job, gate, label or larger bound.
+Only a complete genuine hosted run supplies the hosted assurance result, and no runtime or performance claim is made here.
 
 The literal top-level result must be `--- PASS: TestAdmissionContinuationLive (`.
 The helper checks that prefix as fixed text, not as a regular expression.
-A skipped test or an empty selection cannot print the script's final `admission continuation e2e: PASS` line.
+A skipped test, an empty selection, a failed baseline or a control with the wrong disagreement cannot print the whole script's final `admission continuation e2e: PASS` line.
+Every baseline requires raw exit 0, its own literal top-level `--- PASS` line, all of its existing subcase passes and no skip.
+The original live helper runs in its own subshell, so its end mark cannot pass the enclosing proof during a later control.
+The whole-script end mark is set only after all five complete reference baselines and all six comparisons for the five fault patches succeed.
 
 The daemon runs through `run`, real workflow construction, migrations, admission, HTTP routes, worker streams and outbox lanes.
 The handover setup is `personHandoverRig`; the agents are `stepRecordsRig`'s protocol-speaking claimants.
@@ -76,10 +107,32 @@ The three steps are:
    The controller's pod gets no launcher; its rendered template is read all the same.
    The ordinary message/death exceptions remain covered by `sandbox.TestNoLevelWeightsAWakeOrMarksAPod`; no classifier or manifest logic is copied into the driver.
 
-`ADMISSION_CONTINUATION_EVIDENCE_DIR` keeps `transcript.log`, `proof.log`, `daemon.log`, `dispatch.log`, `nats.log` and `continuation.jsonl`.
+`ADMISSION_CONTINUATION_EVIDENCE_DIR` keeps the whole-script `transcript.log`, `commands.log`, per-command raw exits and durations in `durations.tsv`, source and program digests, and the five copied patch files with their digests.
+The source digest covers an archive of this checkout's tracked working-copy bytes, not a different historical checkout.
+The `live/` directory retains the original helper's `transcript.log`, `proof.log`, `daemon.log`, `dispatch.log`, `nats.log` and `continuation.jsonl`.
 The JSONL contains Dispatch edits, transition snapshots, runtime requests, actual task text/delivery IDs, their confirmations, return transaction IDs, cycle refusals, and the actual Sandbox objects and rendered pods.
 It contains no session transcript or launch credential.
-The script removes the broker store and driver work directory after stopping its broker; the Go fixtures stop their own daemons, Dispatch, HTTP servers and runtime readers before dropping their scratch databases.
+The `baselines/` and `controls/` directories keep each complete driver output, the exact selected producer digests and the reference/runtime JSONL files that the existing fixtures emit.
+Each control also keeps its intended fields and the structured disagreements extracted from the real test log, separately from that unmodified log.
+The read fault's intended and detected older-request freshness refusals are kept separately in `intended-barrier-refusals.json` and `detected-barrier-refusals.jsonl`.
+They are not included in the structured model-disagreement records.
+The root keeps `reference-nats.log`, `reference-broker.txt`, the fetched pin details when used, build logs, and each patch's apply/restore logs and before/mutated/restored source digests.
+`durations.tsv` records the script's total elapsed seconds on failure as well as success; the workflow's preparation duration is recorded separately.
+The script stops and waits for only its owned brokers, releases only its claimed addresses, and removes only its own work directories.
+The Go fixtures stop their own daemons, Dispatch, HTTP servers and runtime readers before dropping their scratch databases.
+
+The independent reference surface is:
+
+| Entry | Complete cases | Native surface |
+| --- | --- | --- |
+| `TestAdmissionReferenceSelectsHighestEligibleFirst` | Both eight-hour boards complete every admitted run. | The synchronous Dispatch-event decoder, handler and commit-hook chain compares ordinary grants against an independent reference. |
+| `TestAdmissionReferenceInheritsTransitiveRankAndRemovesIt` | All six-hour `inherited`, `link-removed` and `lender-finished` variants finish. | Real Dispatch rank SQL supplies the synchronous native comparison, without a second daemon consumer or a runtime-launch claim. |
+| `TestAdmissionReferenceContinuesStartedRunWithoutNewAdmission` | The full twenty-logical-hour instance completes. | The real in-process daemon, outbox and protocol-speaking recording agents observe committed returns before expected-phase waits. |
+| `TestAdmissionReferenceContinuationSurvivesProcessRestart` | The full six-hour current-process instance completes. | The real current executable restarts on the same store with private tmux and new RPC stand-in worker processes. |
+| `TestAdmissionReferenceCompletesAcyclicWorkAtFiniteCapacity` | Both parent/child and cross-dependency families complete. | The real daemon consumer and task confirmations compare committed slots against the unchanged simulator. |
+
+These are completed directed instances, not exhaustive searches or induction.
+The two continuation entries cover one property, and the hosted proof requires both.
 
 ## Independent continuation comparisons
 
@@ -102,7 +155,8 @@ Both workers must have new process incarnations and post-restart ready reports.
 This is separate from an in-process reboot and from the historical two-build rollout below.
 Every started run in both references must finish and return its slot and permit.
 
-With the driver built above, run each comparison separately, with `LEGION_TEST_PG_DSN` and the ordinary `testnats` inputs configured:
+The hosted script runs both full comparisons automatically after the ordering and inheritance baselines.
+For a separate prepared invocation, run each comparison with the current prebuilt inputs, `LEGION_TEST_PG_DSN` and both private `testnats` URLs configured:
 
 ```sh
 "$TMPDIR/admission.test" -test.run '^TestAdmissionReferenceContinuesStartedRunWithoutNewAdmission$' -test.count=1 -test.timeout=150s -test.v
@@ -111,7 +165,7 @@ With the driver built above, run each comparison separately, with `LEGION_TEST_P
 
 The restart comparison also accepts `LEGION_E2E_ADMISSION_CURRENT_BIN` and `LEGION_E2E_ADMISSION_OMP_STANDIN` from the current checkout.
 Without those inputs it builds each program once, outside the restarted process.
-For a timed proof, prebuild them as the rollout instructions below show.
+For a separate timed invocation, prebuild them as the commands above show.
 `LEGION_E2E_ADMISSION_EVIDENCE_DIR` keeps the reference inputs, committed-transition readings, same-pass returns and runtime evidence.
 
 ## Finite-capacity progress
@@ -135,7 +189,8 @@ An ordinary start requires an accepted rank request begun after the producer fen
 The rank read set is not a completion ledger: a completed prerequisite can be absent, but a present stale sequence is refused.
 Every started run finishes and returns its slot and permit.
 
-With the same prebuilt driver and server inputs:
+The hosted script runs both families automatically as one complete baseline and later as one complete compiled-control entry.
+For a separate invocation with the same prebuilt driver and server inputs:
 
 ```sh
 "$TMPDIR/admission.test" -test.run '^TestAdmissionReferenceCompletesAcyclicWorkAtFiniteCapacity$' -test.count=1 -test.timeout=150s -test.v
@@ -173,7 +228,7 @@ GOMAXPROCS=2 go -C packages/daemon test -p=1 -count=1 -v -timeout=170s \
 ```
 
 `LEGION_TEST_PG_DSN` remains required and is the only database input.
-Both NATS variables are needed by the ordinary `testnats` pool; they do not select the broker the script starts.
+Both NATS variables are needed by the ordinary `testnats` pool; the separate two-build invocation must supply them itself.
 The old process launcher is shared with the delivery-rank proof.
 It uses an isolated tmux server, fixture repository and loopback GitHub TLS server, never GitHub itself.
 The config-retirement path also needs Bun and this checkout's installed `node_modules`; it runs the current tool's TypeScript source without building a bundle.
@@ -215,10 +270,38 @@ The rollout trace also keeps the actual tool refusals and the legacy-file P0 obs
 
 ## Scratch-only negative controls
 
-Restore each fault on a scratch copy, rebuild only the affected program/driver, and run the same named check.
+The hosted script applies the five checked-in production-only patches independently to one owned scratch source copy, after every complete baseline passes.
+It restores and checks the exact source bytes after each control, never patching a human checkout.
+The comparisons, simulator, test source and expected results are unchanged.
+Every control needs raw test exit 1, its literal top-level `--- FAIL` line and bare final `FAIL`, exactly the intended structured `admissionReferenceFixture.fail` records, and passes from every unaffected variant.
+The SQL read fault also requires exactly one separate older-request freshness refusal from `lender-finished`.
+Neither transitive-rank control accepts duplicate or malformed test outcomes, a missing required failure or pass, or any unrelated source diagnostic.
+A generic nonzero, setup or SQL failure, panic, timeout, skip, empty selection or unrelated failing comparison is not detection.
+No expected-phase wait or retry supplies a control result.
+
+| Automated patch | Rebuilt producer actually used | Required outcomes |
+| --- | --- | --- |
+| `reverse-shared-rank.patch` | Rebuild the daemon driver that executes `record.OrderLine` in both full ordering boards. | Require family `admission-highest-eligible-first`, kind `ordinary-grant-order`, state `2` and action `free-initial-capacity`, with `occupant,p3` versus `occupant,p0` on `reverse-filing-order` and `occupant,p1` versus `occupant,p0` on `middle-filed-first`. |
+| `drop-transitive-rank-read.patch` | Rebuild only `packages/envoy/cmd/dispatch` from the mutated `deliveryrank/load.go` SQL and pass that executable to the unchanged baseline driver and current program. | Require the `inherited` variant of family `admission-transitive-rank`, kind `ordinary-grant-order`, state `3` and action `free-initial-capacity`, with expected `occupant,prerequisite` versus actual `occupant,rival` and distinct native issue IDs; separately require the exact older-request freshness refusal from `lender-finished` and an explicit PASS of `link-removed`. |
+| `drop-transitive-rank-propagation.patch` | Rebuild only `packages/envoy/cmd/dispatch` after changing `Highest(effective, lender.effective)` to `Highest(effective, lender.base)` in `deliveryrank/resolve.go`, retaining recursive resolution and all closure/read-set code, and use the unchanged baseline driver and current program. | Require the same exact `inherited` rank disagreement as the read fault, with explicit PASSES of both `link-removed` and `lender-finished` and no freshness refusal. |
+| `require-free-slot-for-continuation.patch` | Rebuild the driver for the full live continuation and rebuild `legion` for the full restart comparison, which reuses the unchanged driver. | Require family `admission-continuation`, kind `holder-transition` and state `2`, at `answer-person-ask` for live and `finish-prerequisite-after-restart` for restart, with expected `took one of the cap's slots` versus actual `neither took a slot nor gave one back`. |
+| `parent-holds-child-capacity.patch` | Rebuild the driver that executes the mutated `record.HoldersOf` and run the complete two-family progress entry. | Require family `admission-bounded-progress`, kind `holder-transition`, state `1` and action `release-first-child`, with expected `took one of the cap's slots` versus actual `neither took a slot nor gave one back`. |
+
+The SQL read fault omits transitive dependents from the rank read set.
+Finishing an omitted dependent does not invalidate the existing decision, so `lender-finished` reaches the older-request branch of the fresh-rank barrier before a model comparison.
+Only that exact subtest's `admission_reference_inheritance_test.go:118` diagnostic is accepted: `observe the completed fact/rank barrier: no fresh valid rank read after the scripted fact: {Decision:0x… Unread:<nil>}`, with a nonzero hexadecimal decision pointer.
+The nonnil decision and nil unread state identify the older-request branch; a missing decision, unread state or any other barrier error is rejected.
+This refusal is required in addition to the inherited rank disagreement, not instead of it, and earns no model-agreement credit.
+The propagation fault retains the full read set and must pass both removal variants without a barrier refusal.
+Each fault has its own apply, build, run and restore logs, program digests and before/mutated/restored source digests.
+
+A complete prepared run can establish the baseline and fault-control behavior, but not the genuine hosted result or its timing.
+The unchanged 25-minute hosted bound covers the whole job, including program preparation and every compiled control, not only the `Run the proof` step.
+
+The additional independent controls below remain separate from those automated comparisons.
+Restore each manual fault on a scratch copy, rebuild only its affected producer, and run the same named check.
 Do not add a production fault flag.
-A compile error, a skip or an empty selection is not a control result.
-The admission package's lower-level named tests remain part of the check; the real-daemon scenario adds the runtime and producer assertions below.
+The admission package's lower-level named tests remain independent checks; the real-daemon scenario adds the runtime and producer assertions below.
 
 | Fault | Minimal production edit sites | Assertion that must fail |
 | --- | --- | --- |

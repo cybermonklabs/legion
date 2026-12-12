@@ -224,12 +224,12 @@
     {
       "script": "admission-continuation.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
+      "apt": ["tmux"],
       "bun": false,
       "omp": false,
       "evidence_variable": "ADMISSION_CONTINUATION_EVIDENCE_DIR",
       "timeout_minutes": 25,
-      "why_hosted": "Runs three actual-daemon cases with isolated loopback PostgreSQL databases, scratch Dispatch, local JetStream and protocol-speaking recording agents. The Sandbox case uses a local Kubernetes API/controller stand-in, not a cluster. It requires a prebuilt Dispatch executable through LEGION_E2E_ADMISSION_DISPATCH_BIN, which e2e.yaml's proof job builds from the same checkout before the script runs. The shared helper installs nats-server. No model or deployed service is used.",
+      "why_hosted": "Retains the three actual-daemon live scenarios and runs all five complete independent reference entries before five production-only compiled faults, with separate SQL-read and rank-propagation controls and both continuation comparisons. The SQL-read control requires its inherited rank mismatch plus the distinct older-request freshness refusal; propagation requires the same mismatch with both removal variants passing. It uses isolated loopback PostgreSQL databases, scratch Dispatch and private JetStream client/monitor endpoints from the existing ci-tools NATS pin. The current-process restart needs tmux and this checkout's legion and RPC stand-in, not a historical executable. The Sandbox case uses a local Kubernetes API/controller stand-in, not a cluster. e2e.yaml prebuilds this checkout's Dispatch; the script prebuilds or reuses the other current inputs and rebuilds only each fault's actual producer in one scratch copy. No live model service, Docker or deployed service is used.",
       "jj": true
     },
     {
