@@ -230,8 +230,8 @@ func (r *seedRun) figure(ctx context.Context, query string) (string, error) {
 	return strings.Join(values, ", "), nil
 }
 
-// reading is one figure of the report: its label and the query whose rows give the text that
-// follows the label on its line, through seedRun.figure.
+// reading is one line of the report: its label and the query its text is read from, through
+// seedRun.figure.
 type reading struct {
 	label string
 	query string
