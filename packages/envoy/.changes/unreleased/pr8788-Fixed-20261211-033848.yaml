@@ -1,0 +1,5 @@
+kind: Fixed
+body: Development-rig banner readers keep their parser variables in a private namespace. They decode banners without readonly-variable errors when callers have globals such as log, name, FIRST or LAST, while still applying the settings the banner exports.
+time: 2026-12-11T03:38:48.312494389Z
+custom:
+    Issue: pr8788
