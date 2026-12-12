@@ -349,12 +349,18 @@ export function ConversationTab({
     // thread: once the server takes it, the thread closes. A refusal leaves the thread and the
     // reply the reader was writing as they were, and a thread whose own reply is out stays open,
     // which closing would unmount.
+    // Accept and Reject are still drawn on the collapsed card until this re-read answers.
+    // Keep the action pending through that read so the pressed button can hand its focus on.
     onSuccess: ({ id, kind }) => {
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-      if (kind === "reopen") return;
-      if (queryClient.isMutating({ mutationKey: threadReplySendKey(sendKey, id) }) > 0) return;
-      setThreadOpen(id, false);
-      if (phone.id === id) phone.hide();
+      const read = queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+      if (
+        kind !== "reopen" &&
+        queryClient.isMutating({ mutationKey: threadReplySendKey(sendKey, id) }) === 0
+      ) {
+        setThreadOpen(id, false);
+        if (phone.id === id) phone.hide();
+      }
+      return read;
     },
   });
   const [ownSendCount, setOwnSendCount] = useState(0);

@@ -69,7 +69,7 @@ export function useAskRewrite({
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds),
     onSettled: (_answer, _error, press) => {
-      invalidateOwnerReads(queryClient, press.ask);
+      void invalidateOwnerReads(queryClient, press.ask);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
     },
   });

@@ -627,7 +627,12 @@ for (const moved of [true, false]) {
         const root = screen.getByTestId("stand-in");
         const approve = within(root).getByRole("button", { name: "Approve" });
         act(() => {
-          if (takeFormRefusalFocus(requestRefusalKey(ask.id), replacement.result.current, root)) {
+          if (
+            takeFormRefusalFocus(requestRefusalKey(ask.id), replacement.result.current, root, {
+              kind: "answerForm",
+              restoreDisabled: false,
+            })
+          ) {
             approve.focus();
           }
         });

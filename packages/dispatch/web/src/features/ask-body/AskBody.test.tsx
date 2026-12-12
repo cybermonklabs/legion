@@ -5,9 +5,14 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { precedes } from "../../__tests__/document-order";
+import { pressHeld } from "../../__tests__/held-press";
 import { pickNamed } from "../../__tests__/list-picks";
-import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import {
+  answerAskAnswers,
+  answerAskHandOns,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
+import { ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskWithTrees } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
@@ -276,6 +281,61 @@ test("on an ask with no options Ask back is the split button's menu item, and a 
     expect(within(choice).getByRole("button", { name: "Ask back instead" })).toBeTruthy();
     expect(within(choice).getByRole("button", { name: "Answer with it anyway" })).toBeTruthy();
   } finally {
+    view.unmount();
+  }
+});
+
+const HELD_ANSWER_CONTROLS = [
+  [
+    "outside NoTooltips, Ask back instead keeps the focus while the question is sent",
+    "Ask back instead",
+  ],
+  [
+    "outside NoTooltips, a modified Enter in the answer box keeps the focus in the box while the answer is sent",
+    "Your answer",
+  ],
+  [
+    "outside NoTooltips, Enter in an option keeps the focus on the option while the answer is sent",
+    "Ship",
+  ],
+] as const;
+
+test.each(HELD_ANSWER_CONTROLS)("%s", async (_title, name) => {
+  const user = userEvent.setup();
+  const reply = Promise.withResolvers<never>();
+  void reply.promise.catch(() => undefined);
+  const asksBack = name === "Ask back instead";
+  // Ask back is a comment of the ask's issue; Answer and an option's Enter answer the ask.
+  const send = asksBack
+    ? answerIssueComments().mockImplementation(() => reply.promise)
+    : answerAskAnswers().mockImplementation(() => reply.promise);
+  const view = draw(
+    <Body ask={openAsk({ id: "held-answer", ...(name === "Ship" ? {} : { options: [] }) })} />
+  );
+  try {
+    const body = within(bodyOf(view.container));
+    const sent = () => send.mock.calls.length;
+    if (name === "Ship") {
+      const option = body.getByRole("radio", { name });
+      await user.click(option);
+      await pressHeld(user, option, { name, sent });
+      expect(option).toBeChecked();
+    } else {
+      // Only an ask with no options names its box for the answer before an option is picked.
+      const box = body.getByRole("textbox", { name: "Your answer" });
+      await user.type(box, asksBack ? "Can we wait?" : "Wait for the freeze.");
+      if (name === "Your answer") {
+        await pressHeld(user, box, { name, press: "{Control>}{Enter}{/Control}", sent });
+        expect(box).toHaveAttribute("readonly");
+      } else {
+        await user.click(body.getByRole("button", { name: "Answer" }));
+        const button = body.getByRole("button", { name });
+        await pressHeld(user, button, { name, sent });
+        expect(button).toHaveAccessibleName("Sending…");
+      }
+    }
+  } finally {
+    await act(async () => reply.reject(new ApiError(403, { error: "Not allowed" })));
     view.unmount();
   }
 });

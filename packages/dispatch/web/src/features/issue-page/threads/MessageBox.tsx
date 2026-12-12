@@ -5,6 +5,12 @@ import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
+import {
+  heldField,
+  heldOrDisabled,
+  heldPress,
+  useHeldThroughAnswer,
+} from "../../../components/held-press";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
@@ -119,7 +125,10 @@ export function MessageBox({
     const node = field.current;
     return () => cancelListTabExit(node);
   }, []);
-  const { sending } = useSending(sendKey);
+  const { sending, sendingNow } = useSending(sendKey);
+  const { sendingNow: escapeHeld } = useSending(sendKey, { untilDeadline: true });
+  const held = useHeldThroughAnswer(sending);
+  const sendHeld = () => held || sendingNow();
   // R10 and R15: the registry as the cache holds it, never read here, and only a current list.
   const { agents, current } = useAgents(false);
   const target = address?.thread?.target;
@@ -160,7 +169,7 @@ export function MessageBox({
   // A quote alone (`> ` lines) is the words a reply answers, not the reader's own.
   const empty = ownWords(body).trim() === "";
   const send = () => {
-    if (empty || sending || address === undefined) return;
+    if (empty || sendHeld() || address === undefined) return;
     write.mutate({ body, input: messageInput(words, address) });
   };
   return (
@@ -178,7 +187,7 @@ export function MessageBox({
         <textarea
           aria-label={label}
           className={`block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 py-px text-[15px] leading-6 outline-none ${bgTransparent} ${pageInkText}`}
-          disabled={sending}
+          {...heldField(held)}
           onChange={(event) => {
             const next = event.target.value;
             unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
@@ -186,11 +195,12 @@ export function MessageBox({
           onKeyDown={(event) => {
             if (textareaListKey(event, event.currentTarget)) return;
             if (submitOnModifiedEnter(event)) return;
-            if (event.key === "Escape" && onLeave !== undefined && !inputMethodKey(event)) {
-              event.preventDefault();
-              event.stopPropagation();
-              onLeave();
-            }
+            if (event.key !== "Escape" || inputMethodKey(event)) return;
+            const blocked = escapeHeld();
+            if (onLeave === undefined && !blocked) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!blocked) onLeave?.();
           }}
           ref={field}
           rows={1}
@@ -198,12 +208,12 @@ export function MessageBox({
         />
         <div className={pageComposer.controls}>
           <button
-            className={`${pageSend} disabled:cursor-default disabled:opacity-50`}
-            disabled={empty || sending || address === undefined}
+            className={`${pageSend} refused:opacity-50`}
+            {...heldOrDisabled(held, empty || address === undefined)}
             type="submit"
             {...pageChrome}
           >
-            {sending ? ANSWER_LINES.sending : CONTROL_LABELS.send}
+            {held ? ANSWER_LINES.sending : CONTROL_LABELS.send}
           </button>
         </div>
       </div>
@@ -225,7 +235,9 @@ export function MessageBox({
           )}
           <button
             className={`font-medium underline ${pageMutedText}`}
-            onClick={() => write.retry()}
+            {...heldPress(held, () => {
+              if (!sendingNow()) write.retry();
+            })}
             type="button"
             {...pageChrome}
           >

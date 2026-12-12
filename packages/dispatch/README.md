@@ -37,6 +37,10 @@ While a decision card stays mounted, Dashboard's Waiting list keeps the nodes of
 A table's sideways scroll, a selection and a link's focus in that text survive such a redraw while the card's nodes stay in place in the page, with no removal and reinsertion; the page does not promise to keep them through a redraw that moves those nodes.
 A decision whose text changed is drawn with its new text.
 
+The Send change action on a decision's kept Change keeps keyboard focus while it rereads the decision's anchor.
+It says `Sending…` and refuses another press until that read ends.
+When the replacement write removes that action, the shared focus hand-off keeps focus in its region rather than dropping it to the page body.
+
 A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
 Its accessible name does not wait for the remaining document blocks to finish building.
 
