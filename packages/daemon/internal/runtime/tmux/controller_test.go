@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // controllerSpec is the launch of the project's controller the daemon launches itself
@@ -104,7 +105,7 @@ func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
 		t.Errorf("the controller's new-window = %q, want a window named %q", opened, controllerWindow)
 	}
 	if !slices.ContainsFunc(opened, func(word string) bool {
-		return strings.Contains(word, " --dir "+dir+" ") || strings.Contains(word, " --dir '"+dir+"' ")
+		return strings.Contains(word, " --dir "+dir+" ") || strings.Contains(word, " --dir "+shellprefix.Literal(dir)+" ")
 	}) {
 		t.Errorf("the controller's pane command = %q, want it to start the shim in %s", opened, dir)
 	}

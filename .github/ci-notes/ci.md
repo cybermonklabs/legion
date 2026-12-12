@@ -148,7 +148,17 @@ Standalone jobs whose membership is fixed keep their display names.
 The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
 Two runs of the job that restored neither Bazel cache (the repository cache and the disk cache both missed) fetched and built all its targets need.
 They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
-The 12-minute limit, 720 s, rests on those two runs alone: it holds the slower of them nearly twice over.
+The 12-minute limit, 720 s, was first set from those two runs: it held the slower of them nearly twice over.
+
+At `a4abda8c`, when the test script ran every file one after another in one process, job 150464797697 took 11 min 55 s and `bun_test` took 643.3 s.
+The JUnit report records 631.7 s in tests: `answers-claude.test.ts` took 150.1 s, `open-asks-hook.test.ts` 105.8 s, `legion-phase-hook-claude.test.ts` 73.2 s and `codex-real.test.ts` 47.9 s.
+The test script ran one file at a time on the four-CPU runner, while the job's other targets took 2.8 s (`lint`), 8.9 s (`typecheck`), 2.4 s (`verify_build`) and 4.1 s (`pack`) beside `bun_test`'s 643.3 s.
+Now `bun_test` runs every file but five with `--parallel=4` (the script's `test:main`), and `bun_test_alone` runs those five one after another in one process (`test:alone`), each file once: `open-asks-hook.test.ts`, `answers-claude.test.ts`, `legion-phase-hook-claude.test.ts`, `stop-open-asks-claude.test.ts` and `codex-real.test.ts`.
+`open-asks-hook.test.ts`'s six broker-route rows and its large-summary row must finish their reads within the hook's 3 s production bound, so no other test file runs beside them: the package's `"//"` note (`packages/claude-envoy/package.json`) gives why and the readings.
+The other four drive a real Claude Code or Codex binary, and `codex-real.test.ts`'s real-references row hung beside other files in `bun_test` in job 150545040111 and passed in runs of the files one after another, so those four run beside no other test file either.
+Both commands keep `--timeout=150000` and the row-deadline preload: Bun 1.4.4 forwards the explicit timeout and preload into every parallel worker, so its native kill and shared waits keep the same guard.
+Bazel runs the two targets in either order and never at once, since both reserve all four CPUs of this runner, and each writes its own JUnit report.
+Job 150517883287, the first run with two targets, when the second was `bun_test_open_asks` with `open-asks-hook.test.ts` alone, took 6 min 34 s: `//.github/ci/jobs:claude-envoy_steps` first, in 0.6 s, then `bun_test` 177.8 s, then `bun_test_open_asks` 106.8 s, then the job's other four targets (`lint`, `verify_build`, `typecheck` and `pack`), which waited for the CPUs, in 16 s, leaving 326 s under the limit.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.

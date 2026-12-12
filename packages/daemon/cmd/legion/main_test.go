@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -1047,7 +1048,7 @@ func workflowConfig(t *testing.T, port int, extra string) (path, marker string) 
 	dir := t.TempDir()
 	leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 	marker = filepath.Join(dir, "private-key-command-ran")
-	command := "touch " + marker + "; exit 1"
+	command := "touch " + shellprefix.Literal(marker) + "; exit 1"
 	body := fmt.Sprintf(`project: DEMO
 port: %d
 postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
@@ -1955,7 +1956,7 @@ func TestConfigCheckRefusesWhatTheSandboxRuntimeRefuses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			marker := filepath.Join(dir, "private-key-command-ran")
-			command := "touch " + marker + "; exit 1"
+			command := "touch " + shellprefix.Literal(marker) + "; exit 1"
 			body := fmt.Sprintf(`project: DEMO
 postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
 state_dir: %s

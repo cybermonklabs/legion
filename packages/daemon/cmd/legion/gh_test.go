@@ -82,7 +82,7 @@ func legionGh(t *testing.T, env map[string]string, args ...string) (code int, st
 func ghWrapperDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := execfile.Write(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nexec '"+legionCopy(t)+"' gh \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nexec "+shellprefix.Literal(legionCopy(t))+" gh \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -299,7 +299,7 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 	}
 	// Nor may another wrapper of the machine's own lead PATH: gh would make it its git helper.
 	shims := t.TempDir()
-	if err := execfile.Write(filepath.Join(shims, "gh"), []byte("#!/bin/sh\nGH_TOKEN=$(cat ~/.token) exec '"+stub+"' \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(shims, "gh"), []byte("#!/bin/sh\nGH_TOKEN=$(cat ~/.token) exec "+shellprefix.Literal(stub)+" \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	shimmed := map[string]string{"PATH": shims + ":" + wrappers + ":" + os.Getenv("PATH")}
@@ -415,15 +415,15 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	root, defaultDir := gitCredentialBundle(t)
 	starts := filepath.Join(t.TempDir(), "starts")
 	legion := filepath.Join(t.TempDir(), "legion")
-	counting := "#!/bin/sh\necho start >>'" + starts + "'\n[ \"$(wc -l <'" + starts + "')\" -le 4 ] || exit 97\n" +
-		testMainEnv + "=1 exec '" + legionCopy(t) + "' \"$@\"\n"
+	counting := "#!/bin/sh\necho start >>" + shellprefix.Literal(starts) + "\n[ \"$(wc -l <" + shellprefix.Literal(starts) + ")\" -le 4 ] || exit 97\n" +
+		testMainEnv + "=1 exec " + shellprefix.Literal(legionCopy(t)) + " \"$@\"\n"
 	wrappers, elsewhere := t.TempDir(), t.TempDir()
 	shim := filepath.Join(t.TempDir(), "gh")
 	for path, script := range map[string]string{
 		legion:                         counting,
-		filepath.Join(wrappers, "gh"):  "#!/bin/sh\nexec '" + legion + "' gh \"$@\"\n",
-		filepath.Join(elsewhere, "gh"): "#!/bin/sh\nexec '" + legion + "' gh \"$@\"\n",
-		shim:                           "#!/bin/sh\nexec '" + filepath.Join(wrappers, "gh") + "' \"$@\"\n",
+		filepath.Join(wrappers, "gh"):  "#!/bin/sh\nexec " + shellprefix.Literal(legion) + " gh \"$@\"\n",
+		filepath.Join(elsewhere, "gh"): "#!/bin/sh\nexec " + shellprefix.Literal(legion) + " gh \"$@\"\n",
+		shim:                           "#!/bin/sh\nexec " + shellprefix.Literal(filepath.Join(wrappers, "gh")) + " \"$@\"\n",
 	} {
 		if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
@@ -529,8 +529,8 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 			}
 			record := filepath.Join(t.TempDir(), "read")
 			readsVisibility := "cat >/dev/null 2>&1\n" +
-				leakguard.VisibilityReadVar + "=" + slug + " gh " + strings.Join(leakguard.VisibilityReadArgs(slug), " ") + " >/dev/null 2>'" + record + "'\n" +
-				"echo \"exit $?\" >'" + record + ".status'\nexit 0\n"
+				leakguard.VisibilityReadVar + "=" + slug + " gh " + strings.Join(leakguard.VisibilityReadArgs(slug), " ") + " >/dev/null 2>" + shellprefix.Literal(record) + "\n" +
+				"echo \"exit $?\" >" + shellprefix.Literal(record+".status") + "\nexit 0\n"
 			env := envFor(shim)
 			env["PUBLIC_LEAK_CHECK"] = leakguardtest.Write(t, t.TempDir(), readsVisibility)
 			env[leakguard.RunByRealGhVar] = shim
@@ -553,7 +553,7 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	shimStarts := filepath.Join(t.TempDir(), "shim-starts")
 	countedShim := func(before string) string {
 		path := filepath.Join(t.TempDir(), "gh")
-		script := "#!/bin/sh\necho start >>'" + shimStarts + "'\n" + before + "exec '" + filepath.Join(wrappers, "gh") + "' \"$@\"\n"
+		script := "#!/bin/sh\necho start >>" + shellprefix.Literal(shimStarts) + "\n" + before + "exec " + shellprefix.Literal(filepath.Join(wrappers, "gh")) + " \"$@\"\n"
 		if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -740,7 +740,7 @@ func ghStandInHelp(help string) string {
 	return "#!/bin/sh\nfor last; do :; done\n" +
 		"if [ \"$last\" = --help ]; then\n" +
 		"  path=$(printf '%s ' \"$@\" | sed -e 's/--help $//' -e 's/ $//' -e 's/ /_/g')\n" +
-		"  exec cat '" + help + "'/\"${path:-gh}\".txt\nfi\n"
+		"  exec cat " + shellprefix.Literal(help) + "/\"${path:-gh}\".txt\nfi\n"
 }
 
 // ghRefusal is what the stand-in checks of this package print when they refuse a `legion gh`
@@ -1589,7 +1589,7 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 			script := "#!/bin/sh\nfor last; do :; done\n" +
 				"if [ \"$last\" = --help ]; then\n" +
 				"  path=$(printf '%s ' \"$@\" | sed -e 's/--help $//' -e 's/ $//' -e 's/ /_/g')\n" +
-				"  exec cat '" + help + "'/\"${path:-gh}\".txt\nfi\n" +
+				"  exec cat " + shellprefix.Literal(help) + "/\"${path:-gh}\".txt\nfi\n" +
 				"if [ \"$4\" = graphql ]; then\n  :\n" + tc.graphql + "fi\n" +
 				"echo rest >> \"$GH_STANDIN_RECORD\"\n" + tc.rest
 			if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
@@ -1599,10 +1599,11 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The stand-in curl runs with only the names leakguard.TokenChildKeeps keeps, which hold
-			// no GH_STANDIN_RECORD, so its record's path is written into it. It reads the token the
-			// guard hands it on its standard input, as curl does, and keeps none of it.
+			// no GH_STANDIN_RECORD, so its record's path is written into it, one literal shell word
+			// (shellprefix.Literal). It reads the token the guard hands it on its standard input, as
+			// curl does, and keeps none of it.
 			curl := filepath.Join(t.TempDir(), "curl")
-			if err := execfile.Write(curl, []byte("#!/bin/sh\ncat >/dev/null\necho curl >> '"+record+"'\n"+cmp.Or(tc.curl, curlUnreached)), 0o700); err != nil {
+			if err := execfile.Write(curl, []byte("#!/bin/sh\ncat >/dev/null\necho curl >> "+shellprefix.Literal(record)+"\n"+cmp.Or(tc.curl, curlUnreached)), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			code, stdout, stderr := legionGh(t, map[string]string{
