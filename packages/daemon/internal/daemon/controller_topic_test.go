@@ -60,6 +60,10 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.controllerFirstWake = time.Hour
+	// The test reads the daemon's timer for the owed admission pass (the wait before failed's tree
+	// is written says why).
+	var passes *owedPassTimer
+	o.owedPasses = func(timer *owedPassTimer) { passes = timer }
 	d := startDaemon(t, cfg, o)
 
 	token, err := claim.ProjectToken(cfg.Project)
@@ -188,9 +192,14 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// pass would take failed out of the workflow as a slot holder it does not run and queue the
 	// release of its claim; one that came before the architect's failure would also park the root,
 	// whose failure then writes no controller copy (workflow's claimFailed). The steps below run no
-	// pass and no controller tick runs (above), which leaves the rank reader: its answer to a read
-	// that a pass of the held tree asked for is a pass of its own (admit's passFact). So the test
-	// first waits until no read is out, which the state shows as a rank with no unread reason.
+	// pass and no controller tick runs (above), which leaves two passes the hold above can still
+	// start. The first is the pass it owes: a fact that writes a record admission reads and runs no
+	// pass of its own owes one (admit's Admission.Apply), which the daemon's timer runs one rest
+	// after the last pass ended (wakeForOwedPasses), and under load that rest can outlast every wait
+	// above. So the test first waits until the timer has heard every owed pass paid. The second is
+	// the rank reader: its answer to a read that a pass asked for, the owed pass's among them, is a
+	// pass of its own (admit's passFact), which owes none. So the test then waits until no read is
+	// out, which the state shows as a rank with no unread reason.
 	//
 	// A pass asks for a read only where it finds the line's rank not current (admit's needRank,
 	// from promoteHolds), and needRank writes the unread reason into the stored rank state in the
@@ -202,6 +211,13 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// admissionRank). No unread therefore says that every read asked has been answered and its
 	// fact applied, and that a pass over the records as they stand asks for none. The board's
 	// decision has no hidden inputs (testrank.Decision), so no expiry, itself a pass, follows it.
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		passes.mu.Lock()
+		defer passes.mu.Unlock()
+		return passes.owed <= passes.paid
+	}) {
+		t.Fatalf("the daemon still owes an admission pass before the tree of %s is written", failed)
+	}
 	settled(t, d, "answer every delivery rank read it asked for", func(s api.State) bool {
 		return s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
 	})
