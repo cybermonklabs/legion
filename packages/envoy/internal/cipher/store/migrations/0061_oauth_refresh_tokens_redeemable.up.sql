@@ -50,27 +50,21 @@
 -- still can: no statement names oauth_refresh_tokens_request, no on conflict infers it, and the
 -- previous release's reads by request_id read this index's leading key instead.
 --
--- The migration builds the index itself, and first drops any index of that name, so no earlier
--- build stands in for it: a failed or interrupted CREATE INDEX CONCURRENTLY leaves an INVALID index
--- of the name, which `create index if not exists` would keep and the planner never uses, and an
--- index of the name built another way has other keys. Kept, either would leave the drop of
--- oauth_refresh_tokens_request below with no valid index that leads with request_id. Where an index
--- of the name exists, its drop takes an ACCESS EXCLUSIVE lock on oauth_refresh_tokens, which holds
--- off reads as well as writes until the migration transaction commits, the build included.
+-- Take ACCESS EXCLUSIVE before the build. Building first takes SHARE, which lets a refresh read
+-- the table but blocks its later write; upgrading to ACCESS EXCLUSIVE would then wait for that
+-- refresh and deadlock. The drop's lock holds off reads and writes through the build and commit.
+-- Acquiring it waits for transactions already using the table under the runner's lock_timeout;
+-- a timeout fails the broker's start.
+-- squawk-ignore require-concurrent-index-deletion
+drop index if exists oauth_refresh_tokens_request;
+--
+-- Build the index itself rather than keeping a prebuilt one: a failed CREATE INDEX CONCURRENTLY
+-- can leave an INVALID index, and an index of the name built another way can have other keys.
+-- Neither can replace the dropped request_id index.
 -- squawk-ignore require-concurrent-index-deletion
 drop index if exists oauth_refresh_tokens_redeemable;
 --
--- Plain create index, which holds off writes to oauth_refresh_tokens (inserts, updates and
--- deletes) while it builds: the runner applies every pending migration in one transaction, where
--- CONCURRENTLY is refused (0056_grants_live_expiry.up.sql and
--- 0057_grants_request_and_live_expiry.up.sql take the same approach for the same reason).
+-- The runner applies every pending migration in one transaction, where CONCURRENTLY is refused
+-- (0056_grants_live_expiry.up.sql and 0057_grants_request_and_live_expiry.up.sql do the same).
 -- squawk-ignore require-concurrent-index-creation
 create index oauth_refresh_tokens_redeemable on oauth_refresh_tokens (request_id, active, coalesce(grace_until, 'infinity'::timestamptz));
---
--- DROP INDEX takes an ACCESS EXCLUSIVE lock on oauth_refresh_tokens, which holds off reads as well
--- as writes, until the migration transaction commits; it is this migration's last statement, so
--- the lock is held for the drop and the commit. Before it is granted it waits for the statements
--- already using the table, under the runner's lock_timeout, and a timeout fails the broker's start.
--- CONCURRENTLY is refused here for the reason it is refused for the build above.
--- squawk-ignore require-concurrent-index-deletion
-drop index if exists oauth_refresh_tokens_request;
