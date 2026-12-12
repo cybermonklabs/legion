@@ -832,35 +832,66 @@ exports_files(
     ],
 )
 
-# Job dispatch-two-builds (unit dispatch-two-builds/dispatch-two-builds): its half that builds an
-# earlier release from git history (no-sandbox, and no-cache, since its input is a commit, not a
-# file), the previous build and the first-rollout build; dispatch-two-builds-same runs the first
-# as "Build this tree as the previous build" (PREVIOUS_COMMIT=HEAD). Each runs
-# build-dispatch-build.sh from the checkout, which builds the commit the unit names
-# (--test_env=PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT, the commits the job's resolve steps read from
-# the release tags) from a git archive of it, into the directory the unit names
-# (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), which the job's cache restore may
-# already hold whole. Its one file
-# input is the script, which the job's _steps target holds too, so a change to it runs the whole
-# job: the commits it builds there, the previous release's tag and the first rollout's pin, are
-# older than the checkout, and the build reads their trees out of git history, not the checkout's
-# files. Built at HEAD, it reads this tree's install, contracts, web app, dispatch command and
-# server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step
-# target, holds instead. The job's unit runs these before the two-build tests that read the
-# directories.
+# What a two-build target runs to prepare an earlier Dispatch build in a directory of its own
+# (dispatch-build-prepare.sh): the script, the build script it runs, and the pins of the
+# first-rollout and base builds, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads
+# too (.github/scripts/dispatch-build-pin.sh). The two-build scenarios of
+# //packages/envoy/cmd/dispatch (dispatch_build_test, defs.bzl), the cross-build pair and the
+# multiprocess target of //packages/dispatch, and the two builders below run it from the checkout.
+filegroup(
+    name = "dispatch_build_prepare",
+    srcs = [
+        "build-dispatch-build.sh",
+        "dispatch-build-pins.txt",
+        "dispatch-build-prepare.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+# The runner of each two-build scenario's public test, and the check of a scenario that runs one
+# named test (dispatch_build_test, defs.bzl).
+exports_files(
+    [
+        "dispatch-build-test.sh",
+        "require-one-go-test-pass.sh",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# The two builders of the earlier releases the two-build tests read: the previous build and the
+# first-rollout build, each from git history (no-sandbox, and no-cache, since its input is a commit,
+# not a file). Each runs dispatch-build-prepare.sh's builder step from the checkout. Where the
+# build's output variable is set (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), it builds
+# the commit the caller names (PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT) into that directory, which
+# a cache restore may already hold whole: job dispatch-two-builds (unit
+# dispatch-two-builds/dispatch-two-builds) runs both so before the two-build tests that read the
+# directories, and dispatch-two-builds-same runs the first as "Build this tree as the previous
+# build" (PREVIOUS_COMMIT=HEAD). Where it is unset, the builder resolves its commit itself and
+# prepares the build into its own $TEST_TMPDIR, as every two-build scenario prepares what it
+# reads (a verified copy of a DISPATCH_BUILD_CACHE entry, else the build; the previous build of
+# TWO_BUILDS_PREVIOUS where a release dispatch names one). Their file inputs are the scripts and
+# the pins: the commits they build are older than the checkout, and the build reads their trees
+# out of git history, not the checkout's files. Built at HEAD, it reads this tree's install,
+# contracts, web app, dispatch command and server, which
+# //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step target, holds
+# instead. release-comparison: the release route's population (a two-builds-previous dispatch).
 [
     step_test(
-        name = name,
+        name = "dispatch_%s_build" % build.replace("-", "_"),
         timeout = "eternal",
         command = [
-            "packages/envoy/scripts/build-dispatch-build.sh",
-            "--commit",
-            "$${%s}" % commit,
-            "--out",
-            "$${%s}" % out,
+            "packages/envoy/scripts/dispatch-build-prepare.sh",
+            "builder",
+            build,
         ],
-        data = ["build-dispatch-build.sh"],
-        # release-comparison: the release route's population (a two-builds-previous dispatch).
+        data = [":dispatch_build_prepare"],
+        deadline = 1800,
+        env_inherit = inherit,
         tags = [
             "no-cache",
             "no-sandbox",
@@ -869,8 +900,17 @@ exports_files(
             "x86_64",
         ],
     )
-    for name, commit, out in [
-        ("dispatch_first_rollout_build", "FIRST_ROLLOUT_COMMIT", "DISPATCH_FIRST_ROLLOUT_BUILD"),
-        ("dispatch_previous_build", "PREVIOUS_COMMIT", "DISPATCH_PREVIOUS_BUILD"),
+    for build, inherit in [
+        (
+            "first-rollout",
+            ["DISPATCH_BUILD_CACHE"],
+        ),
+        (
+            "previous",
+            [
+                "DISPATCH_BUILD_CACHE",
+                "TWO_BUILDS_PREVIOUS",
+            ],
+        ),
     ]
 ]

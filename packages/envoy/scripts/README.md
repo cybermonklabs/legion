@@ -1897,6 +1897,42 @@ its cache of the build by before it builds.
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
 
+## dispatch-build-prepare.sh and the two-build scenarios
+
+Each two-build target prepares the earlier Dispatch build it reads itself, in a directory of its
+own, so no test has to run before another and none shares a directory with another:
+
+```bash
+packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
+packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
+packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
+```
+
+`<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
+release in main's history), `first-rollout` or `base` (the commits `dispatch-build-pins.txt`
+pins; the first-rollout tag must still name its pinned commit), or `same` (`HEAD`). `resolve`
+prints the full sha with `build-dispatch-build.sh --resolve`'s refusals. `prepare` writes the build
+into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names restored cache entries (a
+colon-separated list), it copies the entry whose `COMMIT` is the resolved commit and lets
+`build-dispatch-build.sh` check the copy, building instead where the copy is incomplete; with no
+such entry it builds. `builder` is the step of `//packages/envoy/scripts:dispatch_previous_build`
+and `:dispatch_first_rollout_build`. All three need `origin/main` and the release tags fetched,
+and run from the checkout, never a runfiles copy.
+
+`dispatch-build-pins.txt` holds the first-rollout and base commits. The two-build targets and
+`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through
+`.github/scripts/dispatch-build-pin.sh`) both read it, so the fill keys each entry by the commit
+the targets look for.
+
+`dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
+`dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then
+runs the scenario's inner test binary (the package's `go_test` compiled with the scenario's build
+tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over one named test, which
+`require-one-go-test-pass.sh` then requires to have passed alone, from the test2json events it
+writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. `//packages/envoy/cmd/dispatch` holds four:
+`dispatch_twobuild_previous_test`, `dispatch_twobuild_first_rollout_gate_test`,
+`dispatch_basebuild_test` and `dispatch_twobuild_same_test`.
+
 ## Measuring the related-item check on a project's duplicates
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other
