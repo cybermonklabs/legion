@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const LargeArgumentBytesForTest = largeArgumentBytes
@@ -58,3 +59,10 @@ func WriteBatchStatementsForTest(batch *WriteBatch) []string {
 	}
 	return statements
 }
+
+// SetLockingDeadlineForTest sets the Deadline of s's lock discipline (locking) to d
+// (pgmigrate.Locking.Deadline). A test-support package outside this one cannot reach the field, so
+// storetest sets it through this call on each store it makes. It changes s alone: every other Store
+// keeps its own Deadline, and a Store Open returns keeps the zero value, production's. The field
+// has no lock, so the caller sets it before s runs anything that reads it.
+func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }

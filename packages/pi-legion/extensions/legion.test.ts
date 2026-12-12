@@ -86,7 +86,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
-import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
@@ -1206,6 +1206,9 @@ async function bootPane(options: Parameters<typeof claimPane>[0]): Promise<Claim
   return pane;
 }
 
+const isRoleSetPath = (path: string): boolean =>
+  path === "/v1/roles/set" || path === "/v1/roles/set-if-holder";
+
 /**
  * The session's first turn, which is when the claim boot takes its Envoy name (INFRA-1573): the
  * entry's own `agent_start` handler — the last registered for the event, the Envoy entry's
@@ -1219,7 +1222,7 @@ async function firstTurn(pane: ClaimPane): Promise<void> {
   const claimed = (): boolean =>
     pane.requests.some(
       (request) =>
-        request.path === "/v1/roles/set" &&
+        isRoleSetPath(request.path) &&
         typeof request.body === "object" &&
         request.body !== null &&
         "role" in request.body &&
@@ -1571,7 +1574,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     ]);
     // INFRA-1573: the name is taken last, so nothing of this session holds the role until one of
     // its turns has started. The boot is over and no role has been claimed.
-    expect(pane.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
+    expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
 
     // The host's first-turn signal: `agent_start`, which `legion.ts` answers by telling the claim
     // session its turn has started, and the claim that runs behind it.
@@ -1680,7 +1683,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // Envoy's own baseline self-registration (every session subscribes to its
     // own agent subject) still fires; nothing Legion-specific does.
     expect(requests.some((request) => request.path.startsWith("/legion/"))).toBe(false);
-    expect(requests.some((request) => request.path === "/v1/roles/set")).toBe(false);
+    expect(requests.some((request) => isRoleSetPath(request.path))).toBe(false);
     expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
     expect(fixture.title.set).toEqual([]);
   });
@@ -1700,7 +1703,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await pane.start();
 
       expect(daemonRequests(pane.requests)).toEqual([]);
-      expect(pane.requests.some((request) => request.path === "/v1/roles/set")).toBe(false);
+      expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
       expect(pane.exits).toEqual([]);
       expect(pane.tools.find((tool) => tool.name === "legion")).toBeUndefined();
       expect(pane.title.set).toEqual([]);
@@ -2851,7 +2854,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:7096-7102`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:7086-7092`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -3509,6 +3512,22 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
       ACTIVITY_REPORT_BOUND_MS + 10_000
     );
+
+    test("a phase worker's turn-end report of a retired claim writes no warning", async () => {
+      const worker = await bootStalling({
+        activity: () =>
+          Response.json({ code: "CLAIM_RETIRED", error: "the claim is retired" }, { status: 409 }),
+      });
+      await worker.arrives(assignment);
+      const { warnings } = await loggedWarnings(async () => worker.settles("Pushed."));
+      expect(activityReports(worker)).toHaveLength(1);
+      expect(
+        warnings.filter(
+          (warning) =>
+            warning.message === "legion: this session's activity report did not reach the daemon"
+        )
+      ).toEqual([]);
+    });
 
     // A failed activity report is sent again at the next reading, so a daemon that refuses every
     // report fails one every 5 s. The pane writes the warn line of a failed report once per claim
@@ -4343,7 +4362,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(daemonRequests(pane.requests).map((request) => request.path)).toEqual([
         "/legion/v1/claims/register",
       ]);
-      expect(pane.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
+      expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
     });
   }
 
@@ -7173,10 +7192,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       // claim's transport attempts. So the row holds the clock they run on (Bun's fake timers)
       // and moves it a millisecond a turn until the command gives up, and the stand-ins answer in
       // memory between: the tries wait as long as the product says, and the row spends none of it.
-      // A claim that never gives up fails, by name, once the real time left before the row's
-      // deadline (`timeLeft`, read before the fake clock starts) has passed.
+      // A claim that never gives up fails, by name, at the row's deadline read in real time.
       await loggedWarnings(async () => {
-        const boundMs = timeLeft();
         jest.useFakeTimers();
         try {
           let ended = false;
@@ -7189,8 +7206,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
               ended = true;
             }
           );
-          await turnsUntil(() => ended, "the typed claim to give up after its counted tries", {
-            boundMs,
+          await turnsUntil("the typed claim to give up after its counted tries", () => ended, {
             each: () => jest.advanceTimersByTime(1),
             state: () => `${claims} role claims answered 503, ${notices.length} notices`,
           });
@@ -8700,7 +8716,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       natsSubscribeObserver = (subject) => {
         if (subject === relaySubject) reopened.resolve();
       };
-      const boundMs = timeLeft();
       jest.useFakeTimers();
       natsConnectGates.set("omp-ses_controller_first", async () => undefined);
       failingConnect.reject(new Error("nats: connection refused"));
@@ -8714,10 +8729,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         reopenedYet = true;
       });
       // turnsUntil takes a turn of the event loop after each move; a relay that never comes back
-      // fails, by name, once the real time left before the row's deadline (`timeLeft`, read before
-      // the fake clock starts) has passed.
-      await turnsUntil(() => reopenedYet, "the relay subject subscribed again", {
-        boundMs,
+      // fails, by name, at the row's deadline read in real time.
+      await turnsUntil("the relay subject subscribed again", () => reopenedYet, {
         each: () => {
           if (jest.getTimerCount() > 0) jest.advanceTimersByTime(60_000);
         },

@@ -5,6 +5,7 @@ import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus
 import { moveTheBox, scrollportHeight, whereTheReaderIs } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 import { PANEL_ATTRIBUTE } from "./keymap";
+import { AnchoringHold } from "./native-anchoring";
 
 export interface AnchorRow {
   id: string;
@@ -90,26 +91,6 @@ interface PressedRow {
 interface View {
   bottom: number;
   top: number;
-}
-
-/** A box's inline scroll-anchoring rule before a keeper turns it off. */
-interface ScrollAnchoring {
-  box: HTMLElement;
-  priority: string;
-  value: string;
-}
-
-function anchoringOf(box: HTMLElement): ScrollAnchoring {
-  return {
-    box,
-    priority: box.style.getPropertyPriority("overflow-anchor"),
-    value: box.style.getPropertyValue("overflow-anchor"),
-  };
-}
-
-function restoreAnchoring({ box, priority, value }: ScrollAnchoring): void {
-  if (value === "") box.style.removeProperty("overflow-anchor");
-  else box.style.setProperty("overflow-anchor", value, priority);
 }
 
 /** Where the control that holds the focus in a row stands against the reader's sight (`View`). */
@@ -654,12 +635,13 @@ export class ViewportAnchor extends Component<
    *  see it. */
   private held: HeldPlace | null = null;
   /** The box whose own scroll anchoring this anchor turned off while it keeps a place there
-   *  (`ownsScrollAnchoring`, `keepPlace`), its previous inline rules, and the content around the
-   *  place that is watched meanwhile (`watchedIn`). For the document, `element` is only the
-   *  ancestor to watch within and the claim's identity; geometry and offsets use the window.
-   *  Null while no place is kept, and for a host that does not take anchoring over (`owns`). */
+   *  (`ownsScrollAnchoring`, `keepPlace`), the hold on that anchoring, shared with a press's hold
+   *  of the same boxes (`AnchoringHold`), and the content around the place that is watched
+   *  meanwhile (`watchedIn`). For the document, `element` is only the ancestor to watch within
+   *  and the claim's identity; geometry and offsets use the window. Null while no place is kept,
+   *  and for a host that does not take anchoring over (`owns`). */
   private ownedBox: {
-    anchoring: ScrollAnchoring[];
+    anchoring: AnchoringHold;
     element: HTMLElement;
     watched: Set<Element>;
   } | null = null;
@@ -694,12 +676,8 @@ export class ViewportAnchor extends Component<
    *  moved from under it at that resting point. Elsewhere it is where the last boundary event on
    *  the root put it. */
   private pointerAt: { x: number; y: number } | null = null;
-  /** The boxes whose own scroll anchoring is turned off for a press's commit, each with the
-   *  inline `overflow-anchor` it had before (`holdNativeAnchoring`). Empty while it is on. */
-  private nativeAnchoring: ScrollAnchoring[] = [];
-  /** The frame request that gives the box its scroll anchoring back once a rendering update has
-   *  run with it off (`releaseAfterRendering`). Null while none is pending. */
-  private releaseFrame: number | null = null;
+  /** The hold on the boxes' native anchoring through a press's commit (`holdNativeAnchoring`). */
+  private readonly nativeAnchoring = new AnchoringHold();
 
   /** What the reader's last pointer press inside the root went down on, while that press lasts:
    *  until the focus next moves into the root, or until the task queued as the press ended runs
@@ -783,51 +761,9 @@ export class ViewportAnchor extends Component<
    *  browser would hold the view against the going of the rows a press of the reader's takes
    *  away, which is the shift this component lets happen. The value is read back at once, so it
    *  is in force before React removes the rows. A hold still pending from an earlier press keeps
-   *  the value each box had before it. `releaseAfterRendering` turns it back on. */
+   *  the value each box had before it. `AnchoringHold.releaseAfterRendering` turns it back on. */
   private holdNativeAnchoring(): void {
-    this.cancelRelease();
-    const boxes = this.anchoringBoxes();
-    if (this.nativeAnchoring[0]?.box !== boxes[0]) {
-      this.releaseNativeAnchoring();
-      this.nativeAnchoring = boxes.map(
-        (box) => this.ownedBox?.anchoring.find((held) => held.box === box) ?? anchoringOf(box)
-      );
-    }
-    for (const box of boxes) box.style.setProperty("overflow-anchor", "none");
-    for (const box of boxes) void getComputedStyle(box).overflowAnchor;
-  }
-
-  /** Gives the box its scroll anchoring back once a rendering update has run with it off: two
-   *  frames on, since a frame's callbacks run before that frame's layout. WebKit adjusts for the
-   *  shift a commit made at a layout after it rather than in it, so anchoring turned back on in
-   *  the commit's own task let it scroll the window against the going of the rows a press took
-   *  away, a move this component had already let happen. */
-  private releaseAfterRendering(): void {
-    if (this.nativeAnchoring.length === 0) return;
-    this.cancelRelease();
-    this.releaseFrame = requestAnimationFrame(() => {
-      this.releaseFrame = requestAnimationFrame(() => {
-        this.releaseFrame = null;
-        this.releaseNativeAnchoring();
-      });
-    });
-  }
-
-  private cancelRelease(): void {
-    if (this.releaseFrame === null) return;
-    cancelAnimationFrame(this.releaseFrame);
-    this.releaseFrame = null;
-  }
-
-  /** Gives each box back the scroll anchoring `holdNativeAnchoring` turned off, with the inline
-   *  value it had, at once. */
-  private releaseNativeAnchoring(): void {
-    this.cancelRelease();
-    const held = this.nativeAnchoring;
-    this.nativeAnchoring = [];
-    for (const rule of held) {
-      if (!this.ownedBox?.anchoring.some(({ box }) => box === rule.box)) restoreAnchoring(rule);
-    }
+    this.nativeAnchoring.hold(...this.anchoringBoxes());
   }
 
   /** True while another keeper of a place claims the scroll this anchor keeps places in
@@ -952,16 +888,9 @@ export class ViewportAnchor extends Component<
     }
     if (this.ownedBox?.element !== box) {
       this.releaseBox();
-      this.ownedBox = {
-        anchoring: this.anchoringBoxes().map(
-          (box) => this.nativeAnchoring.find((held) => held.box === box) ?? anchoringOf(box)
-        ),
-        element: box,
-        watched: new Set(),
-      };
-      for (const { box } of this.ownedBox.anchoring) {
-        box.style.setProperty("overflow-anchor", "none");
-      }
+      const anchoring = new AnchoringHold();
+      anchoring.hold(...this.anchoringBoxes());
+      this.ownedBox = { anchoring, element: box, watched: new Set() };
     }
     const row = this.heldRow(place);
     if (row !== null) this.watchOwnedBox(this.keptInner(place, row)?.element ?? row);
@@ -993,10 +922,9 @@ export class ViewportAnchor extends Component<
     const owned = this.ownedBox;
     if (owned === null) return;
     this.ownedBox = null;
-    for (const rule of owned.anchoring) {
-      // A press can still need native anchoring held off after its kept row has gone.
-      if (!this.nativeAnchoring.some(({ box }) => box === rule.box)) restoreAnchoring(rule);
-    }
+    // A press can still need native anchoring held off after its kept row has gone: the shared
+    // hold restores a box only once its last owner lets it go.
+    owned.anchoring.release();
     for (const element of owned.watched) this.contentSize?.unobserve(element);
   }
 
@@ -1493,7 +1421,7 @@ export class ViewportAnchor extends Component<
     this.releaseBox();
     this.contentSize?.disconnect();
     this.contentSize = null;
-    this.releaseNativeAnchoring();
+    this.nativeAnchoring.release();
   }
 
   // Both listeners hang off the rendered root, not `document`: `pointerover`/`pointerout` bubble,
@@ -1953,7 +1881,7 @@ export class ViewportAnchor extends Component<
       "row" in snapshot ||
       (snapshot.leaving.length === 0 && !snapshot.selfLeaving)
     ) {
-      this.releaseNativeAnchoring();
+      this.nativeAnchoring.release();
     }
     return snapshot;
   }
@@ -2047,7 +1975,7 @@ export class ViewportAnchor extends Component<
       }
       this.putPlaceBack(snapshot);
     } finally {
-      this.releaseAfterRendering();
+      this.nativeAnchoring.releaseAfterRendering();
     }
   }
 

@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -34,7 +35,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
-			"that does not exist.",
+			"that does not exist." +
+			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
+			"/api/v1/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
+			"handler batches two statements in one round trip: the issue row and its external links. This read " +
+			"does not query documents, versions, asks, comments, events or children. If Dispatch-Trees: 1 is set " +
+			"and the components attachment has mode none, the response also has the stored reason tree in " +
+			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route " +
+			"does not read at a past cut. A read-only token that carries a cut receives 403 " +
+			contracts.DispatchAsOfTokenNotServed + ". This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
+			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  s.getIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Query:    issueReadV2Query{},

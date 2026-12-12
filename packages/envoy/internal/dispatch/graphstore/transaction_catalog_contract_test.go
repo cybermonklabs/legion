@@ -16,7 +16,7 @@ func requireGraphCatalogContract(t *testing.T, db *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	columns := map[string]string{
-		"graph_transactions":       "id=uuid! xid=xid8! opened_at=timestamptz! writer_kind=text! person_id=text session_id=text session_proven=boolean! acting_credential_id=text service=text summary=text seq_floor=bigint! event_floor=bigint! node_mode_events=boolean! protocol=integer! discovery=text!",
+		"graph_transactions":       "id=uuid! xid=xid8! opened_at=timestamptz! writer_kind=text! person_id=text session_id=text session_proven=boolean! acting_credential_id=text service=text summary=text seq_floor=bigint! event_floor=bigint! tuples_inserted_floor=bigint heads_updated_floor=bigint node_mode_events=boolean! protocol=integer! discovery=text!",
 		"graph_commit_positions":   "commit_position=bigint! transaction_id=uuid! sealed_at=timestamptz!",
 		"graph_tuple_transactions": "seq=bigint! transaction_id=uuid! commit_position=bigint!",
 		"graph_document_gates":     "document_id=text!",

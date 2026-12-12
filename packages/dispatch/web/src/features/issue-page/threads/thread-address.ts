@@ -9,6 +9,7 @@
 import type { MessageRead } from "../../../api/types";
 import { isDaemon } from "../../dashboard/useWaitingItems";
 import { isThreadsOnly } from "../agents-only";
+import type { ContinuedFollowing } from "../slots/following";
 import type { ThreadChoice } from "./ThreadChoices";
 import { type ThreadRecord, threadRecords } from "./thread-records";
 
@@ -55,8 +56,9 @@ export function messageRecord(
 /** The history state of an address that opens a record with one of its entries focused: the
  *  record `/messages/<id>` opens in Threads (`address-target.ts`). It is the history entry's own,
  *  so Back and Forward to that entry focus the entry again, and an address the reader follows
- *  later carries none. */
-export interface EntryFocus {
+ *  later carries none. The message fallback puts that address in place of the message's, as the
+ *  same following (`continuedFrom`). */
+export interface EntryFocus extends Partial<ContinuedFollowing> {
   readonly threadEntry: string;
 }
 

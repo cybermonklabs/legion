@@ -1,0 +1,13 @@
+set track_counts = off;
+set local "track_counts" = 'off';
+reset track_counts;
+select pg_catalog.set_config(E'TrAcK_\x63ounts', 'off', true);
+alter system set track_counts = 'off';
+alter system reset track_counts;
+alter role accounting_reader set track_counts = off;
+alter database accounting_reader set track_counts = off;
+alter role accounting_reader in database accounting_reader reset track_counts;
+reset all;
+set U&"track\005Fcounts" = off;
+create function accounting_setting() returns integer language sql set track_counts = off as $$ select 1 $$;
+alter function accounting_setting() set track_counts = off;

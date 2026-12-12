@@ -36,11 +36,12 @@ func TestOnlyTheCommitPathsSealAGraphTransaction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		historical := graphMigrationHistory(t)
 		for _, migration := range migrations {
 			if migration.Name == graphProtocolFoundationFile || !strings.Contains(strings.ToLower(migration.SQL), "graph_tx_seal") {
 				continue
 			}
-			if refused := pgmigrate.GraphMigrationRefusals(migration, graphProtocolFoundation, false); len(refused) != 0 {
+			if refused := pgmigrate.GraphMigrationRefusals(migration, graphProtocolFoundation, false, historical); len(refused) != 0 {
 				t.Errorf("%s: %s", migration.Name, strings.Join(refused, "; "))
 			}
 		}

@@ -28,7 +28,8 @@ func CanonicalUUID(text string) string {
 //
 // pg_input_is_valid is the cast's own input function, so this accepts exactly what the cast
 // accepts. It is only stable, so create index refuses it: this expression cannot be indexed.
-// pg_input_is_valid is Postgres 16+, the supported floor.
+// pg_input_is_valid is Postgres 16+, below the supported floor of 17 (pg_textsearch supports 17
+// and later, and pgmigrate's indexBuildSettings pins transaction_timeout, which 17 added).
 func CastableUUID(text string) string {
 	return `(case when pg_input_is_valid(` + text + `, 'uuid') then (` + text + `)::uuid end)`
 }

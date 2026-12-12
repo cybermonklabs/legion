@@ -163,6 +163,10 @@ const tables = [
   // delete of refs_forms_owed relays into it as it does into the Decisions read's live queue.
   // kept for one release: store-forms-ref-repair
   "refs_store_forms_owed",
+  // The result forms queue carries no foreign key either, and the delete of refs_forms_owed
+  // relays into it as it does into the store forms queue.
+  // kept for one release: result-forms-ref-repair
+  "refs_result_forms_owed",
   "refs_grammar_owed",
   "block_grammar_owed",
   "doc_compaction_owed",
@@ -216,6 +220,21 @@ const tables = [
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
+  // The graph transaction protocol's per-transaction records, heads and horizon (migration
+  // 20261210183000_graph_transaction_protocol): no foreign key reaches them, and only a graph
+  // transaction writes them, which reads its own rows alone. A row a scenario left would hold a
+  // head, gate or position for a node or document the next scenario writes again under the same
+  // key. graph_horizon is empty until a publish writes it, as event_horizon, above, is kept empty.
+  "graph_transactions",
+  "graph_commit_positions",
+  "graph_tuple_transactions",
+  "graph_transaction_events",
+  "graph_document_gates",
+  "graph_node_heads",
+  "graph_relation_heads",
+  "graph_value_heads",
+  "graph_read_epochs",
+  "graph_horizon",
 ];
 
 // Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and
@@ -292,7 +311,16 @@ const storeDeletes = [
 // it would pass over every event of the next one below that id. Its pass needs the row, so it is
 // written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
 // holding it waits for the reset rather than meeting it in a cycle.
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+// The head bootstrap's one row (migration 20261210183000_graph_transaction_protocol) is written back
+// to the defaults its migration inserted: its boundary and counts name places in the event log
+// this reset restarts, and the protocol's readers need the row, so it is not deleted.
+const rewrites = [
+  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "graph_head_state",
+    set: "phase = DEFAULT, legacy_through = DEFAULT, boundary = DEFAULT, legacy_at_boundary = DEFAULT, arrivals_at_publish = DEFAULT, coverage_kind = DEFAULT, coverage_id = DEFAULT, coverage_complete = DEFAULT",
+  },
+];
 
 // The tables the reset touches beside the closure: the store's two and the write-backs. The reset
 // locks them (`resetDatabaseOnce`), and the schema check counts them as covered
@@ -324,6 +352,8 @@ const kept: Readonly<Record<string, string>> = {
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
     "written by the boot triggers of dashboard_builds and server_processes, both kept (migration 20261115200014_owner_lock_legacy_gate)",
+  graph_legacy_arrivals:
+    "written by the boot arrival triggers of dashboard_builds and server_processes, both kept (migration 20261210183001_graph_transaction_arrivals)",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:
@@ -753,9 +783,10 @@ async function resetDatabaseOnce(): Promise<void> {
         -- text or a document queues search_items_queue and search_term_queue. So a pass that
         -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
         -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
-        -- 20261126040100, and refs_forms_owed_store_relay, migration 20261206140100): each relay
-        -- writes its queue only for a source that still exists, so once the sources are gone a
-        -- later pass empties what it wrote.
+        -- 20261126040100, refs_forms_owed_store_relay, migration 20261206140100, and
+        -- refs_forms_owed_result_relay, migration 20261211023100): each relay writes its queue
+        -- only for a source that still exists, so once the sources are gone a later pass empties
+        -- what it wrote.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -117,7 +116,7 @@ func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 // This is not the refusal of a named role, which a later change of dispatch://INFRA-3994 makes.
 func TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	registry := metrics.New()
 	handler, _, _ := newTestServer(t, testServerOptions{metrics: registry})

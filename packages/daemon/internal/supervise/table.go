@@ -337,19 +337,21 @@ type StallBackstop struct {
 	Step     StepRecord
 }
 
-// ReviewHeadMoved is a reviewer's process found working at another head than the one its record
-// holds for the issue's pull request now (Deps.ReviewHead): the clone a reviewer works in is made
-// at the head its launch's spec gave it (runtime.SpawnSpec.ReviewHead), on the daemon's host on
-// tmux and by its role-init in a pod, and nothing moves that clone while the process runs. The
-// machine posts it to itself (raiseReviewRelaunch) where a send to the reviewer, or a message the
-// daemon holds for it (ReviewHeadHolds), finds the two heads apart, and the row replaces the
-// process at that head as a stale plugin's is replaced, on the same session: the launch's spec is
-// built again, reading the record's head, and the clone is brought there before the new process
-// starts. Generation is the launch it was raised over, and Head the record's head it read.
+// ReviewHeadMoved is a reviewer's process launched for a head other than the one its record holds
+// for the issue's pull request now (Deps.ReviewHead). Its launch's spec records that head
+// (runtime.SpawnSpec.ReviewHead), which stays unchanged while the process runs. The machine posts
+// it to itself (raiseReviewRelaunch) where a send to the reviewer,
+// a message the daemon holds for it (ReviewHeadHolds) or the end of its turn (reviewTurnEnded)
+// finds the two heads apart, and the row replaces the process at that head as a stale plugin's is
+// replaced, on the same session: the launch's spec is built again, reading the record's head.
+// Generation is the launch it was raised over, Head the record's head it read, and Turn whether it
+// was raised at the end of a turn that process ran, whose next process is told of it whatever that
+// turn left running (endReviewTurn).
 type ReviewHeadMoved struct {
 	Claim      claim.Token
 	Generation uint64
 	Head       string
+	Turn       bool
 }
 
 // TurnPastBound is the controller keeper's word that the project controller's turn has been open
@@ -1343,7 +1345,11 @@ var (
 	booting     = []ClaimState{StateLaunching, StateShimConnected}
 	prompted    = []ClaimState{StateReady, StateIdle}
 	processless = []ClaimState{StateQueued, StateLaunchUncertain, StateSuspended, StateFailed, StateRetired}
-	unready     = []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered}
+	// unready is every state of a start under way that has not reached its agent's ready: queued,
+	// launch_uncertain, launching, shim_connected and registered. It is the one statement of the
+	// set: the table's rows read it, and the slots reading and the claim store take it
+	// (UnreadyStates, IsStarting).
+	unready = []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered}
 	// gone is where a claim's process has been let go: suspended, failed or retired. It is the one
 	// statement of the set: Claim.Gone reads it in memory, and the store's queries take it as a
 	// parameter (GoneStates).
@@ -1389,6 +1395,10 @@ func UnreadyStates() []ClaimState {
 
 // IsGone is whether state is one of GoneStates: a claim in it has had its process let go.
 func IsGone(state ClaimState) bool { return slices.Contains(gone, state) }
+
+// IsStarting is whether state is one of UnreadyStates: a start of the claim is under way and its
+// agent has not said it is ready.
+func IsStarting(state ClaimState) bool { return slices.Contains(unready, state) }
 
 // FailedOrRetired is whether state is failed or retired: gone, and started again by a retry alone.
 func FailedOrRetired(state ClaimState) bool { return state == StateFailed || state == StateRetired }
@@ -1647,9 +1657,9 @@ func fillTable(t *builder) {
 	t.ignore(onStallBackstop, noProcess, gone...)
 
 	// A reviewer's process found working at another head than its record's (ReviewHeadMoved).
-	t.row(onReviewHead, "the reviewer's clone stands at another head than its record's: start its process again at the record's head", relaunchAtReviewHead,
+	t.row(onReviewHead, "the reviewer's process reads another head than its record's: start it again at the record's head", relaunchAtReviewHead,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, prompted...)
-	t.ignore(onReviewHead, "the claim is in a turn; the send after that turn asks again", StateWorking)
+	t.ignore(onReviewHead, "the claim is in a turn; the end of that turn asks again", StateWorking)
 	t.ignore(onReviewHead, "a launch is under way or none is made, and the launch that starts its process reads the record's head itself", unready...)
 	t.ignore(onReviewHead, noProcess, gone...)
 
@@ -2804,6 +2814,7 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 // start line written at the record could not yet say. It dates the turn again at this, its own
 // moment (Claim.LastTurnStart), as startTurn dates every other start.
 func (m *Machine) busyTurnBegun(delivery string) {
+	m.clearTurnUndo()
 	m.claim.LastTurnStart = m.deps.Clock.Now()
 	if delivery != "" {
 		m.turnsDelivery = delivery
@@ -2902,6 +2913,7 @@ func (m *Machine) busyTurnBegun(delivery string) {
 // starts under a compaction writes one too (turnStartedWhileBusy), so a reader counting starts
 // against ends finds the pair.
 func turnEnded(m *Machine, ctx context.Context, _ Event) error {
+	m.clearTurnUndo()
 	m.endTurn()
 	m.turnsEnded.Add(1)
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
@@ -2978,6 +2990,10 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 // lane is held to, against the hours a lane with no gate costs every other wake of the daemon.
 // The mark is not re-armed for that: it waits for a turn, and this turn has ended. The pending
 // send does not wait on the answer either: it runs whichever way the gate answered.
+//
+// A reviewer whose process reads another head than its record holds by the end of the turn is
+// started again at the record's head before anything is sent (reviewTurnEnded): the turn may have
+// been a request for that head, which reached the session through Envoy.
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
@@ -2985,6 +3001,7 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 			return err
 		}
 	}
+	m.reviewTurnEnded(ctx)
 	return m.sendPending(ctx)
 }
 
@@ -2992,7 +3009,9 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // so no delivery of its own was in flight, and what the end tells it is that the agent's own turn
 // is over. A task it holds that no agent has read goes now (sendPending, which holds it back from
 // a turn in flight on this claim or another of its issue, so R6's fence stands); a task already
-// read, or no task at all, leaves nothing to do, as this event did before.
+// read, or no task at all, leaves nothing to do, as this event did before, but for a reviewer
+// whose process reads another head than its record's, which is started again at the record's
+// head first (reviewTurnEnded), as at the end of a turn the daemon saw begin.
 //
 // Neither a busy answer nor the agent's streaming answer asked before a phase task's adoption
 // leaves a claim here holding its task: each records the claim working (recordAgentTurn), so the
@@ -3002,6 +3021,7 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // claim's turn on the issue, one lost on the way — and this end is the first word that the agent
 // can take it.
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
+	m.reviewTurnEnded(ctx)
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		return nil
@@ -3702,6 +3722,12 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
 	m.clearLaunchFailures()
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	// The start this agent's ready ends is no start on its way any more (Claim.StartOwedSince),
+	// unless a launch is still owed over it: a relaunch the pacing parked over this very process
+	// before it was ready, or a retry waiting (launchMet), which brings a start of its own.
+	if !m.launchMet() {
+		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
+	}
 	m.disarm(TimerRegistration)
 	if m.held != nil {
 		return m.suspendHeld(ctx)

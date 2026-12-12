@@ -16,8 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// This test deliberately starts with to_regclass, not a call of a new Go symbol: its tests-only
-// red driver also builds on the incorporated main and fails on the missing catalog property.
+// The test reads the catalog by name (to_regclass) before anything else and calls no Go symbol of
+// the schema's own, so against a store without the schema it compiles and fails naming the first
+// missing table.
 func TestGraphSideObjectsHaveTheRequiredCatalogSemantics(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

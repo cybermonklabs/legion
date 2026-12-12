@@ -316,27 +316,20 @@ const owedRolesOfHold = `coalesce((select array_agg(distinct r.role order by r.r
 // end where the pod was built without every such role (runtime.IssuePodRoles.PodLacks),
 // while the hold still stands for the all-heads read.
 func unusedPausePod(project, issue string) string {
-	return pausePodNeededOnlyByClaims(project, issue, "false") + `
+	return pausePodNeededOnlyByClaims(project, issue) + `
 		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and ` + claimMayRun + `)
 		and not exists (` + pauseOwesLaunch(project, issue) + `)`
 }
 
-// pausePodNeededOnlyByClaims requires an ended pause, no queued held work, and a claim for
-// every owed launch. If the issue's reviewer awaits the floor round (reviewerWaiting, a SQL
-// boolean), it ignores only merge_forward rows for the reviewer and role_message rows to
-// the token of that issue's reviewer claim.
-func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
+// pausePodNeededOnlyByClaims requires an ended pause, no queued held work, and a row of the claim
+// each owed launch names (pod_resumes.claim). That column references no claims row, so a launch
+// owed to a claim the store holds no row of fails it, even where another claim of the launch's role
+// stands.
+func pausePodNeededOnlyByClaims(project, issue string) string {
 	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
-		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null
-			and ((` + reviewerWaiting + `) and (
-				(o.kind = 'merge_forward' and o.payload->>'role' = '` + string(claim.RoleReviewer) + `')
-				or (o.kind = 'role_message' and exists (select 1 from claims reviewer
-					where reviewer.project = ` + project + ` and reviewer.issue = ` + issue + `
-					and reviewer.role = '` + string(claim.RoleReviewer) + `'
-					and reviewer.token = o.payload->>'role'))
-			)) is not true)
+		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null)
 		and not exists (` + pauseOwesLaunch(project, issue) + ` and not exists (select 1 from claims oc
-			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.role = owed.role))`
+			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.token = owed.claim))`
 }
 
 // pausePodNeededOnlyByRoles is the predicate, over project (the claim token's spelling) and issue
@@ -404,29 +397,32 @@ func pauseOwesLaunchWhere(project, issue string) string {
 // again, so the read returns such a hold whatever since. A resume that a ready stamped and that
 // stays open owes nothing, so it brings no hold into the read. project is the Dispatch key.
 //
+// A claim is one of a hold's claims (PausePodHold.ClaimsOnly) where it may run (claimMayRun) or
+// where a launch a pause still owes names it (pod_resumes.claim). Two claims of one issue can hold
+// one role (record.WorkerClaim), and a launch owed to one of them is not the other's: another claim
+// of the role is left out only where it may not run and no launch is owed to it. A launch owed to a
+// claim the store holds no row of leaves the hold with no claims (pausePodNeededOnlyByClaims).
+//
 // A hold's pauses (holdsPauses) are its own pause and, while it stands, each later pause of the
 // project that opened no hold of its own over the issue's pod: a later pause opens no second hold
 // over a hold that stands (OpenPausePodHoldTx), so the standing hold reads what that later pause
 // owes the pod's roles. A later pause that opened a hold of its own belongs to that hold instead.
 // A standing hold can first become unused at the end of the latest pause (holdEnded).
 //
-// floorWaits names issues whose reviewer awaits the live pod's round at the contract floor.
-// Only ClaimsOnlySince uses it. UnusedSince still counts every queued held row.
-//
 // issues, when it names any, keeps the read to the holds of those issues, so it probes the claims
 // of those issues alone: a decision of one issue's pod (internal/daemon's clockWithHoldsNow, the
 // controller's pod update request) reads that issue's holds and no other's. Named none, it reads
 // every hold of the project, as the minute sweep does.
-func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, floorWaits, issues []string) ([]PausePodHold, error) {
+func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, issues []string) ([]PausePodHold, error) {
 	var holds []PausePodHold
-	args := []any{project, since, now, floorWaits}
+	args := []any{project, since, now}
 	ofIssues := ""
 	if len(issues) > 0 {
-		ofIssues = " and h.issue = any($5::text[])"
+		ofIssues = " and h.issue = any($4::text[])"
 		args = append(args, issues)
 	}
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		// The parenthesized part, from `and owed.role` to `where h.project = $1`, is one constant
+		// The parenthesized part, from `and owed.claim` to `where h.project = $1`, is one constant
 		// that holds the decline's join and its confirmation's (declineConfirmation), so the text is
 		// a chain of no more parts than the claims walk reads (internal/textcheck/claimwalk's
 		// maxDepth).
@@ -435,7 +431,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				`+string(holdUnusedSince)+`,
 				`+string(holdRolesOnlySince)+`, ro.roles_only,
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
-					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", "h.issue = any($4::text[])")+`
+					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue")+`
 					then `+holdEnded+` end,
 				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
@@ -453,7 +449,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 			left join lateral (select array_agg(c.token order by c.token) as kept
 				from claims c
 				where c.project = lower(h.project) and c.issue = h.issue
-					and (`+claimMayRun+` or exists (`+pauseOwesLaunch("lower(h.project)", "h.issue")+(` and owed.role = c.role))) k on true
+					and (`+claimMayRun+` or exists (`+pauseOwesLaunch("lower(h.project)", "h.issue")+(` and owed.claim = c.token))) k on true
 			left join idle_release_declines d on d.project = lower(h.project) and d.issue = h.issue
 				and h.ended_at is null and k.kept is not null
 			`+declineConfirmation+`

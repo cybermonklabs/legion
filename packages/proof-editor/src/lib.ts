@@ -90,7 +90,6 @@ import { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task
 import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
@@ -171,6 +170,7 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
+import { proofMarkHandler } from "./proof-mark-writer";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
@@ -190,6 +190,7 @@ import {
   referencePickerPlugin,
 } from "./reference-picker";
 import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
+import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 import {
   connectWithLocalUndo,
   connectWithSharedUndo,
@@ -199,6 +200,11 @@ import {
   withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
+import {
+  liveTableCellSchemas,
+  noneInHeaderCells,
+  withNullAlignmentsAsNone,
+} from "./table-cell-alignment";
 import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
@@ -270,6 +276,7 @@ export type {
   ReferenceInsertion,
   ReferencePickerCaret,
 } from "./reference-picker";
+export type { ScrollerLabels } from "./scroller-names";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
@@ -402,6 +409,9 @@ export interface CreateProofEditorOptions {
    *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
    *  it saves as markdown. */
   proofMarks?: boolean;
+  /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
+   *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
+  scrollerLabels?: ScrollerLabels;
 }
 
 /**
@@ -852,6 +862,12 @@ async function theConstruction(
     )
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
+    // After the block-id plugins, whose `table_cell` and `table_header` these replace: a `---`
+    // column read from Markdown holds "none" (./table-cell-alignment.ts).
+    .use(liveTableCellSchemas)
+    // A header cell over a body cell a change makes or replaces stores "none" too, so an editor of
+    // an earlier release reads the column as this one does (./table-cell-alignment.ts).
+    .use(noneInHeaderCells)
     .use(history)
     .use(listener)
     .use(collab)
@@ -892,8 +908,9 @@ async function theConstruction(
   const editor = await builder
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
-    .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
     .use(codeHighlightingPlugin(opts.highlightCode))
+    .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)
@@ -934,6 +951,7 @@ async function theConstruction(
         ...prev,
         handlers: {
           ...(prev.handlers ?? {}),
+          // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,
           // A hard break keeps its line ending before inline HTML, and after a backslash is two
@@ -1072,8 +1090,11 @@ async function theConstruction(
       // No parser runs: the tree is a document already, and this only rebuilds it against this
       // editor's own schema (./document-json.ts). It is an import all the same, so the rule
       // every import seam applies holds here too: no inline leaf of the document carries a mark
-      // (./editor/schema/leaf-marks.ts).
-      const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
+      // (./editor/schema/leaf-marks.ts). A table cell whose alignment the tree leaves `null` holds
+      // the "none" a Markdown load stores for it (./table-cell-alignment.ts).
+      const document = withNullAlignmentsAsNone(
+        withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree))
+      );
       const { state } = view;
       // A load too, which repairs no table (./table-editing.ts).
       view.dispatch(

@@ -87,9 +87,10 @@ const heartbeatTimeout = 2 * time.Second
 // meanwhile are serialised the same way (Registration.renew).
 // It is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
 // either a hashtext, which Postgres widens from 32 bits and so never reaches this value, or one of
-// three fixed keys of their own (the migration runner's 8150001 in store/store.go, the events'
-// commit order "DISPATCH" in events/broker.go and the file backfill's "LEGION52" in
-// files/backfill.go), and the two-key form other locks take is a key space of its own.
+// four fixed keys of their own (the migration runner's 8150001 in store/store.go, the search index
+// build's "SRCHIDXB" in store/search_indexes.go, the events' commit order "DISPATCH" in
+// events/broker.go and the file backfill's "LEGION52" in files/backfill.go), and the two-key form
+// other locks take is a key space of its own.
 const registryLock int64 = 0x4450524F43524547
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
@@ -158,8 +159,9 @@ type Process struct {
 	// (reference_excerpt_owed) as well as from each of its refs rows. A process of a build before
 	// that migration writes no such row (ExcerptsOwedByRow).
 	ExcerptsOwedByDocument bool
-	// GraphTransactionProtocol is the build's advertised graph protocol. Earlier rows and this
-	// build read 0; only the release with the active graph close advertises 1.
+	// GraphTransactionProtocol is the graph transaction protocol the process's build advertises
+	// (server_processes.graph_transaction_protocol). No build of this tree writes the column, so
+	// every row reads its default, 0.
 	GraphTransactionProtocol int
 }
 
@@ -354,8 +356,7 @@ type Registration struct {
 	// on its own.
 	mu       sync.Mutex
 	instance Instance
-	// pool is the registry's own one-connection pool, which Register opens and Deregister closes
-	// (Register says why it is not the shared pool).
+	// pool is the registry's own pool, which Register opens and Deregister closes.
 	pool    *pgxpool.Pool
 	stop    context.CancelFunc
 	stopped chan struct{}
@@ -382,17 +383,23 @@ type Registration struct {
 // refusal. The caller serves nothing meanwhile, since it serves only once Register returns, and
 // ctx ending ends the wait with ctx's error.
 //
+// The insert that writes the row is a graph arrival (migration
+// 20261210183001_graph_transaction_arrivals): it waits at most 5 s for the graph arrival gate,
+// which a dashboard publish holds through its asset write, and is refused past that with
+// arrivalGateBusy. Register waits on that refusal as on a key set's, within the same bound, and
+// returns it, with how many tries were refused, where the gate is still held then.
+//
 // Each admission is one transaction under registryLock (admit), so two processes booting at once
 // are serialised: the second reads the first's row and is refused if the two do not share. A row
 // whose heartbeat is older than LiveWindow is a process gone, and refuses nothing; should that
 // process resume, its heartbeat checks its keys against this one before it counts as live again
 // (Registration.renew).
 //
-// The registry's statements, the heartbeat above all, run on a pool of one connection of its own,
-// opened here from the shared pool's configuration and closed by Deregister. Not the shared pool,
-// for two reasons. A heartbeat queued behind sixteen requests that wait on one writer's lock is a
-// heartbeat that lands late, and three late ones make a process that still serves look gone. And
-// cmd/dispatch's shutdown decides that the database has stopped answering from the shared pool's
+// The registry's statements, especially the heartbeat, run on a separate pool. Register opens it
+// from the shared pool's configuration, sets its size from [store.RegistryPoolSize], and
+// Deregister closes it. A heartbeat queued behind requests waiting on a writer's lock can run
+// late, and missed heartbeats make a process that still serves look gone. Also, cmd/dispatch's
+// shutdown decides whether the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.
 func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Registration, error) {
@@ -400,7 +407,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 		return nil, errors.New("register this server process: it names no signing key")
 	}
 	config := pool.Config()
-	config.MaxConns = 1
+	config.MaxConns = store.RegistryPoolSize()
 	config.MinConns = 0
 	config.MinIdleConns = 0
 	own, err := pgxpool.NewWithConfig(ctx, config)
@@ -423,8 +430,11 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 // process, or until LiveWindow and one HeartbeatInterval have passed since its first refusal, when
 // that last refusal is returned. Both spans are read on clk, the registration's clock
 // (Instance.Clock); whether a refusing row is still live is the database's clock's to say. A
-// refusal naming another process than the one before is logged again, so the log names every
-// process the wait was on.
+// refusal is either a key-set mismatch or the graph arrival gate's refusal (tryRegister).
+// Every graph arrival gate refusal is logged at WARN, including the final one at the admission
+// bound. Consecutive duplicate key-set refusal texts are suppressed. The log's refusals field
+// counts every refused try; admission after refusals logs their total at INFO, and the gate's
+// refusal returned at the bound carries that total too.
 //
 // ctx ending ends the wait with an error wrapping ctx's error, whether it ends between two tries
 // or during one. A try's own error does not always carry it: when ctx ends while a statement is
@@ -437,6 +447,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, id string, instance Instance) error {
 	var giveUp time.Time
 	logged := ""
+	refusals := 0
 	for {
 		refusal, err := tryRegister(ctx, pool, id, instance)
 		if err != nil {
@@ -446,30 +457,56 @@ func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, 
 			return fmt.Errorf("register this server process: %w", err)
 		}
 		if refusal == nil {
+			if refusals > 0 {
+				slog.Info("dispatch: this server process was admitted to the registry after refused tries",
+					"instance", id, "refusals", refusals)
+			}
 			return nil
 		}
+		refusals++
 		now := clk.Now()
 		if giveUp.IsZero() {
 			giveUp = now.Add(LiveWindow + HeartbeatInterval)
 		}
+		gate := arrivalGateHeld(refusal)
+		if gate {
+			slog.Warn("dispatch: graph arrival gate refused this server process's registration",
+				"instance", id, "refusal", refusal, "refusals", refusals, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
+		}
 		if !now.Before(giveUp) {
+			if gate {
+				return fmt.Errorf("register this server process: the graph arrival gate refused %d tries within the admission bound of %s: %w",
+					refusals, LiveWindow+HeartbeatInterval, refusal)
+			}
 			return refusal
 		}
-		if refusal.Error() != logged {
-			logged = refusal.Error()
+		if !gate && refusal.Error() != logged {
 			slog.Warn("dispatch: a live server process refuses this one's signing keys; waiting for its heartbeat to lapse, as a process killed without deregistering lets it, before this one refuses to start",
-				"instance", id, "refusal", refusal, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
+				"instance", id, "refusal", refusal, "refusals", refusals, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
 		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("register this server process: %w", ctx.Err())
-		case <-clk.After(HeartbeatInterval):
+		logged = refusal.Error()
+		if err := clk.Sleep(ctx, HeartbeatInterval); err != nil {
+			return fmt.Errorf("register this server process: %w", err)
 		}
 	}
 }
 
+// arrivalGateBusy is graph_legacy_process_arrival's SQLSTATE for a five-second graph arrival
+// gate timeout (migration 20261210183001_graph_transaction_arrivals).
+const arrivalGateBusy = "GX012"
+
+// arrivalGateHeld reports whether err is the graph arrival gate's refusal (arrivalGateBusy).
+func arrivalGateHeld(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == arrivalGateBusy
+}
+
 // tryRegister is one admission of Register, in its own transaction under registryLock: admit's
-// refusal, nil once the row is written, and an error when no decision was reached.
+// refusal, or the graph arrival gate's where admit's insert waited out its bound for the gate
+// (arrivalGateHeld); nil once the row is written; and an error when no decision was reached.
+// Only Register's tries take the gate's refusal as one: a heartbeat's readmission
+// (Registration.renew) ends at heartbeatTimeout, before the gate's bound, and its next tick tries
+// again.
 func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance) (refusal error, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -486,6 +523,9 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 		return nil, err
 	}
 	if refusal, err := admit(ctx, tx, id, instance); refusal != nil || err != nil {
+		if arrivalGateHeld(err) {
+			return err, nil
+		}
 		return refusal, err
 	}
 	return nil, tx.Commit(ctx)

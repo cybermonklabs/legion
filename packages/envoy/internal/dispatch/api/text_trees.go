@@ -420,10 +420,10 @@ func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]
 // time.
 //
 // The store is never the request's own work: it is a goroutine of the server's background work
-// (backgroundWork.goDetached), which runs beside the rest of the request and which shutdown
-// waits for as it waits for a broadcast's delivery. Run on the request's own goroutine it would
-// be an INSERT a cold reader with misses waits out, after its answer is built and before it has
-// every byte of it.
+// (detached.Go), which runs beside the rest of the request and which shutdown waits for as it
+// waits for a broadcast's delivery. Run on the request's own goroutine it would be an INSERT a
+// cold reader with misses waits out, after its answer is built and before it has every byte of
+// it.
 //
 // It runs on the request's context detached from its cancellation and its line (detachedFrom), since
 // a reader who goes away must not leave the saving to the next one, and bounded by
@@ -458,7 +458,7 @@ func (r *displayTreeReader) storeOf(missing []int) {
 		return
 	}
 	storing := store.ForConcurrentWorker(detachedFrom(r.ctx))
-	r.server.detached.goDetached(func() {
+	r.server.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()
 		if err := texttrees.For(r.server.deps.Store).StoreModeTrees(ctx, built); err != nil {

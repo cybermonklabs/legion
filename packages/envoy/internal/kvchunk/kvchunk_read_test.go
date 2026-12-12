@@ -36,7 +36,7 @@ func TestReadAnswersADamagedRecordWithNoLayout(t *testing.T) {
 		t.Helper()
 		written, err := kvchunk.Write(t.Context(), kv, key, record, nil, kvchunk.Layout{}, func(head []byte) (uint64, error) {
 			return kv.Put(key, head)
-		}, time.Now, slog.Default(), "record")
+		}, time.Now, slog.Default(), "record", nil)
 		if err != nil || !written.Stored || !written.Layout.Chunked() {
 			t.Fatalf("write %s: %+v (%v), want a chunked record stored", key, written, err)
 		}
@@ -97,7 +97,7 @@ func TestReadOfAManifestARewriteReplacedAnswersTheNewRecord(t *testing.T) {
 		t.Helper()
 		written, err := kvchunk.Write(t.Context(), kv, "rewritten", record, nil, replaced, func(head []byte) (uint64, error) {
 			return kv.Put("rewritten", head)
-		}, time.Now, slog.Default(), "record")
+		}, time.Now, slog.Default(), "record", nil)
 		if err != nil || !written.Stored || !written.Layout.Chunked() {
 			t.Fatalf("write the record: %+v (%v), want a chunked record stored", written, err)
 		}

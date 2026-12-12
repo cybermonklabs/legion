@@ -3,20 +3,22 @@ package pgmigrate
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // The graph transaction protocol's SQL surface, as Dispatch's migrations
 // 20261210183000_graph_transaction_protocol and 20261210183001_graph_transaction_arrivals create it
-// and as the census reads it. A graph-writing migration above them opens a graph transaction with
-// graph_tx_open, may lock the nodes of a document it opened exclusively with graph_tx_lock_nodes,
-// appends tuples only with graph_tx_append_tuples, and ends with graph_tx_seal and then the firing
-// of the deferred close trigger graph_transactions_close, each a direct top-level call with
-// literal arguments, the one form whose rows the census can bound (protocolCall.rows).
+// and as the graph migration reader (GraphMigrationRefusals) reads it. A graph-writing migration
+// above them opens a graph transaction with graph_tx_open, may lock the nodes of a document it
+// opened exclusively with graph_tx_lock_nodes, appends tuples only with graph_tx_append_tuples,
+// and ends with graph_tx_seal and then the firing of the deferred close trigger
+// graph_transactions_close, each a direct top-level call with literal arguments, the one form
+// whose rows the reader can bound (protocolCall.rows).
 const (
 	graphTxOpen          = "graph_tx_open"
 	graphTxLockNodes     = "graph_tx_lock_nodes"
@@ -29,119 +31,22 @@ const (
 	// statement sets to its own file name, and that graph_tx_open reads, through
 	// graph_tx_migration_file alone, to admit the writer kind migration. This is its one spelling in
 	// Go outside the open's refusal test and the fixture migrations (dispatch store's
-	// TestNoGoSourceNamesTheMigrationFile): the census reads the name to tell the marker statement
+	// TestNoGoSourceNamesTheMigrationFile): the reader reads the name to tell the marker statement
 	// (migrationFileMarker) and to refuse every other write or read of it (GraphMigrationRefusals),
 	// and no Go code sets or reads the setting.
 	migrationFileSetting = "dispatch.migration_file"
 )
 
-// tableWrite is one table a protocol statement writes, with what it does to the table's rows.
-type tableWrite struct {
-	table  string
-	writes rowWrite
-}
-
-// The tables each protocol statement writes (Item 8 of the protocol's table): graph_tx_open the
-// identity row, the declared node heads and, for a non-empty documents array, the document gates;
-// graph_tx_lock_nodes node heads; graph_tx_append_tuples graph_tuples, with graph_tuples' own
-// triggers; and the firing of a migration's sealed close the position, the tuple associations,
-// the relation and value heads and the node heads. A migration's open and close take ROW
-// EXCLUSIVE on each before their effect tests, so a write that matches no row locks them too, and
-// the lock audit holds this reading to those locks. None of these tables has a foreign key.
-var (
-	openWrites   = []tableWrite{{"graph_transactions", insertsRows}, {"graph_node_heads", insertsRows | updatesRows}}
-	gateWrite    = tableWrite{"graph_document_gates", insertsRows}
-	lockWrites   = []tableWrite{{"graph_node_heads", insertsRows | updatesRows}}
-	appendWrites = []tableWrite{{"graph_tuples", insertsRows}}
-	closeWrites  = []tableWrite{
-		{"graph_commit_positions", insertsRows},
-		{"graph_tuple_transactions", insertsRows},
-		{"graph_relation_heads", insertsRows | updatesRows},
-		{"graph_value_heads", insertsRows | updatesRows},
-		{"graph_node_heads", insertsRows | updatesRows},
-	}
-)
-
-// protocolCallPattern finds, in a migration's code (readMigration), the name of a protocol
-// function that writes rows followed by its argument list. Group 1 is set where the name follows
-// function, routine or procedure (create function, drop function, comment on function, grant …
-// on function): such a match names the function and calls nothing, so it is no touch. Group 2 is
-// the function's name.
-var protocolCallPattern = regexp.MustCompile(`(?is)(\b(?:function|routine|procedure)\s+(?:if\s+exists\s+)?)?(?:"?public"?\s*\.\s*)?"?\b(graph_tx_open|graph_tx_lock_nodes|graph_tx_append_tuples)\b"?\s*\(`)
-
-// closeFiringPattern finds the statement that fires a migration's sealed close: set constraints
-// graph_transactions_close immediate.
-var closeFiringPattern = regexp.MustCompile(`(?is)\bset\s+constraints\s+(?:"?public"?\s*\.\s*)?"?graph_transactions_close"?\s+immediate\b`)
-
-// protocolTouches names, as touches, the tables each protocol call and each close firing in code
-// writes (protocolCallPattern, closeFiringPattern), each at the call's offset, so that a call in a
-// DO block's body reads as conditional as any statement there does (CensusTables). They are named
-// touches, not tables reached through a foreign key (TouchedTable.Through), so the size limit and
-// the bounded-write rule apply to each.
-func protocolTouches(code string) []touch {
-	var out []touch
-	for _, match := range protocolCallPattern.FindAllStringSubmatchIndex(code, -1) {
-		if match[2] >= 0 {
-			continue
-		}
-		var writes []tableWrite
-		switch strings.ToLower(code[match[4]:match[5]]) {
-		case graphTxOpen:
-			writes = append(slices.Clone(openWrites), gateWrite)
-		case graphTxLockNodes:
-			writes = lockWrites
-		case graphTxAppendTuples:
-			writes = appendWrites
-		}
-		for _, write := range writes {
-			out = append(out, touch{name: write.table, writes: write.writes, offset: match[0]})
-		}
-	}
-	for _, match := range closeFiringPattern.FindAllStringIndex(code, -1) {
-		for _, write := range closeWrites {
-			out = append(out, touch{name: write.table, writes: write.writes, offset: match[0]})
-		}
-	}
-	return out
-}
-
-// touches adds protocol calls to the ordinary textual reading, then uses the original parse
-// tree to omit gates for a document-free open. An admitted graph migration has exactly one
-// direct open. Unreadable or indirect forms keep the conservative named touches and get no
-// bounded-write admission. No literal spelling is preserved in readMigration's code.
-func (m migrationText) touches() []touch {
-	matches := matchedTouches(m.code)
-	openOffset, opens := 0, 0
-	for _, call := range protocolCallPattern.FindAllStringSubmatchIndex(m.code, -1) {
-		if call[2] < 0 && strings.EqualFold(m.code[call[4]:call[5]], graphTxOpen) {
-			openOffset, opens = call[0], opens+1
-		}
-	}
-	if opens != 1 {
-		return matches
-	}
-	statements, parsed := parseStatements(m.sql)
-	if !parsed {
-		return matches
-	}
-	for _, statement := range statements {
-		call, direct := protocolCallOf(statement)
-		if !direct || call.function != graphTxOpen || len(call.args) != 5 {
-			continue
-		}
-		documents, literal := arrayLiteral(call.args[1], "text")
-		if literal && len(documents) == 0 {
-			return slices.DeleteFunc(matches, func(t touch) bool { return t.name == "graph_document_gates" && t.offset == openOffset })
-		}
-	}
-	return matches
-}
+// graphRowBound caps a call's literal array entries, a migration's appended tuples (T) and the
+// distinct (kind, id) heads it holds (H), T and H independently; the SQL protocol measures those
+// two budgets from actual heap-write counters.
+const graphRowBound = 1000
 
 // selectedCall reads s as a select of one function call and nothing else: select <name>(<args>),
 // with no FROM, WHERE, alias, second target or set operation, and the call with no ORDER BY,
 // FILTER, OVER, DISTINCT, star or VARIADIC. schema is the name's schema, "" where it gives none;
 // each part is as the parser gives it, folded or unquoted.
-func selectedCall(s statement) (schema, name string, args []*pg_query.Node, ok bool) {
+func selectedCall(s sqlStatement) (schema, name string, args []*pg_query.Node, ok bool) {
 	if s.node != "SelectStmt" {
 		return "", "", nil, false
 	}
@@ -177,7 +82,7 @@ type protocolCall struct {
 
 // protocolCallOf reads s as a direct call of graph_tx_open, graph_tx_lock_nodes,
 // graph_tx_append_tuples or graph_tx_seal, unqualified or in schema public (selectedCall).
-func protocolCallOf(s statement) (protocolCall, bool) {
+func protocolCallOf(s sqlStatement) (protocolCall, bool) {
 	schema, name, args, ok := selectedCall(s)
 	if !ok || (schema != "" && schema != "public") {
 		return protocolCall{}, false
@@ -281,10 +186,11 @@ func (c protocolCall) read() (protocolArgs, string) {
 	return a, ""
 }
 
-// rows is what c, whose arguments read as a, writes at most, by table (Item 8's table):
-// graph_tx_open exactly one graph_transactions row, at most len(documents) gates, none where that
-// is empty, and at most len(node ids) heads; graph_tx_lock_nodes at most len(node ids) heads;
-// graph_tx_append_tuples exactly len(from kinds) tuples; graph_tx_seal nothing.
+// rows is what c, whose arguments read as a, writes at most, by table: graph_tx_open exactly one
+// graph_transactions row, at most len(documents) gates, none where that is empty, and at most
+// len(node ids) heads; graph_tx_lock_nodes at most len(node ids) heads; graph_tx_append_tuples
+// exactly len(from kinds) tuples; graph_tx_seal nothing. GraphMigrationRefusals refuses a call
+// that names more than graphRowBound rows of a table.
 func (c protocolCall) rows(a protocolArgs) map[string]int {
 	switch c.function {
 	case graphTxOpen:
@@ -301,96 +207,11 @@ func (c protocolCall) rows(a protocolArgs) map[string]int {
 	return nil
 }
 
-// closeRows is what the firing of a migration's sealed close writes at most, by table (Item 8's
-// table), read from the protocol calls among statements, the migration's: one position, N tuple
-// associations, at most N relation and N value heads, and at most N + n + m node heads, where N
-// is the migration's appended tuples, n its declared nodes and m its lazily locked ones. why is ""
-// where every statement that calls the protocol is a direct call whose arguments read
-// (protocolCall.read), and otherwise names the first that is not, in words that follow "and":
-// the census cannot count what the close reads of a call it cannot read.
-func closeRows(statements []statement) (map[string]int, string) {
-	appended, declared, locked := 0, 0, 0
-	for i, s := range statements {
-		if closeFiring(s) {
-			continue
-		}
-		call, direct := protocolCallOf(s)
-		if !direct {
-			if len(protocolTouches(readMigration(s.text).code)) > 0 {
-				return nil, fmt.Sprintf("statement %d of the migration calls the graph transaction protocol other than as one direct call, so the census cannot count the rows its close writes", i+1)
-			}
-			continue
-		}
-		args, why := call.read()
-		if why != "" {
-			return nil, fmt.Sprintf("statement %d of the migration, its call of %s, %s, so the census cannot count the rows its close writes", i+1, call.function, why)
-		}
-		switch call.function {
-		case graphTxOpen:
-			declared += len(args.nodeIDs)
-		case graphTxLockNodes:
-			locked += len(args.nodeIDs)
-		case graphTxAppendTuples:
-			appended += len(args.fromKinds)
-		}
-	}
-	return map[string]int{
-		"graph_commit_positions":   1,
-		"graph_tuple_transactions": appended,
-		"graph_relation_heads":     appended,
-		"graph_value_heads":        appended,
-		"graph_node_heads":         appended + declared + locked,
-	}, ""
-}
-
-// boundedProtocolCall says why s, a select that calls the graph transaction protocol
-// (protocolTouches), is no bounded write of table, in words that follow "and", or "" where it is
-// one (boundedWrites): a direct call (protocolCallOf) whose arguments are literals of one length
-// (protocolCall.read) and that writes at most BoundedWriteRows rows of table (protocolCall.rows).
-// Such a call writes only the rows its literal arguments name, each found by its table's primary
-// key, so what it costs grows with its arguments and not with the table.
-func boundedProtocolCall(s statement, table string) string {
-	call, ok := protocolCallOf(s)
-	if !ok {
-		return "a select that calls the graph transaction protocol other than as one direct call with literal arguments is not one"
-	}
-	args, why := call.read()
-	if why != "" {
-		return "a call of " + call.function + " that " + why + " is not one"
-	}
-	if rows := call.rows(args)[table]; rows > BoundedWriteRows {
-		return fmt.Sprintf("a call of %s that writes %s rows of %s, above the %s a bounded write may hold, is not one",
-			call.function, Thousands(int64(rows)), table, Thousands(BoundedWriteRows))
-	}
-	return ""
-}
-
-// boundedCloseFiring says why s, a set constraints that fires the close (protocolTouches), is no
-// bounded write of table, in words that follow "and", or "" where it is one (boundedWrites): the
-// firing of graph_transactions_close alone (closeFiring), in a migration whose every protocol call
-// reads (closeRows), writing at most BoundedWriteRows rows of table. The close a migration fires is
-// in noted discovery: it reads only the tuples its graph_tx_append_tuples calls noted, by seq, and
-// the held nodes, by primary key (the close's reviewedTriggers entry).
-func (w *writeReading) boundedCloseFiring(s statement, table string) string {
-	if !closeFiring(s) {
-		return "a set constraints that makes more than graph_transactions_close immediate is not one"
-	}
-	rows, why := closeRows(w.statements)
-	if why != "" {
-		return why
-	}
-	if rows[table] > BoundedWriteRows {
-		return fmt.Sprintf("the firing of a close that writes %s rows of %s, above the %s a bounded write may hold, is not one",
-			Thousands(int64(rows[table])), table, Thousands(BoundedWriteRows))
-	}
-	return ""
-}
-
 // closeFiring says whether s is set constraints graph_transactions_close immediate: the one
 // constraint, unqualified or in public, made immediate. After the migration's graph_tx_seal it
 // fires the sealed close, so the close runs inside the migration and its locks are the
 // migration's.
-func closeFiring(s statement) bool {
+func closeFiring(s sqlStatement) bool {
 	if s.node != "ConstraintsSetStmt" {
 		return false
 	}
@@ -411,7 +232,7 @@ func closeFiring(s statement) bool {
 // pg_catalog, with three constants and nothing else. A setting name is compared lowercased, as
 // PostgreSQL compares setting names; the parser has already joined adjacent string constants and
 // decoded their escapes.
-func migrationFileMarker(s statement, file string) bool {
+func migrationFileMarker(s sqlStatement, file string) bool {
 	setting, value, local, ok := setConfigConstants(s)
 	return ok && setting == migrationFileSetting && value == file && local
 }
@@ -419,7 +240,7 @@ func migrationFileMarker(s statement, file string) bool {
 // setConfigConstants reads s as select set_config(<string>, <string>, <boolean>), the call
 // unqualified or in pg_catalog and each argument one constant: the setting's name, lowercased,
 // its value and whether it is local. ok is false for any other statement.
-func setConfigConstants(s statement) (setting, value string, local, ok bool) {
+func setConfigConstants(s sqlStatement) (setting, value string, local, ok bool) {
 	schema, name, args, selected := selectedCall(s)
 	if !selected || (schema != "" && schema != "pg_catalog") || strings.ToLower(name) != "set_config" || len(args) != 3 {
 		return "", "", false, false
@@ -433,7 +254,7 @@ func setConfigConstants(s statement) (setting, value string, local, ok bool) {
 // booleanConstant reads value as the constant true or false, ok false for anything else.
 func booleanConstant(value *pg_query.Node) (bool, bool) {
 	c := value.GetAConst()
-	if _, ok := aConst(c); !ok || c.GetBoolval() == nil {
+	if !aConst(c) || c.GetBoolval() == nil {
 		return false, false
 	}
 	return c.GetBoolval().GetBoolval(), true
@@ -460,16 +281,16 @@ func writerLiteral(node *pg_query.Node) (map[string]any, bool) {
 }
 
 // arrayLiteral reads node as a one-dimensional array literal whose elements are of type element
-// ("text" or "bool"): one string constant cast to element[], '{…}'::text[] or '{…}'::boolean[].
-// ok is false for any other form, for a null element and for a text PostgreSQL's array input
-// would refuse or read otherwise (parseArrayLiteral).
+// ("text" or "bool"): one string constant cast to element[], '{…}'::text[] or '{…}'::boolean[], or
+// an ARRAY[…] of constants cast to element[]. ok is false for any other form, for a null element
+// and for a text PostgreSQL's array input would refuse or read otherwise (parseArrayLiteral).
 func arrayLiteral(node *pg_query.Node, element string) ([]string, bool) {
 	cast := node.GetTypeCast()
 	if !keyCastFields.admits(cast.ProtoReflect()) || !typeNamed(cast.GetTypeName(), element, true) {
 		return nil, false
 	}
 	if array := cast.GetArg().GetAArrayExpr(); array != nil {
-		if _, literal := constant(cast.GetArg()); !literal {
+		if !constant(cast.GetArg()) {
 			return nil, false
 		}
 		values := make([]string, 0, len(array.GetElements()))
@@ -479,11 +300,7 @@ func arrayLiteral(node *pg_query.Node, element string) ([]string, bool) {
 				if !ok {
 					return nil, false
 				}
-				if value {
-					values = append(values, "true")
-				} else {
-					values = append(values, "false")
-				}
+				values = append(values, strconv.FormatBool(value))
 			} else {
 				value, ok := bareString(item)
 				if !ok {
@@ -625,7 +442,7 @@ const arraySpace = " \t\n\r\v\f"
 
 // booleanInput reads text as PostgreSQL's boolean input reads it, folded to lower case: true, t,
 // yes, y, on and 1 are true, and false, f, no, n, off and 0 are false. ok is false for any other
-// text, which the census does not read as a boolean.
+// text, which the reader does not read as a boolean.
 func booleanInput(text string) (bool, bool) {
 	switch strings.ToLower(strings.TrimSpace(text)) {
 	case "true", "t", "yes", "y", "on", "1":
@@ -634,4 +451,192 @@ func booleanInput(text string) (bool, bool) {
 		return false, true
 	}
 	return false, false
+}
+
+// sqlStatement carries a SQL parse-node kind, tree and original text for body re-parsing.
+// executableBodies also returns the PL/pgSQL parser's exception/transaction-control kinds with
+// no SQL tree: graphStatementSafety reads those structural nodes directly, not as source strings.
+type sqlStatement struct {
+	node string
+	tree *pg_query.Node
+	text string
+}
+
+// graphStatements reads sql with the runner's parser (parseTree) into its statements
+// (statementsOf), ok false where the parser refuses the text, fails itself, or gives a statement
+// nodeOf cannot read. A statement's text is the bytes the parser gives it: from StmtLocation for
+// StmtLen bytes, where StmtLen 0 means to the end of the text, the bounds statementsOf has
+// checked.
+func graphStatements(sql string) ([]sqlStatement, bool) {
+	tree, err := parseTree(sql)
+	if err != nil {
+		return nil, false
+	}
+	nodes, ok := statementsOf(sql, tree)
+	if !ok {
+		return nil, false
+	}
+	statements := make([]sqlStatement, len(nodes))
+	for i, node := range nodes {
+		kind, _, ok := nodeOf(node)
+		if !ok {
+			return nil, false
+		}
+		raw := tree.GetStmts()[i]
+		location, end := int(raw.GetStmtLocation()), len(sql)
+		if raw.GetStmtLen() > 0 {
+			end = location + int(raw.GetStmtLen())
+		}
+		statements[i] = sqlStatement{node: kind, tree: node, text: sql[location:end]}
+	}
+	return statements, true
+}
+
+// nodeOf reads a node of the parse tree: the member's message descriptor name, which libpg_query's
+// JSON writes as the one key of an object ("A_Const"), and the member's message. ok is false for a
+// nil node and for a Node with no member: a NULL list element, or a member that these generated
+// types do not declare, which lands in the Node's unknown bytes. A Node with no member is a node
+// that cannot be read.
+func nodeOf(n *pg_query.Node) (kind string, m protoreflect.Message, ok bool) {
+	if n == nil {
+		return "", nil, false
+	}
+	rm := n.ProtoReflect()
+	fd := rm.WhichOneof(rm.Descriptor().Oneofs().ByName("node"))
+	if fd == nil {
+		return "", nil, false
+	}
+	inner := rm.Get(fd).Message()
+	return string(inner.Descriptor().Name()), inner, true
+}
+
+// walk visits m, and then each message under it: each set field of message kind, each element of a
+// list of messages, and so the member of each Node, which pg_query writes as a Node whose one set
+// oneof arm holds the member's message. A Node with no member has nothing under it, and its
+// siblings are still walked.
+func walk(m protoreflect.Message, visit func(protoreflect.Message)) {
+	if m == nil || !m.IsValid() {
+		return
+	}
+	visit(m)
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		switch {
+		case fd.Kind() != protoreflect.MessageKind:
+		case fd.IsList():
+			list := v.List()
+			for i := range list.Len() {
+				walk(list.Get(i).Message(), visit)
+			}
+		default:
+			walk(v.Message(), visit)
+		}
+		return true
+	})
+}
+
+// names is a qualified name in the parse tree, as a list of String parts gives it: each part's
+// sval, folded or unquoted as the parser reads it, and "" for a part that is not a String (an
+// A_Star in a ColumnRef), so a name keeps its length.
+func names(parts []*pg_query.Node) []string {
+	out := make([]string, len(parts))
+	for i, part := range parts {
+		out[i] = part.GetString_().GetSval()
+	}
+	return out
+}
+
+// fieldList is one allow-list of the graph migration reader: the node kind it reads, by its
+// message descriptor name, and the fields it admits, by FieldDescriptor.JSONName(). It admits
+// false where the node is of another kind or sets a field outside the list, so that a field a
+// later libpg_query adds to the grammar is refused until someone reads it.
+type fieldList struct {
+	kind   string
+	fields []string
+}
+
+// admits says whether m, a parse node, sets only fields of the list. It is false for a nil or
+// invalid message, for a message whose descriptor name is not the list's kind, for a message that
+// sets a field whose JSONName() is not in the list, and for a message that carries unknown bytes:
+// a field a later libpg_query writes that these generated types do not declare lands there, and
+// ProtoReflect().Has, which reads only the fields the descriptor declares, never sees it.
+func (l *fieldList) admits(m protoreflect.Message) bool {
+	if m == nil || !m.IsValid() {
+		return false
+	}
+	if string(m.Descriptor().Name()) != l.kind {
+		return false
+	}
+	if len(m.GetUnknown()) > 0 {
+		return false
+	}
+	fields := m.Descriptor().Fields()
+	for i := range fields.Len() {
+		if fd := fields.Get(i); m.Has(fd) && !slices.Contains(l.fields, fd.JSONName()) {
+			return false
+		}
+	}
+	return true
+}
+
+// The graph migration reader's field allow-lists, one for each use, their words named by
+// FieldDescriptor.JSONName(), libpg_query's JSON keys: a constant, a type name, the RangeVar of a
+// close firing, a graph_nodes insert of VALUES rows, a graph_nodes update by its primary key and
+// its parts, a cast of a literal, and the protocol's direct statements (selectedCall, closeFiring).
+var (
+	constantFields        = &fieldList{kind: "A_Const", fields: []string{"ival", "fval", "sval", "bsval", "boolval", "isnull", "location"}}
+	typeNameFields        = &fieldList{kind: "TypeName", fields: []string{"names", "typemod", "typmods", "arrayBounds", "location"}}
+	writtenTableFields    = &fieldList{kind: "RangeVar", fields: []string{"catalogname", "schemaname", "relname", "inh", "relpersistence", "alias", "location"}}
+	insertFields          = &fieldList{kind: "InsertStmt", fields: []string{"relation", "cols", "selectStmt", "onConflictClause", "override", "returningList", "withClause"}}
+	conflictClauseFields  = &fieldList{kind: "OnConflictClause", fields: []string{"action", "location"}}
+	valuesQueryFields     = &fieldList{kind: "SelectStmt", fields: []string{"valuesLists", "limitOption", "op"}}
+	listItemsFields       = &fieldList{kind: "List", fields: []string{"items"}}
+	updateFields          = &fieldList{kind: "UpdateStmt", fields: []string{"relation", "targetList", "whereClause", "fromClause", "returningList", "withClause"}}
+	setColumnFields       = &fieldList{kind: "ResTarget", fields: []string{"name", "val", "location"}}
+	keyConjunctionFields  = &fieldList{kind: "BoolExpr", fields: []string{"boolop", "args", "location"}}
+	keyComparisonFields   = &fieldList{kind: "A_Expr", fields: []string{"kind", "name", "lexpr", "rexpr", "location"}}
+	keyRowFields          = &fieldList{kind: "RowExpr", fields: []string{"args", "row_format", "location"}}
+	columnReferenceFields = &fieldList{kind: "ColumnRef", fields: []string{"fields", "location"}}
+	keyCastFields         = &fieldList{kind: "TypeCast", fields: []string{"arg", "typeName", "location"}}
+	protocolSelectFields  = &fieldList{kind: "SelectStmt", fields: []string{"targetList", "limitOption", "op"}}
+	protocolTargetFields  = &fieldList{kind: "ResTarget", fields: []string{"val", "location"}}
+	protocolCallFields    = &fieldList{kind: "FuncCall", fields: []string{"funcname", "args", "funcformat", "location"}}
+	closeFiringFields     = &fieldList{kind: "ConstraintsSetStmt", fields: []string{"constraints"}}
+)
+
+// constant says whether an expression is a constant: an A_Const, or an A_ArrayExpr whose every
+// element is an A_Const. A nested array is refused.
+func constant(expr *pg_query.Node) bool {
+	switch node := expr.GetNode().(type) {
+	case *pg_query.Node_AConst:
+		return aConst(node.AConst)
+	case *pg_query.Node_AArrayExpr:
+		for _, element := range node.AArrayExpr.GetElements() {
+			if !aConst(element.GetAConst()) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// aConst says whether an A_Const sets only its fields: one of ival, fval, sval, bsval, boolval and
+// isnull beside its location (the constant allow-list). The parser sets the arm that holds the
+// value, and a getter on an unset arm answers the arm's zero value, so a caller reads which arm is
+// set, never its value: 0 sets ival and false sets boolval, each one more arm, not a value. The
+// null constant sets isnull and no value arm, so bareString and booleanConstant refuse it.
+func aConst(c *pg_query.A_Const) bool {
+	return constantFields.admits(c.ProtoReflect())
+}
+
+// bareString reads value as a string constant with no cast and no COLLATE: an A_Const of the
+// constant allow-list (aConst) that holds a string. ok is false for any other value, NULL among
+// them, and for a cast, which can change the string: Postgres truncates 'copied_fromX'::varchar(11)
+// to copied_from.
+func bareString(value *pg_query.Node) (string, bool) {
+	c := value.GetAConst()
+	if !aConst(c) || c.GetSval() == nil {
+		return "", false
+	}
+	return c.GetSval().GetSval(), true
 }

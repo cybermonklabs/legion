@@ -80,6 +80,21 @@ const tlsTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
 // run reaches the pod's real /var/run/legion/state (TestMain, legionBuild).
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
+// noPrepushList and noPrepushCheck are the push step's trusted list (prepushRepositoriesFile) and
+// script (prepushCheckPath) of every in-process test and every run of this binary as `legion`
+// (TestMain), and of every `legion` these tests build (legionLinkFlags): paths with no directory,
+// so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or execs the
+// image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
+const (
+	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
+	noPrepushCheck = "/nonexistent/legion-test-names-no-prepush-check"
+)
+
+// builtPrepushRepositoriesFile and builtPrepushCheckPath are prepushRepositoriesFile and
+// prepushCheckPath as this binary was built, read before TestMain moves them, so a test can hold
+// the paths the `legion` binary reads.
+var builtPrepushRepositoriesFile, builtPrepushCheckPath = prepushRepositoriesFile, prepushCheckPath
+
 // testRoleStateEnv names, to this package's test binary run as `legion` (TestMain), the role
 // state volume base directory (ghRoleStateBase) the leak guard keeps private and internal
 // visibility answers under and `legion gh` its copies of gh's help. Only this test binary reads
@@ -166,6 +181,9 @@ func TestMain(m *testing.M) {
 		} else {
 			ghRoleStateBase = noRoleState
 		}
+		// No run as `legion` reads the pod's trusted list or execs the image's push step
+		// (noPrepushList, noPrepushCheck). The legion binary moves neither but at link time.
+		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 		// A test's bounds of the jj step, of its words of ids and of the push's command, low
 		// enough that a push of a few commits reaches them. Only this test binary reads the
 		// variables; the legion binary has no such hook, and its bounds stay 100,000 and
@@ -351,8 +369,9 @@ func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.
 type sharedTransport struct{ http.RoundTripper }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
-// their own, and a directory for the one `legion` the command-line tests build (legionBuild), and
-// removes both afterwards. The removal is deferred, so it also runs when the setup below panics.
+// their own, a directory for the one `legion` the command-line tests build (legionBuild) and a role
+// state directory, and removes each afterwards. The removal is deferred, so it also runs when the
+// setup below panics.
 // A run killed by a signal still keeps the directories, which nothing here can help.
 func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	// Every test below starts isolated from the operator's own jj configuration — in particular
@@ -387,6 +406,13 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	}
 	defer os.RemoveAll(roleStateDir)
 	ghRoleStateBase = roleStateDir
+	// The push step's trusted list and script of every in-process test are the paths of no
+	// directory a run as `legion` takes (noPrepushList, noPrepushCheck), so no test reads the pod's
+	// real /var/run/legion/gh/prepush-repositories.txt or execs the image's
+	// /opt/legion/githooks/prepush-check, whose exec would replace this process. A test that needs
+	// either sets it itself (TestTheListReaderReadsOnlyTheFixedPath), or builds a `legion` that
+	// links its own (prepushLegion).
+	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 	return m.Run()
 }
 
@@ -2886,10 +2912,7 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 // The operator's guide prints this line as its sample, with the `P0:` line under `admission:`, and
 // says what the count is, so the sample is built here from the state the guide describes and read
 // back out of awaiting_summary_extract.txt, the copy of those lines committed beside this package.
-// What holds the copy to the guide is internal/textcheck's
-// TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample. That the guide also names the words of the wait
-// itself is one rule held in one place, workflow's TestTheShippedWordsNameTheWaitingLineBand,
-// which reads each out of the source that declares it. (INFRA-1100.)
+// This test checks the copy, not the guide.
 func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
@@ -2960,11 +2983,8 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 // two lines the block takes instead — nothing waiting, and a daemon that served this caller no
 // sentence at all. A reader of the guide meets all four.
 //
-// What holds the copy to the guide is internal/textcheck's
-// TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock. That copy is its own file rather than
-// more lines of awaiting_summary_extract.txt, which quotes the same sample, because the guide
-// keeps these two passages thirty lines apart and one quotation of one contiguous passage
-// cannot hold both; its header says the rest.
+// This test checks the copy, not the guide. The copy has its own file rather than extending
+// awaiting_summary_extract.txt because it includes two separated passages of the guide.
 //
 // The sentences are written here rather than read from the render, which is another package's
 // and unexported (projection's waitingLineReason, held to R5's words by that package's own

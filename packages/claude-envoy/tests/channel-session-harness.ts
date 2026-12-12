@@ -524,6 +524,12 @@ export function useScratchState(): TemporaryDirectoryMaker {
   return temporaryDirectories("claude-envoy-state")
 }
 
+/** `path` as one single-quoted shell word: each `'` in it closes the quote, is escaped, and
+ * reopens it. */
+export function shellQuote(path: string): string {
+  return `'${path.replaceAll("'", "'\\''")}'`
+}
+
 /**
  * A registration answer with no interest of its own and the session's own consumer, as the
  * listener answers every registration it accepts: the relay subject it serves that consumer on,

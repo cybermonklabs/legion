@@ -66,8 +66,7 @@ func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(
 		t.Fatalf("update pending_task_deliveries set branch before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
 	// The claim is written as the release before writes it, naming each column it writes: this
-	// release's PutClaim names columns later migrations add (claims.starting_since,
-	// claims.launch_failure_times).
+	// release's PutClaim names columns that migrations above this one add.
 	c := tmuxClaim("legion-LEGION-214-implementer")
 	if _, err := store.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)

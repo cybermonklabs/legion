@@ -8,25 +8,51 @@ The carry applies every map the target added since the branch's merge base B to 
 The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths, and nothing the move did conflicts.
 
 This build handles `file_rename`, `file_split` and `go_decl_extract`.
-A build older than a kind's transform refuses that kind's maps as an `unsupported-kind` ("Build `legion-carry`", below).
+A build that parses a kind but has no transform for it refuses that kind's maps as `unsupported-kind`.
+A build older than a map's kind or one of its fields refuses that map as `bad-move-map`, with a reason that says the kind is none of the kinds the build knows, or that the map is not the manifest schema because of an unknown field ("Build `legion-carry`", below).
 
 ## Build `legion-carry`
 
-Build it from `main`'s `tools/` module, not from the branch you carry, which may predate the tool or a transform a newer move needs:
+The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, on `PATH`, built from the `tools/` module at the commit of its build.
+Build it yourself only when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
+
+Build it from cybermonklabs/legion's `main`, not from the branch you carry, which may predate the tool or a transform a newer move needs.
+When you carry a branch of cybermonklabs/legion, build in a worktree of the fetched `origin/main`:
 
 ```bash
 git fetch origin
 src=$(mktemp -d) && git worktree add --detach "$src" origin/main
-GOTOOLCHAIN=local go -C "$src/tools" mod download
+GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
-GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
 git worktree remove "$src"
 ```
 
-`go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
+When you carry a branch of another repository, that repository holds only its move maps under `tools/moves`.
+Build in a clone of cybermonklabs/legion of its own, outside the carried checkout, then run that binary in the carried checkout:
 
-In jj, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
-After `jj git fetch`, extract the fetched target's `tools/` into `src` with `git --git-dir="$(jj git root)" archive "origin/$ref" tools | tar -x -C "$src"`, with `ref` set to the fetched branch name.
+```bash
+src=$(mktemp -d) && git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/cybermonklabs/legion.git "$src"
+git -C "$src" sparse-checkout set --no-cone /tools/ /packages/envoy/go.mod
+GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
+bin="$HOME/.local/bin/legion-carry"
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+rm -rf -- "$src"
+```
+
+`GOWORK=off` excludes the root workspace from the build.
+Without it, `go mod download` fetches the modules of every workspace member.
+`tools/go.mod` replaces Envoy with `../packages/envoy`.
+Go needs `packages/envoy/go.mod` to load that module graph.
+The sparse checkout and archive include that file beside `tools/`.
+Building `legion-carry` needs no Envoy package source.
+
+`go mod download` checks external modules against `tools/go.sum`.
+The `GOPROXY=off` build then uses the module cache, so a dependency update cannot change a reviewed move.
+Go neither downloads the local Envoy replacement nor records it in `tools/go.sum`.
+
+In a jj workspace of cybermonklabs/legion, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
+After `jj git fetch --remote origin --branch main`, extract `main`'s `tools/` and `packages/envoy/go.mod` into `src` with `git --git-dir="$(jj git root)" archive origin/main tools packages/envoy/go.mod | tar -x -C "$src"`.
 Set `bin="$src/legion-carry"` and run the two Go commands above on that copy, without resetting `bin`.
 Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
@@ -351,7 +377,16 @@ Use the Git store from `jj git root` to find the merge base of the issue bookmar
 From that commit to each tip, list added `tools/moves/registry/*/manifest.json` paths with `git diff --no-renames --name-only --diff-filter=A`.
 For the jj commands below, set `target=$(jq -n --arg ref "$ref" '$ref')@origin` so a branch name with revset punctuation stays quoted.
 
-When a case below needs the tool, [build it from the fetched target](#build-legion-carry) and use that binary as `"$bin"`.
+When a case below needs the tool, select the binary on `PATH`:
+
+```bash
+bin=$(command -v legion-carry) || bin=
+```
+
+If `bin` is empty, [build it from cybermonklabs/legion's `main`](#build-legion-carry) before you run the command.
+If the selected binary refuses a map as `unsupported-kind`, or refuses a map that `main` holds as `bad-move-map` with a reason that says the map's kind is none of the kinds it knows or that the map is not the manifest schema because of an unknown field, build it the same way and run the same command again with the new `"$bin"`.
+Build at most once for one carry.
+For any other refusal, failure or conflict, follow the handling below, and do not build.
 
 - If neither tip adds a map, use the [plain merge](../../skills/legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge).
 
@@ -366,9 +401,9 @@ When a case below needs the tool, [build it from the fetched target](#build-legi
   In a Legion merge-forward in jj, run `"$bin" --no-commit "$target"` so the shared procedure can describe and finish the merge at `@`.
 
 ```bash
-legion-carry                  # target: origin/main under git, main@origin under jj
-legion-carry <parent head>    # a stacked branch: onto its parent's carried head
-legion-carry --base <sha>     # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
+"$bin"                       # target: origin/main under git, main@origin under jj
+"$bin" <parent head>         # a stacked branch: onto its parent's carried head
+"$bin" --base <sha>          # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
 ```
 
 `-C <dir>` runs it in another checkout.

@@ -1,7 +1,7 @@
 # A request on `http.DefaultTransport` beside other tests' servers
 
 `httptest.Server.Close` also closes the idle connections of `http.DefaultTransport`, when that transport has a `CloseIdleConnections` method (`net/http/httptest`'s `Server.Close`).
-A request that is about to reuse one of those connections at that instant fails with `net/http: HTTP/1.x transport connection broken: http: CloseIdleConnections called`.
+An answer with no body puts its connection back in the idle pool before the request returns, so a close of the idle connections in that gap breaks the request with `net/http: HTTP/1.x transport connection broken: http: CloseIdleConnections called`.
 `cmd/legion`'s tests run legion's commands in their own process, in parallel beside many test servers, and some of those commands send on `http.DefaultTransport`.
 So the package's `TestMain` puts the default transport under `sharedTransport`, a type whose one method is `RoundTrip`, and no server's `Close` reaches those requests; `TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen` fails without it.
 A run of the test binary as `legion` (`testMainEnv`) keeps the default as it is.

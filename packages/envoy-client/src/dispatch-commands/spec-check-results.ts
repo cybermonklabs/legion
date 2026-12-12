@@ -16,9 +16,10 @@ import { observedAsKept } from "./observed-text";
 /**
  * `dispatch result --project`: a CI job's record of its result of one check of the spec files,
  * printed back as the stored result whole, as JSON: the in-toto statement of the run, which a
- * reader keeps, whose recorder is the run and no person. It sends what a result keeps of observed
- * (`observedAsKept`). The job runs it with its own identity and no session (`runDispatchCli`), and
- * a session's call reaches it through `resultCommand`.
+ * reader keeps, whose recorder is the run and no person. It cuts observed text to the result's
+ * bounds (`observedAsKept`); Dispatch then writes its line endings as line feeds. The job runs it
+ * with its own identity and no session (`runDispatchCli`), and a session's call reaches it through
+ * `resultCommand`.
  */
 export async function specCheckResultCommand(
   client: DispatchClient,

@@ -18,5 +18,8 @@ go_test(
         "brokeraddr_test.go",
     ],
     embed = [":cipheraddr"],
-    deps = ["//packages/envoy/internal/redact"],
+    deps = [
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/redact",
+    ],
 )

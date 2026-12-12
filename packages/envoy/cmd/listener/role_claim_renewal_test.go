@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/store"
@@ -39,7 +40,7 @@ type roleClaimRenewalRig struct {
 	deps      *listenerDeps
 	registry  *store.Registry
 	roleKV    natsgo.KeyValue
-	logs      *bytes.Buffer
+	logs      *logtest.Buffer
 	subscribe http.Handler
 	clock     *listenerClock
 }
@@ -91,7 +92,7 @@ func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
 // the listener's own.
 func roleClaimRenewalRigOver(t *testing.T, client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry) *roleClaimRenewalRig {
 	t.Helper()
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	// withRoleClaimDrain, because a registration that makes its session live again hands that
 	// session the kept lane of each role whose claim record it read for it (runKeptRoleDrain),
 	// and the first registration of every holder here is one: the rig's session cache has never

@@ -42,24 +42,23 @@ the four files whose rows take far longer than the rest once they set no guard o
 (`dispatch-askgate.test.ts`, `askgate-record.test.ts`, `broker-credential-signins.test.ts` and
 `dispatch-write-outcomes.test.ts`); the first runs every other file. A wait of
 `@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before its declared guard, with a
-failure that names what it waited for; the command supplies that guard by default.
+failure that names what it waited for, and it cannot infer a row's own timeout argument; the
+command supplies that guard by default.
 For a shared wait in a row that keeps a guard of its own (`test`'s third argument), declare that
 same value with `useRowGuard` (`@legion/test-fixtures/deadline`), so the wait ends before that
 guard instead.
-A wait on Bun's fake clock (`turnsUntil`) gives up after 30 s of real time unless its row says
-otherwise, so each guard is longer than that, and the first is 45000 ms rather than twice its
-slowest row. `package.json`'s `"//"` note gives the readings each guard was sized on, and names the
-rows that keep a guard of their own: those of the files the envoy-session-stall job runs with a
-bare `bun test <file>`, a row whose `turnsUntil` waits together outlast the command's guard, the
-files whose `setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that
-keep the guard they had before #4437, declaring it with `useRowGuard` when they use a shared wait.
+A row on Bun's fake clock calls `turnsUntil(what, done, { state, each, turn })` from
+`@legion/test-fixtures/fake-clock`. The wait takes no duration and ends at the row's deadline,
+read in real time while the fake clock stands still. `package.json`'s `"//"` note gives the
+readings each guard was sized on, and names the rows that keep a guard of their own: those of the
+files the envoy-session-stall job runs with a bare `bun test <file>`, the files whose
+`setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that keep the guard
+they had before #4437, declaring it with `useRowGuard` when they use a shared wait.
 No row's own guard is shorter than a shared wait inside it. Each says why beside its number.
 
-Bun reads the guard from the command line alone. `bunfig.toml` has no `[test] timeout` key, a
-preload that calls `jest.setTimeout` governs the first test file of a run only, and
-`BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4. So a bare `bun test`
-here runs under Bun's 5,000 ms default and without the row-deadline preload: run the package's
-script.
+Bun reads the guard from the command line alone.
+`bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
+So a bare `bun test` here runs under Bun's 5,000 ms default and without the row-deadline preload: run the package's script.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row
@@ -661,6 +660,15 @@ A granted claim answers `{claimed: true, interest, warnings}`: `warnings` is wha
 says about the claim, each a sentence its caller logs, such as a handover of the replaced session
 it did not make and why, and `[]` when it sent none, as every answer of a listener from before
 the field is.
+`setRole` can opt into `retryUnansweredConditionally`: the first claim keeps its normal rules, and
+a retry after an unanswered attempt requires the role to be unheld or held by the same session
+or the predecessor named by the first claim.
+The client retries connection failures for up to 30 seconds, starting with a 250 ms wait and
+doubling it to at most two seconds. A conditional 503 is returned to the caller unchanged.
+`retryState` preserves the first claim's predecessor and the conditional decision across outer retries.
+An older listener answers the conditional route 405, so the client resumes its normal legacy
+retry rules. An older listener cannot prevent a legacy retry from taking a role another session
+claimed after the unanswered attempt.
 `unregisterSession({sessionID, clientInstanceID?})` deletes the session's registry entry: with an
 instance id the listener deletes it only when the entry carries the same id or none, so a
 departing client instance never deletes the registration a successor instance made under the
@@ -2032,16 +2040,23 @@ the trade and the command exits 1 naming the refusal. With no Dispatch or no cre
 exits 2, naming those variables. It keeps no session's state there, since no session runs it:
 only a refusal made before a credential is resolved, a usage error or AskGate's refusal of a
 write, goes to the ledger of the session the environment names, if any, and a failure of the
-credential, the broker's refusal of the trade among them, or of the request records nothing. For
-a write, the AskGate record of every session the environment names
+credential, the broker's refusal of the trade among them, or of the request records nothing.
+A `GET` and an exact `POST /api/v1/markdown/round-trip` with no query read no AskGate record.
+That POST writes nothing and reads no row: it returns the markdown Dispatch would store for the
+JSON body's `markdown`, through the normal authenticated client.
+The exception includes no other POST, not even `markdown/file-round-trip`, and no path suffix or query.
+For every other request with `--method`, the AskGate record of every session the environment names
 (`ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `DISPATCH_SESSION_ID`, `CODEX_THREAD_ID`) is read,
-host or no host. Where any of them is on, or cannot be read, it sends only `GET`, and refuses
-every other method before any request with exit 1, naming the `dispatch` command that makes that
-write (`WRITE_ROUTES`), which AskGate reviews; the gate sits in the command itself, under a host
-and with none, and the refusal's ledger line carries AskGate's mark, so pi-envoy counts it. For a
-write, a variable that holds no valid session id (1 to 128 letters, digits, `.`, `_` or `-`) is a
-usage error that names the variable; a `GET` reads no AskGate record. Where every record is off,
-or the environment names no session (CI, a terminal, a script), every method is sent.
+host or no host.
+Where any record is on, or cannot be read, the command refuses the request before any request or
+credential trade with exit 1, naming the `dispatch` command that makes that write (`WRITE_ROUTES`),
+which AskGate reviews.
+The gate sits in the command itself, under a host and with none, and the refusal's ledger line
+carries AskGate's mark, so pi-envoy counts it.
+For such a request, a variable that holds no valid session id (1 to 128 letters, digits, `.`, `_`
+or `-`) is a usage error that names the variable.
+Where every record is off, or the environment names no session (CI, a terminal, a script), every
+method is sent.
 
 A GitHub Actions job runs it with no host plugin. The command is the `bin/dispatch` of
 `@sjawhar/codex-envoy`, which is that package's npm `bin`

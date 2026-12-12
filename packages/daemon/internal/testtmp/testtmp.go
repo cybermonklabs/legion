@@ -4,12 +4,18 @@
 // the reason packages/envoy/internal/cmdtest gives for itself; cmd/legion's own tests bind sockets
 // too.
 //
-// The envoy module keeps the same file at packages/envoy/internal/testtmp/testtmp.go. The two are
-// copies, not one package imported twice, because Go's internal rule reads a path prefix: nothing
-// outside packages/envoy may import github.com/sjawhar/envoy/internal/..., and nothing outside
-// packages/daemon may import github.com/sjawhar/legion/daemon/internal/..., so neither module can
-// reach the other's copy. Change one and change the other, except the paragraph of Dir's comment
-// naming the sites that keep a directory of their own, which each module writes for itself.
+// The envoy module keeps a copy of this file's Dir, Socket and MaxSocketPath, and of what they are
+// built on (maxSocketPath, prefix, fallbackBase, attempt and outcome), at
+// packages/envoy/internal/testtmp/testtmp.go. The two are copies, not one package imported twice,
+// because Go's internal rule reads a path prefix: nothing outside packages/envoy may import
+// github.com/sjawhar/envoy/internal/..., and nothing outside packages/daemon may import
+// github.com/sjawhar/legion/daemon/internal/..., so neither module can reach the other's copy.
+// Change that shared implementation in both copies, except the paragraph of Dir's comment naming
+// the sites that keep a directory of their own, which each module writes for itself.
+//
+// Without, WithoutAccepting and their character-selection helpers exist only in the envoy copy.
+// Only that module's tests need to omit characters their tools cannot take in a path, so this copy
+// omits those helpers.
 package testtmp
 
 import (

@@ -8,6 +8,7 @@ go_library(
         "decisions.go",
         "deploys.go",
         "display_tree.go",
+        "issue_tree_history.go",
         "my_answers.go",
         "my_replies.go",
         "priorities.go",

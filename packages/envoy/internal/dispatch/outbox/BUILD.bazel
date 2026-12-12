@@ -54,6 +54,7 @@ go_library(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
+        "//packages/envoy/roleholder",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -148,6 +149,9 @@ go_test(
         "//packages/envoy/internal/dispatch:tree",  # keep
     ],
     embed = [":outbox"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -199,5 +203,11 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from outbox_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )

@@ -17,6 +17,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
@@ -53,7 +54,7 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { focusOnDocument } from "../shell/roving";
+import { focusIsLoose } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -63,9 +64,10 @@ import { stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,
   type FormRefusalPress,
-  focusIsFreeFor,
+  pressOfKeptRetry,
   pressOn,
   setFormRefusal,
+  settlePress,
   takeFormRefusalFocus,
   useFormRefusal,
   useRefusalSurface,
@@ -556,17 +558,18 @@ export function ApprovalChip({
       }
       onReviewFailed?.();
     },
-    onKeptError: (error) => {
+    // A kept Retry carries its captured press across remounts; the refusal creates no new grant.
+    onKeptError: (error, write) => {
+      const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, formRefusalVersions);
       if (isSpecFormRefusal(error)) {
-        setFormRefusal(formRefusalKey, {
-          error,
-          press: pressOn(refusalSurface, formRefusalVersions),
-        });
+        setFormRefusal(formRefusalKey, { error, press: at });
         return;
       }
+      settlePress(at);
       setKeptRefusal({ artifactId: artifact.id, error });
     },
-    onKeptSuccess: () => {
+    onKeptSuccess: (_result, write) => {
+      settlePress(pressOfKeptRetry(queryClient, write.id, refusalSurface, formRefusalVersions));
       setKeptRefusal(null);
       setFormRefusal(formRefusalKey, undefined);
       onReviewed?.();
@@ -574,9 +577,11 @@ export function ApprovalChip({
         void queryClient.invalidateQueries({ queryKey });
       }
     },
-    onSuccess: (_result, { artifact: reviewed, refusalKey }) => {
+    onSuccess: (_result, { artifact: reviewed, at, refusalKey }) => {
       setKeptRefusal(null);
       setFormRefusal(refusalKey, undefined);
+      // An Approve that landed owes no focus, so its press's watch has nothing to tell.
+      settlePress(at);
       // Outside `NoTooltips` the dialog closes as the write lands and the reads the write makes
       // stale go on after it, as on `main`. Inside, `onSuccess` returns those reads, which
       // TanStack Query awaits before the write stops pending: Approve, Request changes and the
@@ -605,35 +610,54 @@ export function ApprovalChip({
   // drawn, or at once when the reader closes it with Escape, the backdrop or its Close while the
   // write is out, which goes on (`onClose`). Once the write stops pending with the dialog closed
   // and the read has taken the sent review's own button off the page, Approve for an approval and
-  // Request changes for a change request, a focus that fell with it to the document
-  // (`focusOnDocument`) goes to the chip; a focus anywhere else is left where it is. A change
-  // request refused while its dialog is open keeps the dialog open with its error, and the focus
-  // in it. One refused after the reader closed its dialog moves no focus: its refusal is in the
-  // shell's write indicator, and the dialog opened next shows its error, as it shows any refusal
-  // of a review left over, until a submit or a close clears it. The review is forgotten whenever
+  // Request changes for a change request, a focus that fell with it to the document, or that
+  // stands on an element holding the chip, where Safari's pointer press of the button put it
+  // (`focusIsLoose`), goes to the chip, while the reader has not moved the focus out of the chip
+  // since the send (`sentWatch`, `useLeavingWatch`); a focus anywhere else is left where it is.
+  // The Request changes dialog is drawn inside the chip, so its round trip keeps the watch, and so
+  // does its give-back of the focus to the body (`useDialog`) once the read took away Request
+  // changes, which opened it: a focus the page puts on the body is no move of the reader's. A
+  // pointer press on the body is one, and ends the watch. A change request refused while its
+  // dialog is open keeps the dialog open with its error, and the focus in it. One refused after
+  // the reader closed its dialog moves no focus: its refusal is in the shell's write indicator,
+  // and the dialog opened next shows its error, as it shows any refusal of a review left over,
+  // until a submit or a close clears it. The review is forgotten, and its watch ended, whenever
   // the write stops pending, landed or not. It is state, not a ref, so the render the press makes
   // reads the write pending, and a write that ends before its own pending render is drawn still
   // ends it.
   const [sentReview, setSentReview] = useState<CreateArtifactReviewInput["state"] | null>(null);
+  const sentWatch = useLeavingWatch();
+  /** Remembers `state` as the review sent, and starts its watch. */
+  const sendWatched = (state: CreateArtifactReviewInput["state"]) => {
+    setSentReview(state);
+    sentWatch.start(
+      true,
+      (node, by) =>
+        (by === "focus" && node === document.body) || chipRef.current?.contains(node) === true
+    );
+  };
   const approveButton = useRef<HTMLButtonElement>(null);
   const requestChangesButton = useRef<HTMLButtonElement>(null);
   const chipButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (sentReview === null || pending) return;
     setSentReview(null);
-    if (requestChangesOpen) return;
+    const owed = sentWatch.take() !== undefined;
+    if (requestChangesOpen || !owed) return;
     const sentButton = sentReview === "approved" ? approveButton : requestChangesButton;
-    if (sentButton.current === null && focusOnDocument()) chipButton.current?.focus();
-  }, [sentReview, pending, requestChangesOpen]);
+    if (sentButton.current === null && focusIsLoose(chipRef.current)) chipButton.current?.focus();
+  }, [sentReview, pending, requestChangesOpen, sentWatch]);
 
   // The press a refusal answers keeps the focus on Approve while it is out (`heldPress` below),
   // and a header that its host drew again while the press was out takes the focus it owes,
-  // unless the reader has put the focus elsewhere. Another header of the same document shows the
-  // refusal and takes no focus.
+  // unless the reader has moved the focus elsewhere since the press: a focus on the body after
+  // that may be a live update's doing (`takeFormRefusalFocus`). Another header of the same
+  // document shows the refusal and takes no focus.
   useEffect(() => {
     if (formRefusal === undefined) return;
-    if (!takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current)) return;
-    if (focusIsFreeFor(chipRef.current)) approveButton.current?.focus();
+    if (takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current)) {
+      approveButton.current?.focus();
+    }
   }, [formRefusal, formRefusalKey, refusalSurface]);
   if (approval === undefined || approval.state === "draft") {
     return null;
@@ -686,14 +710,22 @@ export function ApprovalChip({
         </div>
       );
     }
-    if (review.kept !== undefined) {
+    const kept = review.kept;
+    if (kept !== undefined) {
       return (
         <KeptWriteNotice
-          alert={review.kept.alert}
+          alert={kept.alert}
           className="basis-full min-w-0"
-          message={keptNote(review.kept, REVIEW_WORDS.what, REVIEW_WORDS.made)}
-          onDiscard={review.kept.discard}
-          onRetry={review.kept.retry}
+          message={keptNote(kept, REVIEW_WORDS.what, REVIEW_WORDS.made)}
+          onDiscard={kept.discard}
+          onRetry={() => {
+            const chip = chipRef.current;
+            pressOn(refusalSurface, formRefusalVersions, (node) => chip?.contains(node) === true, {
+              id: kept.id,
+              queryClient,
+            });
+            kept.retry();
+          }}
         />
       );
     }
@@ -761,11 +793,17 @@ export function ApprovalChip({
                   // Each press is answered on its own: the refusal of the last one goes with it.
                   setKeptRefusal(null);
                   setFormRefusal(formRefusalKey, undefined);
-                  if (page !== null) setSentReview("approved");
+                  if (page !== null) sendWatched("approved");
                   onReviewSent?.();
+                  // The surface pressed is the chip with its actions and its dialogs.
+                  const chip = chipRef.current;
                   review.mutate({
                     artifact,
-                    at: pressOn(refusalSurface, formRefusalVersions),
+                    at: pressOn(
+                      refusalSurface,
+                      formRefusalVersions,
+                      (node) => chip?.contains(node) === true
+                    ),
                     input: { state: "approved" },
                     refusalKey: formRefusalKey,
                   });
@@ -853,7 +891,7 @@ export function ApprovalChip({
           onSubmit={(reason) =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
-              if (page !== null) setSentReview("changes_requested");
+              if (page !== null) sendWatched("changes_requested");
               onReviewSent?.();
               review.mutate({
                 artifact,

@@ -1,4 +1,3 @@
-import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { type ReactNode, useMemo } from "react";
 
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
@@ -32,7 +31,8 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
  *  record of the document the decision is written in (`source`). The card hands its renderer a
  *  new text object on each of its renders - a placement the margin moved, a hover, the card
  *  selected - so the body is made again only when the words, their reading or the name change:
- *  a body made from a reading holds a new copy of it (`tree`), which paints the passage again. */
+ *  a body made from a reading holds a new copy of it (`tree`), which paints the passage again
+ *  and takes a reader's selection of its words off the page. */
 function MarginDecisionText({
   name,
   source,
@@ -174,17 +174,13 @@ export function DecisionCard({
 /** A decision card's key in its region's stack (`useCardStack`). */
 const decisionKey = (item: DecisionMarginItem): string => item.id;
 
+/** A decision's block, or null where it is not drawn. Its card is placed by that block, or,
+ *  where folds hide it, by the block's outermost ancestor-or-self that a fold hides (`foldAnchor`,
+ *  in `useCardStack`), so that no box read lays out what a fold hides. */
 function decisionElementFor(item: DecisionMarginItem): HTMLElement | null {
   return document.querySelector<HTMLElement>(
     `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(item.blockId)}"]`
   );
-}
-
-/** The element whose box places a decision's card: its block, or the outermost block of the fold
- *  that hides it (`foldAnchor`), so that no read lays out what the fold hides. */
-function decisionAnchorFor(item: DecisionMarginItem): HTMLElement | null {
-  const block = decisionElementFor(item);
-  return block === null ? null : (foldAnchor(block) as HTMLElement);
 }
 
 /**
@@ -226,7 +222,7 @@ export function DecisionList({
     decisions,
     decisionKey,
     placementOf,
-    decisionAnchorFor
+    decisionElementFor
   );
   if (decisions.length === 0) {
     return null;

@@ -226,12 +226,9 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // read that answers for a base push already recorded clears the push's mark, the two having been
 // read together.
 //
-// A read that answers for another head than the record stands at is dropped whole, and logged: a
-// push landed between GitHub's answer and this apply, so the verdict is about a tree the record
-// has moved past, and an approval must never advance on it. Nothing is lost by dropping it - that
-// push is itself a fact that asks for a read of the head it left (askMergeState). The read time
-// goes with it: a stamp is never recorded against a head the record has already left, since it
-// would say that head's state was read when it was another head's that was.
+// A read that answers for another head than the record stands at is dropped whole, and logged.
+// Either GitHub or the record may have moved since the other was read. An approval must never
+// advance on another head's verdict, and its read time must not stamp the recorded head.
 //
 // A read GitHub answered before the read the record holds of its head
 // (record.PullRequest.StateReadAt) is dropped whole as well, and logged: nothing is written,
@@ -271,7 +268,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", fact.HeadSHA, "recordedHead", pr.HeadSHA,
 		"base", base, "baseSha", fact.BaseSHA, "mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState), "readAt", fact.ReadAt)
 	if fact.HeadSHA != pr.HeadSHA {
-		e.logOnCommit(ctx, "workflow: GitHub's merge state answered for a head the pull request has moved past; the read is dropped",
+		e.logOnCommit(ctx, "workflow: GitHub's merge state answered for a head the record does not hold; the read is dropped",
 			"issue", pr.Issue, "pullRequest", pr.Number, "answered", fact.HeadSHA, "head", pr.HeadSHA,
 			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
 		return intake.Result{}, nil
@@ -513,7 +510,7 @@ func (v settledView) line() string {
 
 // changesOnlySkippedRuns says whether v, the settlement now standing for the head, changes nothing
 // of told, the one that stood before it applied, but runs whose checks it names skipped, beside
-// newer runs of checks that keep the word success (dispatch://INFRA-6293 R6): the two stand for
+// newer runs of checks that keep the word success: the two stand for
 // the same head, told being one; they name the same commit statuses alike; each check told names
 // keeps the word told names it by; each run of v that is new to the head or a newer run of its
 // name than told's (another run id) is a run of a check named skipped, by GitHub's word or by the
@@ -521,15 +518,12 @@ func (v settledView) line() string {
 // told names success, by GitHub's word (success) or, where the settlement carried no word, by the
 // daemon's conclusion (record.RunSucceeded, shownAs); and at least one is skipped.
 //
-// That is what every review leaves on a head in cybermonklabs/legion: its Large PR lanes run's
-// three jobs skip on all but a trusted approval of a large pull request, as check names new to the
-// head at its first review and as newer runs of the same names at each later review, each reply
-// to a review thread among them. And it is what each title or body edit leaves: pr-title
-// (.github/workflows/pr-title.yaml) runs again on the edit, a newer run that stays success, and
-// the Large PR label job (.github/workflows/large-pr-label.yaml) skips on it, under its name
-// expression's text, a check name new to the head at the first edit of a labelled pull request,
-// whose push ran the job under the name label. A name told knows only from the settlement's failed
-// or cancelled list carries no run id, and is weighed by its word alone.
+// An event can add skipped checks to a head or replace skipped runs with newer ones without
+// changing its CI verdict. A title or body edit can also rerun pr-title
+// (.github/workflows/pr-title.yaml), leaving a newer run that stays success. These changes
+// alone carry no new result: at least one skipped run is required, and every other newer run
+// must preserve success. A name told knows only from the settlement's failed or cancelled list
+// carries no run id, and is weighed by its word alone.
 //
 // A newer run of a check told names failed or cancelled, or by any word but success, is news
 // whatever skipped runs stand beside it, so a settlement that holds one is never this. A re-run
@@ -655,9 +649,15 @@ func namedConclusions(shown map[string]string) string {
 // it as a pass (dispatch://INFRA-4135 R1).
 const skippedRanNothing = "a skipped check ran nothing on this head"
 
+// neutralWord is GitHub's word for a check run that ran and proved nothing. The listener groups such
+// a run skipped, by the one table of conclusion classes, so the decoder gives it the conclusion
+// skipped beside its word; the texts name it by its word, neutral, and never say it ran nothing.
+const neutralWord = "neutral"
+
 // skippedClause is what settledChecks and headChecks add after the commit statuses where they name
 // any check skipped, by GitHub's word or by the daemon's conclusion, the two being spelled alike
-// (record.RunSkipped); "" where they name none, so a line with no skipped check reads as before.
+// (record.RunSkipped); "" where they name none, so a line with no skipped check reads as before. A
+// run the skipped group names with the word neutral is named neutral (shownAs) and adds no clause.
 func skippedClause(shown map[string]string) string {
 	for _, word := range shown {
 		if word == string(record.RunSkipped) {
@@ -723,16 +723,11 @@ func namedStatuses(statuses []record.CommitStatus) string {
 //
 // Nor is a settlement of the same head told whose only change since told is runs of checks it
 // names skipped, each new to the head or a newer run of its name, beside newer runs of checks that
-// keep the word success (settledView.changesOnlySkippedRuns, dispatch://INFRA-6293 R6). Every
-// review of a pull request in cybermonklabs/legion starts a Large PR lanes run
-// (.github/workflows/large-pr-lanes.yaml), whose three jobs skip on every review but a trusted
-// approval of a large pull request: at a head's first review each is a check name new to the
-// head, and at each later review, and each reply to a review thread, a newer run of the same
-// name. Every title or body edit runs pr-title again, a newer run that stays success, and skips
-// the Large PR label job (.github/workflows/large-pr-label.yaml), whose skipped run is a check
-// name new to the head at the first edit of a labelled pull request. So the head settles again,
-// and telling it would send three roles a message at every review and every edit that says
-// nothing new of the head's CI. Such a settlement wakes no released pod either
+// keep the word success (settledView.changesOnlySkippedRuns).
+// An event may add skipped checks or replace skipped runs without changing the head's verdict.
+// A title or body edit may also rerun pr-title, leaving a newer run that stays success. If these
+// are the only changes, telling the settlement would send roles a message that says nothing new
+// of the head's CI. Such a settlement wakes no released pod either
 // (wakeOnSettlement). It is still recorded (checks), so the next one told names those checks with
 // the rest. Each settlement is weighed against the one standing before it, whether that one was
 // told or not, as the line is. A skipped run that replaces a run told by another word changes
@@ -1872,8 +1867,9 @@ func toldFinding(r round) record.StuckTold {
 // askMergeState asks the daemon to read GitHub's merge state for the pull request fact is of,
 // when the fact owes that read (mergeStateOwed, Config.ReadMergeState): the round the fact has
 // just been applied to waits for GitHub's answer, a technical review is recorded at a confirmed
-// conflict, the fact moves the head of an active issue's open pull request, or it is a settlement
-// of the head that settlementRedecidesConflict owes a read for.
+// conflict, the fact moves the head of an active issue's open pull request, a CI settlement
+// names another head than the record holds, or a settlement of the recorded head owes a read
+// by settlementRedecidesConflict.
 // It is the engine's own account of what the round is owed rather than a second reading of
 // the record beside it, and it runs on the commit, so the fact's transaction waits for no GitHub
 // call.
@@ -1881,9 +1877,9 @@ func toldFinding(r round) record.StuckTold {
 // Every fact that can change GitHub's answer asks, and the list is this function's switch rather
 // than calls spread through the handlers: pull request events, a push, a review, a CI settlement,
 // a reviewer's completion, and a push to the base.
-// It also names which events move the head: a pull request opened or reopened, and a
-// synchronize, which is the fact that moves the head a push to the
-// branch carries (its case says why the push is not one). Apply calls it once, after the handler,
+// It names a head move for an opened or reopened pull request, a synchronize, and a CI settlement
+// of a head the record does not hold. A push to the branch leaves its head move to its synchronize
+// (its case says why the push is not one). Apply calls it once, after the handler,
 // so a handler's own early return cannot drop the read and no handler recomputes the round
 // settleRound has just computed (dispatch://INFRA-714 R3). GitHub's own answer does not ask - the
 // fact a read applies is mergeability, and a read that asked for another would read the same head
@@ -1947,8 +1943,11 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		return err
 	}
 	if pr != nil {
-		if settled != "" && settled == pr.HeadSHA {
-			cause = causeHeadSettled
+		if settled != "" {
+			cause = causeMove
+			if settled == pr.HeadSHA {
+				cause = causeHeadSettled
+			}
 		}
 		prs = append(prs, *pr)
 	}
@@ -1972,12 +1971,12 @@ type mergeStateCause int
 
 const (
 	// causeOther moves neither the head nor the base and settles no checks of the head the record
-	// stands at: a push, a review, a review request, a reviewer's completion, or a CI settlement
-	// of another head. It owes a read where a technical review at a confirmed conflict or the
-	// review round waits on GitHub.
+	// stands at: a push, a review, a review request, or a reviewer's completion.
+	// It owes a read where a technical review at a confirmed conflict or the review round waits
+	// on GitHub.
 	causeOther mergeStateCause = iota
-	// causeMove moves the head (an opened, a reopen, a synchronize) or the base (basePush). It
-	// owes a read for every issue in the workflow.
+	// causeMove moves the head (an opened, a reopen, a synchronize), reports checks settled at
+	// an unrecorded head, or moves the base (basePush). It owes a read in every workflow phase.
 	causeMove
 	// causeHeadSettled is a CI settlement of the head the record stands at
 	// (intake.PullRequestChecks). It owes what causeOther owes, and the read
@@ -1987,9 +1986,10 @@ const (
 
 // mergeStateOwed reports whether the pull request needs a read, and returns the issue it read,
 // if any. A read is owed only when the issue exists and is in the workflow. It is owed when
-// the head or base moves, when a new fact can change whether a reviewed conflict needs a merge,
-// when a settlement owes one (settlementRedecidesConflict), or when a review needs an updated
-// merge state to advance. cause is what the fact did to the pull request (mergeStateCause).
+// the head or base moves, a CI settlement names a head the record does not hold, a new fact can
+// change whether a reviewed conflict needs a merge, a settlement of the recorded head owes one
+// (settlementRedecidesConflict), or a review needs an updated merge state to advance. cause is
+// what the fact did to the pull request (mergeStateCause).
 func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, cause mergeStateCause) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
 		return false, nil, nil

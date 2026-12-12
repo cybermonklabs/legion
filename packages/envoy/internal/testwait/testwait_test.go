@@ -89,6 +89,208 @@ func TestUntilPollingAsksAtItsPace(t *testing.T) {
 	}
 }
 
+// changeSource is a value a row changes and the channel each change closes, as the source of a
+// HoldsOnChange caller's condition keeps them: next answers the channel the next change closes,
+// made once a wait asks for one, and set changes the value and closes that channel.
+type changeSource struct {
+	mu      sync.Mutex
+	value   int
+	changed chan struct{}
+}
+
+func (s *changeSource) next() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.changed
+}
+
+// set changes the value to value and signals the change.
+func (s *changeSource) set(value int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.value = value
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
+}
+
+func (s *changeSource) read() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.value
+}
+
+// closedNow reports whether ch is closed, without waiting for it.
+func closedNow(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// holdsRead is what one question of a row's condition read: the value, and whether the row's
+// testing/synctest bubble had been idle by then, every goroutine but the one that marks it blocked
+// (synctest.Wait), which a HoldsOnChange that waited between two questions makes it.
+type holdsRead struct {
+	value int
+	idle  bool
+}
+
+// HoldsOnChange asks again at a change rather than at its next poll. It takes the source's channel
+// before it asks, so a change that comes while the condition answers false closes the channel it
+// then waits on: it asks its second question at once, before its bubble was ever idle. A change
+// another goroutine makes once HoldsOnChange has blocked in its wait (synctest.Wait) wakes it, and
+// it asks again before the bubble is idle once more. A HoldsOnChange that waited for its poll of
+// an hour instead would ask its second question only once the bubble had been idle, and read that.
+func TestHoldsOnChangeAsksAgainAtAChangeBeforeItsNextPoll(t *testing.T) {
+	const poll = time.Hour
+	want := []holdsRead{{value: 0}, {value: 1}}
+	t.Run("a change while the condition answers false", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var source changeSource
+			idle := make(chan struct{})
+			go func() {
+				synctest.Wait()
+				close(idle)
+			}()
+			var reads []holdsRead
+			held := HoldsOnChange(2*poll, poll, func() bool {
+				read := holdsRead{value: source.read(), idle: closedNow(idle)}
+				reads = append(reads, read)
+				if len(reads) == 1 {
+					source.set(1)
+				}
+				return read.value == 1
+			}, source.next)
+			if !held || !slices.Equal(reads, want) {
+				t.Fatalf("HoldsOnChange over a change made during its first, false answer returned %t after the reads %+v, want true after %+v: its second question at the change, before its bubble was idle", held, reads, want)
+			}
+		})
+	})
+	t.Run("a change made while HoldsOnChange waits", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var source changeSource
+			idleAgain := make(chan struct{})
+			go func() {
+				synctest.Wait()
+				source.set(1)
+				synctest.Wait()
+				close(idleAgain)
+			}()
+			var reads []holdsRead
+			held := HoldsOnChange(2*poll, poll, func() bool {
+				read := holdsRead{value: source.read(), idle: closedNow(idleAgain)}
+				reads = append(reads, read)
+				return read.value == 1
+			}, source.next)
+			if !held || !slices.Equal(reads, want) {
+				t.Fatalf("HoldsOnChange over a change made while it waited returned %t after the reads %+v, want true after %+v: its second question at the change, before its bubble was idle again", held, reads, want)
+			}
+		})
+	})
+}
+
+// HoldsOnChange still asks at its poll, so a change the source does not signal is read at the next
+// poll. The source here never signals: its channel is one nothing closes, or nil, which never
+// closes either. The condition changes its value itself at each of its first two answers,
+// signalling nothing, and holds once it reads the second change, so HoldsOnChange must ask three
+// times within its bound of ten polls: the second and third questions come after a wait, once the
+// bubble was idle, and read each change. A HoldsOnChange that asked again at once with no change
+// signalled reads its second question before the bubble was idle; one that waited for its bound
+// rather than its poll asks a second question only, its last, and reads the first change alone.
+func TestHoldsOnChangeAsksAtItsPollAboutAChangeItsSourceDoesNotSignal(t *testing.T) {
+	const poll = time.Hour
+	want := []holdsRead{{value: 0}, {value: 1, idle: true}, {value: 2, idle: true}}
+	for _, row := range []struct {
+		name       string
+		nilChannel bool
+	}{{"a channel nothing closes", false}, {"a nil channel", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var never chan struct{}
+				if !row.nilChannel {
+					never = make(chan struct{})
+				}
+				idle := make(chan struct{})
+				go func() {
+					synctest.Wait()
+					close(idle)
+				}()
+				value := 0
+				var reads []holdsRead
+				held := HoldsOnChange(10*poll, poll, func() bool {
+					read := holdsRead{value: value, idle: closedNow(idle)}
+					reads = append(reads, read)
+					if value < 2 {
+						value++
+					}
+					return read.value == 2
+				}, func() <-chan struct{} { return never })
+				if !held || !slices.Equal(reads, want) {
+					t.Fatalf("HoldsOnChange over %s returned %t after the reads %+v, want true after %+v: each change read at a poll", row.name, held, reads, want)
+				}
+			})
+		})
+	}
+}
+
+// HoldsOnChange ends at its bound however its source signalled before, and asks once more there.
+// The condition signals a change during each of its first three answers, so HoldsOnChange asks its
+// first four questions at once, its bubble never idle; the source then signals no more, and
+// HoldsOnChange waits, with a poll longer than its bound, until the bound has passed, and asks a
+// fifth and last question, once the bubble was idle. A condition that holds only at that last
+// question is reported true, and one that never holds false. A sixth question would be past the
+// bound's last and fails the row at once. A timer armed for a nanosecond past the bound closes a
+// channel that must still be open at each question: a HoldsOnChange whose last wait ran past its
+// bound, for its whole poll of an hour rather than what was left of its minute, asks its fifth
+// question once that timer has fired, and fails the row there.
+func TestHoldsOnChangeEndsAtItsBoundAfterItsSignalsAndAsksOnceMore(t *testing.T) {
+	const bound, poll, signals = time.Minute, time.Hour, 3
+	want := []bool{false, false, false, false, true}
+	for _, row := range []struct {
+		name  string
+		holds bool
+	}{{"a condition that holds at its last question", true}, {"a condition that never holds", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var source changeSource
+				idle := make(chan struct{})
+				go func() {
+					synctest.Wait()
+					close(idle)
+				}()
+				pastBound := make(chan struct{})
+				time.AfterFunc(bound+time.Nanosecond, func() { close(pastBound) })
+				var idleAt []bool
+				held := HoldsOnChange(bound, poll, func() bool {
+					idleAt = append(idleAt, closedNow(idle))
+					asked := len(idleAt)
+					if asked > len(want) {
+						t.Fatalf("HoldsOnChange asked question %d, past the last one its bound gives it, %d", asked, len(want))
+					}
+					if closedNow(pastBound) {
+						t.Fatalf("HoldsOnChange asked question %d once a timer armed for a nanosecond past its bound of %s had fired: its wait ran past its bound", asked, bound)
+					}
+					if asked <= signals {
+						source.set(asked)
+					}
+					return row.holds && asked == len(want)
+				}, source.next)
+				if held != row.holds || !slices.Equal(idleAt, want) {
+					t.Fatalf("HoldsOnChange over %s returned %t with its bubble idle at its questions %v, want %t with it idle at %v: %d questions before any wait, and the last once its bound had passed",
+						row.name, held, idleAt, row.holds, want, len(want)-1)
+				}
+			})
+		})
+	}
+}
+
 // Next reads a stream in order: it returns the first unread item that matches, and the items
 // before it are passed over, so no later Next reads them.
 func TestNextAdvancesItsCursor(t *testing.T) {
@@ -926,6 +1128,11 @@ func TestNoDeadlineChild(t *testing.T) {
 	if deadline, ok := Context(t).Deadline(); ok {
 		t.Errorf("under -timeout 0 Context has the deadline %v, want none", deadline)
 	}
+	armed, release := BoundArm(t)(context.Background(), time.Second)
+	if deadline, ok := armed.Deadline(); ok {
+		t.Errorf("under -timeout 0 BoundArm ends a call at %v, want no end", deadline)
+	}
+	release()
 	t.Run("until", func(t *testing.T) {
 		asks := 0
 		if got := Until(t, "the third reading", func() (int, bool) { asks++; return asks, asks == 3 }); got != 3 || asks != 3 {

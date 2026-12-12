@@ -1,0 +1,29 @@
+server_version_num=180006
+track_counts=on
+SQL: select jsonb_build_object(
+	'server_version_num', current_setting('server_version_num'),
+	'track_counts', current_setting('track_counts'), 'pid', pg_backend_pid(),
+	't', pg_stat_get_xact_tuples_inserted('public.graph_tuples'::regclass),
+	'h', pg_stat_get_xact_tuples_updated('public.graph_node_heads'::regclass),
+	'head_inserts', pg_stat_get_xact_tuples_inserted('public.graph_node_heads'::regclass),
+	'head_deletes', pg_stat_get_xact_tuples_deleted('public.graph_node_heads'::regclass),
+	'tuple_deletes', pg_stat_get_xact_tuples_deleted('public.graph_tuples'::regclass),
+	'tuple_pk_fetches', pg_stat_get_xact_tuples_fetched('public.graph_tuples_pkey'::regclass),
+	'tuple_bitmap_fetches', pg_stat_get_xact_tuples_fetched('public.graph_tuples'::regclass),
+	'tuple_seq_scans', pg_stat_get_xact_numscans('public.graph_tuples'::regclass),
+	'identity', (select to_jsonb(t) from graph_transactions t where xid = pg_current_xact_id()),
+	'noted', current_setting('dispatch.graph_noted_seqs', true),
+	'held', current_setting('dispatch.graph_held_nodes', true),
+	'floor_columns', (select jsonb_agg(jsonb_build_array(attname, atttypid::regtype::text, attnotnull) order by attnum)
+		from pg_attribute where attrelid = 'public.graph_transactions'::regclass
+		and attname in ('tuples_inserted_floor', 'heads_updated_floor') and not attisdropped),
+	'checks', (select jsonb_agg(pg_get_constraintdef(oid) order by conname) from pg_constraint
+		where conrelid = 'public.graph_transactions'::regclass and contype = 'c'),
+	'locks', (select jsonb_agg(jsonb_build_array(c.relname, l.mode, l.granted) order by c.relname, l.mode, l.granted)
+		from pg_locks l join pg_class c on c.oid = l.relation
+		where l.pid = pg_backend_pid() and l.locktype = 'relation'
+		and l.database = (select oid from pg_database where datname = current_database())
+		and c.relnamespace = 'public'::regnamespace))::text
+{"checks":["CHECK (((writer_kind = 'migration'::text) = (discovery = 'noted'::text)))","CHECK ((((tuples_inserted_floor IS NOT NULL) = (discovery = 'noted'::text)) AND ((heads_updated_floor IS NOT NULL) = (discovery = 'noted'::text))))","CHECK (((writer_kind \u003c\u003e ALL (ARRAY['service'::text, 'migration'::text])) OR ((service IS NOT NULL) AND (person_id IS NULL) AND (session_id IS NULL) AND (NOT session_proven))))","CHECK ((discovery = ANY (ARRAY['scan'::text, 'noted'::text])))","CHECK ((protocol \u003e= 0))","CHECK ((writer_kind = ANY (ARRAY['person'::text, 'session'::text, 'service'::text, 'migration'::text])))"],"floor_columns":[["tuples_inserted_floor","bigint",false],["heads_updated_floor","bigint",false]],"h":0,"head_deletes":0,"head_inserts":0,"held":null,"identity":null,"label":"counting_off_stops_heap_counts before","locks":[["graph_transactions","AccessShareLock",true],["graph_transactions_pkey","AccessShareLock",true],["graph_transactions_xid_key","AccessShareLock",true],["schema_migrations","AccessShareLock",true],["schema_migrations_pkey","AccessShareLock",true]],"noted":null,"pid":"\u003cbackend\u003e","server_version_num":"180006","t":0,"track_counts":"on","tuple_bitmap_fetches":0,"tuple_deletes":0,"tuple_pk_fetches":0,"tuple_seq_scans":0}
+{"checks":["CHECK (((writer_kind = 'migration'::text) = (discovery = 'noted'::text)))","CHECK ((((tuples_inserted_floor IS NOT NULL) = (discovery = 'noted'::text)) AND ((heads_updated_floor IS NOT NULL) = (discovery = 'noted'::text))))","CHECK (((writer_kind \u003c\u003e ALL (ARRAY['service'::text, 'migration'::text])) OR ((service IS NOT NULL) AND (person_id IS NULL) AND (session_id IS NULL) AND (NOT session_proven))))","CHECK ((discovery = ANY (ARRAY['scan'::text, 'noted'::text])))","CHECK ((protocol \u003e= 0))","CHECK ((writer_kind = ANY (ARRAY['person'::text, 'session'::text, 'service'::text, 'migration'::text])))"],"floor_columns":[["tuples_inserted_floor","bigint",false],["heads_updated_floor","bigint",false]],"h":0,"head_deletes":0,"head_inserts":0,"held":null,"identity":null,"label":"counting off actual","locks":[["graph_transactions","AccessShareLock",true],["graph_transactions_pkey","AccessShareLock",true],["graph_transactions_xid_key","AccessShareLock",true],["graph_tuples","RowExclusiveLock",true],["graph_tuples_seq_seq","RowExclusiveLock",true],["schema_migrations","AccessShareLock",true],["schema_migrations_pkey","AccessShareLock",true]],"noted":null,"pid":"\u003cbackend\u003e","server_version_num":"180006","t":0,"track_counts":"off","tuple_bitmap_fetches":0,"tuple_deletes":0,"tuple_pk_fetches":0,"tuple_seq_scans":0}
+{"checks":["CHECK (((writer_kind = 'migration'::text) = (discovery = 'noted'::text)))","CHECK ((((tuples_inserted_floor IS NOT NULL) = (discovery = 'noted'::text)) AND ((heads_updated_floor IS NOT NULL) = (discovery = 'noted'::text))))","CHECK (((writer_kind \u003c\u003e ALL (ARRAY['service'::text, 'migration'::text])) OR ((service IS NOT NULL) AND (person_id IS NULL) AND (session_id IS NULL) AND (NOT session_proven))))","CHECK ((discovery = ANY (ARRAY['scan'::text, 'noted'::text])))","CHECK ((protocol \u003e= 0))","CHECK ((writer_kind = ANY (ARRAY['person'::text, 'session'::text, 'service'::text, 'migration'::text])))"],"floor_columns":[["tuples_inserted_floor","bigint",false],["heads_updated_floor","bigint",false]],"h":0,"head_deletes":0,"head_inserts":0,"held":null,"identity":null,"label":"counting_off_stops_heap_counts after","locks":[["graph_transactions","AccessShareLock",true],["graph_transactions_pkey","AccessShareLock",true],["graph_transactions_xid_key","AccessShareLock",true],["graph_tuples","RowExclusiveLock",true],["graph_tuples_seq_seq","RowExclusiveLock",true],["schema_migrations","AccessShareLock",true],["schema_migrations_pkey","AccessShareLock",true]],"noted":null,"pid":"\u003cbackend\u003e","server_version_num":"180006","t":0,"track_counts":"on","tuple_bitmap_fetches":0,"tuple_deletes":0,"tuple_pk_fetches":0,"tuple_seq_scans":0}

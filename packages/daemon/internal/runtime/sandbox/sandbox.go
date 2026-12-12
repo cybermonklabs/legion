@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -147,6 +148,10 @@ type Runtime struct {
 	// controllerWatchedWorkflows is Options.ControllerWatchedWorkflows as the controller's address
 	// record holds it (watchedWorkflowsValue), computed once; no variable carries it.
 	controllerWatchedWorkflows string
+	// prepushRepositories is Options.PrepushRepositories as every launcher role's Secret holds it
+	// under PrepushRepositoriesKey (ghconfig.RenderPrepushRepositories), rendered once: a launch
+	// writes it and a refresh holds the Secret to it.
+	prepushRepositories string
 	// keptVolumeBound is how long a launch gives a pod with a kept volume to start where the boot
 	// timeout is shorter (startBound): keptVolumeAttachWait, which a test sets short.
 	keptVolumeBound time.Duration
@@ -565,7 +570,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		gitHubSessionRESTBudget: opts.GitHubSessionRESTBudget,
 		launchTakes:             opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
+		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
@@ -1347,23 +1352,23 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // record.IssueWorkspaceCheck.Claim). The answer names the pod the claim records
 // (runtime.WorkspaceWork.PodUID).
 //
-// A shim built before the read cannot make it (runtime.ErrShimCannotReadWorkspace), and the
-// reviewer is the one role whose shim does not work in the issue workspace: its
-// LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation), which holds none of
-// the other roles' working copy or local commits. For a read through a claim that holds the
-// reviewer's role — the idle release's and a left pod's close in reviewing, whose phase worker it
-// is, and a pod round's through its process — and for a read whose shim cannot make it, the read
-// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. Every
-// other error of the claim's shim is the answer, and the caller asks again later.
+// A shim built before the read cannot make it (runtime.ErrShimCannotReadWorkspace), and that read
+// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. The
+// reviewer's shim works in the ordinary issue workspace as every other role's does, so a
+// known-current reviewer (PluginContract equal to this daemon's contract) answers by its own read.
+// An already-running reviewer generation from an earlier own-clone deployment can still hold
+// LEGION_WORKSPACE pointed at its retired private clone, where a clean reply would hide uncommitted
+// work in the ordinary issue workspace: for a legacy or unrecorded-contract reviewer whose shim
+// reports no work, the read goes to another reader of the same pod (podWorkspaceWork), with the
+// same mergedHeads, before clean is answered. A shim read that finds work is the answer, without
+// counts read across stores, and every other error of the claim's shim is the answer, and the
+// caller asks again later.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
 	pod := held.Locator.Sandbox.PodUID
-	if held.Role == claim.RoleReviewer {
-		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
-	}
 	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
 	switch {
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
@@ -1372,7 +1377,10 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
 	work.PodUID = pod
-	return work, nil
+	if held.Role != claim.RoleReviewer || work.HoldsWork() || (r.contracts.Daemon > 0 && held.PluginContract == r.contracts.Daemon) {
+		return work, nil
+	}
+	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
 }
 
 // podWorkspaceWork is WorkspaceWork's read of the issue workspace in pod, the pod that the claim
@@ -1384,7 +1392,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 //
 //   - the launcher of pod whose hello said it reads a workspace, with the ordinary scope
 //     (launcherRead);
-//   - where no shim refused yet, as in a read through the reviewer, the shim of each other claim
+//   - where no shim refused yet, as after a legacy reviewer's clean answer, the shim of each other claim
 //     of the issue whose process is recorded in pod and whose role is not the reviewer's
 //     (podRoleConns), among the issue's claims as the store holds them then (Store.IssueClaims),
 //     in the order of the claims' tokens. A shim that reads, or whose read fails
@@ -1395,7 +1403,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 //   - noLauncherRead's answer for a pod with no launcher that reads a workspace, given the pod's
 //     silent launchers, shims and the claims whose shim podRoleConns could not ask: a
 //     *runtime.NoWorkspaceReaderError where it knows the pod has no reader, or an ordinary error
-//     where the runtime cannot tell yet. So a read through the reviewer, where no shim refused, is
+//     where the runtime cannot tell yet. So a read after a legacy reviewer's clean answer, where no shim refused, is
 //     no proof of a pod with no reader while another claim's process in pod has a shim the runtime
 //     cannot ask, for example one that has not connected again yet.
 //

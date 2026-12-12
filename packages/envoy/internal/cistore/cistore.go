@@ -22,12 +22,12 @@ import (
 	"math/rand/v2"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -334,22 +334,15 @@ func (state *State) UnmarshalJSON(data []byte) error {
 // writes or reads one; a record left in the bucket waits out its TTL uncached.
 const retiredHeadKind = "head"
 
-// keyCleaner writes one segment of a KV key: every key this store builds joins its segments with
-// '.', and a KV key's tokens must not be empty, so a '.' in a segment is written '='. A GitHub
-// repository name may begin with a dot, end with one or hold two in a row (`sjawhar/.github`), and
-// no GitHub owner, name, number or sha holds '=', so the spelling is lossless: `foo.bar` and
-// `foo_bar` keep distinct keys, and a segment without a dot is written as it is. The rest guards
-// against stray wildcard, space and slash characters.
-var keyCleaner = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_", "/", "_")
-
-// Key derives a KV-safe key from the commit identity, each segment through keyCleaner. The key is
-// never parsed back (State carries the identity fields), so it only needs to be unique and valid
-// per commit.
+// Key derives a KV-safe key from the commit identity, each segment spelled as the CI evidence
+// contract spells one (cievidence.Segment), which is lossless for GitHub's names. The key is never
+// parsed back (State carries the identity fields), so it only needs to be unique and valid per
+// commit.
 func Key(owner, repo, number, sha string) string {
-	return keyCleaner.Replace(owner) + "." +
-		keyCleaner.Replace(repo) + ".pr" +
-		keyCleaner.Replace(number) + "." +
-		keyCleaner.Replace(sha)
+	return cievidence.Segment(owner) + "." +
+		cievidence.Segment(repo) + ".pr" +
+		cievidence.Segment(number) + "." +
+		cievidence.Segment(sha)
 }
 
 // Hash is a stable, order-independent fingerprint of the CI state. It includes
@@ -781,15 +774,17 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 
 // HeadRecord is what one read of the bucket's record of a head says (Writer.ReadHead):
 // CarriesHead's answer (Carriage, the zero Carriage where the bucket holds no record), whether the
-// bucket holds a record under the head's key at all (Found), and the record's snapshot (Snapshot).
+// bucket holds a record under the head's key at all (Found), the record's snapshot (Snapshot), and
+// whether the record waits on an end (WaitsOnAnEnd).
 type HeadRecord struct {
 	Carriage
 	// Found says the bucket holds a record under the head's key, which may carry nothing; a head
 	// with no record at all has none.
 	Found bool
-	// state is the record as the read decoded it, which Snapshot fingerprints only when a reader
-	// asks: a reader that compares the record across a write of its own takes the snapshot then,
-	// and one that asks only whether the record carries its head hashes nothing.
+	// state is the record as the read decoded it, which Snapshot fingerprints and WaitsOnAnEnd
+	// reads only when a reader asks: a reader that compares the record across a write of its own
+	// takes the snapshot then, and one that asks only whether the record carries its head hashes
+	// nothing.
 	state State
 }
 
@@ -802,12 +797,20 @@ func (r HeadRecord) Snapshot() [sha256.Size]byte {
 	return r.state.snapshot()
 }
 
+// WaitsOnAnEnd reports whether the record holds its head on something GitHub ends (waitsOnAnEnd):
+// a check run that has not finished, or a suite that holds the head. A reader that finds the end
+// in GitHub's answers knows the record lacks it, whether or not the record carries the head. A
+// head with no record waits on nothing.
+func (r HeadRecord) WaitsOnAnEnd() bool {
+	return waitsOnAnEnd(r.state)
+}
+
 // ReadHead reads the bucket's record of one head (Key(owner, repo, number, sha)) with the one KV
 // Get CarriesHead answers from, and answers what CarriesHead leaves out (HeadRecord): whether the
 // bucket holds a record under the key at all (Found), which tells a missing record from one that
-// carries nothing, and the record's snapshot (HeadRecord.Snapshot). Its Carriage is CarriesHead's
-// answer. It writes nothing. An error is a read that failed or a value that does not decode, never
-// an absent record.
+// carries nothing, the record's snapshot (HeadRecord.Snapshot) and whether it waits on an end
+// (HeadRecord.WaitsOnAnEnd). Its Carriage is CarriesHead's answer. It writes nothing. An error is
+// a read that failed or a value that does not decode, never an absent record.
 func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
 	entry, err := w.store.kv().Get(key)

@@ -74,6 +74,8 @@ export * from "./dispatch-api-delivery";
 export * from "./dispatch-api-documents";
 export * from "./dispatch-api-events";
 export * from "./dispatch-api-graph";
+export * from "./dispatch-api-history";
+export * from "./dispatch-api-history-absent";
 export * from "./dispatch-api-inbox";
 export * from "./dispatch-api-issues";
 export * from "./dispatch-api-limits";
