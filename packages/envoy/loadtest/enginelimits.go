@@ -269,15 +269,26 @@ func (r *elRun) drive(ctx context.Context, sizes []int, samples int, overLimit b
 	return nil
 }
 
-// elGenerate is a spec of the seed's table-heavy shape (specMarkdown) as close under size bytes
-// as a few tries come: the generator's size is an estimate of what the writer writes.
+// elGenerate is a document of headings and long prose paragraphs as close under size bytes as a
+// few tries come, written by pmdoc's writer (writeDocument). Prose, since a server refuses a
+// document of more than pmdoc.MaxDocumentElements elements: a mebibyte of the seed's tables makes
+// far more and is refused 413 CAP_EXCEEDED, where a mebibyte of prose reaches the byte limit.
 func elGenerate(size int) (string, error) {
 	target := size
 	var text string
 	for range 6 {
+		r := rand.New(rand.NewPCG(uint64(size), 11))
+		blocks := []*pmdoc.Node{headingNode(1, fmt.Sprintf("Spec for ELM-%d", size)), paragraphNode(revisionToken(0))}
+		for section, estimate := 1, 0; estimate < target; section++ {
+			blocks = append(blocks, headingNode(2, fmt.Sprintf("Section %d", section)))
+			for range 6 {
+				paragraph := sentence(r, 100) + "."
+				blocks = append(blocks, paragraphNode(paragraph))
+				estimate += len(paragraph) + 2
+			}
+		}
 		var err error
-		text, _, err = specMarkdown(rand.New(rand.NewPCG(uint64(size), 11)), fmt.Sprintf("ELM-%d", size), target, true)
-		if err != nil {
+		if text, err = writeDocument(blocks...); err != nil {
 			return "", err
 		}
 		if len(text) <= size && len(text) >= size-max(size/50, 4096) {
