@@ -14,112 +14,6 @@ import (
 // whether its first block stands on the label's line or on the line after it.
 const footnoteIndent = "    "
 
-// containerPrefix is what the containers of a document's block write before each of the block's
-// lines after the first, given lead, the bytes before the block's first byte on the line it
-// starts on. On that line the containers opened on an earlier line write what they write before
-// each of their later lines, and those opened on the line itself write their opening syntax, which
-// the renderer writes before each later line as (pmdoc's renderer.block and renderer.list): a
-// quote's `> ` as itself, or `>` where its line holds nothing after it; a list item's marker,
-// `- `, `* `, `N. ` or `N) `, as as many spaces, a task item's `[ ] ` or `[x] ` after the marker as
-// nothing; a footnote definition's label, `[^label]: `, as the definition's four columns
-// (footnoteIndent); and a typed block's opening line as nothing, since a block it holds starts on
-// a later line. So lead is read segment by segment, each as containerSegment reads it and written
-// as containerSegment says: each space of lead is kept, each `>` is kept with the one space after
-// it where it has one, a marker (containerMarker, not `>`) followed by one space is written as
-// that many spaces and one more, and a label, each `]` in which the renderer escapes with `\`, is
-// written as four spaces. ok is false for a lead that holds any other byte, which no container
-// writes before a block.
-//
-// Lead is read once to judge it and once more to write its prefix, so a lead refused allocates
-// nothing, and a lead of spaces and `>` alone is its own prefix, answered with nothing allocated.
-func containerPrefix(lead string) (prefix string, ok bool) {
-	size, itself := 0, true
-	for at := 0; at < len(lead); {
-		length, spaces := containerSegment(lead[at:])
-		if length == 0 {
-			return "", false
-		}
-		if spaces == 0 {
-			size += length
-		} else {
-			size, itself = size+spaces, false
-		}
-		at += length
-	}
-	if itself {
-		return lead, true
-	}
-	var written strings.Builder
-	written.Grow(size)
-	for at := 0; at < len(lead); {
-		length, spaces := containerSegment(lead[at:])
-		if spaces == 0 {
-			written.WriteString(lead[at : at+length])
-		} else {
-			writeSpaces(&written, spaces)
-		}
-		at += length
-	}
-	return written.String(), true
-}
-
-// containerSegment reads the one segment of container syntax that rest opens with, where rest is
-// what is left of a lead (containerPrefix) from where the segment starts: a space; a quote's `>`,
-// with the one space after it where rest has one; a list item's marker (containerMarker, not `>`)
-// and the one space after it, with a task item's `[ ] ` or `[x] ` after them where rest has one;
-// or a footnote definition's label (footnoteLabel) and the one space after it. length is how many
-// bytes of rest the segment spans, and 0 where rest opens with no segment. spaces is how many
-// spaces the renderer writes for the segment before each later line, the marker's width and one
-// more for a list item, whose checkbox it writes as nothing, and four for a label
-// (footnoteIndent), and 0 for a space and a `>`, which it writes as they stand.
-func containerSegment(rest string) (length, spaces int) {
-	if rest == "" {
-		return 0, 0
-	}
-	switch rest[0] {
-	case ' ':
-		return 1, 0
-	case '>':
-		if strings.HasPrefix(rest[1:], " ") {
-			return 2, 0
-		}
-		return 1, 0
-	case '[':
-		label := footnoteLabel(rest)
-		if label == 0 || !strings.HasPrefix(rest[label:], " ") {
-			return 0, 0
-		}
-		return label + 1, len(footnoteIndent)
-	}
-	marker := containerMarker(rest)
-	if marker == 0 || !strings.HasPrefix(rest[marker:], " ") {
-		return 0, 0
-	}
-	if task := rest[marker+1:]; strings.HasPrefix(task, "[ ] ") || strings.HasPrefix(task, "[x] ") {
-		return marker + 1 + len("[ ] "), marker + 1
-	}
-	return marker + 1, marker + 1
-}
-
-// footnoteLabel is the length of the footnote definition's label that rest starts with, `[^`, the
-// label, each `]` in which the renderer escapes with `\`, and `]:`, or 0 where rest starts with
-// none.
-func footnoteLabel(rest string) int {
-	label, definition := strings.CutPrefix(rest, "[^")
-	for at := 0; definition && at < len(label); at++ {
-		switch label[at] {
-		case '\\':
-			at++
-		case ']':
-			if !strings.HasPrefix(label[at+1:], ":") {
-				return 0
-			}
-			return len("[^") + at + len("]:")
-		}
-	}
-	return 0
-}
-
 // containerIndex is the placement index of outer, the stored text of a block's outermost
 // container, the block at the document's top level that holds it (refs.OutermostContainers,
 // refs.OutermostContainerAt), in which each text of a block that the container holds is placed
@@ -127,21 +21,31 @@ func footnoteLabel(rest string) int {
 // and then outer's end. hashes is the hash (placementHashStep) of outer's bytes before each of
 // those places, in the same order, the last of them the whole of outer's, so that the hash of
 // outer's bytes from one newline to a later one, or to outer's end, is two of them and one product
-// apart. Beside outer, which it shares and does not copy, the index holds 12 bytes for each line of
-// outer, 4 for where it ends and 8 for the hash before that. A place fits an int32, since each
-// stored text is a Postgres text value, which holds 1 GB at most.
+// apart. facts is the container syntax the parser records in outer (containerFacts), which says
+// what the containers at a place write before a block's later lines. Beside outer, which it shares
+// and does not copy, the index holds 12 bytes for each line of outer, 4 for where it ends and 8
+// for the hash before that, and the facts. A place fits an int32, since each stored text is a
+// Postgres text value, which holds 1 GB at most.
 type containerIndex struct {
 	outer  string
 	ends   []int32
 	hashes []uint64
+	facts  containerFacts
 }
 
-func newContainerIndex(outer string) *containerIndex {
+// newContainerIndex is the placement index of outer. An error is the Markdown engine's, which
+// reads outer's container syntax.
+func newContainerIndex(outer string) (*containerIndex, error) {
+	facts, err := readContainerFacts(outer)
+	if err != nil {
+		return nil, err
+	}
 	lines := strings.Count(outer, "\n") + 1
 	index := &containerIndex{
 		outer:  outer,
 		ends:   make([]int32, 0, lines),
 		hashes: make([]uint64, 0, lines),
+		facts:  facts,
 	}
 	var hash uint64
 	for at := range len(outer) {
@@ -153,7 +57,7 @@ func newContainerIndex(outer string) *containerIndex {
 	}
 	index.ends = append(index.ends, int32(len(outer)))
 	index.hashes = append(index.hashes, hash)
-	return index
+	return index, nil
 }
 
 // place places text, the stored text of a document's block that the index's container holds, in
@@ -163,15 +67,16 @@ func newContainerIndex(outer string) *containerIndex {
 // syntax, and each of its later lines starts at column 0 too. So the line of outer that text starts
 // on is the document's whole line, and its bytes before text's first byte, the block's lead, are
 // what every container of the block writes on that line, the outermost and each one inside it:
-// containerPrefix of that lead is what they write before each of the block's lines after the
-// first. The texts of the containers inside the outermost add nothing to it, so they are not read.
+// the prefix the parser's container facts read at that place (containerFacts.prefix) is what they
+// write before each of the block's lines after the first. The texts of the containers inside the
+// outermost add nothing to it, so they are not read.
 //
 // The block index records which blocks hold the block and not where in them it stands, so text is
 // found in outer: at a place past outer's first byte, where the outermost container's own syntax
-// stands, whose lead containerPrefix accepts and from which outer's bytes are text's up to where a
+// stands, at which the facts read a prefix and from which outer's bytes are text's up to where a
 // line of outer ends, as the block's own bytes end, since the renderer ends each block where a line
-// ends. prefix is containerPrefix of the first such place's lead, and ambiguous is whether a later
-// such place's lead writes another prefix. They are "" and false where text holds one line, which
+// ends. prefix is the first such place's, and ambiguous is whether a later such place's prefix is
+// another. They are "" and false where text holds one line, which
 // has no later line, and where no place's bytes are text's, which texts of one markdown do not
 // give. unplaced is whether the placement passes left: a test that passes the hashes is charged to
 // it, and where left holds less than one such test's charge, place stops there and answers unplaced
@@ -189,12 +94,12 @@ func newContainerIndex(outer string) *containerIndex {
 // newline on (hashes), which one product tells, and which two different strings of that length
 // share only by chance (placementHashBase). A place that passes both is charged 1, and the bytes of
 // text's first line and of the place's lead, which the test then reads: it compares outer's bytes
-// before the line's newline with text's first line, and where they agree containerPrefix reads the
-// lead, up to its first byte that no container writes. Up to the first place whose bytes are
-// text's, where containerPrefix accepts the lead, the bytes of text's later lines are compared too,
-// and prefix is the lead's of the first where they agree. Past it the hashes stand for those bytes:
-// place stops at the first later place whose lead containerPrefix accepts and writes another
-// prefix, where ambiguous is true, and where no later place does, ambiguous is false.
+// before the line's newline with text's first line, and where they agree the facts read the
+// place's prefix, up to its lead's first byte that is no container's syntax and no space. Up to the
+// first place whose bytes are text's, where the facts read a prefix, the bytes of text's later
+// lines are compared too, and prefix is that of the first where they agree. Past it the hashes
+// stand for those bytes: place stops at the first later place whose prefix the facts read and is
+// another, where ambiguous is true, and where no later place's is, ambiguous is false.
 //
 // So placing text costs the hash of its later lines; at each line of outer, a test of index
 // arithmetic and one compare, and one product where that compare agrees; and the work charged to
@@ -205,14 +110,14 @@ func newContainerIndex(outer string) *containerIndex {
 // container once (containerPlacements).
 //
 // The first such place is the block's own unless the outermost container holds the same bytes
-// before it, in another block or in the code of a code block. Each line of a block's text after
-// the first carries the prefix its lead writes, so such bytes after a lead that writes another
-// prefix differ from the block's in every later line but where those lines start with what reads
-// as the other prefix, which only code whose lines start with spaces or `>` can do, and such bytes
-// after a lead that writes the same prefix, as where each item of a list holds the same code
-// block, give the block its own prefix wherever they stand. outer alone cannot tell which place is
-// the block's, so the block is ambiguous where two places write different prefixes, before its own
-// or after it: its read takes its prefix from its document's parse, which names the bytes of each
+// before it, in another block. Each line of a block's text after the first carries the prefix its
+// place writes, and the facts read a prefix only where the lead is container syntax and spaces,
+// so the code of a code block holds such bytes only after a lead of spaces and the containers'
+// own syntax; such bytes after a lead that writes the same prefix, as where each item of a list
+// holds the same code block, give the block its own prefix wherever they stand. outer alone cannot
+// tell which place is the block's, so the block is ambiguous where two places write different
+// prefixes, before its own or after it: its read takes its prefix from its document's parse, which
+// names the bytes of each
 // nested block in the markdown, where it can (calledFootnotes, rangedPrefix), and the first
 // place's prefix where it cannot (documentBlockPrefix). The block's own place is one of them, so
 // where every place writes one prefix, that prefix is the block's, the only one the parse could
@@ -267,7 +172,7 @@ func (index *containerIndex) place(text string, left *int) (prefix string, ambig
 		if outer[start:newline] != text[:first] {
 			continue
 		}
-		other, accepted := containerPrefix(outer[lead:start])
+		other, accepted := index.facts.prefix(outer, start)
 		if !accepted {
 			continue
 		}
@@ -297,7 +202,7 @@ func (index *containerIndex) place(text string, left *int) (prefix string, ambig
 // none: the work the bound admits took what the medians of five runs of each differ by. It took
 // 4.7 ms where each test was charged 8, the copies of 256 paragraphs whose later lines all agree
 // of check c-placed-crafted-cost's distinct-copies; 7.9 ms where each was charged 4,304, mostly a
-// lead of 4,002 spaces that containerPrefix reads up to the `x` after them, in a code block whose
+// lead of 4,002 spaces that the prefix reader reads up to the `x` after them, in a code block whose
 // lines are those spaces and 300 `x` beside paragraphs of 1 to 256 `x`; and 0.16 ms where each was
 // charged 2,004, mostly a first line of 2,001 bytes compared, in copies of 256 paragraphs whose
 // first lines differ in their last three bytes alone. Reading the container's bytes into its index
@@ -351,10 +256,14 @@ func lineStart(text string, at int) int {
 	return strings.LastIndexByte(text[:at], '\n') + 1
 }
 
-func rangedPrefix(markdown string, nested [][2]int, text string) (prefix string, found bool) {
+// rangedPrefix is the prefix of the block whose bytes are text in markdown, its document's
+// markdown, at the first range of nested that holds them (footnoteParse.Nested), read off facts,
+// markdown's container facts, at that place (containerFacts.prefix), and false where no range
+// holds them.
+func rangedPrefix(markdown string, facts containerFacts, nested [][2]int, text string) (prefix string, found bool) {
 	for _, span := range nested {
 		if markdown[span[0]:span[1]] == text {
-			prefix, _ = containerPrefix(markdown[lineStart(markdown, span[0]):span[0]])
+			prefix, _ = facts.prefix(markdown, span[0])
 			return prefix, true
 		}
 	}
@@ -426,9 +335,11 @@ func documentBlockPrefix(container *containerIndex, whole string, left *int) blo
 	return blockPlacement{prefix: fencePrefix(whole)}
 }
 
-func heldContainer(outer string, held bool) *containerIndex {
+// heldContainer is the placement index of outer, where held, and nil where not. An error is the
+// Markdown engine's (newContainerIndex).
+func heldContainer(outer string, held bool) (*containerIndex, error) {
 	if !held {
-		return nil
+		return nil, nil
 	}
 	return newContainerIndex(outer)
 }
@@ -445,8 +356,8 @@ func heldContainer(outer string, held bool) *containerIndex {
 // distinct text costs one test in constant time at each line of its container beside the work
 // charged to left, and the order of blocks alone decides at which block the placements pass left.
 // A block outermost names no container of takes the prefix of a block whose containers the block
-// index does not record.
-func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, texts []string, left *int) []blockPlacement {
+// index does not record. An error is the Markdown engine's (newContainerIndex).
+func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, texts []string, left *int) ([]blockPlacement, error) {
 	placed := make([]blockPlacement, len(blocks))
 	var containers []refs.DocumentBlock
 	held := map[refs.DocumentBlock][]int{}
@@ -466,7 +377,10 @@ func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, 
 	// its placement in another.
 	byText := map[string]blockPlacement{}
 	for _, holder := range containers {
-		index := newContainerIndex(outermost.Texts[holder])
+		index, err := newContainerIndex(outermost.Texts[holder])
+		if err != nil {
+			return nil, err
+		}
 		clear(byText)
 		for _, at := range held[holder] {
 			placement, done := byText[texts[at]]
@@ -477,7 +391,7 @@ func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, 
 			placed[at] = placement
 		}
 	}
-	return placed
+	return placed, nil
 }
 
 // withoutPrefix is whole, the stored text of a document's block, with prefix, what the block's

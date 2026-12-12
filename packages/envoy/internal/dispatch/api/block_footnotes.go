@@ -228,10 +228,11 @@ func (d *footnoteDocuments) warnUnread(route string) {
 // pin. The markdown's parse as a rendering is kept by the markdown's sum (footnoteParses). The
 // labels are read from it given the map of the document's texts that hold a call
 // (footnotesCalledIn), whose answer is merged into called, and the prefix of an ambiguous or an
-// unplaced text is that of the first nested block of the parse whose bytes are the text
-// (rangedPrefix, footnoteParse.Nested). A parse of any version but the latest works out the ranges
-// of the markdown's nested blocks whatever its texts are, and a parse of the latest works them out
-// only where an ambiguous or an unplaced text of the document needs them (footnoteParseOf). So no
+// unplaced text is the one the markdown's container facts read at the first nested block of the
+// parse whose bytes are the text (rangedPrefix, footnoteParse.Nested). A parse of any version but
+// the latest works out the ranges of the markdown's nested blocks whatever its texts are, and a
+// parse of the latest works them out only where an ambiguous or an unplaced text of the document
+// needs them (footnoteParseOf). So no
 // read parses a markdown again while its entry stays kept, but a read with ranges that finds it
 // kept only without them, which parses it once more and keeps the ranges. An ambiguous or an
 // unplaced text whose parse gives it no range, as a parse whose rendering is not its markdown gives
@@ -286,8 +287,16 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 		if wanted := calling[artifactID]; len(wanted) > 0 {
 			maps.Copy(called, footnotesCalledIn(parse, wanted))
 		}
+		if len(ranged[artifactID]) == 0 || len(parse.Nested) == 0 {
+			continue
+		}
+		facts, err := readContainerFacts(markdown)
+		if err != nil {
+			slog.Warn("dispatch: read a document's container syntax for its nested blocks' prefixes", "artifact", artifactID, "error", docs.LoggedError(err))
+			continue
+		}
 		for _, key := range ranged[artifactID] {
-			if prefix, found := rangedPrefix(markdown, parse.Nested, texts[key].text); found {
+			if prefix, found := rangedPrefix(markdown, facts, parse.Nested, texts[key].text); found {
 				placed[key] = prefix
 			}
 		}

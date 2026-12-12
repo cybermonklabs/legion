@@ -415,8 +415,8 @@ func TestTheReferenceTargetsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *
 // code is the one line of a code block's code, which writes `[^1]`, and "" for a block that is no
 // code block; follows is the text right before the call of the note 1 in a block that reads it as
 // a footnote reference. typed is true for the requirement. ambiguous is true for a block whose
-// opener holds the block's stored bytes at a start that a lead allows, after a lead that writes
-// another prefix (requireAmbiguousBlocks). items is the text of each item of a list, in order,
+// opener holds the block's stored bytes in code, after a lead whose code text reads as another
+// prefix (requireAmbiguousBlocks). items is the text of each item of a list, in order,
 // each the one paragraph of its item, and nil for a block that is no list.
 type blockInContainers struct {
 	name, opener, prefix, bare string
@@ -493,7 +493,7 @@ func blocksInContainers(words string) []blockInContainers {
 			follows: requirement, bare: ":::requirement{#r6}\n" + requirement + "[^1] the note.\n:::"},
 		listInAListItem(words, "row 7", "row 7: a list nested in a list item"),
 		{name: "row 8: a list in a quote", opener: "> ", prefix: "> ", items: quoted, bare: quotedList},
-		{name: "row 12: an ambiguous block, a fenced code block in a quote whose bytes the code block before it holds after another lead",
+		{name: "row 12: a fenced code block in a quote whose bytes the code block before it holds after a code `> `",
 			opener: "> ````\n> > ```\n> " + quotedCode + "\n> ```\n> ````\n>\n> ", prefix: "> ", ambiguous: true,
 			code: quotedCode, bare: fenced(quotedCode)},
 	}
@@ -615,11 +615,12 @@ func requireTreeWithoutPrefix(t *testing.T, what string, row blockInContainers, 
 // stands as the row says, in the texts the block index stores and in the markdown the document's
 // version 1 stores. The block's stored text is the row's, and its outermost container's stored
 // text, the quote's, is the row's opener and then that text. The block's text stands in its
-// container's text at two or more starts that a lead allows, where the bytes before the start on
-// its line are container syntax (containerPrefix): the last of them the block's own, right after
-// the opener, whose lead writes the row's prefix, and the first one after a lead that writes
-// another prefix. Taken off with that other prefix, the block's text is another text than with
-// its own, so a read that places the block at the first start draws another tree than the row's.
+// container's text at two or more starts, the last of them the block's own, right after the
+// opener. Before it the bytes stand in code, after a lead that holds the code's own `> `, which
+// the container's facts read as no container syntax (containerFacts.prefix), so the placement
+// takes the block's own start alone, answers the row's prefix and is not ambiguous. Taken off with
+// the prefix that lead would write if it were a quote's, the block's text is another text than
+// with its own, so a placement that took the code's `> ` for a quote's would draw another tree.
 // The rendering of the document's own parse (pmdoc.ParseRendering, pmdoc.RenderWithBlockOffsets)
 // is the markdown its version 1 stores, byte for byte, and not that markdown with one more final
 // newline, so that parse names each block's range in the markdown.
@@ -641,34 +642,30 @@ func requireAmbiguousBlocks(t *testing.T, handler http.Handler, database *store.
 			t.Fatalf("%s: the block's stored text is %q and its outermost container's %q (held %t), want %q and %q",
 				row.name, text, outer, held, row.stored(), row.opener+row.stored())
 		}
+		facts := mustContainerFacts(t, outer)
 		var starts []int
-		var leads, prefixes []string
+		var accepted []bool
 		for from := 1; from <= len(outer)-len(text); {
 			found := strings.Index(outer[from:], text)
 			if found < 0 {
 				break
 			}
 			start := from + found
-			lead := outer[lineStart(outer, start):start]
-			if prefix, allowed := containerPrefix(lead); allowed {
-				starts, leads, prefixes = append(starts, start), append(leads, lead), append(prefixes, prefix)
-			}
+			prefix, ok := facts.prefix(outer, start)
+			starts, accepted = append(starts, start), append(accepted, ok && (start != len(row.opener) || prefix == row.prefix))
 			from = start + 1
 		}
 		last := len(starts) - 1
-		if last < 1 || starts[last] != len(row.opener) || prefixes[last] != row.prefix || prefixes[0] == row.prefix {
-			t.Fatalf("%s: the block's text stands in its outermost container at the starts %v, after the leads %q, which write the prefixes %q; want two or more, the last at %d, the block's own, writing %q, and the first writing another prefix",
-				row.name, starts, leads, prefixes, len(row.opener), row.prefix)
+		if last < 1 || starts[last] != len(row.opener) || !accepted[last] || slices.Contains(accepted[:last], true) {
+			t.Fatalf("%s: the block's text stands in its outermost container at the starts %v, which the facts take as a block's %v; want two or more, the last at %d, the block's own, writing %q, and none before it taken",
+				row.name, starts, accepted, len(row.opener), row.prefix)
 		}
-		// At this head placedPrefix places the block at the first start that a lead allows, so it
-		// answers the prefix the first start's lead writes, which is not the block's own.
-		if placedAt, _ := placedPrefix(outer, text); placedAt != prefixes[0] {
-			t.Fatalf("%s: placedPrefix answers %q, want %q, the prefix the lead %q of the first start writes",
-				row.name, placedAt, prefixes[0], leads[0])
+		if placedAt, ambiguous := placedPrefix(t, outer, text); placedAt != row.prefix || ambiguous {
+			t.Fatalf("%s: placedPrefix answers %q (ambiguous %t), want the block's own %q, not ambiguous", row.name, placedAt, ambiguous, row.prefix)
 		}
-		if first, own := withoutPrefix(text, prefixes[0]), withoutPrefix(text, row.prefix); first == own {
+		if quoted, own := withoutPrefix(text, row.prefix+"> "), withoutPrefix(text, row.prefix); quoted == own {
 			t.Fatalf("%s: the block's text taken off with %q is %q, as with its own prefix %q; want another text",
-				row.name, prefixes[0], first, row.prefix)
+				row.name, row.prefix+"> ", quoted, row.prefix)
 		}
 		markdown := versionText(t, database, placed.document.ID, 1)
 		tree, err := pmdoc.ParseRendering(markdown)

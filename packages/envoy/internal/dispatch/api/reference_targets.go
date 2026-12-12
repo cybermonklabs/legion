@@ -398,7 +398,10 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	// leaves its prefix to that call, which reads it from the parse: an ambiguous block and an
 	// unplaced one.
 	left := placementWorkMax
-	placements := containerPlacements(outermost, placing, wholes, &left)
+	placements, err := containerPlacements(outermost, placing, wholes, &left)
+	if err != nil {
+		return err
+	}
 	prefixes := make(map[refs.Target]string, len(placements))
 	var drawn map[refs.Target]drawnText
 	for at, target := range targets {

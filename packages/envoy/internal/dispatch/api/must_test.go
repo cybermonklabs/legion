@@ -46,3 +46,14 @@ func mustBlockExcerpt(t testing.TB, markdown string, origins text.Origins) strin
 	}
 	return excerpt
 }
+
+// mustContainerFacts is readContainerFacts, failing t where the Markdown engine reads no syntax
+// of text.
+func mustContainerFacts(t testing.TB, text string) containerFacts {
+	t.Helper()
+	facts, err := readContainerFacts(text)
+	if err != nil {
+		t.Fatalf("readContainerFacts(%.80q): %v", text, err)
+	}
+	return facts
+}

@@ -438,7 +438,11 @@ func (s *server) readGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 		if err != nil {
 			return graphPrefixes{}, err
 		}
-		placed := documentBlockPrefix(heldContainer(outermost.Of(block)), node.Text, &left)
+		container, err := heldContainer(outermost.Of(block))
+		if err != nil {
+			return graphPrefixes{}, err
+		}
+		placed := documentBlockPrefix(container, node.Text, &left)
 		prefixes.node, prefixes.nodeAmbiguous, prefixes.nodeUnplaced = placed.prefix, placed.ambiguous, placed.unplaced
 	}
 	pin := node.Pin
@@ -450,7 +454,11 @@ func (s *server) readGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 		return graphPrefixes{}, err
 	}
 	if stated {
-		placed := documentBlockPrefix(heldContainer(outer, held), pin.Text, &left)
+		container, err := heldContainer(outer, held)
+		if err != nil {
+			return graphPrefixes{}, err
+		}
+		placed := documentBlockPrefix(container, pin.Text, &left)
 		prefixes.pin, prefixes.pinAmbiguous, prefixes.pinUnplaced = placed.prefix, placed.ambiguous, placed.unplaced
 		return prefixes, nil
 	}

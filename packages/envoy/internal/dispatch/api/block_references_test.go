@@ -912,14 +912,13 @@ func TestTheReferencesReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testin
 // version is its document's latest and a read of the block as it stands comes before it: that
 // read parses the document's markdown, the latest version's, for the notes the block calls, so
 // when the pin is read the process already keeps what that read parsed of the markdown
-// (footnoteParses). A block whose stored bytes stand earlier in its outermost container at a
-// start that a lead allows, after a lead that writes another prefix (requireAmbiguousBlocks), a
-// fenced code block in a quote whose one line of code starts with `> `, after a code block of the
-// same quote whose code holds the block's bytes after a `> ` of its own, answers the tree of the
-// code block written with no prefix, whose code starts with `> `, and not the tree of its text
-// with the prefix `> > ` taken off, which the lead of that first start writes: its node does, and
-// so does its pin to the first version, after the second version that changes only the paragraph
-// at the top level.
+// (footnoteParses). A block whose stored bytes stand earlier in its outermost container, in code
+// after the code's own `> ` (requireAmbiguousBlocks), a fenced code block in a quote whose one
+// line of code starts with `> `, after a code block of the same quote whose code holds the block's
+// bytes after a `> ` of its own, answers the tree of the code block written with no prefix, whose
+// code starts with `> `, and not the tree of its text with the prefix `> > ` taken off: its node
+// does, and so does its pin to the first version, after the second version that changes only the
+// paragraph at the top level.
 func TestTheReferencesReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
