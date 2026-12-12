@@ -1,17 +1,14 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load(":defs.bzl", "go_sdk_tool")
 
-# Selected only by a suite's own --run_under flag.
-sh_binary(
-    name = "with_tools",
-    srcs = ["with-tools.sh"],
-    visibility = ["//visibility:public"],
-)
-
-# The declared Bun install's archive form and publisher: the bun_checkout tool's runfile, which
-# with-tools.sh runs, and the repository rule's archiver.
+# with-tools.sh: the program of every with_tools_test (defs.bzl). bun-checkout.sh: the declared Bun
+# install's archive form and publisher, the bun_checkout tool's runfile, which with-tools.sh runs,
+# and the repository rule's archiver.
 exports_files(
-    ["bun-checkout.sh"],
+    [
+        "bun-checkout.sh",
+        "with-tools.sh",
+    ],
     visibility = ["//visibility:public"],
 )
 

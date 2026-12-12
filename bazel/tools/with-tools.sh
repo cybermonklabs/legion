@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Resolve tool_attributes' runfiles, then replace this process with the test.
-# Only a suite's own flags select this wrapper; tests without tool env pass through.
+# The program of a with_tools_test (bazel/tools/defs.bzl): resolve tool_attributes' runfiles, then
+# replace this process with the wrapped test, LEGION_WRAPPED_TEST, run with this target's args.
 set -euo pipefail
 
 runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
@@ -44,4 +44,7 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
     publish "$LEGION_BUN_CHECKOUT_INSTALL" "$root"
 fi
 
-exec "$@"
+# exec keeps this process's environment (XML_OUTPUT_FILE, the test.log on standard output and
+# --test_env's variables) and its working directory, so the wrapped test runs as Bazel would run it.
+wrapped=$(resolve "${LEGION_WRAPPED_TEST:?with_tools_test names the wrapped test in LEGION_WRAPPED_TEST}")
+exec "$wrapped" "$@"
