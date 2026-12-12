@@ -203,6 +203,7 @@ export function DisplayMenu({
       align={role === undefined ? "left" : "right"}
       appearance={triggerAppearance}
       control={CONTROL.displayMenu}
+      handOffOnPress={!closeOnChoice}
       label={trigger ?? label}
       onOpenChange={onOpenChange}
       open={open}
