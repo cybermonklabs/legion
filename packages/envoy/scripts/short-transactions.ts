@@ -86,6 +86,7 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   fills     --log FILE --pid N --limit-s N --out FILE
   sample    --database-env NAME --interval-ms N --out FILE --ready FILE
   clock-sample --database-env NAME --interval-ms N --out FILE --ready FILE
+  lock-sample --database-env NAME --interval-ms N --out FILE --ready FILE
   load      --url URL --token-env NAME --inputs FILE --fixture FILE --phase cold|measured
             --out DIR [--revisions FILE] [--until FILE] [--ready FILE] [--setup-stop FILE]
   capture   install|remove --database-env NAME --record FILE
@@ -131,6 +132,7 @@ function main(argv: string[]): Promise<number> {
     fills: runFills,
     sample: runSample,
     "clock-sample": runClockSample,
+    "lock-sample": runLockSample,
     load: runLoad,
     prime: runPrime,
     "lock-waits": runLockWaits,
@@ -1280,48 +1282,27 @@ function parseConninfo(text: string): Conninfo {
 const MIGRATION_LOCK_KEY = 8150001;
 
 /**
- * SAMPLE_QUERY reads, at one clock_timestamp(), every backend of the sampler's own database that
- * holds its own virtual transaction id's lock, or reports a transaction open (xact_start set,
- * read-only ones included), and every `listen` session whatever its state, so the analysis can
- * tell a listener's notification transaction from the server's own. The sampler leaves out itself
- * alone.
+ * SAMPLE_QUERY reads only pg_stat_activity: open transactions and LISTEN sessions of this
+ * database, except itself. No activity read enters PostgreSQL's lock manager.
+ * Its parameter keeps Bun's SQL on the prepared-statement path with one generic plan.
  *
- * A transaction is known by its backend (pid and backend_start, so a pid the kernel gives again is
- * another backend) and by its virtual transaction id, vxid: the lock every transaction holds on
- * its own id from its start to its end, read from pg_locks. pid and xact_start do not name one
- * transaction: xact_start is the statement start of the transaction's first statement, and every
- * transaction one simple-protocol message runs shares the message's. pg_locks and
- * pg_stat_activity are each read once a sample, in this statement, at two instants apart, so at a
- * transaction's boundary a row can pair one transaction's activity with its neighbour's vxid. A
- * row's vxid, which pg_locks gives whole, is what says which transaction was open at that
- * sample's read of the locks. Since every holder of a vxid lock is a row, a backend's row without
- * a vxid, or no row of the backend at all, says it held no transaction at that read. Both reads
- * come after the sample's t_us and before the next sample's, since the sampler runs one statement
- * at a time on one connection; the analysis's bounds rest on that. migration_lock marks the
- * backend that holds the migration runner's advisory key in the same read. A sample with no such
- * backend is one row whose pid is null, so every sample carries its time.
- *
- * The key is its one parameter ($1, MIGRATION_LOCK_KEY), and that is what keeps each sample cheap:
- * Bun's SQL sends a statement with parameters as a prepared statement it parses once per
- * connection, where one with none is parsed and planned again at every call (runSample says what
- * that cost the samples' spacing).
+ * The independent lock reader supplies identities (placeLockIdentities). A lock read names a
+ * transaction only when its entire sent/answered interval lies between the previous activity
+ * answer and the next activity send, those consecutive activity samples are at most 100 ms
+ * apart, and both rows have the same pid, backend_start and non-null xact_start. Thus the
+ * lock snapshot lies between the two activity observations, not merely its delayed answer.
+ * An over-100-ms lock query cannot place an id. No placement means unknown, never absent.
+ * xact_start can be shared by several transactions of one simple-protocol message: distinct
+ * placed ids separate them; without such evidence their combined activity gets one longest
+ * lifetime upper bound and supplies no identity comparison.
  */
 const SAMPLE_QUERY = `
 select (extract(epoch from s.t) * 1000000)::float8 as t_us,
        a.pid, a.backend_type, a.application_name, a.usename, a.client_addr, a.client_port, a.state,
-       a.xact_start_us, a.query_start_us, a.state_change_us, a.backend_start_us, a.vxid,
-       a.wait_event_type, a.wait_event, a.backend_xid, a.backend_xmin, a.query_id, a.query,
-       a.migration_lock
+       a.xact_start_us, a.query_start_us, a.state_change_us, a.backend_start_us,
+       a.wait_event_type, a.wait_event, a.backend_xid, a.backend_xmin, a.query_id, a.query
 from (select clock_timestamp() as t) s
 left join lateral (
-  with locks as materialized (
-    select l.pid, l.locktype, l.virtualxid from pg_locks l
-    where l.granted
-      and ((l.locktype = 'advisory'
-            and l.database = (select oid from pg_database where datname = current_database())
-            and l.classid = 0 and l.objid = $1::int8::oid and l.objsubid = 1)
-           or (l.locktype = 'virtualxid' and l.mode = 'ExclusiveLock'))
-  )
   select x.pid,
          coalesce(x.backend_type, '') as backend_type,
          coalesce(x.application_name, '') as application_name,
@@ -1333,26 +1314,20 @@ left join lateral (
          (extract(epoch from x.query_start) * 1000000)::float8 as query_start_us,
          (extract(epoch from x.state_change) * 1000000)::float8 as state_change_us,
          (extract(epoch from x.backend_start) * 1000000)::float8 as backend_start_us,
-         coalesce((select k.virtualxid from locks k where k.locktype = 'virtualxid' and k.pid = x.pid
-                   limit 1), '') as vxid,
          coalesce(x.wait_event_type, '') as wait_event_type,
          coalesce(x.wait_event, '') as wait_event,
          coalesce(x.backend_xid::text, '') as backend_xid,
          coalesce(x.backend_xmin::text, '') as backend_xmin,
          coalesce(x.query_id::text, '') as query_id,
-         coalesce(x.query, '') as query,
-         x.pid in (select k.pid from locks k where k.locktype = 'advisory') as migration_lock
+         coalesce(x.query, '') as query
   from pg_stat_activity x
   where x.datname = current_database() and x.pid <> pg_backend_pid()
-    and (x.xact_start is not null or x.query ilike 'listen %'
-         or x.pid in (select k.pid from locks k where k.locktype = 'virtualxid'))
+    and (x.xact_start is not null or x.query ilike 'listen %')
+    and $1::boolean
 ) a on true`;
 
-/**
- * The samples file's version, which the analysis refuses any other of: its rows hold a vxid, and
- * every backend that holds one is a row.
- */
-const SAMPLE_VERSION = 3;
+/** Activity-only rows; identities come exclusively from the independent lock stream. */
+const SAMPLE_VERSION = 4;
 
 /** The columns of a sample row, in order; the query text is a line of its own (type "text"). */
 const SAMPLE_COLUMNS = [
@@ -1367,13 +1342,11 @@ const SAMPLE_COLUMNS = [
   "query_start_us",
   "state_change_us",
   "backend_start_us",
-  "vxid",
   "wait_event_type",
   "wait_event",
   "backend_xid",
   "backend_xmin",
   "query_id",
-  "migration_lock",
   "cpu_ticks",
 ] as const;
 
@@ -1390,14 +1363,12 @@ interface SampleRow {
   query_start_us: number | null;
   state_change_us: number | null;
   backend_start_us: number | null;
-  vxid: string;
   wait_event_type: string;
   wait_event: string;
   backend_xid: string;
   backend_xmin: string;
   query_id: string;
   query: string;
-  migration_lock: boolean;
   cpu_ticks: number | null;
 }
 
@@ -1663,7 +1634,7 @@ async function runSampleOutputWorker(path: string): Promise<void> {
         }
       } catch (error) {
         failed = true;
-        port.postMessage({ error: `writing activity samples: ${messageOf(error)}` });
+        port.postMessage({ error: `writing sampler records: ${messageOf(error)}` });
         port.close();
         done.reject(error);
       }
@@ -1770,7 +1741,7 @@ async function runSample(flags: Flags): Promise<number> {
       }
       const sent = performance.now();
       const lateMs = Math.max(0, sent - next);
-      const rows: SampleRow[] = await sql.unsafe(SAMPLE_QUERY, [MIGRATION_LOCK_KEY]);
+      const rows: SampleRow[] = await sql.unsafe(SAMPLE_QUERY, [true]);
       const answered = performance.now();
       const queryMs = answered - sent;
       maxQueryMs = Math.max(maxQueryMs, queryMs);
@@ -1805,7 +1776,7 @@ async function runSample(flags: Flags): Promise<number> {
         late_ms: Math.round(lateMs * 1000) / 1000,
         query_ms: Math.round(queryMs * 1000) / 1000,
         // When the sample was due, when the loop woke for it, and when its query was sent and
-        // answered, on the Job's one clock (Verification v12's sampler record, pacedGaps).
+        // answered, on the Job's one clock (Verification v20's sampler record, pacedGaps).
         paced: [jobMicros(next), jobMicros(woke), jobMicros(sent), jobMicros(answered)],
         rows: sampleRows,
       });
@@ -1892,7 +1863,7 @@ function jobMicros(ms: number): number {
 }
 
 /**
- * Paced is one sample's record on the Job's one clock, which Verification v12 asks of every
+ * Paced is one sample's record on the Job's one clock, which Verification v20 asks of every
  * sampler: when the sample was due, when its sampler woke for it, and when its query was sent and
  * answered, in microseconds. A sampler's gap is the time between two of its consecutive answers.
  */
@@ -1997,7 +1968,246 @@ async function runClockSample(flags: Flags): Promise<number> {
   return samples > 0 ? 0 : 1;
 }
 
-/** ClockSamples is what the analysis reads of runClockSample's file (readClockSamples). */
+/** The lock process reads no activity; the migration key is scoped to this database. */
+const LOCK_QUERY = `
+select l.pid, coalesce(l.virtualxid, '') as vxid,
+       l.locktype = 'advisory' as migration_lock
+from pg_locks l
+where l.granted and (
+  (l.locktype = 'virtualxid' and l.mode = 'ExclusiveLock') or
+  (l.locktype = 'advisory'
+   and l.database = (select oid from pg_database where datname = current_database())
+   and l.classid = 0 and l.objid = $1::int8::oid and l.objsubid = 1))`;
+
+interface LockRead {
+  paced: Paced;
+  rows: { pid: number; vxid: string; migration_lock: boolean }[];
+}
+
+interface LockSamples extends ClockSamples {
+  reads: LockRead[];
+}
+
+/** A process of its own: a lock-manager stall cannot delay either other sampler's loop. */
+async function runLockSample(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--database-env", "--interval-ms", "--out", "--ready"]);
+  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
+  const interval = integer(
+    required(flags, "--interval-ms"),
+    "--interval-ms",
+    10,
+    MAX_SAMPLE_INTERVAL_MS
+  );
+  const path = required(flags, "--out");
+  const ready = required(flags, "--ready");
+  const out = new SampleOutput(path);
+  const sql = connect(conninfo);
+  const ticks = clockTicks();
+  let stopping = false;
+  const stop = () => {
+    stopping = true;
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  await out.write({
+    type: "header",
+    process_pid: process.pid,
+    interval_ms: interval,
+    clock_ticks: ticks,
+  });
+  const live = `${path}.live.ndjson`;
+  writeFileSync(live, `${JSON.stringify({ pid: process.pid })}\n`);
+  let next = performance.now();
+  let previous: number | null = null;
+  let state = processState();
+  let samples = 0;
+  let errors = 0;
+  let maxGap = 0;
+  let maxQuery = 0;
+  while (!stopping) {
+    const woke = performance.now();
+    const sent = performance.now();
+    try {
+      const rows: LockRead["rows"] = await sql.unsafe(LOCK_QUERY, [MIGRATION_LOCK_KEY]);
+      const answered = performance.now();
+      const paced: Paced = [jobMicros(next), jobMicros(woke), jobMicros(sent), jobMicros(answered)];
+      const now = processState();
+      const pressure = previous === null ? null : heldOff(state, now, ticks);
+      await out.write({ type: "sample", paced, rows });
+      if (pressure !== null)
+        await out.write({ type: "held_off", answered_us: paced[3], ...pressure });
+      appendFileSync(live, `${JSON.stringify({ paced, held_off: pressure })}\n`);
+      if (previous === null) writeFileSync(ready, `${paced[3]}\n`);
+      else maxGap = Math.max(maxGap, paced[3] - previous);
+      maxQuery = Math.max(maxQuery, paced[3] - paced[2]);
+      previous = paced[3];
+      state = now;
+      samples++;
+    } catch (error) {
+      errors++;
+      await out.write({
+        type: "error",
+        t_us: nowMicros(),
+        paced: [jobMicros(next), jobMicros(woke), jobMicros(sent), jobMicros(performance.now())],
+        message: messageOf(error),
+      });
+    }
+    next += interval;
+    const delay = next - performance.now();
+    if (delay > 0) await Bun.sleep(delay);
+    else next = performance.now();
+  }
+  await out.write({ type: "end", samples, errors });
+  await out.close();
+  await sql.close();
+  writeFileSync(
+    `${path}.summary.json`,
+    canonical({ samples, errors, max_gap_us: maxGap, max_query_us: maxQuery })
+  );
+  unlinkSync(live);
+  return samples > 0 ? 0 : 1;
+}
+
+async function readLockSamples(path: string): Promise<LockSamples | null> {
+  const reads: LockRead[] = [];
+  const timing = await readSamplerTiming(path, reads);
+  return timing === null ? null : { ...timing, reads };
+}
+
+interface PlacedIdentity {
+  key: string;
+  vxid: string;
+  migration: boolean;
+  bounds?: {
+    first: number;
+    last: number;
+    before: number | null;
+    gone: number | null;
+    after: number | null;
+  };
+}
+
+/**
+ * Keep only backend activity spans and placed lock events, not whole activity rows.
+ * The second pass uses these spans even where no lock query answered: absence of an id
+ * never closes a transaction. Conflicting ids leave their boundary row unknown.
+ */
+async function placeLockIdentities(path: string, locks: LockSamples | null) {
+  interface Span {
+    signature: string;
+    first: number;
+    last: number;
+    before: number | null;
+    after: number | null;
+    gone: number | null;
+    backendStart: number;
+    eventIndex: number;
+    events: { left: number; right: number; vxid: string; migration: boolean }[];
+  }
+  const spans = new Map<number, Span[]>();
+  let columns = new Map<string, number>();
+  let previous: { paced: Paced; time: number; rows: Map<number, Span> } | undefined;
+  let awaitingAfter: Span[] = [];
+  let lockIndex = 0;
+  for await (const line of gzipLines(path)) {
+    const record = JSON.parse(line);
+    if (record.type === "header")
+      columns = new Map((record.columns as string[]).map((name, index) => [name, index]));
+    if (record.type !== "sample") continue;
+    const paced = record.paced as Paced | undefined;
+    if (paced === undefined) continue;
+    for (const span of awaitingAfter) span.after = record.t_us;
+    awaitingAfter = [];
+    const current = new Map<number, Span>();
+    for (const row of record.rows as unknown[][]) {
+      const get = (name: string) => row[columns.get(name) ?? -1];
+      const pid = Number(get("pid"));
+      const backend = get("backend_start_us");
+      const start = get("xact_start_us");
+      if (typeof backend !== "number" || typeof start !== "number") continue;
+      const signature = backendKey(pid, backend, start);
+      let span = previous?.rows.get(pid);
+      if (span?.signature !== signature) {
+        span = {
+          signature,
+          first: record.t_us,
+          last: record.t_us,
+          events: [],
+          before: previous?.time ?? null,
+          gone: null,
+          after: null,
+          backendStart: backend,
+          eventIndex: 0,
+        };
+        const list = spans.get(pid) ?? [];
+        list.push(span);
+        spans.set(pid, list);
+      }
+      span.last = record.t_us;
+      current.set(pid, span);
+    }
+    for (const [pid, span] of previous?.rows ?? []) {
+      if (current.get(pid) !== span) {
+        span.gone = record.t_us;
+        awaitingAfter.push(span);
+      }
+    }
+    const reads = locks?.reads ?? [];
+    while (lockIndex < reads.length) {
+      const read = reads[lockIndex];
+      if (read === undefined || read.paced[3] > paced[2]) break;
+      lockIndex++;
+      if (
+        previous === undefined ||
+        read.paced[2] < previous.paced[3] ||
+        paced[3] - previous.paced[3] > MAX_GAP_US
+      )
+        continue;
+      const migration = new Set(
+        read.rows.filter((row) => row.migration_lock).map((row) => row.pid)
+      );
+      for (const row of read.rows) {
+        const span = current.get(row.pid);
+        if (row.vxid === "" || span === undefined || previous.rows.get(row.pid) !== span) continue;
+        span.events.push({
+          left: previous.time,
+          right: record.t_us,
+          vxid: row.vxid,
+          migration: migration.has(row.pid),
+        });
+      }
+    }
+    previous = { paced, time: record.t_us, rows: current };
+  }
+  const cursors = new Map<number, number>();
+  return (pid: number, at: number): PlacedIdentity => {
+    const list = spans.get(pid) ?? [];
+    let cursor = cursors.get(pid) ?? 0;
+    while ((list[cursor]?.last ?? Number.POSITIVE_INFINITY) < at) cursor++;
+    cursors.set(pid, cursor);
+    const span = list[cursor];
+    if (span === undefined || at < span.first || at > span.last)
+      return { key: `unknown:${pid}:${at}`, vxid: "", migration: false };
+    while ((span.events[span.eventIndex]?.right ?? Number.POSITIVE_INFINITY) < at)
+      span.eventIndex++;
+    const after = span.events[span.eventIndex];
+    const before =
+      after !== undefined && after.left <= at ? after : span.events[span.eventIndex - 1];
+    const vxid =
+      before !== undefined && after !== undefined && before.vxid === after.vxid ? before.vxid : "";
+    return {
+      key:
+        vxid === ""
+          ? `${span.signature}:unknown:${span.first}`
+          : `${pid}:${span.backendStart}:${vxid}`,
+      vxid,
+      migration: vxid !== "" && (before?.migration === true || after?.migration === true),
+      bounds: span,
+    };
+  };
+}
+
+/** The pacing, process identity, failures and pressure readings of a sampler stream. */
 interface ClockSamples {
   pid: number | null;
   samples: Paced[];
@@ -2007,8 +2217,11 @@ interface ClockSamples {
   heldOff: ({ answered_us: number } & Partial<HeldOff>)[];
 }
 
-/** readClockSamples reads runClockSample's file, or answers null where the run holds none. */
-async function readClockSamples(path: string): Promise<ClockSamples | null> {
+/** Read timing once, retaining lock rows only when the identity analysis asks for them. */
+async function readSamplerTiming(
+  path: string,
+  lockReads?: LockRead[]
+): Promise<ClockSamples | null> {
   if (!existsSync(path)) return null;
   const read: ClockSamples = {
     pid: null,
@@ -2020,7 +2233,11 @@ async function readClockSamples(path: string): Promise<ClockSamples | null> {
   };
   for await (const line of gzipLines(path)) {
     const value: unknown = JSON.parse(line);
-    if (Array.isArray(value)) {
+    if (member(value, "type") === "sample") {
+      const record = value as LockRead;
+      lockReads?.push(record);
+      read.samples.push(record.paced);
+    } else if (Array.isArray(value)) {
       const [due, woke, sent, answered] = value;
       if ([due, woke, sent, answered].every((time) => typeof time === "number"))
         read.samples.push([due, woke, sent, answered]);
@@ -2098,9 +2315,17 @@ export function driveNeedsRetry(record: WaitRecord, input: NodePauseInput): bool
   const judgement = judgeNodePauses({ ...input, waits: [record] });
   return (
     judgement.drives_again.some((drive) => drive.final) ||
-    allWaitDrives(record).some((drive) =>
-      pacedGaps(drive.contention?.reads ?? []).some((gap) => gap.us > MAX_GAP_US)
-    )
+    allWaitDrives(record).some((drive) => {
+      const reads = drive.contention?.reads ?? [];
+      const first = reads[0]?.[3] ?? 0;
+      const last = reads.at(-1)?.[3] ?? 0;
+      return (
+        pacedGaps(reads).some((gap) => gap.us > MAX_GAP_US) ||
+        pacedGaps(input.locks?.samples ?? []).some(
+          (gap) => gap.us > MAX_GAP_US && gap.start < last && gap.end > first
+        )
+      );
+    })
   );
 }
 
@@ -7891,7 +8116,7 @@ const CONTENTION_INTERVAL_MS = 50;
 
 /**
  * How many times the phase drives a site again whose window holds a shared node pause
- * (runLockWaits, judgeNodePauses). Verification v12 never passes the paused attempt.
+ * (runLockWaits, judgeNodePauses). Verification v20 never passes the paused attempt.
  */
 const DRIVE_AGAINS = 2;
 
@@ -9672,6 +9897,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
     const runDir = out.includes("/") ? out.slice(0, out.lastIndexOf("/")) : ".";
     const activityLive = new LiveSamplerReader(`${runDir}/samples.ndjson.gz.live.ndjson`);
     const clockLive = new LiveSamplerReader(`${runDir}/clock-samples.ndjson.gz.live.ndjson`);
+    const lockLive = new LiveSamplerReader(`${runDir}/lock-samples.ndjson.gz.live.ndjson`);
     // The site whose drive a bound stopped (stopDrive), whose holder and watch sessions it ended.
     // Typed by assertion: stopDrive assigns it from a closure, which narrowing does not follow.
     let stoppedSite = null as string | null;
@@ -9798,9 +10024,10 @@ async function runLockWaits(flags: Flags): Promise<number> {
           // Read through the drive's final answer, rather than decide on an incomplete journal.
           const deadline = performance.now() + plan.reach_limit_s * 1000;
           try {
-            const [activity, clock] = await Promise.all([
+            const [activity, clock, locks] = await Promise.all([
               activityLive.read(start, end, deadline),
               clockLive.read(start, end, deadline),
+              lockLive.read(start, end, deadline),
             ]);
             return driveNeedsRetry(record, {
               windowStart: start,
@@ -9837,12 +10064,24 @@ async function runLockWaits(flags: Flags): Promise<number> {
                 failures: [],
                 ended: true,
               },
+              locks: {
+                pid: locks.pid,
+                samples: locks.samples.map((sample) => sample.paced),
+                heldOff: locks.samples.flatMap((sample) =>
+                  sample.held_off === null
+                    ? []
+                    : [{ answered_us: sample.paced[3], ...sample.held_off }]
+                ),
+                errors: 0,
+                failures: [],
+                ended: true,
+              },
               waits: [],
               outage: null,
             });
           } catch (error) {
             record.failures.push(`reading live pause evidence: ${messageOf(error)}`);
-            return false;
+            return true;
           }
         };
         const first = await withinBounds(attempt(), drive());
@@ -9858,7 +10097,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
         while (paused.length < DRIVE_AGAINS && (await gapped(record))) {
           paused.push(record);
           console.log(
-            `${isoOf(nowMicros())} again ${id}: its drive has a proved node pause or a contention coverage gap over 100 ms; earlier evidence is retained`
+            `${isoOf(nowMicros())} again ${id}: its drive has a proved node pause or a sampler coverage gap over 100 ms; earlier evidence is retained`
           );
           const again = await withinBounds(attempt(), drive());
           if ("bound" in again) {
@@ -14022,28 +14261,15 @@ function foldActivity(activity: Activity, row: RowActivity): void {
 }
 
 /**
- * Transaction is one transaction seen in the samples: a backend (pid and backend_start) and the
- * vxid it held, which pg_locks gives whole at each sample's read of the locks. That read falls
- * after its sample's time and before the next sample's (SAMPLE_QUERY), so the sightings bound the
- * transaction's length with no use of its reported xact_start:
- *
- * - at least: it held the vxid at the reads of its first and its last sighting, so it lasted
- *   longer than lastSeenUs - afterFirstUs, its last sighting's time less the time of the sample
- *   after its first;
- * - at most: it held it at neither the read of the sample before its first sighting (beforeUs)
- *   nor that of the first sample after its last (goneUs), where its backend's row held no vxid or
- *   another, or its backend had no row, so it lasted less than afterGoneUs - beforeUs, where
- *   afterGoneUs is the time of the sample after goneUs. Where either is missing the bound is
- *   unknown.
- *
- * gaps counts the samples between its first and last sightings that lacked it: a transaction
- * holds its vxid without a break, so a gap is observations the analysis cannot reconcile, and no
- * bound is taken from them. The rows' activity, which pg_stat_activity reports at an instant of
- * its own, is taken from the sightings between the first and the last (interior): each was read
- * between two reads of the locks that found this vxid, so it is this transaction's. The first and
- * last rows can report a neighbouring transaction, and are used only where no row is interior.
+ * Activity sightings bound a transaction even when no lock read places its identity.
+ * The upper bound runs from the sample before its first sighting through the sample after
+ * its first absence. Unknown ids combine indistinguishable same-xact_start activity and
+ * have no observed lower bound: several transactions may share that start. They never join
+ * R3 or supply a protected-read or moved-wait identity comparison.
  */
 interface Transaction {
+  key: string;
+  activityBounds: PlacedIdentity["bounds"];
   pid: number;
   backendStartUs: number;
   vxid: string;
@@ -14067,16 +14293,7 @@ interface Transaction {
   maxObservedAgeUs?: number;
 }
 
-/**
- * Unidentified is a row that names no transaction: a backend that reports one open (xact_start
- * set) but held no vxid at the read of the locks, or that held one but has no backend_start. It
- * is a sighting of no transaction the analysis can bound. One that holds a vxid is a suspect the
- * samples cannot settle. So is one with no vxid whose reported xact_start is more than 5 s old,
- * unless the sample before it stands within MAX_GAP_US: pg_stat_activity and pg_locks are read at
- * two instants (SAMPLE_QUERY), so such a row is a transaction that ended between them, as a
- * meaning search's rollback does, or an idle backend's stale report, and a transaction open at
- * the sample before held its vxid there and is bounded by its own sightings.
- */
+/** An activity row with no backend_start cannot be assigned even an activity-only lifetime. */
 interface Unidentified {
   pid: number;
   backendType: string;
@@ -14302,7 +14519,7 @@ function parseHistoricalFixes(text: string | undefined): Map<string, string> {
   return fixes;
 }
 
-/** The longest node-pause gap allowed by Verification v12, in microseconds. */
+/** The longest node-pause gap allowed by Verification v20, in microseconds. */
 const NODE_PAUSE_US = 500_000;
 
 interface HiddenTransaction {
@@ -14323,6 +14540,7 @@ export interface NodePauseInput {
   hidden: Map<number, HiddenTransaction[]>;
   activityHeldOff: ({ ended_us: number } & Partial<HeldOff>)[];
   clock: ClockSamples | null;
+  locks: ClockSamples | null;
   waits: WaitRecord[];
   outage: { stop: number; ready: number } | null;
 }
@@ -14335,6 +14553,7 @@ interface PacedGap {
   us: number;
   lateStart: number;
   woke: number;
+  sent: number;
 }
 
 function pacedGaps(samples: Paced[]): PacedGap[] {
@@ -14347,6 +14566,7 @@ function pacedGaps(samples: Paced[]): PacedGap[] {
       us: sample[3] - start,
       lateStart: Math.max(sample[0], start),
       woke: sample[1],
+      sent: sample[2],
     };
   });
 }
@@ -14374,6 +14594,9 @@ interface NodePause {
     from: string;
     to: string;
     late_from: string;
+    proof: "late wake" | "query in flight";
+    sent: string;
+    answered: string;
     woke: string;
   }[];
   held_off: {
@@ -14398,18 +14621,24 @@ interface NodePauseJudgement {
     samples: number;
     errors: number;
   } | null;
+  lock_sampler: {
+    samples: number;
+    errors: number;
+    max_gap_ms: number;
+    drives: { site: string; final: boolean; max_gap_ms: number | null }[];
+  } | null;
   node_pauses: NodePause[];
   drives_again: { site: string; pause: string; final: boolean }[];
   failures: string[];
 }
 
 /**
- * Verification v12: each sampler's gaps run between consecutive answers. Every gap over 100 ms
- * must belong to a node pause. Each member gap is at most 500 ms, ends in a late wake measured
- * from max(due, previous answer), and contains the common interval of every member's late wake.
- * No member gap may exceed that interval by more than 100 ms. Slow queries and backlogs alone
- * cannot prove a pause. The independent activity and clock samplers run throughout; contention
- * samplers join while their drive runs. Every attempt remains in the evidence.
+ * Verification v20: one gap from every running sampler, each at most 500 ms. At least two
+ * end in late wakes, measured from max(due, previous answer), sharing a common interval
+ * inside every gap. Each other sampler proves that interval by a late wake or by a query
+ * sent strictly before it and answered strictly after it. No gap exceeds it by over 100 ms.
+ * Activity and clock coverage spans the run; lock-reader coverage spans each drive.
+ * All three processes participate in pause proof throughout. Every attempt remains evidence.
  */
 function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
   const failures: string[] = [];
@@ -14474,9 +14703,38 @@ function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
         `the clock sampler failed ${outside.length} times outside the deliberate PostgreSQL outage: ${outside.map((failed) => (Number.isFinite(failed.t_us) ? isoOf(failed.t_us) : "unknown time")).join(", ")}`
       );
   }
+  const locks = input.locks;
+  if (locks === null) {
+    failures.push("the run holds no lock sampler's record (lock-samples.ndjson.gz)");
+  } else {
+    add("lock sampler", locks.samples);
+    if (locks.pid === null || locks.pid === input.activityPid || locks.pid === clock?.pid)
+      failures.push("the lock sampler does not identify a third separate process");
+    if (!locks.ended) failures.push("the lock sampler has no final counts (truncated record)");
+    if (locks.errors !== locks.failures.length)
+      failures.push("the lock sampler's error total does not match its individual failed queries");
+  }
+  const lockWindows: { from: number; to: number; site: string; final: boolean }[] = [];
   for (const record of input.waits) {
     for (const [n, attempt] of [...(record.paused_attempts ?? []), record].entries()) {
       const final = n === (record.paused_attempts?.length ?? 0);
+      for (const drive of [
+        attempt,
+        ...(attempt.contention_drive === null ? [] : [attempt.contention_drive]),
+      ]) {
+        const from = drive.contention?.reads?.[0]?.[3];
+        const to = drive.contention?.reads?.at(-1)?.[3];
+        if (from === undefined || to === undefined) continue;
+        lockWindows.push({ from, to, site: drive.id, final });
+        if (
+          locks !== null &&
+          ((locks.samples[0]?.[3] ?? Number.POSITIVE_INFINITY) > from ||
+            (locks.samples.at(-1)?.[3] ?? 0) < to)
+        )
+          failures.push(`moved wait ${drive.id}: the lock sampler did not cover its whole drive`);
+        if (locks?.failures.some((failed) => failed.paced?.[3] >= from && failed.paced[3] <= to))
+          failures.push(`moved wait ${drive.id}: the lock sampler failed during its drive`);
+      }
       for (const drive of [
         attempt,
         ...(attempt.contention_drive === null ? [] : [attempt.contention_drive]),
@@ -14494,7 +14752,13 @@ function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
     overlaps(gap.start, gap.end, input.windowStart, input.windowEnd);
   const wide = samplers.flatMap((sampler) =>
     sampler.gaps
-      .filter((gap) => gap.us > MAX_GAP_US && inWindow(gap))
+      .filter(
+        (gap) =>
+          gap.us > MAX_GAP_US &&
+          inWindow(gap) &&
+          (sampler.name !== "lock sampler" ||
+            lockWindows.some((span) => overlaps(gap.start, gap.end, span.from, span.to)))
+      )
       .map((gap) => ({ sampler, gap }))
   );
   const explained = new Set<PacedGap>();
@@ -14515,69 +14779,86 @@ function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
   const pauses: NodePause[] = [];
   const drivesAgain: NodePauseJudgement["drives_again"] = [];
   for (const seed of wide) {
-    if (explained.has(seed.gap) || seed.gap.woke <= seed.gap.lateStart) continue;
-    const members: { sampler: PauseSampler; gap: PacedGap }[] = [];
-    for (const sampler of samplers) {
-      const first = sampler.samples[0]?.[3];
-      const last = sampler.samples.at(-1)?.[3];
-      if (
-        sampler.site !== undefined &&
-        (first === undefined ||
-          last === undefined ||
-          !overlaps(first, last, seed.gap.lateStart, seed.gap.woke))
-      )
-        continue;
-      // At most 500 ms of samples overlap a candidate pause. Binary search avoids a whole-run
-      // scan for each drive's gap.
+    if (explained.has(seed.gap)) continue;
+    // Only gaps intersecting this seed can contain the common interval. Binary search keeps
+    // a long run's ordinary 50 ms reads out of each candidate's search.
+    const candidates = samplers.map((sampler) => {
       let low = 0;
       let high = sampler.gaps.length;
       while (low < high) {
         const mid = (low + high) >>> 1;
-        if ((sampler.gaps[mid]?.end ?? 0) <= seed.gap.lateStart) low = mid + 1;
+        if ((sampler.gaps[mid]?.end ?? 0) <= seed.gap.start) low = mid + 1;
         else high = mid;
       }
-      let best: PacedGap | undefined;
-      let most = 0;
-      for (let j = low; j < sampler.gaps.length; j++) {
-        const gap = sampler.gaps[j];
-        if (gap === undefined || gap.start >= seed.gap.woke) break;
-        const overlap =
-          Math.min(gap.woke, seed.gap.woke) - Math.max(gap.lateStart, seed.gap.lateStart);
-        if (overlap > most) {
-          most = overlap;
-          best = gap;
-        }
+      const gaps: PacedGap[] = [];
+      for (let n = low; n < sampler.gaps.length; n++) {
+        const gap = sampler.gaps[n];
+        if (gap === undefined || gap.start >= seed.gap.end) break;
+        if (gap.us <= NODE_PAUSE_US) gaps.push(gap);
       }
-      if (best !== undefined) members.push({ sampler, gap: best });
-      else break;
-    }
-    const reading = samplers.filter(
-      (sampler) =>
-        sampler.site === undefined ||
-        overlaps(
-          sampler.samples[0]?.[3] ?? 0,
-          sampler.samples.at(-1)?.[3] ?? 0,
-          seed.gap.lateStart,
-          seed.gap.woke
+      return { sampler, gaps };
+    });
+    const late = candidates.flatMap(({ gaps }) => gaps.filter((gap) => gap.woke > gap.lateStart));
+    const starts = [...new Set(late.map((gap) => gap.lateStart))];
+    const ends = [...new Set(late.map((gap) => gap.woke))];
+    let accepted:
+      | {
+          from: number;
+          to: number;
+          members: {
+            sampler: PauseSampler;
+            gap: PacedGap;
+            proof: "late wake" | "query in flight";
+          }[];
+        }
+      | undefined;
+    for (const from of starts) {
+      for (const to of ends) {
+        if (
+          to <= from ||
+          from < seed.gap.start ||
+          to > seed.gap.end ||
+          seed.gap.us - (to - from) > MAX_GAP_US
         )
-    );
-    if (clock === null || members.length < 2 || members.length !== reading.length) continue;
-    const from = Math.max(...members.map(({ gap }) => gap.lateStart));
-    const to = Math.min(...members.map(({ gap }) => gap.woke));
-    if (
-      to <= from ||
-      members.some(
-        ({ gap }) =>
-          gap.us > NODE_PAUSE_US ||
-          gap.start > from ||
-          gap.end < to ||
-          gap.us - (to - from) > MAX_GAP_US
-      )
-    )
-      continue;
+          continue;
+        const members: NonNullable<typeof accepted>["members"] = [];
+        for (const { sampler, gaps } of candidates) {
+          if (
+            sampler.site !== undefined &&
+            !overlaps(sampler.samples[0]?.[3] ?? 0, sampler.samples.at(-1)?.[3] ?? 0, from, to)
+          )
+            continue;
+          const compatible = gaps.filter(
+            (gap) => gap.start <= from && gap.end >= to && gap.us - (to - from) <= MAX_GAP_US
+          );
+          const lateGap = compatible.find((gap) => gap.lateStart <= from && gap.woke >= to);
+          const flight = compatible.find((gap) => gap.sent < from && gap.end > to);
+          const gap = lateGap ?? flight;
+          if (gap === undefined) {
+            members.length = 0;
+            break;
+          }
+          members.push({
+            sampler,
+            gap,
+            proof: lateGap === undefined ? "query in flight" : "late wake",
+          });
+        }
+        if (
+          clock === null ||
+          locks === null ||
+          members.filter((member) => member.proof === "late wake").length < 2
+        )
+          continue;
+        if (accepted === undefined || to - from > accepted.to - accepted.from)
+          accepted = { from, to, members };
+      }
+    }
+    if (accepted === undefined) continue;
+    const { from, to, members } = accepted;
     const activity = members.find(({ sampler }) => sampler.name === "activity sampler")?.gap;
     const clockGap = members.find(({ sampler }) => sampler.name === "clock sampler")?.gap;
-    if (activity === undefined || clockGap === undefined) continue;
+    if (activity === undefined || clockGap === undefined || clock === null) continue;
     const readings = {
       activity:
         input.activityHeldOff.find(
@@ -14629,12 +14910,15 @@ function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
       common_late_wake_ms: (to - from) / 1000,
       activity_gap_ms: activity.us / 1000,
       clock_gap_ms: clockGap.us / 1000,
-      samplers: members.map(({ sampler, gap }) => ({
+      samplers: members.map(({ sampler, gap, proof }) => ({
         name: sampler.name,
         gap_ms: gap.us / 1000,
         from: isoOf(gap.start),
         to: isoOf(gap.end),
         late_from: isoOf(gap.lateStart),
+        proof,
+        sent: isoOf(gap.sent),
+        answered: isoOf(gap.end),
         woke: isoOf(gap.woke),
       })),
       held_off: readings,
@@ -14652,11 +14936,23 @@ function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
   for (const { sampler, gap } of wide) {
     if (!explained.has(gap))
       failures.push(
-        `${sampler.name}: coverage gap ${gap.us / 1000} ms ending at ${isoOf(gap.end)} is not a node pause proved by every sampler's late wake`
+        `${sampler.name}: coverage gap ${gap.us / 1000} ms ending at ${isoOf(gap.end)} is not a node pause proved by every sampler under Verification v20`
       );
+    if (sampler.name === "lock sampler") {
+      for (const span of lockWindows.filter((span) =>
+        overlaps(gap.start, gap.end, span.from, span.to)
+      )) {
+        drivesAgain.push({ site: span.site, pause: isoOf(gap.end), final: span.final });
+        if (span.final)
+          failures.push(
+            `moved wait ${span.site}: its lock sampler has a coverage gap, so it is driven again and does not pass on this run`
+          );
+      }
+    }
   }
+  const lockGaps = samplers.find((sampler) => sampler.name === "lock sampler")?.gaps ?? [];
   return {
-    rule: "Verification v12: consecutive answers at most 100 ms apart, except a node pause proved by every sampler's due/woke/sent/answered records; lifetime upper bounds are not observed ages; a drive whose window holds a pause never passes on that attempt",
+    rule: "Verification v20: consecutive answers at most 100 ms apart, except one gap from every sampler, each at most 500 ms, in which at least two samplers end their gap with a sample that woke late, those late wakes (each from the later of the time its sample was due and the time the sampler's previous query was answered, to the time it woke) share one common interval that lies inside every one of the gaps, each other sampler ends its gap either with such a late wake or with a query that it sent before that common interval begins and that was answered after it ends, and no gap is longer than that common interval by more than 100 ms; lifetime upper bounds are not observed ages; a drive whose window holds a pause never passes on that attempt",
     clock_sampler:
       clock === null
         ? null
@@ -14665,6 +14961,25 @@ function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
             last: clock.samples.at(-1) === undefined ? null : isoOf(clock.samples.at(-1)?.[3] ?? 0),
             samples: clock.samples.length,
             errors: clock.errors,
+          },
+    lock_sampler:
+      locks === null
+        ? null
+        : {
+            samples: locks.samples.length,
+            errors: locks.errors,
+            max_gap_ms: lockGaps.reduce((max, gap) => Math.max(max, gap.us / 1000), 0),
+            drives: lockWindows.map((span) => {
+              const gaps = lockGaps.filter((gap) =>
+                overlaps(gap.start, gap.end, span.from, span.to)
+              );
+              return {
+                site: span.site,
+                final: span.final,
+                max_gap_ms:
+                  gaps.length === 0 ? null : Math.max(...gaps.map((gap) => gap.us / 1000)),
+              };
+            }),
           },
     node_pauses: pauses,
     drives_again: drivesAgain,
@@ -15929,7 +16244,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
   };
   // The activity sampler's four timestamps, and transactions each gap could hide. The raw
-  // paced records, not timer summaries, decide Verification v12's node-pause exception.
+  // paced records, not timer summaries, decide Verification v20's node-pause exception.
   const pacedActivity: Paced[] = [];
   const activityTimes: number[] = [];
   let activityPid: number | null = null;
@@ -15951,6 +16266,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // concurrency. The histogram counts the statement its statement-counter pair reads
   // (EMBEDDING_COMMIT_STATEMENT), over the same window.
   const commitConcurrency = new Map<number, number>();
+  const lockSamples = await readLockSamples(`${dir}/lock-samples.ndjson.gz`);
+  const identityAt = await placeLockIdentities(`${dir}/samples.ndjson.gz`, lockSamples);
   for await (const line of gzipLines(`${dir}/samples.ndjson.gz`)) {
     // A line of the sampler's own file, in the shape runSample writes it.
     const record: {
@@ -16066,12 +16383,13 @@ async function runAnalyze(flags: Flags): Promise<number> {
       if (text !== undefined && /^\s*listen\s/i.test(text.snippet)) listeners.add(pid);
       const xactStartValue = row.get("xact_start_us");
       const xactStart = typeof xactStartValue === "number" ? xactStartValue : null;
-      const vxid = String(row.get("vxid") ?? "");
+      const identity = identityAt(pid, tUs);
+      const vxid = identity.vxid;
       const cpu = typeof row.get("cpu_ticks") === "number" ? Number(row.get("cpu_ticks")) : null;
       const state = String(row.get("state") ?? "");
       const waitType = String(row.get("wait_event_type") ?? "");
       const wait = waitType === "" ? "" : `${waitType}:${String(row.get("wait_event") ?? "")}`;
-      const migration = row.get("migration_lock") === true;
+      const migration = identity.migration;
       const backendType = String(row.get("backend_type") ?? "");
       if (state === "active" && !migration && text?.commit === true) activeCommits++;
       if (inWindow && typeof queryStart === "number" && text !== undefined && !migration) {
@@ -16103,8 +16421,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
           statement.leftUs = typeof stateChange === "number" ? stateChange : null;
         }
       }
-      if (vxid === "" || typeof backendStart !== "number") {
-        if (inWindow && (vxid !== "" || xactStart !== null)) {
+      if (xactStart === null || typeof backendStart !== "number") {
+        if (inWindow && xactStart !== null) {
           unidentified.push({
             pid,
             backendType,
@@ -16130,8 +16448,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
         queryStartUs: typeof queryStart === "number" ? queryStart : null,
         observedUs: tUs,
       };
-      const key = `${pid}:${backendStart}:${vxid}`;
+      const key = identity.key;
       if (
+        vxid !== "" &&
         text !== undefined &&
         typeof queryStart === "number" &&
         ["issues", "doc_updates"].some((table) => isProtectedSelect(text.snippet, table))
@@ -16140,11 +16459,22 @@ async function runAnalyze(flags: Flags): Promise<number> {
       }
       let tx = transactions.get(key);
       if (tx === undefined) {
+        const bounds = identity.bounds;
+        let beforeUs = bounds === undefined ? previousUs : bounds.before;
+        if (
+          coldCase !== null &&
+          bounds !== undefined &&
+          bounds.first >= coldCase.postmaster_start_us &&
+          (beforeUs === null || beforeUs < coldCase.postmaster_start_us)
+        )
+          beforeUs = Math.max(coldCase.postmaster_start_us, outageEnd ?? 0);
         tx = {
+          key,
+          activityBounds: identity.bounds,
           pid,
           backendStartUs: backendStart,
           vxid,
-          beforeUs: previousUs,
+          beforeUs,
           firstSeenUs: tUs,
           afterFirstUs: null,
           lastSeenUs: tUs,
@@ -16166,7 +16496,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
         awaitingAfterFirst.push(tx);
       } else {
         if (tx.lastIndex < sampleIndex - 1) {
-          tx.gaps += sampleIndex - 1 - tx.lastIndex;
+          if (vxid !== "") tx.gaps += sampleIndex - 1 - tx.lastIndex;
           tx.goneUs = null;
           tx.afterGoneUs = null;
         }
@@ -16177,7 +16507,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
         tx.lastIndex = sampleIndex;
       }
       tx.samples++;
-      if (xactStart !== null)
+      if (xactStart !== null && vxid !== "")
         tx.maxObservedAgeUs = Math.max(tx.maxObservedAgeUs ?? 0, tUs - xactStart);
       tx.migration ||= migration;
       tx.lastCpu = cpu ?? tx.lastCpu;
@@ -16196,12 +16526,14 @@ async function runAnalyze(flags: Flags): Promise<number> {
           tx.latest.xactStartUs ?? Number.POSITIVE_INFINITY
         );
         across.push({
-          key: `${tx.pid}:${tx.backendStartUs}:${tx.vxid}`,
+          key: tx.key,
           pid: tx.pid,
           vxid: tx.vxid,
           ageUs: tx.lastSeenUs - started,
           observedAgeUs:
-            tx.latest.xactStartUs === null ? null : tx.lastSeenUs - tx.latest.xactStartUs,
+            tx.vxid === "" || tx.latest.xactStartUs === null
+              ? null
+              : tx.lastSeenUs - tx.latest.xactStartUs,
         });
       }
     }
@@ -16218,6 +16550,20 @@ async function runAnalyze(flags: Flags): Promise<number> {
     previousUs = tUs;
   }
   const lastUs = previousUs;
+  // An id-less edge can be the same transaction as a placed interior, or another transaction
+  // sharing its simple-protocol start. Neither may get a shorter upper bound from that edge.
+  for (const tx of transactions.values()) {
+    const bounds = tx.activityBounds;
+    if (bounds === undefined) continue;
+    tx.goneUs = bounds.gone;
+    tx.afterGoneUs = bounds.after;
+    if (coldCase !== null) {
+      if (bounds.last <= coldCase.stop_us && (bounds.gone ?? 0) >= coldCase.postmaster_start_us) {
+        tx.goneUs = coldCase.stopped_us;
+        tx.afterGoneUs = coldCase.stopped_us;
+      }
+    }
+  }
   if (coldCase !== null) {
     if (!outageCrossed) {
       evidenceFailures.push(
@@ -16232,7 +16578,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
   }
   if (sampleVersion !== SAMPLE_VERSION) {
     evidenceFailures.push(
-      `the samples are of version ${sampleVersion ?? "none"}, not ${SAMPLE_VERSION}: a backend that held a vxid need not be a row of them, so no transaction's bounds hold`
+      `the samples are of version ${sampleVersion ?? "none"}, not ${SAMPLE_VERSION}: activity-only rows and independent lock identities are required`
     );
   }
   // The activity sampler's own account of its gaps past 100 ms (runSample's summary).
@@ -16277,7 +16623,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
     unpaced,
     hidden: hiddenAcross,
     activityHeldOff,
-    clock: await readClockSamples(`${dir}/clock-samples.ndjson.gz`),
+    clock: await readSamplerTiming(`${dir}/clock-samples.ndjson.gz`),
+    locks: lockSamples,
     waits: lockWaits?.waits ?? [],
     outage:
       coldCase === null
@@ -16488,25 +16835,14 @@ async function runAnalyze(flags: Flags): Promise<number> {
       excludedAs(row.pid, row.backendType, row.migration, row.backendStartUs, row.application) ===
       null
   );
-  // A row with no vxid reports no transaction open at its sample's read of the locks, whatever
-  // xact_start pg_stat_activity gave at its own instant (Unidentified): a transaction open at the
-  // read of the sample before held its vxid there, so its own sightings bound it, and one begun
-  // since lasted less than the time between the two reads or holds its vxid at a later read. Only
-  // with no sample within MAX_GAP_US before it can such a row stand for a transaction past 5 s.
-  const suspects = unidentifiedCounted.filter(
-    (row) =>
-      row.vxid !== "" ||
-      (row.xactStartUs !== null &&
-        row.atUs - row.xactStartUs > LONG_US &&
-        (row.previousUs === null || row.atUs - row.previousUs > MAX_GAP_US))
-  );
+  const suspects = unidentifiedCounted;
   const msPerTick = clockTicksPerSecond === null ? null : 1000 / clockTicksPerSecond;
   // CPU between a first and a last sighting; one sighting spans no time, so its CPU is unknown.
   const cpuMs = (first: number | null, last: number | null, sightings: number) =>
     msPerTick === null || first === null || last === null || sightings < 2
       ? "unknown"
       : (last - first) * msPerTick;
-  const txKey = (tx: Transaction) => `${tx.pid}:${tx.backendStartUs}:${tx.vxid}`;
+  const txKey = (tx: Transaction) => tx.key;
   // Each transaction's bounds (Transaction), its verdict on 5 s, its activity, its path and its
   // phase. Past 5 s takes a lower bound above 5 s from sightings with no gap; 5 s or less takes an
   // upper bound of at most 5 s; anything else, gaps, an unknown end or bounds either side of 5 s,
@@ -16529,7 +16865,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
   }
   const judge = (tx: Transaction): Judged => {
     const lowerUs =
-      tx.gaps > 0 || tx.afterFirstUs === null ? 0 : Math.max(0, tx.lastSeenUs - tx.afterFirstUs);
+      tx.vxid === "" || tx.gaps > 0 || tx.afterFirstUs === null
+        ? 0
+        : Math.max(0, tx.lastSeenUs - tx.afterFirstUs);
     const upperUs =
       tx.gaps > 0 || tx.beforeUs === null || tx.afterGoneUs === null
         ? null
@@ -18475,7 +18813,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     notes,
     samples: coverage,
     v12,
-    sampling_rule: "Verification v12",
+    sampling_rule: "Verification v20",
     resources,
     phases: {
       cold: {

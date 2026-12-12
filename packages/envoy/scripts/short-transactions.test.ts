@@ -127,6 +127,8 @@ interface Tx {
   vxid: string;
   from: number;
   to: number;
+  /** Repeated simple-protocol transactions may report the same start. */
+  xactStart?: number;
   query: string;
   waitType?: string;
   application?: string;
@@ -139,10 +141,7 @@ interface Tx {
     query: string;
     queryStartUs?: number;
   }[];
-  /**
-   * Its backend's row in the sample after its last sighting reports this xact_start and no vxid,
-   * as when pg_stat_activity was read before it ended and pg_locks after (SAMPLE_QUERY).
-   */
+  /** One final activity report after the lock reader no longer sees this id. */
   tailXactStart?: number;
 }
 
@@ -395,6 +394,14 @@ interface Case {
     evidence?: false | Record<string, unknown>;
     errors?: { t_us: number; paced: TestPaced; message: string }[];
     errorTotal?: number;
+    truncated?: boolean;
+  } | null;
+  /** The independent lock process; by default it shares only gaps both other processes show. */
+  locks?: {
+    gaps?: { from: number; to: number }[];
+    timing?: (times: TestPaced) => TestPaced;
+    pid?: number;
+    omitIds?: number[];
     truncated?: boolean;
   } | null;
   /** A cold case's run (short-transactions.sh cold-case) in place of a drive's. */
@@ -1034,16 +1041,14 @@ function writeRun(c: Case): string {
     "query_start_us",
     "state_change_us",
     "backend_start_us",
-    "vxid",
     "wait_event_type",
     "wait_event",
     "backend_xid",
-    "migration_lock",
     "cpu_ticks",
     "query_id",
   ];
   const lines: unknown[] = [
-    { type: "header", version: 3, process_pid: 9001, columns, clock_ticks: null },
+    { type: "header", version: 4, process_pid: 9001, columns, clock_ticks: null },
   ];
   let due = T0;
   for (const tx of transactions) {
@@ -1076,9 +1081,9 @@ function writeRun(c: Case): string {
     const rows = [
       ...transactions
         .filter((tx) => tx.from <= t && t <= tx.to)
-        .map((tx) => ({ tx, vxid: tx.vxid, xactStart: tx.from })),
-      ...tails.map((tx) => ({ tx, vxid: "", xactStart: tx.tailXactStart })),
-    ].map(({ tx, vxid, xactStart }) => {
+        .map((tx) => ({ tx, xactStart: tx.xactStart ?? tx.from })),
+      ...tails.map((tx) => ({ tx, xactStart: tx.tailXactStart })),
+    ].map(({ tx, xactStart }) => {
       const running = tx.statementRuns?.find((run) => run.from <= t && t <= run.to);
       const latest = running ?? tx.statementRuns?.filter((run) => run.from <= t).at(-1);
       const active = tx.statementRuns === undefined || running !== undefined;
@@ -1091,11 +1096,9 @@ function writeRun(c: Case): string {
         latest?.queryStartUs ?? latest?.from ?? tx.from,
         active ? (latest?.from ?? tx.from) : (tx.idleStateChangeUs ?? latest?.to ?? tx.from),
         BACKEND_START,
-        vxid,
         tx.waitType ?? "",
         tx.waitType === undefined ? "" : "advisory",
         "",
-        false,
         null,
         latest?.queryId ?? tx.queryId ?? "",
       ];
@@ -1457,6 +1460,47 @@ function writeRun(c: Case): string {
       )
     );
   }
+  if (c.locks !== null) {
+    const shared = [
+      ...(c.missedSamples === undefined ? [] : [c.missedSamples]),
+      ...(c.missedSpans ?? []),
+    ].filter((gap) =>
+      c.clock?.gaps.some((other) => other.from === gap.from && other.to === gap.to)
+    );
+    const outage = c.coldCase === undefined ? [] : [{ from: COLD_STOP, to: COLD_START + 0.05 * S }];
+    const samples = pacedSamples(T0, WINDOW_END + extra + 2 * S, [
+      ...(c.locks?.gaps ?? shared),
+      ...outage,
+    ]).map(
+      (sample) =>
+        c.locks?.timing?.(sample) ??
+        (c.locks === undefined ? (c.activityTiming?.(sample) ?? sample) : sample)
+    );
+    writeFileSync(
+      join(dir, "lock-samples.ndjson.gz"),
+      gzipSync(
+        [
+          { type: "header", process_pid: c.locks?.pid ?? 9003 },
+          ...samples.flatMap((paced) => [
+            {
+              type: "sample",
+              paced,
+              rows: transactions
+                .filter(
+                  (tx) =>
+                    tx.from < paced[2] && tx.to >= paced[2] && !c.locks?.omitIds?.includes(tx.pid)
+                )
+                .map((tx) => ({ pid: tx.pid, vxid: tx.vxid, migration_lock: false })),
+            },
+            { type: "held_off", answered_us: paced[3], ...PRESSURE },
+          ]),
+          ...(c.locks?.truncated ? [] : [{ type: "end", samples: samples.length, errors: 0 }]),
+        ]
+          .map((line) => `${JSON.stringify(line)}\n`)
+          .join("")
+      )
+    );
+  }
   return dir;
 }
 
@@ -1471,6 +1515,7 @@ type Pair = Record<string, unknown> & {
 interface Analysis {
   exit: number | null;
   verdict: string;
+  samples: { max_gap_ms: number; sampler_errors: number };
   protected_path_verdict: string;
   postgres_container: {
     counted: boolean;
@@ -1496,6 +1541,10 @@ interface Analysis {
   failures: string[];
   v12: {
     verdict: string;
+    lock_sampler: {
+      max_gap_ms: number;
+      drives: { site: string; max_gap_ms: number | null }[];
+    } | null;
     failures: string[];
     node_pauses: { activity_gap_ms: number; clock_gap_ms: number; hidden: unknown[] }[];
     drives_again: { site: string; pause: string; final: boolean }[];
@@ -1735,9 +1784,9 @@ test("an unrelated path's confirmed long transaction goes into the census and fa
   ]);
 });
 
-test("a row with no vxid that reports a sighted transaction's start as it ends is settled by that transaction", () => {
-  // The meaning search held 7/1 at the sample before; at this sample's read of pg_locks it had
-  // ended, while pg_stat_activity, read before, still reported its xact_start.
+test("an activity report after the last placed id remains open with the longest activity lifetime", () => {
+  // No lock read places the final activity report. It can still be the earlier transaction,
+  // so its unknown-id lifetime must include that whole activity span.
   const result = analyze(
     writeRun({
       transactions: [...headTries(), { ...MEANING, tailXactStart: MEANING.from }],
@@ -1747,15 +1796,17 @@ test("a row with no vxid that reports a sighted transaction's start as it ends i
   );
   expect(result.failures).toEqual([]);
   expectProtectedPathsPass(result);
-  expect(result.transactions).toMatchObject({ rows_naming_none: 1, rows_naming_none_unsettled: 0 });
-  expect(result.census.transactions).toEqual([
-    expect.objectContaining({ path: "meaning-search", pid: 601, vxid: "7/1", sampled: "over 5 s" }),
-  ]);
+  expect(result.transactions).toMatchObject({ rows_naming_none: 0, rows_naming_none_unsettled: 0 });
+  expect(result.census.transactions).toContainEqual(
+    expect.objectContaining({ path: "meaning-search", pid: 601, vxid: "7/1", sampled: "over 5 s" })
+  );
+  expect(result.census.transactions).toContainEqual(
+    expect.objectContaining({ pid: 601, vxid: "", open_at_most_ms: 7200 })
+  );
 });
 
-test("a row with no vxid past a gap in the samples stays unsettled", () => {
-  // No sample stands within 100 ms before the row, so a transaction could have been open across
-  // the gap with no sighting.
+test("an unknown-id activity report after a sampling gap retains its lifetime and the coverage failure", () => {
+  // Lock silence does not close the activity span or make its bounds disappear.
   const result = analyze(
     writeRun({
       transactions: [...headTries(), { ...MEANING, tailXactStart: MEANING.from }],
@@ -1767,15 +1818,15 @@ test("a row with no vxid past a gap in the samples stays unsettled", () => {
   expect(result.exit).toBe(1);
   expect(result.failures).toEqual([
     expect.stringMatching(/^activity sampler: coverage gap 3\d\d(\.\d+)? ms .*not a node pause/),
-    expect.stringMatching(
-      /^pid 601 reported at .* a transaction open since .* with no vxid, which no sighting bounds$/
-    ),
   ]);
-  expect(result.transactions).toMatchObject({ rows_naming_none_unsettled: 1 });
+  expect(result.census.transactions).toContainEqual(
+    expect.objectContaining({ pid: 601, vxid: "", open_at_most_ms: 7450 })
+  );
+  expect(result.transactions).toMatchObject({ rows_naming_none_unsettled: 0 });
 });
 
-test("a row with no vxid that reports an idle backend's stale xact_start is settled by the sample before", () => {
-  // The backend held no transaction at the sample before; the row's xact_start is minutes old.
+test("a separate unknown-id activity report with a stale start is bounded by activity, not that start", () => {
+  // A changed start is a separate activity span, with a 150 ms upper bound, not a 5-minute age.
   const result = analyze(
     writeRun({
       transactions: [...headTries(), { ...MEANING, tailXactStart: MEANING.from - 300 * S }],
@@ -1785,7 +1836,7 @@ test("a row with no vxid that reports an idle backend's stale xact_start is sett
   );
   expect(result.failures).toEqual([]);
   expectProtectedPathsPass(result);
-  expect(result.transactions).toMatchObject({ rows_naming_none: 1, rows_naming_none_unsettled: 0 });
+  expect(result.transactions).toMatchObject({ rows_naming_none: 0, rows_naming_none_unsettled: 0 });
 });
 
 test("a long transaction of an R1 group fails the head, in the samples and in R3", () => {
@@ -4490,6 +4541,8 @@ test("v12: a hidden target transaction's lifetime upper bound over 5 s fails the
     waitType: "Lock",
   };
   // Sending the last query 20 ms before its answer must add that 20 ms to the bound.
+  // The last lock answer is too late to precede that activity query's send. Its final
+  // activity sighting has an unknown id, but must retain the same 5170 ms lifetime bound.
   const timing = (sample: TestPaced): TestPaced =>
     sample[3] === PAUSE_FROM
       ? [sample[0] - 20_000, sample[1] - 20_000, sample[2] - 20_000, sample[3]]
@@ -4508,8 +4561,8 @@ test("v12: a hidden target transaction's lifetime upper bound over 5 s fails the
       hidden: [
         {
           pid: 640,
-          vxid: "7/40",
-          observed_age_last_seen_ms: 4800,
+          vxid: "",
+          observed_age_last_seen_ms: null,
           age_upper_bound_last_seen_ms: 4850,
           lifetime_upper_bound_ms: 5170,
         },
@@ -4822,6 +4875,7 @@ function pauseInput(dir: string): NodePauseInput {
       .map((line) => JSON.parse(line));
   const activity = read("samples.ndjson.gz");
   const clock = read("clock-samples.ndjson.gz");
+  const locks = read("lock-samples.ndjson.gz");
   return {
     windowStart: WINDOW_START,
     windowEnd: WINDOW_END,
@@ -4844,6 +4898,18 @@ function pauseInput(dir: string): NodePauseInput {
       samples: clock.filter(Array.isArray) as unknown as TestPaced[],
       heldOff: clock.filter((line) => line.type === "held_off") as NonNullable<
         NodePauseInput["clock"]
+      >["heldOff"],
+      errors: 0,
+      failures: [],
+      ended: true,
+    },
+    locks: {
+      pid: 9003,
+      samples: locks
+        .filter((line) => line.type === "sample")
+        .map((line) => line.paced as TestPaced),
+      heldOff: locks.filter((line) => line.type === "held_off") as NonNullable<
+        NodePauseInput["locks"]
       >["heldOff"],
       errors: 0,
       failures: [],
@@ -4925,7 +4991,7 @@ test("review finding 5: runtime retries a 95 ms contention member of another sam
   });
 });
 
-test("review finding 5: runtime does not retry clean reads or coincident slow queries as a node pause", () => {
+test("review finding 5: runtime leaves clean reads alone and retries two late wakes with queries in flight", () => {
   const record = headWaits()[0] as unknown as WaitRecord;
   expect(driveNeedsRetry(record, pauseInput(writeRun({})))).toBe(false);
   const c = shortMembers("activity");
@@ -4934,7 +5000,8 @@ test("review finding 5: runtime does not retry clean reads or coincident slow qu
     return [changed[0], changed[0], changed[0], changed[3]];
   };
   const dir = writeRun({ ...c, activityTiming: slow });
-  expect(driveNeedsRetry(c.waits?.[0] as unknown as WaitRecord, pauseInput(dir))).toBe(false);
+  // Clock and contention woke late; the activity and lock queries were in flight. v20 accepts it.
+  expect(driveNeedsRetry(c.waits?.[0] as unknown as WaitRecord, pauseInput(dir))).toBe(true);
 });
 
 test("review finding 4: raw pressure evidence after the summary's 200-gap bound is not dropped", () => {
@@ -5464,7 +5531,7 @@ test("a drive's cleanup goes on to drop its databases and remove its work when t
 st_postgres_control=$1 st_work=$2 st_out=$3
 st_barrier_state="$st_work/recovery-barrier.json"
 st_stats_database=run_db_stats st_created_databases=(run_db) st_keep_databases="" st_partial=""
-st_sampler_pid="" st_clock_pid="" st_load_pid="" st_listener_pid="" st_oidc_pid=""
+st_sampler_pid="" st_clock_pid="" st_lock_sampler_pid="" st_load_pid="" st_listener_pid="" st_oidc_pid=""
 st_natsd_pid="" st_stub_pid="" st_stub_paused=""
 baseline_stop_server() { :; }
 baseline_stop() { :; }
@@ -7487,4 +7554,207 @@ st_copy_server_logs
   expect(readFileSync(join(harness, "logs/boot-prior.log"), "utf8")).toBe(
     "preserved observer evidence\n"
   );
+});
+
+test("lock split: a 900 ms lock query leaves activity covered and unknown ids at their longest lifetime", () => {
+  const gap = { from: PAUSE_FROM, to: PAUSE_FROM + 950_000 };
+  const tx: Tx = {
+    pid: 2991,
+    vxid: "29/91",
+    from: gap.from + 100_000,
+    to: gap.from + 600_000,
+    query: "select 1 from issues",
+  };
+  const dir = writeRun({
+    transactions: [...headTries(), tx],
+    locks: {
+      gaps: [gap],
+      timing: (times) => (times[3] === gap.to ? [times[0], times[0], times[0], times[3]] : times),
+    },
+  });
+  expect(pauseInput(dir).locks?.samples.some((read) => read[3] - read[2] === 900_000)).toBe(true);
+  const result = analyze(dir, "head");
+  expect(result.samples).toMatchObject({ max_gap_ms: 50, sampler_errors: 0 });
+  expect(result.failures).toEqual([]);
+  expect(result.v12?.node_pauses).toEqual([]);
+  expect(result.v12?.lock_sampler?.max_gap_ms).toBe(950);
+  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
+    expect.objectContaining({
+      pid: tx.pid,
+      vxid: "",
+      sampled_length_at_least_ms: 0,
+      lifetime_upper_bound_ms: 650,
+      r3_confirmed: false,
+    })
+  );
+});
+
+test("lock split: a lock coverage gap inside a drive is retried and retained in analysis", () => {
+  const gap = { from: LOAD_END + S, to: LOAD_END + 1.9 * S };
+  const dir = writeRun({ locks: { gaps: [gap] } });
+  const record = headWaits()[0] as unknown as WaitRecord;
+  expect(driveNeedsRetry(record, pauseInput(dir))).toBe(true);
+  const result = analyze(dir, "head");
+  expect(result.samples.max_gap_ms).toBe(50);
+  expect(result.v12?.lock_sampler?.drives).toContainEqual(
+    expect.objectContaining({ site: record.id, max_gap_ms: 900 })
+  );
+  expect(result.failures).toContainEqual(
+    expect.stringMatching(/^lock sampler: coverage gap 900 ms/)
+  );
+  expect(result.v12?.drives_again).toContainEqual(
+    expect.objectContaining({ site: record.id, final: true })
+  );
+});
+
+test("lock split: unknown simple-protocol ids combine by activity and never witness identity", () => {
+  const first: Tx = {
+    pid: 2992,
+    vxid: "29/92",
+    from: PAUSE_FROM,
+    to: PAUSE_FROM + 150_000,
+    query: "select 1 from issues",
+  };
+  const second: Tx = {
+    ...first,
+    vxid: "29/93",
+    from: first.to + 50_000,
+    to: first.to + 300_000,
+    xactStart: first.from,
+  };
+  const dir = writeRun({
+    transactions: [...headTries(), first, second],
+    locks: { omitIds: [first.pid] },
+  });
+  const result = analyze(dir, "head");
+  const observed = result.meaning_search.phases.measured.all_other_transactions.transactions.filter(
+    (entry) => entry.pid === first.pid
+  );
+  expect(observed).toHaveLength(1);
+  expect(observed[0]).toMatchObject({
+    vxid: "",
+    sampled_length_at_least_ms: 0,
+    lifetime_upper_bound_ms: 600,
+    r3_confirmed: false,
+  });
+  const witness = headTry(sites().findIndex((site) => site.id === "existing-external-issue")) as Tx;
+  const unknownRead = analyze(
+    writeRun({
+      locks: { omitIds: [witness.pid] },
+      transactions: headTries().map((tx) =>
+        tx.pid === witness.pid
+          ? { ...tx, query: "select id from issues where project_id = $1 and number = $2" }
+          : tx
+      ),
+      waits: withRecord("existing-external-issue", (record) => {
+        record.contention.requests = (
+          record.contention.requests as Record<string, unknown>[]
+        ).filter((request) => request.locktype !== "relation");
+        record.read_witness = {
+          table: "issues",
+          pid: witness.pid,
+          backend_start_us: BACKEND_START,
+          vxid: witness.vxid,
+          seen_us: witness.from + 100_000,
+          held_mode: "AccessShareLock",
+        };
+      }),
+    }),
+    "head"
+  );
+  expect(unknownRead.failures.join("\n")).toContain("protected SELECT");
+  expect(
+    unknownRead.lock_waits.find((wait) => wait.id === "existing-external-issue")?.contention
+      ?.verdict
+  ).toBeNull();
+});
+
+test("lock split: placed ids separate transactions sharing one activity start", () => {
+  const first: Tx = {
+    pid: 2993,
+    vxid: "29/94",
+    from: PAUSE_FROM,
+    to: PAUSE_FROM + 200_000,
+    query: "select 1 from issues",
+  };
+  const second: Tx = {
+    ...first,
+    vxid: "29/95",
+    from: first.to + 50_000,
+    to: first.to + 350_000,
+    xactStart: first.from,
+  };
+  const result = analyze(writeRun({ transactions: [...headTries(), first, second] }), "head");
+  const ids = result.meaning_search.phases.measured.all_other_transactions.transactions
+    .filter((entry) => entry.pid === first.pid)
+    .map((entry) => entry.vxid);
+  expect(ids).toContain(first.vxid);
+  expect(ids).toContain(second.vxid);
+});
+
+/** A sampler offset by 25 ms sends before the shared late interval, without waking before due. */
+function inFlightPause(times: TestPaced, answered: number): TestPaced {
+  if (times[3] === PAUSE_TO)
+    return [PAUSE_FROM + 25_000, PAUSE_FROM + 25_000, PAUSE_FROM + 25_000, answered];
+  return times.map((time) => time - 25_000) as TestPaced;
+}
+
+test("v20 lock pause: two late wakes and a third query in flight prove the common interval", () => {
+  // The query is already in flight before either late interval starts and answers after both end.
+  const flight = (times: TestPaced) => inFlightPause(times, PAUSE_TO + 10_000);
+  const result = analyze(
+    writeRun({
+      missedSamples: PAUSE,
+      clock: { gaps: [PAUSE] },
+      locks: { gaps: [PAUSE], timing: flight },
+    }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+  expect(result.v12?.node_pauses).toMatchObject([
+    {
+      common_late_wake_ms: 250,
+      samplers: [
+        { name: "activity sampler", proof: "late wake" },
+        { name: "clock sampler", proof: "late wake" },
+        { name: "lock sampler", proof: "query in flight" },
+      ],
+    },
+  ]);
+});
+
+test("v20 lock pause: one late wake and two in-flight queries do not prove a pause", () => {
+  const flight = (times: TestPaced) => inFlightPause(times, PAUSE_TO + 10_000);
+  const result = analyze(
+    writeRun({
+      missedSamples: PAUSE,
+      clock: { gaps: [PAUSE], timing: flight },
+      locks: { gaps: [PAUSE], timing: flight },
+    }),
+    "head"
+  );
+  expect(result.v12?.node_pauses).toEqual([]);
+  expect(result.verdict).toBe("fail");
+});
+
+test("v20 lock pause: a query answered before the common interval ends is no sign", () => {
+  const flight = (times: TestPaced) => inFlightPause(times, PAUSE_TO - 10_000);
+  const result = analyze(
+    writeRun({
+      missedSamples: PAUSE,
+      clock: { gaps: [PAUSE] },
+      locks: { gaps: [PAUSE], timing: flight },
+    }),
+    "head"
+  );
+  expect(result.v12?.node_pauses).toEqual([]);
+  expect(result.verdict).toBe("fail");
+});
+
+test("lock split: the lock reader must identify its own complete process", () => {
+  for (const locks of [null, { pid: 9001 }, { pid: 9002 }, { truncated: true }]) {
+    const result = analyze(writeRun({ locks }), "head");
+    expect(result.failures.join("\n")).toMatch(/lock sampler.*(record|process|counts)/);
+    expect(result.verdict).toBe("fail");
+  }
 });

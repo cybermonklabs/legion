@@ -6814,9 +6814,10 @@ come after the generator.
 | `resources.json` | What the drive ran on: the processors the machine reports (a container sees the host's whatever its quota), the cgroup's CPU and memory limits as its files say them, the limits a Job hands in through its Downward API as `ST_LIMITS_CPU` and `ST_LIMITS_MEMORY`, and `GOMAXPROCS` as the drive's shell had it; a value no file or variable holds is empty, which the analysis reports as unknown. The servers run with Go's own `GOMAXPROCS`, which `lib-baseline.sh` leaves to Go and the server reports nowhere, so it stays unknown |
 | `fills.json` | The first boot's fill passes (FILL_LEASES): each lease's line that ended its pass, what any lease still owed, and the verdict, with the bound and how long the boot waited |
 | `cache-state-cold-start.json`, `cache-state-measured-start.json`, `cache-state-measured-end.json` | `shared_buffers`' state before the measured boot and at the measured load's start and end, read through `pg_buffercache`: PostgreSQL's start time, buffer size, buffers in use, database buffers, twenty largest buffer residents, and every HNSW index of `embeddings` with its size and buffers. Also every index's identity, size, block reads and hits from `pg_statio_user_indexes`, the database's stats reset, and the session that read them |
-| `samples.ndjson.gz` | The raw samples: a header line (version 3), then one line per sample (`t_us` from `clock_timestamp()`, how late the sampler sent it against its schedule and how long its statement took to answer, and per backend its pid, backend type, application name, user, client, state, `xact_start`, `query_start`, `state_change`, `backend_start`, the virtual transaction id (`vxid`) it holds the lock of in `pg_locks`, wait event, `backend_xid`, `backend_xmin`, `query_id`, whether it held the migration runner's advisory key, and its CPU ticks), one `text` line with each statement's whole text the first time its backend (pid and `backend_start`) and `query_start` are seen, and CPU and pressure readings for every consecutive sample gap |
+| `samples.ndjson.gz` | Activity-only raw samples: a version 4 header; each sample's `t_us`, due/woke/sent/answered times, lateness, query time, and backend pid, type, application name, user, client, state, `xact_start`, `query_start`, `state_change`, `backend_start`, wait event, `backend_xid`, `backend_xmin`, `query_id` and CPU ticks; separate `text` records keep whole statements; `held_off` records keep CPU and pressure readings |
 | `samples.ndjson.gz.summary.json` | The sampler's count, errors, first and last sample, widest gap and what ended it (lateness and statement time), longest statement and longest preparation of a sample, and the first 200 wide-gap diagnostics with the total and omitted counts; the raw stream keeps all readings |
 | `clock-samples.ndjson.gz`, `logs/clock-sampler.log` | The independent second sampler: a header identifying its process, `[due_us, woke_us, sent_us, answered_us, server_us]` for each successful query of `clock_timestamp()`, CPU and pressure readings for every consecutive-answer gap, each failed query's timestamp, due/woke/sent/answered times and error, and final counts |
+| `lock-samples.ndjson.gz`, `lock-samples.ndjson.gz.summary.json`, `logs/lock-sampler.log` | The third sampler process: a process-identifying header, each `sample` with `paced: [due_us, woke_us, sent_us, answered_us]` and granted virtualxid locks (`pid`, `vxid`) plus the migration advisory key's holder (`migration_lock`), every gap's CPU and pressure readings, failed queries and final counts; the summary records the widest consecutive-answer gap and longest query |
 | `load/cold/`, `load/measured/` | Each phase's load: `requests.ndjson.gz`, every request (an error's body, every search answer whole, and a summary of every other answer), and `summary.json`, per kind the counts by status and error code, the search outcomes (`full` or the `degraded` value), latency and lateness, and each editable document's revision at its end |
 | `statements-cold-start.json`, `statements-measured-start.json`, `statements-measured-end.json`, `statements.json` | `pg_stat_statements` of the run's database before the measured boot, at the measured window's start, at the measured load's end and at the tail's end, never reset in the run: each entry's `queryid`, `userid`, `dbid`, `toplevel`, `stats_since`, calls, rows, times, shared buffers hit and read and time its reads took |
 | `statements-cold-start-info.json`, `statements-measured-start-info.json`, `statements-measured-end-info.json`, `statements-info.json` | Beside each read of `pg_stat_statements` (a cold case's `statements-before-stop.json` too), the extension's own state at that read: `pg_stat_statements_max` and `pg_stat_statements_save` (its `.max` and `.save` settings), `pg_stat_statements_info`'s `dealloc` count and `stats_reset` (`stats_reset_us`), and the postmaster's start (`postmaster_start_us`), each time in microseconds since the epoch |
@@ -6830,14 +6831,18 @@ come after the generator.
 | `r3-sources.json` | Source logs by kind (`serving` or `command`); command logs excluded as `no R3 observer`. `run.json` repeats this as `r3_sources`, and `analysis.json` preserves it in `r3.sources` |
 | `analysis.json`, `analysis.md` | The analysis, below |
 
-The sampler reads, every `--sample-interval-ms` (50 by default, 50 at most), every backend of the
-run's database that holds its own `vxid`'s lock or reports a transaction open (`xact_start` set,
-read-only transactions included, with no filter on `backend_xid`), and every `listen` session,
-leaving out only itself. A backend's CPU is read from `/proc/<pid>/stat`, which holds it when
-PostgreSQL runs in the sampler's own process namespace, as the recipe's own server does; where no
-process named `postgres` has that pid, its CPU is recorded as unknown, never guessed.
+The activity sampler reads only `pg_stat_activity`, every `--sample-interval-ms` (50 by default,
+50 at most): backends reporting a transaction open (`xact_start` set, read-only transactions
+included, with no filter on `backend_xid`) and every `listen` session, leaving out only itself.
+A backend's CPU comes from `/proc/<pid>/stat` when that PID names a `postgres` process in the
+sampler's namespace; otherwise it is unknown.
+The clock sampler reads only `clock_timestamp()`.
+The lock reader reads granted `virtualxid` locks and the migration advisory key's holder.
+It has its own process, connection, schedule, gzip, live journal and summary.
+A `pg_locks` read takes PostgreSQL's lock-manager partition locks, whose waits a statement timeout
+cannot interrupt. Keeping it out of the activity process prevents such a wait from delaying activity.
 
-Both samplers run as separate processes through the cold phase, measured window and tail.
+All three samplers run as separate processes through the cold phase, measured window and tail.
 Every activity sample also holds `paced: [due_us, woke_us, sent_us, answered_us]`.
 These four timestamps use the Job's one clock, in epoch microseconds. The contention sampler
 keeps the same four timestamps for every `pg_locks` read in its `reads` array.
@@ -6862,25 +6867,70 @@ records how late it was sent and how long its statement took, so a wide gap show
 the connection it waited on. The sampler cannot raise its own priority: a drive's Job drops every
 capability and runs as an unprivileged user.
 
+#### Long-held-lock sampler proof
+
+Run this proof in the recipe's off-pod Job, never an issue pod, on its disposable database.
+Start `sample`, `clock-sample` and `lock-sample` as three background Bun processes with the same
+`--database-env`, `--interval-ms 50`, and distinct `--out` and `--ready` paths.
+Use `samples.ndjson.gz`, `clock-samples.ndjson.gz` and `lock-samples.ndjson.gz` in the proof directory.
+Wait for all three ready files before taking the lock.
+In a holder session, acquire a session-level advisory key reserved for this proof with
+`select pg_advisory_lock(846201)`.
+Start 32 other sessions requesting that same key.
+From a control session, read `pg_locks` until all 32 requests are ungranted and name the holder as
+their blocker; record that reading and its time.
+Keep the holder connected and the requests waiting for at least 180 seconds, then unlock.
+Each waiting session must unlock after its request returns and exit, allowing the next through.
+Keep all samplers running until every waiting session has returned, then send TERM to all three,
+wait for their successful exits and retain their raw streams, summaries and logs.
+Record each sampler's widest consecutive-answer gap with this command from the proof directory:
+
+```sh
+bun -e '
+import { readFileSync, writeFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+const result = {};
+for (const name of ["samples", "clock-samples", "lock-samples"]) {
+  const records = gunzipSync(readFileSync(`${name}.ndjson.gz`)).toString().trim().split("\n").map(JSON.parse);
+  const answers = records.flatMap(r => Array.isArray(r) ? [r[3]] : r.type === "sample" ? [r.paced[3]] : []);
+  if (answers.length < 2 || !records.some(r => r.type === "end")) throw new Error(`${name}: incomplete`);
+  result[name] = { samples: answers.length, max_gap_ms: Math.max(...answers.slice(1).map((t, i) => (t - answers[i]) / 1000)) };
+}
+writeFileSync("sampler-widest-gaps.json", JSON.stringify(result, null, 2) + "\n");
+console.log(JSON.stringify(result, null, 2));'
+```
+
+Retain `sampler-widest-gaps.json` with the holder's and waiters' records.
+An activity gap over 100 ms requires the node-pause proof below; a lock-reader gap during a
+lock-wait drive requires that drive to run again.
+The analysis regression also supplies a 900 ms lock query while activity answers stay 50 ms apart:
+activity coverage remains complete, and transactions without a placed id retain their longest
+activity lifetime upper bound.
+
+
 ### The analysis
 
 `analyze --run <dir> --expect baseline|head|none [--production-io FILE] [--compared-run DIR]`
 writes `analysis.json` and `analysis.md`:
 
-- **The evidence (Verification v12).** Activity samples must be of version 3, begin before the
+- **The evidence (Verification v20).** Activity samples must be of version 4, begin before the
   window and end after its tail, with at least two samples past it and no sampler error.
-  At least two separate sampler processes cover the whole run. A gap is the time between two
-  consecutive answered queries, not between the server timestamps within their statements.
-  Every gap over 100 ms fails coverage unless all samplers running then prove a node pause:
-  each gap is at most 500 ms and ends in a late wake. Each late interval starts at the later of
-  that sample's due time and the previous query's answer, and ends when the sampler woke.
-  All late intervals must share one common interval inside every gap. No gap may exceed that
-  common interval by more than 100 ms. Slow queries, one sampler's delay and delays from its own
-  earlier query do not qualify. `analysis.json`'s `v12` lists the pauses, every sampler's gap,
-  common late interval, and CPU steal, CPU throttling and pressure readings around each pause.
-  Missing or null required readings prevent the exception, even for a member gap at most 100 ms.
+  Activity and clock answers cover the whole window. Lock answers cover every drive, from before
+  the holder takes the lock until the same invocation's protected writes commit.
+  All three sampler processes participate in node-pause proof; contention samplers join while their
+  drive runs. A gap runs between consecutive answers, not server timestamps inside queries.
+  Every gap over 100 ms in a sampler's coverage span fails unless every running sampler proves a
+  pause with one gap at most 500 ms. At least two gaps must end in late wakes.
+  Each late interval starts at the later of the sample's due time and previous query's answer,
+  and ends when the sampler woke. Those late intervals share one common interval inside every gap.
+  Every other sampler ends its gap with either such a late wake or a query sent before that common
+  interval begins and answered after it ends. No gap exceeds the common interval by more than 100 ms.
+  One late wake, coincident slow queries alone, or a query answered before the common interval ends
+  is insufficient. `analysis.json`'s `v12` field carries the current rule text, each pause's sampler
+  gaps and whether each proved it by a `late wake` or a `query in flight`, plus CPU and pressure
+  readings. Its `lock_sampler` reports the widest lock-reader gap overall and in each drive.
+  Missing or null required pressure readings prevent the exception, even for a gap at most 100 ms.
   Raw streams retain every gap's readings; the summary's 200-entry bound does not limit evidence.
-  The main verdict uses this approved rule.
   For a transaction seen just before a pause and absent just after it, the analysis reports its
   observed last-seen age separately from a conservative last-seen age upper bound.
   The latter plus the time from the last query's send to the first absent query's answer is a
@@ -6889,8 +6939,8 @@ writes `analysis.json` and `analysis.md`:
   transactions. Bounds never satisfy a base control's requirement for a transaction observed
   open more than 5 s.
   A drive whose sampling window holds a node pause never passes on that attempt.
-  The phase reruns such drives up to twice, including a contention gap at most 100 ms that
-  participates in another sampler's pause, preserving earlier attempts in `paused_attempts`.
+  The phase reruns drives with pauses or lock-reader coverage gaps up to twice, including a
+  contention gap at most 100 ms participating in another sampler's pause, retaining `paused_attempts`.
   Their waiters retain their path; shared protected transactions, queued cursor requests and
   positive bad writes still fail the head despite a later clean attempt.
   Unexplained gaps in any attempt remain coverage failures.
@@ -6926,35 +6976,25 @@ writes `analysis.json` and `analysis.md`:
   harness that owns the cluster's restart, or a replica, which a drive given only DSNs has neither
   of. `resources` is `resources.json` with `postgres-settings.json`'s `shared_buffers`; an empty
   value is reported as unknown.
-- **The transactions.** A transaction is a backend, its pid and `backend_start`, and the virtual
-  transaction id it held, which every transaction holds from its start to its end and `pg_locks`
-  gives whole. Each sample reads `pg_locks` and `pg_stat_activity` once, at two instants apart,
-  both after the sample's `t_us` and before the next sample's, since the sampler runs one
-  statement at a time. So a transaction's length is known within bounds of the samples' times
-  alone: open at least from the sample after its first sighting to its last sighting
-  (`open_at_least_ms`), and at most from the sample before its first sighting to the sample after
-  the first that lacked it (`open_at_most_ms`), unknown (`null`) where the first sample saw it or
-  no sample follows its end. `xact_start` bounds nothing: it is the start of a transaction's first
-  statement, every transaction of one simple-protocol message shares the message's, and at a
-  transaction's boundary a row can pair one transaction's activity with its neighbour's `vxid`.
-  Each transaction reports it apart (`reported_xact_start`, `reported_xact_age_ms`), with the
-  statements, states and wait events of the sightings between its first and last, which are
-  read between two reads that saw its `vxid`. A transaction no sample saw lasted less than two
-  gaps between samples. Its verdict is `over 5 s` where sightings with no sample lacking it
-  between them put its lower bound above 5 s, `5 s or less` where its upper bound is at most 5 s,
-  and otherwise `indeterminate`, with the reason (`indeterminate_because`): a sample between its
-  sightings lacked it, its start or end is unbounded, or its bounds lie either side of 5 s. A row
-  that reports a transaction open but names none, with no `vxid` at the read of the locks or no
-  `backend_start`, counts apart (`rows_naming_none`); one that holds a `vxid` is unsettled
-  (`rows_naming_none_unsettled`), and so is one with no `vxid` whose reported `xact_start` is more
-  than 5 s old, unless a sample stands within 100 ms before it. A sample reads `pg_stat_activity`
-  and `pg_locks` at two instants, so such a row is a transaction that ended between them (a
-  meaning search's rollback, pid 11327 of smoke 3b: its last sighting 50 ms before, the same
-  `xact_start`) or an idle backend's stale report (pid 10964 of smoke 3b: idle, its `xact_start`
-  5 minutes old, no row of it before); a transaction open at the sample before held its `vxid`
-  there and is judged by its own sightings, and one begun since lasted less than that 100 ms or
-  is sighted later. A transaction counts where it can have been open in the window, from the
-  sample before its first sighting to the one after its end. R2's transactions are the client
+- **The transactions.** A backend is its pid and `backend_start`; a virtual transaction id names
+  one transaction of it. An independent lock read places that id only between two consecutive
+  activity samples showing the same non-null `xact_start` in that backend.
+  The samples' answers are at most 100 ms apart, and the entire lock query must lie after the
+  earlier activity answer and before the later activity send.
+  Thus its lock snapshot lies between the activity observations; a delayed answer alone places
+  nothing. Different placed ids separate transactions sharing a simple-protocol message's start.
+  With no placed id, activity alone keeps the transaction open; successive transactions with
+  the same reported start and no separating lock evidence count as one unknown-id activity span.
+  Its longest lifetime upper bound runs from the sample before its first sighting through the
+  sample after the first absence, just as for identified transactions (`open_at_most_ms`).
+  A missing boundary makes the bound unknown (`null`). An unknown id supplies no observed lower
+  bound and never proves matching or different identities in R3, moved waits or read witnesses.
+  Identified transactions retain the sampled lower bound (`open_at_least_ms`) and their separate
+  reported start and age; `xact_start` is not a lifetime bound.
+  Statements, states and waits come from interior sightings where available.
+  A row without `backend_start` still cannot be bounded and remains in `rows_naming_none`.
+  A transaction counts where it can have been open in the window, from the sample before its
+  first sighting to the one after its end. R2's transactions are the client
   backends' other than the `listen`
   sessions (a backend seen with a `listen` statement), the migration runner (a backend holding
   its advisory key in that sample), the lock-wait phase's two sessions and the three reads of

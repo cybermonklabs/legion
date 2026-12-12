@@ -142,8 +142,9 @@ st_work=""
 st_out=""
 st_stub_pid=""
 st_sampler_pid=""
-# The run's second sampler (short-transactions.ts clock-sample), its own process beside the first.
+# Each sampler runs as its own process; a lock-manager stall must not delay activity reads.
 st_clock_pid=""
+st_lock_sampler_pid=""
 # The lock-wait phase's NATS server and Envoy listener (st_start_listener), and the listener's URL.
 st_natsd_pid=""
 st_listener_pid=""
@@ -661,18 +662,21 @@ st_start_listener() {
   st_nats_url="nats://$nats_address"
 }
 
-# st_stop_samplers stops the activity sampler and the clock sampler, each writing its record as it
-# stops, and ends the drive where either failed.
+# Stop all three sampler processes, letting each close its stream and write its counts.
 st_stop_samplers() {
-  local sampler_status=0 clock_status=0
-  kill -TERM "$st_sampler_pid" "$st_clock_pid" 2>/dev/null || true
+  local sampler_status=0 clock_status=0 lock_status=0
+  kill -TERM "$st_sampler_pid" "$st_clock_pid" "$st_lock_sampler_pid" 2>/dev/null || true
   wait "$st_sampler_pid" || sampler_status=$?
   wait "$st_clock_pid" || clock_status=$?
+  wait "$st_lock_sampler_pid" || lock_status=$?
   st_sampler_pid=""
   st_clock_pid=""
+  st_lock_sampler_pid=""
   [[ "$sampler_status" -eq 0 ]] || st_die "the sampler failed: $(tail -n 5 "$st_out/logs/sampler.log")"
   [[ "$clock_status" -eq 0 ]] ||
     st_die "the clock sampler failed: $(tail -n 5 "$st_out/logs/clock-sampler.log")"
+  [[ "$lock_status" -eq 0 ]] ||
+    st_die "the lock sampler failed: $(tail -n 5 "$st_out/logs/lock-sampler.log")"
 }
 
 st_cleanup() {
@@ -681,6 +685,7 @@ st_cleanup() {
   set +e
   st_stop_pid "$st_sampler_pid"
   st_stop_pid "$st_clock_pid"
+  st_stop_pid "$st_lock_sampler_pid"
   st_stop_pid "$st_load_pid"
   st_stop_pid "$st_listener_pid"
   st_stop_pid "$st_oidc_pid"
@@ -1933,8 +1938,7 @@ SQL
     sleep 0.2
     waited=$((waited + 1))
   done
-  # The second sampler, a process of its own reading the server's clock alone, through the whole
-  # run, so a gap both show at one moment tells a pause of the node from one sampler's.
+  # The clock and lock readers have their own processes, connections and schedules.
   ST_SAMPLE_DATABASE="$st_conninfo" bun "$st_ts" clock-sample --database-env ST_SAMPLE_DATABASE \
     --interval-ms "$interval_ms" --out "$st_out/clock-samples.ndjson.gz" --ready "$st_work/clock-sampler.ready" \
     >"$st_out/logs/clock-sampler.log" 2>&1 &
@@ -1944,6 +1948,18 @@ SQL
     kill -0 "$st_clock_pid" 2>/dev/null ||
       st_die "the clock sampler exited: $(tail -n 5 "$st_out/logs/clock-sampler.log")"
     [[ "$waited" -lt 300 ]] || st_die "the clock sampler took no sample within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  ST_SAMPLE_DATABASE="$st_conninfo" bun "$st_ts" lock-sample --database-env ST_SAMPLE_DATABASE \
+    --interval-ms "$interval_ms" --out "$st_out/lock-samples.ndjson.gz" --ready "$st_work/lock-sampler.ready" \
+    >"$st_out/logs/lock-sampler.log" 2>&1 &
+  st_lock_sampler_pid=$!
+  waited=0
+  until [[ -s "$st_work/lock-sampler.ready" ]]; do
+    kill -0 "$st_lock_sampler_pid" 2>/dev/null ||
+      st_die "the lock sampler exited: $(tail -n 5 "$st_out/logs/lock-sampler.log")"
+    [[ "$waited" -lt 300 ]] || st_die "the lock sampler took no sample within 60 s"
     sleep 0.2
     waited=$((waited + 1))
   done
