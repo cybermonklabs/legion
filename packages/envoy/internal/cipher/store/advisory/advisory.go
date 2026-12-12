@@ -54,6 +54,7 @@ const (
 	projectStandingClass
 	storetestTemplateClass
 	migrationRunnerClass
+	onePasswordBudgetClass
 	auditMarkClass
 )
 
@@ -70,6 +71,11 @@ var classes = [...]lockClass{
 	projectStandingClass:   class("project-standing", Text, "hashtextextended('project-standing:missing', 0)", "project-standing:"),
 	storetestTemplateClass: class("storetest-template", Text, "hashtext('envoy broker storetest template')", "envoy broker storetest template"),
 	migrationRunnerClass:   class("migration-runner", Text, "hashtextextended('cipher-migration-runner:', 0)", "cipher-migration-runner:"),
+	// onepassword-budget serializes each replica's read-and-add of the 1Password
+	// request count in onepassword_requests. 8330042 is the key the previous
+	// release's budget takes, so replicas of both releases count one at a time. It
+	// is neither store.Migrate's 8330001 nor enroll's serving lock 8330019.
+	onePasswordBudgetClass: class("onepassword-budget", Bigint, "8330042", ""),
 	auditMarkClass:         class("audit-mark", Text, "hashtextextended('cipher-audit-mark:', 0)", "cipher-audit-mark:"),
 }
 
@@ -113,6 +119,7 @@ func PersonSubject(person string) Key {
 func ProjectStandingMissing() Key { return Key{class: &classes[projectStandingClass]} }
 func StoretestTemplate() Key      { return Key{class: &classes[storetestTemplateClass]} }
 func MigrationRunner() Key        { return Key{class: &classes[migrationRunnerClass]} }
+func OnePasswordBudget() Key      { return Key{class: &classes[onePasswordBudgetClass]} }
 
 // AuditMark elects one marker transaction until that transaction ends.
 func AuditMark() Key { return Key{class: &classes[auditMarkClass]} }

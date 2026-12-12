@@ -3146,8 +3146,9 @@ A dispatch on main must name that input; otherwise selection fails with exit 2.
 exports it with `git archive`, and builds its broker once per test process with `GOWORK=off`.
 Head uses the supplied broker; only cross-release lock cases build the two storetest bootstraps.
 Its binaries and source live until `cmdtest.Main` ends, not until the first caller's test ends.
-The eight-class table drives real HTTP/boot flows in both releases; storetest-template runs
-each release's actual bootstrap in a test executable on `postgres` under a fresh login.
+The nine-class table drives real HTTP/boot flows in both releases; storetest-template runs
+each release's actual bootstrap in a test executable on `postgres` under a fresh login, and
+onepassword-budget runs each release's own `onepassword.NewBudget` spend over its real store in a test executable.
 The maintenance rows run two actual `migrate` commands and keep a real concurrent build
 active for more than 300 seconds while the previous serving broker boots and serves authenticated
 requests within its unchanged startup bound. That broker is the one production runs during the
