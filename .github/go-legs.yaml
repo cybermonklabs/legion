@@ -249,7 +249,8 @@ packages/envoy:
       - cmd/natsprobe                           # 2 s
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s
-      - internal/testwait                       # 1 s
+      - internal/testwait
+      - testwait
       - agentloop                               # 1 s
       - natsversion                             # 1 s
       - internal/oidc/oidctest
@@ -307,6 +308,7 @@ packages/envoy:
       - going/goingtest
       - internal/buildversion
       - internal/bus/bustest
+      - internal/listenertest
       - oplimit
       - internal/dpopproof
       - internal/fixtureenv
@@ -332,6 +334,7 @@ packages/envoy:
       - subjectforms
       - testnatsimages
       - testnatsinprocess
+      - testnatsstream
       - testnatscallout
       - internal/alonetest
       - internal/clock

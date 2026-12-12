@@ -1148,7 +1148,7 @@ func (s *Service) reconcileAskBlocks(
 	// lock, before this settlement's repairs append its update and lock its own pending row: the
 	// copy lock and every other document's pending row come before this document's own pending row
 	// and before any event.
-	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, documentAsks{
+	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, nil, documentAsks{
 		artifactID: artifactID, owner: owner, asks: slices.Concat(reconciled.retracted, restoredDecided),
 	})
 	if err != nil {

@@ -816,7 +816,7 @@ const edgeStartMachine = "edge-start-wait"
 // edgeStartServer is a server for an edge listener's start: its authorization is what the test's
 // function made of a fresh nkey user, public, whose seed it holds, and of the server's no_auth_user,
 // fallback. The one startEdgeStartServer starts holds the stream, which fallback created, as a
-// shared listener or Dispatch creates it for an edge listener that only reads it; the one
+// shared listener creates it for an edge listener that only reads it; the one
 // startResponderEdgeServer starts runs no JetStream, and a streamResponder answers in its place.
 type edgeStartServer struct {
 	server                      *testnats.Server
@@ -1043,7 +1043,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 	// A stream the server does not hold is no refusal of the credential, so the credential wait ends
 	// the try at once, asking the start's clock for no wait, and the start rule tries the read again
 	// for as long as the stream is missing: an edge listener may not create it, and a shared
-	// listener or Dispatch, whose grants may, does.
+	// listener, whose grant may, does.
 	t.Run("a stream the server does not hold is read again until a program creates it", func(t *testing.T) {
 		t.Parallel()
 		var logs logtest.Buffer
@@ -1087,7 +1087,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 
 		owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("stream-owner"))
 		if err != nil {
-			t.Fatalf("create the %s stream, as a shared listener or Dispatch does: %v", bus.Stream, err)
+			t.Fatalf("create the %s stream, as a shared listener does: %v", bus.Stream, err)
 		}
 		t.Cleanup(owner.Close)
 		got := testwait.Receive(t, "the edge listener's start to complete once the stream was created", run.outcome)

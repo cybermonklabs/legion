@@ -17,7 +17,7 @@ outside a Legion pane or the operator's controller its entry gives the session o
 - The daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder live in `@legion/pi-shared` (`packages/pi-shared/ARCHITECTURE.md`), shared with claude-envoy.
 
 - The published tarball ships `dist/legion.js`, which inlines every package it imports but the Oh My Pi host packages: `@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined (`README.md`, "Published package").
-  The pinned community skill packages, `superpowers` and `compound-engineering`, ship whole under `node_modules/` (`bundledDependencies` in `package.json`).
+  The community skill packages, `superpowers` and `compound-engineering`, ship under `node_modules/` (`bundledDependencies` in `package.json`), each as the tarball committed beside `package.json` holds it (`README.md`, "The community packages").
 
 - Every tool schema field is built through the injected `pi.zod` (`toolSchema` in `src/tools.ts`):
   Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.

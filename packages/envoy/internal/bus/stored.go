@@ -362,9 +362,10 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 //
 // A request whose connection is lost before its reply comes - the connection replaced, closed,
 // or reconnected in place (connWatch.lostRequest) - returns ErrRequestLostWithConnection at that
-// event rather than waiting out ctx: the server dropped the request or its reply with the
-// connection, and nats.go wakes no sync subscription when its connection drops, so the reply
-// would never come. That covers the request whose publish and flush passed before the
+// event rather than waiting out ctx: the server holds the old connection's subscriptions, the
+// reply's route among them, until it reads that connection's close, so the reply can go into a
+// socket nobody reads, and nats.go wakes no sync subscription when its connection drops, so the
+// reply may never come. That covers the request whose publish and flush passed before the
 // connection dropped, which nothing else fails. A close, and so the replacement that follows one,
 // is the exception: nats.go's close wakes the sync subscription itself, and NextMsgWithContext
 // returns nats.ErrConnectionClosed before nats.go runs the close callback the watch hears, so

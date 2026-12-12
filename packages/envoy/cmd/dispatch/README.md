@@ -18,6 +18,10 @@ Each Dispatch setting has a row declared in one `cmd/dispatch/settings_<feature>
 `envoy-dispatch settings` prints that table.
 The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from this output.
 
+`ENVOY_STREAM_MAX_BYTES` no longer configures Dispatch: the shared listener owns the notification stream's byte limit.
+Dispatch logs a warning if the variable is set and ignores its value.
+`ENVOY_NATS_REPLICAS` still configures Dispatch's webhook redelivery bucket.
+
 Agents normally authenticate with a personal `dsp_` token minted in Settings, sent as `Authorization: Bearer <token>`.
 `DISPATCH_AGENT_TOKEN` remains the shared devbox fallback and does not attribute callers to an owner.
 
@@ -60,8 +64,8 @@ the upgrade's proof authenticated it and cannot be presented a second time.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
-A Dispatch sign-in holds the scopes its person approved: `person` and `p0`, each where its person ticked it, possibly neither.
-Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`.
+A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `issue-create`, each only if requested and approved, possibly none.
+Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0` or `issue-create`; either can be requested without `person`.
 A Legion daemon's own token holds `legion-status` alone (below).
 Every other broker token holds no OAuth scope except the limited tokens described below.
 
@@ -124,12 +128,18 @@ Keeping P0, lowering it, priorities `1` to `3` and a move that leaves each resol
 If no exception applies, Dispatch refuses a credential without `p0` with `403 OAUTH_SCOPE_REQUIRED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"`.
 This refusal precedes the refusals that read the stored issue, such as `409 ISSUE_CLOSED`, and changes no issue field or event.
 A close whose priorities move between the `PATCH`'s first read and its owner's lock can settle the issue's documents and is then refused (`PATCH /api/v1/issues/{key}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-A person's browser sign-in holds `person`, `approve` and `p0`.
-A personal token holds `p0` only where its maker gave it, at the mint or at a later change of its scopes, and may hold it alone.
-A mint that names no scopes gives every scope its maker holds except `p0`, for a browser and for a token alike.
-While the release that brings `p0` rolls, a server of the release before gives a mint that names no scopes its caller's whole set, so such a mint by a token that holds `p0` gives the new token `p0` too: no credential gets a scope its maker does not hold, and this ends when the last server of the release before stops.
+A person's browser sign-in holds `person`, `approve`, `p0` and `issue-create`.
+A personal token holds `p0` or `issue-create` only where its maker gave it, at the mint or at a later change of its scopes, and may hold either alone.
+A mint that names no scopes gives every scope its maker holds except `p0` and `issue-create`, for a browser and for a token alike; a browser's default remains `["person", "approve"]`.
+A caller can grant only scopes it holds, even when editing a token that already holds them.
 A Dispatch sign-in's broker-issued token holds `p0` only where its person ticked it on the machine-login page, which starts it unticked.
-No other broker-issued token, and no shared token or service-account token, holds `p0`.
+The page starts a requested `issue-create` ticked.
+Dispatch sign-ins and personal tokens can receive `issue-create` with `DISPATCH_ISSUE_CREATE_SCOPE` on or off.
+That setting controls enforcement, not grants, and is off by default.
+With it on, issue creation requires `person` or `issue-create` within existing project access; with it off, existing create behavior remains.
+Neither scope bypasses P0 or parent rules.
+No other broker-issued token, and no shared token or service-account token, holds `p0` or `issue-create`.
+Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; both token API versions refuse those combinations with `400 TOKEN_SCOPES_INPUT` before storage.
 
 A read-only token is any token that holds `read`, and it may only read.
 The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`): that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
@@ -485,7 +495,8 @@ Its table shows each delivery's GUID, event and action as `githubapp.ShownBody` 
 
 It reads the same App credentials and NATS configuration as the server, and opens the database `DATABASE_URL` names for the rate limits every process shares;
 it migrates nothing, so it runs against a database the server of its release has already migrated.
-It owns nothing on the bus: unlike the server it neither creates nor updates `ENVOY_NOTIFICATIONS`, and it refuses a NATS server that is not the machine it runs on, naming the URL by its position in `NATS_URLS`.
+Like the server, it neither creates nor updates `ENVOY_NOTIFICATIONS`.
+It refuses a NATS server that is not the machine it runs on unless `ENVOY_ALLOW_REMOTE_NATS=1`, naming the URL by its position in `NATS_URLS`.
 The `redeliverWebhooks` comment (`cmd/dispatch/redeliver.go`) says how it opens the redelivery bucket, `--dry-run` included: any replica setting that open reads, the value to give it and the values it accepts, and what the command prints when the open fails.
 Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
@@ -1404,7 +1415,13 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   `MarkVerified` refuses an answer read in a stream the bucket is no longer held in, since a bucket deleted and created again numbers its revisions from 1 again.
   A read that fails, a listing that does not end, and a write that does not land write no `verified_rev`; an answer read whole counts even when it is empty.
   The loop reads a head it failed on again 1 minute later, and after each further failure of the episode waits twice as long, up to 8 minutes (`verifyRetryAfter`); a new episode is read at once.
-  A status listing GitHub refuses costs the answer the head's statuses alone; a rate limit counts as no failure, and only a limit on the App's budget ends the loop's pass; while GitHub still runs a check suite of the head with runs in it, the loop writes what it read and no answer, and reads the head again a minute later.
+  A status listing GitHub refuses costs the answer the head's statuses alone; a rate limit counts as no failure, and only a limit on the App's budget ends the loop's pass.
+  While another App's check suite of the head has not completed and has runs in it, the loop writes what it read and no answer.
+  A GitHub Actions suite that has not completed holds the answer only while one of its runs on the head is unfinished, or for 2 minutes after its newest change, the latest of its `updated_at` and its runs' `completed_at`, or while one of those times does not parse (`cireconcile.judgeSuites`).
+  The loop then answers only from a later whole read that finds no run of the suite unfinished and none added since the read before it, and logs `ci verify answered past an open GitHub Actions suite whose runs all completed` with the suite and its newest change.
+  A head held only by quiet times is read again at the end of the latest of them or a minute later, whichever comes first, and any other held head a minute later; its INFO line, `ci verify held its answer: GitHub still runs a check suite of the head`, names the suite, the reason and the wait.
+  The run ids of a head's last read live in each Dispatch process's memory with the head's other verify state until that process answers the head, and for at most an hour after its last held or failed read of the head (`verifyForget`); the `ci-verify` lease goes to whichever process wins it at each pass: a read is compared with the run ids its own process holds for the head, which after the lease moved can be older than the other process's, and with nothing where that process holds none: after a restart, after it answered the head, or where it has not read the head.
+  An older set holds the answer at least as often, since the run listing keeps every attempt (`filter=all`), and the times still hold the head whatever the set holds.
   The loop gives an episode up only for a failure no later read mends, at once: the App not installed on the repository, GitHub's 404, 410 or 403 with no rate limit behind it, a page past the response limit, a listing past 100 pages, or the answer's own write past the record's bound.
   It logs one ERROR, `ci verify gave up an episode: no later read of the head mends its failure`, deletes the request at its revision, and deletes every later request of that episode unread.
   A write of what GitHub answered past the record's bound is no failure: the store writes the record marked Overflowed, which never settles, and the listener lets its claim go when it sees that.
@@ -1853,11 +1870,11 @@ DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
 ```
 
-Each of the six route subtests checks an exact SQL statement count, including every statement in a batch.
+Each of the nine route subtests checks an exact SQL statement count, every statement of a batch included, and an exact round-trip count, a batch counting once.
 The fixture has multiple comments, ask replies, and ask followers so that a query per row changes the count.
 These counts set no timing bound.
 
-Check the same six response bodies against the pre-change bytes:
+Check the same nine response bodies against the bytes the server answered at the head the baseline names for each:
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
@@ -1891,7 +1908,7 @@ Set `DISPATCH_PPROF_PORT` to a port to serve the Go profiler (`net/http/pprof`) 
 It binds the loopback address only, so nothing outside the pod reaches it; unset or empty, nothing listens.
 `0` serves it on a port the kernel chooses, which the server logs as `dispatch: pprof listening addr=127.0.0.1:<port>`: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
 Any other value that is not a port 1-65535, or a port already taken, refuses startup naming the variable.
-The profiler binds before anything connects, so a slow boot can be profiled too.
+The profiler binds after the publisher's notification-stream start check but before database migrations and the rest of boot.
 The listener closes at once when the process is told to stop, cutting off a profile in flight, so it never delays the shutdown (and the shutdown's own drain cannot be profiled).
 A `gcp:Dispatch` deployment turns it on with the component's `pprofPort` input (`packages/envoy/infra/README.md`), which sets the variable on the `envoy-dispatch` container;
 setting it by hand on the Deployment rolls the pods and is reverted by the next update.
@@ -1964,7 +1981,7 @@ Run the commands from a checkout of this repository with `bun install` run, each
 1. `bun scripts/e2e/lib/h2-settings.ts https://<dispatch>/` exits 0: the proxy does not advertise extended CONNECT (the section above).
 
 2. `curl -s https://<dispatch>/healthz` prints a body with `"idempotency_keys":true`: this build judges `Idempotency-Key` (Keyed writes, below).
-   The field is a fact of the build, so a `503` for a database or NATS that is down carries it too;
+   The field is a fact of the build, so a `503` for a database that is down carries it too;
    a body without it is a Dispatch that would make a retried write twice, and the `dispatch` command sends a failed write again under its key and asks nothing first, so that build must not serve.
 
 3. `bun scripts/e2e/lib/dispatch-keyed-comment.ts --url https://<dispatch> --bearer-file <token file> --issue <scratch issue>` posts one comment twice under one `Idempotency-Key`, as a page whose first answer was lost asks again.
@@ -2261,12 +2278,24 @@ What the two processes share, and what each keeps to itself:
   Builds before this registry do not register:
   the first release that carries it announces as soon as its own processes agree, and a process of an earlier release that starts during that release still publishes its own start, so that release is deployed with no process of the earlier one serving beside it (production ran one pod with `Recreate` for it).
 
-- Neither NATS nor an OIDC issuer gates the boot.
-  A process whose NATS does not answer, or refuses its credential, starts and serves everything that does not need the bus, and each of its NATS clients connects in the background, retrying forever;
-  the outbox publishes what was written meanwhile once the bus answers, the webhook redelivery sweep opens its KV bucket on its first pass with NATS connected, and the agent conversation relay answers `503 STREAM_UNAVAILABLE` until then.
-  A sign-in issuer or service-account issuer that cannot be reached is discovered in the background (Identity, above);
-  until then only what needs it answers `503`.
-  `/healthz` reports each as `nats`, `signin` and `service_tokens`, and none of them fails the probe.
+- A definite answer that the notification stream is missing stops the boot.
+  Dispatch's publisher connects in the background with `bus.Connect` and runs no stream keeper.
+  With NATS enabled, it waits up to five seconds to connect and then up to five seconds for a read of `ENVOY_NOTIFICATIONS`.
+  If the stream exists, boot continues.
+  If NATS confirms the stream is missing, Dispatch logs the stream's name and exits `1` before binding a port.
+  Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
+  If NATS does not answer, refuses the credential, or cannot answer the stream read, Dispatch logs what happened and starts serving.
+  Each NATS client retries its connection in the background.
+  The webhook redelivery sweep opens its KV bucket on its first pass with NATS connected, and the agent conversation relay answers `503 STREAM_UNAVAILABLE` until it can connect.
+  The publisher checks the stream after connecting, after each connection change while connected and every ten seconds while connected.
+  The outbox retries unpublished events once the stream is available.
+  Dispatch never repairs the stream itself.
+  A sign-in or service-account issuer that cannot be reached is discovered in the background (Identity, above).
+  Until then only what needs it answers `503`.
+  `/healthz` reports `nats`, `missing_streams`, `signin` and `service_tokens`, and none of these fields fails the probe.
+  `missing_streams` is `[]` when the last accepted stream read found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, and `null` when presence is unknown or NATS is disabled.
+  The probe sends NATS no request.
+  The metric `envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}` is `1` when missing and `0` when present, with no sample while presence is unknown and no metric family when NATS is disabled.
 
 - Each build's dashboard assets are in the database.
   Every process publishes its web dist's assets at boot, before it listens (`internal/dispatch/dashboard`, migration `0136`), and answers a local miss under `/assets/` from there (see `internal/dispatch/routes` package documentation), so a page of one build served by one process is served its chunks by a process of another build.
@@ -2539,12 +2568,16 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This is the one statement of that rule; the other documents point here for it.
 
 - **NATS.**
-  The settings of the stream `ENVOY_NOTIFICATIONS` and of the delivery durables carry a generation in their metadata (`dispatch.stream-generation`, `dispatch.consumer-generation`).
-  A change to the stream's `MaxAge`, `Duplicates` or subjects, or to a durable's config, takes a new generation (`streamConfigGeneration` in `internal/bus/stream.go`, `consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`, each pinned by a test row).
-  A build that finds a higher generation deployed leaves the stream as it is and recreates a durable with the deployed config, so build N never reverts what build N+1 set.
-  Dispatch keeps the stream's deployed replica count, and keeps its deployed consumer cap where that is higher than its own (`streamMaxConsumers`): the cap, like the replica count and the byte limit, is only ever raised, so it takes no generation and the two builds never lower each other's.
-  Every ensure keeps a deployed subject it does not know, unless it overlaps a subject of its own, and each client publishes a topic on the transport the deployed stream's subjects call for (`bus.Client.UsesCoreTransport`), so build N publishes a topic under a subject only build N+1 adds to the stream too, with its message id; a topic build N stores itself is never sent over core NATS, and while the deployed stream does not capture it the publish sends nothing and fails with `bus.ErrSubjectNotDeployed`, so the queue of a message to a session no listener holds settles failed and the build announcer leaves its announcement unpublished for the next pass.
-  No subject is retired while a running build publishes to it: retiring one is an operator step (`internal/bus/stream.go`, `streamReconciliation`).
+  Dispatch does not create, reconcile or keep `ENVOY_NOTIFICATIONS` across a roll.
+  Shared listeners alone own the stream and its configuration generation (`dispatch.stream-generation`, `streamConfigGeneration` in `internal/bus/stream.go`).
+  An earlier Dispatch build that still owns the stream may reconcile it until that process stops.
+  Delivery durables still carry `dispatch.consumer-generation`, and a durable configuration change takes a new generation (`consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`).
+  An intake that finds a higher generation recreates its durable with the deployed configuration, so build N does not revert what build N+1 set.
+  Each client uses the transport the deployed stream's subjects call for (`bus.Client.UsesCoreTransport`).
+  A topic that an older build does not store itself but a newer listener added to the stream is published with its message id.
+  A topic the client stores itself is never sent over core NATS.
+  If the deployed stream does not capture it, the publish sends nothing and fails with `bus.ErrSubjectNotDeployed`, so a queued message to a session no listener holds settles failed and the build announcer leaves its announcement unpublished for the next pass.
+  Retiring a subject remains an operator step once no deployed build needs it (`streamReconciliation`).
   Each delivery durable has one intake holder at a time, the process that holds its `duty.Hold` (above).
 
 - **Messages.**
@@ -2647,7 +2680,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild
 ./cmd/dispatch`, CI job `dispatch-two-builds`).
-`packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
+`packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS whose notification stream the test provisions.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
 The [document-node tests](twobuild_nodes_test.go) describe the removal/create orders each build pairing can run and the node statements each order must leave.
 Where a build removes a document's row, the orders cover creation at the freed address and removal of a document the other build made.
@@ -2678,10 +2711,10 @@ After the repair phase's publication wait, it checks the NATS permission log for
 Generations and holds protect from the release after the first one that carries them.
 The build before them compares stream and consumer settings with no generation, binds its delivery durable by lookup with no hold, and refuses a request member it does not declare.
 So each protection binds from the release after the one that introduces it, and that release would ideally change no request member, stream or consumer setting, or loop interval.
-This one changes no stream setting from the release before it.
-The stream's subjects in the release before this one already carry a team's own topic `notifications.team.>` and its exception lane `notifications.envoy.exceptions.notifications.team.>` (both since `legion-envoy-v30.8.0`) and the listener's own lanes `notifications.envoy.kept.>` and `notifications.envoy.resume.>`, at the same `MaxAge`, `Duplicates` and `Discard`, so the two builds of a roll compile one set of settings between them.
-What this release adds is the stamp: generations 1 to 4 exist on this change alone, and generation 4 is the pinned row of the settings it ships (`internal/bus/stream_config_test.go`, `streamGenerations`), which is generation 3's subjects with the team topic and its exception lane added.
-So the next build that changes a setting takes generation 5, and a build of this release leaves a stream of that generation alone (`keepStream`).
+The release that introduced stream generations kept its predecessor's stream settings.
+That predecessor already carried `notifications.team.>` and `notifications.envoy.exceptions.notifications.team.>` (since `legion-envoy-v30.8.0`) and the listener's `notifications.envoy.kept.>` and `notifications.envoy.resume.>` lanes, at the same `MaxAge`, `Duplicates` and `Discard`.
+The introduction pinned generation 4, generation 3's settings plus the team lanes (`streamGenerations` in `internal/bus/stream_config_test.go`).
+An owning build that finds a higher generation leaves that stream alone (`keepStream`).
 A build before the stamp keeps a deployed subject that overlaps none of its own (`reconcileSubjects`), so it leaves those subjects in place whatever the stamp says.
 The document elements of version 3 are already out: the three typed blocks `requirement`, `plan_task` and `check` ship from `legion-envoy-v29.1.0`, the first release carrying the commit that added them.
 Every release from that one on, `legion-envoy-v29.2.0` and this one included, reads and creates them at manifest version 3, and reads a document holding them as a document of its own schema.
@@ -3649,7 +3682,7 @@ It creates a table and touches no row.
 Migrations `0064`–`0066` let an approval request follow its document's versions.
 `0064` backfills `requested_version` into every approval ask from its `version`, rebuilds `asks_approval_kind_check` to require it, and adds the nullable `asks.handed_back_reply_id` and an insert trigger that gives an older binary's approval row the same value; it locks `asks` alone.
 `0065` sets `comments.created_at`'s default to `clock_timestamp()`, so a comment is stamped when its insert runs, under the owner lock every comment write takes, and an ask's newest reply is the one that committed last; it locks `comments` alone.
-This build's two comment inserts (`queueCommentRow`, which the comment route and an issue write's own comment take, and `replyComment`) read `clock_timestamp()` under that lock before the insert, plan their writes on it and write it explicitly, so their comments take the same order.
+This build's two comment inserts (`queueCommentRow`, which the comment route and an issue write's own comment take, and `replyComment`) read `clock_timestamp()` under that lock before the insert (`queueCommentRow`'s in the batch of the comment's reads, `readNewComment`), plan their writes on it and write it explicitly, so their comments take the same order.
 `0066` adds `handed_back_reply_id`'s foreign key to `comments`, which takes `SHARE ROW EXCLUSIVE` on both tables, as adding any foreign key does:
 a write waits behind it, a read does not.
 In one migration, the column's key held `asks` `ACCESS EXCLUSIVE` while it waited for `comments`, and a comment write that went on to read `asks` deadlocked with it.
@@ -4448,6 +4481,20 @@ It names no other table, so a plain `create table` and `create index` in the run
 That release reads no notice either: the notices the listeners store meanwhile wait in the stream, and the first process of this release reads them from the stream's first one on, so a notice stored while the earlier release served is acted on as long as the stream still holds it.
 Before rolling back past `20261124134448`, run `select (select count(*) from outbox_role_copy_expiries where settled_at is null) + (select count(*) from outbox_role_undelivered_notes where posted_at is null)` and roll back only when it answers `0`, or let this build drain the rows first: the release before has no expiry pass, so a row left unsettled is an event that is neither kept again nor recorded undelivered, and a note left unposted is a message nobody posts.
 
+Migration `20261127073000_kept_delivery_expiries` creates `kept_delivery_expiries`, one row for each copy of Dispatch's delivery of a post that the listener kept for a role's first holder and whose expiry notice the outbox has read (`settleKeptDelivery` in `internal/dispatch/outbox/role_expiry_notices.go`), keyed by the copy's envelope id, the role, and the post's kind and id, with whether the listener began to forward the copy and never confirmed that forward (`forward_unconfirmed`).
+The outbox settles the attempts that are `queued` under the copy's envelope when it reads the notice, and records the row whether or not any is, because the API records an attempt `queued` in a transaction of its own and a notice can be read while the attempt is still `pending`.
+The API's settle reads the row under the same owner lock (`settleDeliveryAttempt` in `internal/dispatch/api`) and records the attempt `failed` in place of `queued`, so the attempt ends settled in either order, with the error that says whether the holder may already have the message.
+A row is kept for 73 hours after the outbox recorded it.
+That is the copy's hour on the role's kept lane (`roleKeepWindow` in `cmd/listener`), plus a margin of 72 hours for a Dispatch outage.
+The margin is set equal to `contracts.DeliveryDuplicateWindow`.
+The row has one reader: Dispatch's write of `queued` after the listener's `202 kept` answer.
+Dispatch can be down between the listener's notice and that write.
+The long bound keeps the row through such an outage.
+The rows are small.
+The outbox's expiry pass deletes a row past the bound (`pruneKeptDeliveryExpiries` in `internal/dispatch/outbox/role_expiry.go`, `store.KeptDeliveryExpiryRetention`), on its first pass and at most every 30 seconds after, on the publisher hold's holder.
+The migration names no existing table, so a plain `create table` in the runner's transaction locks nothing a request takes, and the release before it neither reads nor writes the table, so that release runs over the new schema unchanged.
+That release passes a delivery's notice over with one Error line, since its source event id is no number, so it writes no row while it serves, and nothing needs draining before a rollback past `20261127073000`: a row is only the record of a notice, and the release before has no settle that would read it.
+
 Migration `20261101144855_block_pointer_links` gives `block_refs` a nullable `to_types text[]`, the types a typed block's `block[]` pointer may point at (null:
 any), creates the function `block_ref_listed(to_types, to_id)`, true when `to_types` is null or no current `document_blocks` row of the target has a type outside it, and re-states `graph_edges` with `0142`'s arms, its `block_refs` arm listing a row only while `block_ref_listed` holds ("Reference graph" below states the typed block rules).
 The column is added with no default, so no row is rewritten, and the previous release, which neither reads nor writes it, keeps writing rows that hold null and so are listed as before.
@@ -4729,7 +4776,7 @@ A delete that cascades from the owner's own delete owes nothing: the owner is go
 Each holds its table's lock alone for its short transaction and touches no row.
 
 A complete index settles a source's row only after indexing the source's whole text, its blocks too, and after every delete that index made:
-`refs.replaceRefs` after the block index the same write made before it, an ask's parts index after its question (`refs.PlanAskParts` queued with `ItemIndexing.SettlingForms`, and the question reconciled after the parts on a write that holds the parts alone, as an answer, a resolution and the block index of an owed ask do), a gone source's re-index after its delete, and `rebuild-refs`' orphan sweep, which deletes the edges of every gone source and then what the queue holds for every gone source, in one transaction.
+`refs.replaceRefs` after the block index the same write made before it, an ask's parts index after its question (`refs.PlanAskParts` queued with `ItemIndexing.SettlingForms`, and the question reconciled after the parts on a write that holds the parts alone, as an answer, a resolution and the block index of an owed ask do; where the question still cites what the write's read of the ask found, an answer, a resolution and a restoration queue no reconciliation of it, and the parts index settles this queue and the whole grammar's in its last statement, `ItemIndexing.SettlingGrammar`), a gone source's re-index after its delete, and `rebuild-refs`' orphan sweep, which deletes the edges of every gone source and then what the queue holds for every gone source, in one transaction.
 When a physical document removal settles these queues, it does so after deleting the document's reference rows and before deleting the document's row.
 A write that leaves the source's blocks for later settles nothing of this queue: `rebuild-refs`' re-index of each source, and a document version with no rendering, leave the source owed until this release's own block index of it, which a process of the previous release may otherwise take and write without these forms.
 So only a delete by a build that does not settle the queue, or a write of this release that left the blocks to its block index, leaves a source owed.
@@ -4853,6 +4900,27 @@ the rebuilt `asks_approval_kind_check` then requires the array, each entry held 
 `asks_open_approvals` (`0014`) still indexes the first document alone, and the new `asks_open_approval_documents` indexes every document of an open request, so a read by any of them seeks.
 Every statement locks `asks` alone, the index build taking `SHARE`, so an ask write waits for it;
 it refuses no stored row and rewrites only the approval blobs it fills in.
+
+Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `asks.approval.approved.carries_version` from the stored review.
+Its trigger, `asks_normalize_approved_carries_version`, runs before an insert or an update of `approval`, for an approval ask whose `approved` is an object missing that member.
+It fills only when exactly one approved review matches the document id, version, exact timestamp and actor id.
+The value is that review's `carries_version`, JSON null for a review that is no carry, including a plan review.
+An explicit member, null included, is never overwritten.
+The backfill updates `approval` alone through the same trigger; events are never rewritten.
+A well-formed identity matching zero or several reviews keeps the member absent in storage, and an ask read answers it null.
+The trigger also leaves an unreadable identity unchanged: a document id that is no UUID, a version that is no valid integer, a time that is no valid RFC 3339 timestamp, or an actor id that is no nonempty string.
+One function, `asks_approved_review_identity_readable`, reads an identity for the trigger and for the migration's refusal below.
+The migration refuses inside its own transaction, after creating the trigger and before the backfill, so a refused deploy applies nothing of it and records no version.
+It refuses first when `pg_total_relation_size('asks')`, the heap, indexes and TOAST together, is above 1 GiB (SQLSTATE `54000`); exactly 1 GiB is admitted, and the size is read before any row is scanned.
+The backfill is one unbounded update under a lock that holds off every ask write, so a larger table needs a batched fill in place of this migration.
+It then refuses any stored approval request that lacks the member and whose identity is unreadable (SQLSTATE `23514`), naming how many and up to 20 ask ids.
+Unmatched or ambiguous well-formed identities, and a request with an explicit member over an unreadable identity, are not refusals.
+To clear an unreadable request, set its member explicitly on the release still serving, to the version its review carries or to null, for example `update asks set approval = jsonb_set(approval, '{approved,carries_version}', 'null') where id = '<id>';`, and deploy again.
+Creating the trigger takes `SHARE ROW EXCLUSIVE` on `asks`, and the update takes `ROW EXCLUSIVE`, held until the migration commits; the runner bounds lock waits to five seconds.
+`artifact_reviews` is read only, under `ACCESS SHARE`, through its document-leading index.
+The release before reads past the added member, and the trigger fills a missing member on its later writes during a roll.
+Rolling back the image needs no schema rollback; the `.down.sql` drops the trigger and both functions and keeps every filled member.
+The script leaves this migration's row in `schema_migrations`, so rebooting the same release does not reapply it.
 
 Migration `20261102110200_artifact_review_kinds` gives `artifact_reviews` a not-null `kind` defaulted `person`, the other value being `plan_review`:
 the approval a plan review records of a plan version (`POST /api/v1/artifacts/{id}/plan-reviews`), which no human is ever asked to give.
@@ -5851,6 +5919,9 @@ Phase 3 holds a lock of its own, apart from the one a booting process waits for,
 The restore's and the conversion's carry of the spec's approval (`restoreCase`, `conversionCase` in `docs/approval_carry_cases.go`) reach the step's own versions alone, which carry the step's mark, and take out only what that write added: its ask blocks, its decisions, the `shaped` pointers it gave an answered ask, and the pointer line it took out.
 An agent's write making the same change carries nothing by them, and neither does an agent's change the step's version keeps.
 `envoy-dispatch restore-answered-asks --project <KEY> [--dry-run]` runs the first two phases and then the restore alone for one project, and `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` runs them and then the whole third phase; each waits for the step's lock, runs whatever `DISPATCH_TEST_HOLD_DECISIONS_STEP` says, refuses to run the third phase while another commit is live (exit 1), and prints one line for each issue it touched (`issue=… restored=… moved=… new_ids=… declined=… declined_asks=<ask>@<person>@v<version>,… decisions=… readings=… dropped=… removed=… left=… retired=… spec_version=… decisions_version=… other_versions=… spec_approval=… superseded=… dry_run=…`): `declined` counts the asks the restore did not write back because a person removed them, and `removed` the sections deleted because the ask they cite is one a person removed.
+Each `superseded` entry is `<document>/review=<id>/approved_version=<N>/carries_version=<N-or-null>/asks=<ask-addresses>/nodes=<block-addresses>`, with entries separated by semicolons.
+`approved_version` is the superseded review's version; `carries_version` is the version that review carries, or the literal `null` for an approval that is no carry.
+The `dispatch: decisions step superseded an approval` log records the same `approved_version` and `carries_version` values beside the document, review, asks and nodes.
 An issue the third phase left for its block index prints `<command>: issue=<KEY> left: <reason>` and makes the command exit 1, since work is still owed.
 Where it touched no issue, left none and none failed, it prints one line saying so (`issues=0 project=<KEY> dry_run=…`), so a run that owed nothing reads apart from one that printed nothing; a `--project` that names no row of `projects` by its exact key is refused (exit 2, naming it) before any phase runs.
 `--dry-run` writes nothing: it applies no migration, refuses (exit 1) while the database has a migration of this build to apply or the first phase owes a row, runs no catch-up, and rolls back the rewrite of the gated steps and each issue's transaction.
@@ -7952,6 +8023,81 @@ Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this ch
 
 One `basebuild` test runs in CI: the `dispatch-two-builds` job runs `TestNoReadReachesTheDecisionsDocument` (`document_gone_test.go`) against the build of commit `62110c253b58ea2c852b60b85a7cd371f4951eac`, which it builds with `build-dispatch-build.sh` and links at `$TMPDIR/base-dispatch`, where `baseRelease` reads it.
 No other `basebuild` test runs in CI.
+
+### Restoring legacy approvals
+
+`TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments` runs under `basebuild`.
+Its fixed comparison baseline is `db3dc1a40c24cf7cae401d611683e515de2ca8ad`.
+Its required legacy fixture producer is the distinct commit `e0bf5265e3e2287d5370c810804873390272ed94`.
+There is no producer fallback.
+Build each historical binary from its own public source archive and stamp it with its full commit.
+Use Bash from `packages/envoy`, with `TMPDIR` outside the checkout:
+
+```bash
+(
+  set -e
+  set -o pipefail
+  export BASELINE_SHA=db3dc1a40c24cf7cae401d611683e515de2ca8ad
+  export RESTORE_PRODUCER_SHA=e0bf5265e3e2287d5370c810804873390272ed94
+  HEAD_SHA=$(git rev-parse HEAD)
+  export HEAD_SHA
+  export DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?run-owned test Postgres server}"
+  export EVIDENCE_DIR="${TMPDIR:?}/restore-evidence"
+  source=$(mktemp -d "$TMPDIR/restore-source.XXXXXX")
+  trap 'rm -rf -- "$source"' EXIT
+  for role in baseline restore-producer; do
+    if [ "$role" = baseline ]; then
+      sha=$BASELINE_SHA; binary=base-dispatch
+    else
+      sha=$RESTORE_PRODUCER_SHA; binary=restore-producer-dispatch
+    fi
+    mkdir "$source/$role"
+    git -C ../.. archive --format=tar "$sha" > "$source/$role.tar"
+    tar -xf "$source/$role.tar" -C "$source/$role"
+    (cd "$source/$role/packages/envoy" && GOWORK="$source/$role/go.work" GOTOOLCHAIN=auto \
+      go build -ldflags "-X main.buildCommit=$sha" -o "$TMPDIR/$binary" ./cmd/dispatch)
+  done
+  name=TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments
+  mkdir -p "$EVIDENCE_DIR"
+  log="$EVIDENCE_DIR/native.log"
+  go test -tags basebuild -timeout 30m ./cmd/dispatch -run "^${name}$" -count=1 -v 2>&1 | tee "$log" &&
+    grep -q "^--- PASS: ${name} " "$log" &&
+    ! grep -q -- '--- SKIP' "$log"
+)
+```
+
+Build failures stop the subshell without closing the interactive parent shell.
+The subshell removes only its own temporary source directory, including both archives, on success or failure.
+It retains the binaries, log and evidence.
+All three pass conditions must hold:
+
+- `go test` exits 0, with `pipefail` preserving failures through `tee`, including a failed teardown.
+
+- The log contains the exact test's own `--- PASS:` line.
+
+- The log contains no `--- SKIP` line.
+
+The test creates every legacy fixture independently through the producer's real HTTP routes on a fresh `storetest.Empty` database.
+It checks the producer's health and build announcement against `RESTORE_PRODUCER_SHA`.
+It waits for SIGTERM, process exit and zero live registrations before any head migration or restore.
+Missing inputs, incorrect identities and unreadable binary stamps fail with `could not run:` and never skip.
+
+Unlike ordinary named-build comparisons, this restore test permits recorded source changes and `HEAD_SHA=BASELINE_SHA` for baseline-red.
+It requires the actual checkout's HEAD to equal `HEAD_SHA` and refuses `ENVOY_TEST_GO_OVERLAY`.
+It records the exact patch from `git -c core.quotePath=true diff --binary --full-index --no-ext-diff --no-textconv "$HEAD_SHA" --`.
+It keeps even an empty patch, with its SHA-256, and records each untracked source path and content digest.
+Source snapshots before and after the build and run must agree, including after a failure.
+Other named-build comparisons still require distinct commits and strict clean source.
+
+The tested head retains `headBuildStamp` (`1150115011501150115011501150115011501150`), separate from its source commit.
+The restore commands and head server use that same recorded binary.
+The existing per-test evidence directory retains `manifest.json`, source patches and raw health answers on every outcome.
+The manifest includes raw producer announcement evidence and the actual binary stamps read from Go build information.
+Baseline and producer entries include their committed source-archive digests.
+The `tested_head` entry instead identifies the actual source commit, recorded changes and tested binary.
+Without `EVIDENCE_DIR`, the verbose Go log retains the manifest and tracked patch bytes.
+Without a persistent patch file, `source_patch_file` is explicitly empty.
+The log prints the full tracked patch before building, and prints it again only when the bytes change.
 
 ### Standalone version readers
 

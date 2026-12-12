@@ -72,9 +72,9 @@
         "@legion/test-fixtures": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.30.0",
         "bun-types": "latest",
-        "compound-engineering": "github:EveryInc/compound-engineering-plugin#compound-engineering-v3.39.0",
+        "compound-engineering": "file:../pi-legion/compound-engineering-bea80fcea450cae35de947d0e35494c80a62d81d.tgz",
         "nats": "^2.29.2",
-        "superpowers": "github:obra/superpowers#v7.0.2",
+        "superpowers": "file:../pi-legion/superpowers-22f0b463e7a5e579904dd6211a520321035526f7.tgz",
         "typescript": "^5.3.0",
         "zod": "4.3.6",
       },
@@ -221,8 +221,8 @@
       "name": "@sjawhar/pi-legion",
       "version": "18.14.1",
       "dependencies": {
-        "compound-engineering": "github:EveryInc/compound-engineering-plugin#compound-engineering-v3.39.0",
-        "superpowers": "github:obra/superpowers#v7.0.2",
+        "compound-engineering": "file:./compound-engineering-bea80fcea450cae35de947d0e35494c80a62d81d.tgz",
+        "superpowers": "file:./superpowers-22f0b463e7a5e579904dd6211a520321035526f7.tgz",
       },
       "devDependencies": {
         "@biomejs/biome": "2.5.15",
@@ -1491,7 +1491,7 @@
 
     "common-ancestor-path": ["common-ancestor-path@2.0.0", "", {}, "sha512-dnN3ibLeoRf2HNC+OlCiNc5d2zxbLJXOtiZUudNFSXZrNSydxcCsSpRzXwfu7BBWCIfHPw+xTayeBvJCP/D8Ng=="],
 
-    "compound-engineering": ["compound-engineering@github:EveryInc/compound-engineering-plugin#bea80fc", { "dependencies": { "citty": "^0.1.6", "js-yaml": "^4.1.0" } }, "EveryInc-compound-engineering-plugin-bea80fc", "sha512-ZQzz+9uk1jnd0zzINfO+XecoA0HRARRdwP+9xPkldIyeDEs+M++AUZn+RYke5PimIVVixuLq99rFMQlW77Hidw=="],
+    "compound-engineering": ["compound-engineering@../pi-legion/compound-engineering-bea80fcea450cae35de947d0e35494c80a62d81d.tgz", { "dependencies": { "citty": "^0.1.6", "js-yaml": "^4.1.0" } }, "sha512-4Z2glDsGpTccJyar52TEgDvQVSq6lTwGh3NRBGUUKBuVIYHeGQffoFB0ysx6YUoo4rk72HqwwelmorQSj6x3bQ=="],
 
     "consola": ["consola@3.4.2", "", {}, "sha512-5IKcdX0nnYavi6G7TtOhwkYzyjfJlatbjMjuLSfE2kYT5pMDOilZ4OvMhi637CcDICTmz3wARPoyhqyX1Y+XvA=="],
 
@@ -2461,7 +2461,7 @@
 
     "stylis": ["stylis@4.4.0", "", {}, "sha512-5Z9ZpRzfuH6l/UAvCPAPUo3665Nk2wLaZU3x+TLHKVzIz33+sbJqbtrYoC3KD4/uVOr2Zp+L0LySezP9OHV9yA=="],
 
-    "superpowers": ["superpowers@github:obra/superpowers#c62ffea", {}, "obra-superpowers-c62ffea", "sha512-AS0GOB1JDGWeMcsnTAhFEwwGVKT79KA0t1de14RYcP6zzP3kT2Hr0ZBvAQLYsRV3fjhLZWkp6pzNWBuR0Eo9ug=="],
+    "superpowers": ["superpowers@../pi-legion/superpowers-22f0b463e7a5e579904dd6211a520321035526f7.tgz", {}, "sha512-gUFl5xdd9V/nP/66AJPFH6B3ba79Zj1ERFrDklkxCypaQuLBRCTqNjaG62GzKjtZS6QHEZX4LzpuWVAAfblmsw=="],
 
     "supports-color": ["supports-color@10.2.2", "", {}, "sha512-SS+jx45GF1QjgEXQx4NJZV9ImqmO2NPz5FNsIHrsDjh2YsHnawpan7SNQ1o8NuhrbHZy9AZhIoCUiCeaW/C80g=="],
 
@@ -2674,6 +2674,10 @@
     "@milkdown/components/nanoid": ["nanoid@6.0.1", "", { "bin": { "nanoid": "bin/nanoid.js" } }, "sha512-3wVS3i51pE2pi1k5FFL/95BGfVS0kSsvDVuGXHOtxox/TywUmtgq+3qiTOTbs9J7KfHaXPiN171k/A6dBnaXFw=="],
 
     "@milkdown/utils/nanoid": ["nanoid@6.0.1", "", { "bin": { "nanoid": "bin/nanoid.js" } }, "sha512-3wVS3i51pE2pi1k5FFL/95BGfVS0kSsvDVuGXHOtxox/TywUmtgq+3qiTOTbs9J7KfHaXPiN171k/A6dBnaXFw=="],
+
+    "@sjawhar/pi-legion/compound-engineering": ["compound-engineering@./compound-engineering-bea80fcea450cae35de947d0e35494c80a62d81d.tgz", { "dependencies": { "citty": "^0.1.6", "js-yaml": "^4.1.0" } }, "sha512-4Z2glDsGpTccJyar52TEgDvQVSq6lTwGh3NRBGUUKBuVIYHeGQffoFB0ysx6YUoo4rk72HqwwelmorQSj6x3bQ=="],
+
+    "@sjawhar/pi-legion/superpowers": ["superpowers@./superpowers-22f0b463e7a5e579904dd6211a520321035526f7.tgz", {}, "sha512-gUFl5xdd9V/nP/66AJPFH6B3ba79Zj1ERFrDklkxCypaQuLBRCTqNjaG62GzKjtZS6QHEZX4LzpuWVAAfblmsw=="],
 
     "@tailwindcss/node/magic-string": ["magic-string@0.30.21", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.5" } }, "sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ=="],
 

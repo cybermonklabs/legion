@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
-func prepareStartup() (prepared *startupState) {
+func prepareStartup() *startupState {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	env := processSettings()
 	if len(os.Args) > 1 {
@@ -91,18 +91,6 @@ func prepareStartup() (prepared *startupState) {
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	// The return transfers cleanup to main; a panic before it must still run these defers.
-	defer func() {
-		if prepared == nil {
-			cancel()
-		}
-	}()
-	// The profiler binds first, before NATS, migrations and the rest of boot, so a slow or hung
-	// boot can be profiled and a port clash refuses the boot before anything connects.
-	if _, err := startPprof(ctx, boot.PprofAddr); err != nil {
-		slog.Error("dispatch: pprof", "error", err)
-		os.Exit(1)
-	}
 	return &startupState{
 		env:         env,
 		boot:        boot,

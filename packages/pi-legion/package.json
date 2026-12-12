@@ -53,8 +53,8 @@
     "zod": "4.3.6"
   },
   "dependencies": {
-    "compound-engineering": "github:EveryInc/compound-engineering-plugin#compound-engineering-v3.39.0",
-    "superpowers": "github:obra/superpowers#v7.0.2"
+    "compound-engineering": "file:./compound-engineering-bea80fcea450cae35de947d0e35494c80a62d81d.tgz",
+    "superpowers": "file:./superpowers-22f0b463e7a5e579904dd6211a520321035526f7.tgz"
   },
   "bundledDependencies": [
     "superpowers",
