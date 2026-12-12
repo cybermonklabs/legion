@@ -87,6 +87,34 @@ func retroWakeTask(id string) bool { return strings.HasPrefix(id, retroWakeTaskP
 // (RetroWakeTaskID).
 func (d Delivery) RetroWake() bool { return retroWakeTask(d.ID) }
 
+// WorkRevision orders assignments and real work invalidations for one claim. Zero is unknown.
+type WorkRevision uint64
+
+// WorkAdvance is an explicit sequence of work invalidations to write with a claim decision.
+// Base is the revision before the first operation; IDs are in decision order.
+type WorkAdvance struct {
+	Base WorkRevision
+	IDs  []string
+}
+
+// PhaseCompletion is a phase assignment settled by one registered session.
+type PhaseCompletion struct {
+	Session    string
+	Generation uint64
+	Phase      phase.Phase
+	PlanTask   string
+	Entry      int64
+	Revision   WorkRevision
+}
+
+// Matches reports whether this record proves that session completed this exact assignment.
+// A plan task can visit several steps in one phase, so an unnumbered step cannot distinguish them.
+func (p PhaseCompletion) Matches(session string, generation uint64, current phase.Phase, task string, entry int64, revision WorkRevision) bool {
+	return session != "" && generation != 0 && current != "" && revision != 0 && p.Revision == revision &&
+		(current != phase.Step || entry > 0) &&
+		p.Session == session && p.Generation == generation && p.Phase == current && p.PlanTask == task && p.Entry == entry
+}
+
 // Delivery is a claim's pending task: at most one per claim, persisted, and sent only when the
 // claim is ready or idle and its connection is registered.
 //
@@ -130,11 +158,16 @@ type Delivery struct {
 	// transition raised on the role's phases row when that entry handed this role work, which
 	// stands on the row beside the task itself. It is what tells one phase entry from the next
 	// within a run, so a turn that outlived its phase cannot complete the phase's next entry
-	// (intake.EntryFence). Zero for a task of no entry: an operator's own, every start of no entry
-	// (record.SuperviseRequest.Entry, which lists them), and every task queued before the daemon
-	// was upgraded to number them. The promotion's resume of a mid-phase worker is no such task:
-	// it carries the entry it raised (workflow.Engine.StartPromotedWorker).
+	// (intake.EntryFence). Zero for a task of no entry, including a level-entry resume; its start
+	// row uses the existing entry as a fence. The promotion's resume of a mid-phase worker carries
+	// the entry it raised (workflow.Engine.StartPromotedWorker).
 	Entry int64
+	// PhaseAssignment marks a phase task eligible to record completion. Its entry is separate
+	// because a level resume's delivery carries Entry zero for the entry handshake.
+	PhaseAssignment      bool
+	PhaseAssignmentEntry int64
+	// PhaseAssignmentRevision binds an eligible task to the claim's work revision.
+	PhaseAssignmentRevision WorkRevision
 	// CheckLook is the look and check instance this task gives the worker. ServingCheck reads it
 	// for the owed route (api/owed.go) and for what the claim is left serving when the task
 	// retires (retirePending); no report reads it, since a report's look id names its look. The
@@ -841,6 +874,9 @@ func pendingID(p *Delivery) string {
 // prompt the agent is sent all read the stored text, before a restart as after one.
 func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	id := request.ID
+	if request.PhaseAssignment && len(m.workAdvance.IDs) != 0 {
+		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
+	}
 	queued := m.given(request)
 	if pending := m.claim.Pending; pending != nil {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
@@ -942,14 +978,21 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	}
 	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
+		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask,
 		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: StartAt{StartAt: request.StartAt}}
-	if request.Row > 0 || request.Entry > 0 {
+	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
 		// so its retry queues the task. Memory changes only once the store has taken the write,
 		// so a failure the rule owes leaves nothing to make again (writeFailed).
 		stored := m.stored()
+		if request.PhaseAssignment {
+			stored.CompletedPhase = PhaseCompletion{}
+			stored.WorkAdvance = WorkAdvance{Base: m.claim.WorkRevision, IDs: []string{fmt.Sprintf("assignment:%d:%s", request.Generation, id)}}
+			stored.WorkRevision = m.claim.WorkRevision + 1
+			d.PhaseAssignmentRevision = stored.WorkRevision
+		}
 		if request.Row > 0 {
 			stored.DeliveredRows = append(slices.Clone(m.claim.DeliveredRows), request.Row)
 		}
@@ -963,6 +1006,11 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 			return err
 		}
 		m.claim.DeliveredRows, m.claim.GivenEntry, m.claim.Handshake = stored.DeliveredRows, stored.GivenEntry, stored.Handshake
+		m.claim.CompletedPhase = stored.CompletedPhase
+		if request.PhaseAssignment {
+			m.claim.WorkRevision = stored.WorkRevision
+			m.claim.WorkRevisionOp = stored.WorkAdvance.IDs[0]
+		}
 	} else if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, d)); err != nil {
 		return err
 	}
@@ -2211,17 +2259,8 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // that wait, rebuilds the machine from the store, where a run left unwritten would refuse the
 // completion the worker's next turn reports.
 //
-// A refusal that says the claim holds no such delivery (ErrNoSuchDelivery) is read as the
-// retirement the store has already made rather than as a failure. The store runs the claim write
-// and the fenced delete in one transaction, so a delete that removed no row with nothing stored
-// under the claim at all is a retirement some earlier call committed — this one, whose answer a
-// broken connection lost. Memory moves to match the store, because the delivery is gone there: a
-// machine that went on holding it would call this function again at the head of every decision
-// (settle) and be refused the same way every time, and each refusal drops that claim's event for
-// good (supervisor.decisionFailed in internal/daemon), which is the opposite of what the owed
-// write exists to do. The claim write is marked owed all the same, because the same transaction
-// rolled it back with the delete, so what the store holds of the claim is older than what this
-// retirement wrote; the repair at the claim's next decision is what records it.
+// ErrNoSuchDelivery means an earlier retirement committed its claim write and deletion together.
+// The later claim write remains owed, preserving any actions and decisions it carries.
 //
 // The store's other refusal of a delete that removed no row — the claim's row holding a delivery
 // under another id (ErrOtherDelivery) — is no retirement already made, and is returned as the
@@ -2267,6 +2306,10 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // (ErrNoSuchDelivery, ErrOtherDelivery) whole. A stop that fails again stops the retirement here,
 // with nothing retired, for the next decision's repair and settle to make in that same order.
 func (m *Machine) retirePending(ctx context.Context) error {
+	return m.retirePendingWithCompletion(ctx, false)
+}
+
+func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed bool) error {
 	if len(m.owedStops()) > 0 {
 		if err := m.putClaimAndPending(ctx); err != nil {
 			return m.claimWriteFailed("PauseStopped", err)
@@ -2278,6 +2321,17 @@ func (m *Machine) retirePending(ctx context.Context) error {
 	m.disarm(TimerPromptRetry)
 	m.disarm(TimerAdoptionRetry)
 	retired := m.stored()
+	var completion PhaseCompletion
+	if completed && p.PhaseAssignment {
+		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
+			PlanTask: p.PlanTask, Entry: p.PhaseAssignmentEntry, Revision: p.PhaseAssignmentRevision}
+		if completion.Matches(retired.Session, p.Generation, p.Phase, p.PlanTask, p.PhaseAssignmentEntry, m.claim.WorkRevision) {
+			retired.CompletedPhase = completion
+			retired.CompletionWrite = completion
+		} else {
+			completion = PhaseCompletion{}
+		}
+	}
 	if !p.ConfirmedAt.IsZero() {
 		retired.ServingGeneration, retired.ServedEntry, retired.ServingCheckLook, retired.ServingRetroRun =
 			m.claim.ServingRun(), m.claim.ServingEntry(), m.claim.ServingCheck(), m.claim.ServingRetro()
@@ -2303,11 +2357,21 @@ func (m *Machine) retirePending(ctx context.Context) error {
 		m.recorded(ctx, err)
 		return err
 	}
+	if err != nil {
+		retired.CompletedPhase = m.claim.CompletedPhase
+	}
 	// The prompts the retired task waited on a result for go with it (Machine.outstanding): their
 	// results answer a task the claim no longer holds, and the fence drops them, so a newer task
 	// queue puts in its place is never taken for the turn one of them runs. So does the doubt of
 	// its confirmation (Machine.restoredDoubt), which names a task the claim no longer holds.
+	writtenWork := retired.WorkAdvance
+	retired.WorkAdvance = WorkAdvance{}
+	retired.CompletionWrite = PhaseCompletion{}
 	m.claim, m.unsaved = retired, false
+	if err == nil {
+		m.confirmWork(writtenWork)
+	}
+	m.completedTask = ""
 	m.forgetOutstanding()
 	m.clearRestoredDoubt()
 	switch {
@@ -2320,6 +2384,7 @@ func (m *Machine) retirePending(ctx context.Context) error {
 	case err != nil:
 		// Owed: the retirement stands in memory and on the mark, for the repair to make.
 		m.oweWrite("RetireDelivery", err)
+		m.owedWrite.completion = completion
 		m.owedWrite.retire = p.ID
 		m.recorded(ctx, err)
 		return err
@@ -2682,10 +2747,10 @@ func (m *Machine) tellStartRefused(ctx context.Context, p *Delivery, err error) 
 // delivery is unconfirmed is re-sent under the same id and answered by the shim without a second
 // turn, so its worker is never prompted again, and an idle claim holding a confirmed delivery holds
 // one nothing retires. Once the write holds, the workflow is told the agent took its work
-// (Deps.TaskConfirmed): a root whose wait that untaken task held is decided on this fact rather
-// than at the next tick. A write that failed tells no one, and one the rule owes is owed: the
-// claim it carries is the claim memory holds from here on — the turn started whether or not the
-// row says so — so the write is marked and made again at the claim's next decision
+// (Deps.TaskConfirmed): a root whose wait that untaken task held is decided at the pass this fact
+// owes rather than at the next tick. A write that failed tells no one, and one the rule owes is
+// owed: the claim it carries is the claim memory holds from here on — the turn started whether or
+// not the row says so — so the write is marked and made again at the claim's next decision
 // (claimWriteFailed). The mark is taken beside saved rather than instead of it, and saved still
 // sees the same error, because the two say different things: saved is the delivery's own, and
 // settle writes it again before the next decision, where the mark is the claim's.
@@ -2957,7 +3022,9 @@ func (m *Machine) settle(ctx context.Context) error {
 			return nil
 		}
 	}
-	return m.retirePending(ctx)
+	completed := turnOver && !suspended && p.Ran && m.completedTask == p.ID &&
+		m.claim.State != StateFailed && m.claim.State != StateRetired && !m.claim.answeredOpenRound()
+	return m.retirePendingWithCompletion(ctx, completed)
 }
 
 // sendUnproven is whether the pending task's confirmation is in doubt (confirmationInDoubt, which
@@ -3145,10 +3212,8 @@ const outOfMemoryTask = outOfMemoryStatement + outOfMemoryGuidance
 const (
 	outOfMemoryStatement = "Your pod ran out of memory. Kubernetes ended the container that runs " +
 		"every role of this issue, with the reason OOMKilled, and that end is what stopped your turn. "
-	outOfMemoryGuidance = "The work that filled the pod can be another role's, not yours. An issue pod runs no heavy " +
-		"build and no whole test suite, so read skill://legion-worker/references/tools.md before you " +
-		"run such work again, and send it to CI on the pull request or where your deployment's " +
-		"instructions say.\n\n"
+	outOfMemoryGuidance = "The work that filled the pod can be another role's, not yours. Run a heavy build or a whole test " +
+		"suite in CI or where your deployment's instructions say.\n\n"
 )
 
 // outOfMemoryNote is the out-of-memory note in front of a task taken back from a turn its pod's

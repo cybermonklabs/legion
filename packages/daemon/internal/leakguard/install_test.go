@@ -631,7 +631,7 @@ func TestAHelpRunThatEndsWithNoExitIsRefusedNamingWhy(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			parent := t.TempDir()
 			pidFile := filepath.Join(parent, "help-pid")
-			body := served(t, wholeCheck(t, "#!/bin/sh\necho 'LEAK CHECK: reading the rules' >&2\necho $$ >'"+pidFile+"'\n"+holdUntilEnd(t)+"\n"))
+			body := served(t, wholeCheck(t, "#!/bin/sh\necho 'LEAK CHECK: reading the rules' >&2\necho $$ >"+shQuote(pidFile)+"\n"+holdUntilEnd(t)+"\n"))
 			dir, build := filepath.Join(parent, "leak-check"), t.TempDir()
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			done := make(chan struct{})
@@ -967,7 +967,7 @@ func TestAMemberIsNeverWrittenThroughWhatARoleLeftAtItsPath(t *testing.T) {
 			t.Run(tc.name+" at "+at.name, func(t *testing.T) {
 				dir := filepath.Join(t.TempDir(), "leak-check")
 				target := filepath.Join(t.TempDir(), "target")
-				err := beforeTheFirstWrite(t, filepath.Join(filepath.Dir(dir), ".leak-check-install-*"), func(staging string) (string, error) {
+				err := beforeTheFirstWrite(t, filepath.Dir(dir), ".leak-check-install-*", func(staging string) (string, error) {
 					path := filepath.Join(staging, at.path)
 					return path, tc.plant(path, target)
 				}, "the install beside "+tc.name, func() error {
@@ -1070,7 +1070,7 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 // (exit 1, standard output only), as verifyServed runs it. leak-check-v39's run names, on one
 // line, a machine of the check's owner and a script named after it, which this public repository
 // names nowhere: its fixture writes `example-devbox` for that machine's name in both, and is
-// otherwise the run's standard output byte for byte. leak-check-v40 and leak-check-v44 have
+// otherwise the run's standard output byte for byte. leak-check-v40 and leak-check-v45 have
 // leak-check-v39's public-leak-check.sh byte for byte, and the --help of each, run the same way,
 // prints leak-check-v39's standard output: the fixture of leak-check-v39 is also their help, so
 // neither has a row of its own.

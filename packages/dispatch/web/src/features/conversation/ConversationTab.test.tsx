@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -56,6 +57,8 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { CONTROL_LABELS } from "../issue-page/page-words";
+import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -639,7 +642,7 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
     messages: [
       thread(
         message("message-1", {
-          deliveries: [attempt({ error: "no live session s1", state: "failed" })],
+          deliveries: [attempt({ error: `${NO_LIVE_SESSION} s1`, state: "failed" })],
           target: "session:s1",
         })
       ),
@@ -649,7 +652,7 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient, true));
 
   try {
-    await screen.findByText(/Failed: no live session s1/);
+    await screen.findByText(new RegExp(`Failed: ${NO_LIVE_SESSION} s1`));
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     const turns = screen.getByRole("list", { name: "Conversation turns" });
     expect(within(turns).getByRole("button", { name: "Reply" })).toBeTruthy();
@@ -1238,6 +1241,47 @@ test("a handoff's words are drawn from the trees the server sends, its JSON as J
     );
   } finally {
     view.unmount();
+    stub.restore();
+  }
+});
+
+// A field of JSON is drawn in a box no taller than 16 rem, which scrolls once its text runs past
+// it, and Firefox makes a box that scrolls a Tab stop of its own: the box is then a region named
+// as the issue page names its own box of a handoff's JSON text. The test's DOM loads no
+// stylesheet and lays nothing out, so the case gives the box its scroll and its overflow.
+test("a handoff's JSON field is a region named for what it holds while its text runs past its box", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    handoffs: [
+      handoffRecord(
+        "handoff-1",
+        1,
+        JSON.stringify({ files: ["a.ts"], summary: "Second pass" }),
+        "2026-09-10T09:00:00Z"
+      ),
+    ],
+  });
+  const sheet = document.createElement("style");
+  // Each axis by its own property: the test's DOM computes no axis from the `overflow` shorthand.
+  sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
+  document.head.append(sheet);
+  const restore = overflowing("[data-handoff-field] pre");
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    await screen.findByText("Second pass");
+    // The box is named in the microtask after the commit that draws it.
+    await act(async () => {});
+    const field = view.container.querySelector('[data-handoff-field="files"] pre');
+    expect(field).not.toBeNull();
+    expect(screen.getByRole("region", { name: CONTROL_LABELS.handoff_data_text })).toBe(
+      field as HTMLElement
+    );
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
     stub.restore();
   }
 });
@@ -2423,7 +2467,7 @@ test("a comment-delivery retry disables when the target no longer advertises the
     comments: [
       comment("comment-1", {
         body: "@Worker take a look",
-        deliveries: [mentionAttempt({ error: "no live session worker" })],
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
         mentions: [
           { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
         ],
@@ -2434,7 +2478,7 @@ test("a comment-delivery retry disables when the target no longer advertises the
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(/no live session worker/);
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
   } finally {
@@ -2454,7 +2498,7 @@ test("a comment-delivery retry to a role target checks the role's current live h
         body: "@reviewer take a look",
         deliveries: [
           mentionAttempt({
-            error: "no live session reviewer",
+            error: `${NO_LIVE_SESSION} reviewer`,
             session_id: "old-reviewer-session",
             target: "role:reviewer",
           }),
@@ -2467,7 +2511,7 @@ test("a comment-delivery retry to a role target checks the role's current live h
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(/no live session reviewer/);
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} reviewer`));
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(/role:reviewer no longer supports Send\./)).toBeTruthy();
   } finally {
@@ -2482,7 +2526,7 @@ test("a comment-delivery retry guards a same-tick double click to exactly one at
     comments: [
       comment("comment-1", {
         body: "@Worker take a look",
-        deliveries: [mentionAttempt({ error: "no live session worker" })],
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
       }),
     ],
   });
@@ -2567,7 +2611,7 @@ test("a root targeted-message retry checks the role's current holder after a han
           deliveries: [
             attempt({
               delivery: "steer",
-              error: "no live session old-reviewer-session",
+              error: `${NO_LIVE_SESSION} old-reviewer-session`,
               session_id: "old-reviewer-session",
               state: "failed",
             }),
@@ -2616,7 +2660,7 @@ test("a reply's targeted-message retry checks the thread's current role holder a
             deliveries: [
               attempt({
                 delivery: "steer",
-                error: "no live session old-reviewer-session",
+                error: `${NO_LIVE_SESSION} old-reviewer-session`,
                 message_id: "message-2",
                 session_id: "old-reviewer-session",
                 state: "failed",
