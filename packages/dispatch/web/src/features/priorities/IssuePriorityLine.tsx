@@ -246,9 +246,10 @@ export function IssuePriorityLine({
   // that could say it instead. It says it on today's page as well as on the new one (the
   // design's 11.2, Where it sits; step 9's review, fix 29), from the one word list. Its name
   // then begins with the words it draws and ends with the joining word and the issue's key
-  // ("Add a priority to CORE-1"), so a voice user says what they read (WCAG 2.5.3 Label in
-  // Name). Everywhere else it draws "+" and is named "Edit priorities", as the labels' trigger
-  // is named "Edit labels". While the write and the reads after it hold the trigger, it says
+  // ("Add a priority to" followed by that key), so a voice user says what they read
+  // (WCAG 2.5.3 Label in Name). Everywhere else it draws "+" and is named "Edit priorities",
+  // as the labels' trigger is named "Edit labels". While the write and the reads after it hold
+  // the trigger, it says
   // "Saving priorities…" in place of either, as the labels' says "Saving labels…", and is named
   // by those words (`savingPriorityTriggerName`); `priorityTriggerName` gives every other name.
   const addWords = inRow && advances.length === 0 ? SHARED_CONTROL_LABELS.add_priority : null;

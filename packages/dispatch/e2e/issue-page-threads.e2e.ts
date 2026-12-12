@@ -1303,8 +1303,8 @@ test("an open ask opened in Threads is the ask card, with its thread and its one
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
     await openRow(page, key, ask);
-    // The record of a question is the one ask card and nothing else (dispatch://INFRA-6758,
-    // the design's 9.1 and 17.7): its head, its ask body, and its own thread where the record
+    // The record of a question is the one ask card and nothing else (the design's 9.1 and 17.7):
+    // its head, its ask body, and its own thread where the record
     // drew entries of its own before.
     const card = openedRecord(page).locator(`[data-ask-card="${ask}"]`);
     await expect(card, "the open ask is drawn by other than one ask card").toHaveCount(1);
@@ -2511,7 +2511,7 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
     await openRow(page, key, seed.asks.open);
     // A question's record is the ask card, whose Ask back writes the reply on the ask itself
     // (`inbox/useAskAnswerForm.ts`), where the record's own reply control wrote it under the
-    // entry it answered (dispatch://INFRA-6758, the design's 9.1).
+    // entry it answered (the design's 9.1).
     const card = openedRecord(page).locator(`[data-ask-card="${seed.asks.open}"]`);
     await card.locator("[data-ask-answer]").fill("A reply from Threads in the open ask.");
     const sentInAsk = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);

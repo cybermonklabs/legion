@@ -67,7 +67,7 @@ test.beforeEach(resetToPlanner);
  *
  *  The header's one control is its "⋯" menu, which holds Copy reference and the session's copy
  *  handles: the design's Part 2, 9.4 gives the menu the copy icon's own place, so the icon no
- *  longer stands beside it (INFRA-6758's architect, 2026-12-03). Each check below is the one it
+ *  longer stands beside it. Each check below is the one it
  *  was, read of that control. */
 async function blockLayout(header: Locator) {
   const reading = await readAtHostWidth(header, ANSWERED_BLOCK);
@@ -136,8 +136,8 @@ const BLOCK_HEADER_ROWS = {
  * The heights below are this tree's, each under `main`'s at the same width (`MAIN_BLOCK_HEIGHT`
  * holds it to that): the header's one control is the "⋯" menu now, at the design language's own
  * 28 px rather than the copy control's 44 px touch box, so the rows are shorter while their
- * count is unchanged (the design's Part 2, 9.4; Part 5, 21.2 rule 3; INFRA-6758's architect,
- * 2026-12-03). The row runs with touch on, so the 44 px touch floor applies to every button
+ * count is unchanged (the design's Part 2, 9.4; Part 5, 21.2 rule 3). The row runs with touch
+ * on, so the 44 px touch floor applies to every button
  * below 1280 px that is not a design control (`web/src/styles.css`). A label that makes the
  * header taller, or pushes "Answered by" to a row of its own at 1024, fails it. A phone's
  * 305 px header is held to its rows alone: `main` wrapped who asked onto two lines there,

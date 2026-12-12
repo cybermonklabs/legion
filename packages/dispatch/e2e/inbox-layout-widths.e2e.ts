@@ -564,7 +564,7 @@ test("from the split width to 2560 px the Inbox leaves no empty band wider than 
         await expect(page.locator("[data-inbox-row]")).toHaveCount(12);
         await page.mouse.move(0, 0);
         // The words the column shows, not a hidden name that holds them too: a shared list's
-        // trigger carries its own name in a `hidden` span ("Snooze CORE-1: Ship it today?"),
+        // trigger carries its own name in a `hidden` span (Snooze, the issue key and its title),
         // which `getByText` matches and no reader sees.
         await expect(
           inboxPane(page).getByText(words).filter({ visible: true }).first()
@@ -1690,7 +1690,7 @@ function columnsAtOneX(rows: readonly DrawnRow[]): string[] {
 // line two the approval mark, the text and the age; only the title and the text shorten, left
 // out under 40 px. No row holds Copy reference or Dismiss: the open item's head holds them, and
 // `e` and the selection bar take a thread row out. The approval mark's rules, and the view of
-// handled items' Move to Inbox, pass only at a head that holds #6927's and INFRA-8121's merges.
+// handled items' Move to Inbox, require the approval-mark and handled-items changes.
 // SLOW(>=2s): twenty items seeded, then the list read at five places under two pointers.
 test("a list row holds the avatar, the checkbox by pointer, the status, the key, the title, the priority and the urgency, then the approval mark, the text and the age, and no Dismiss or Copy reference", async ({
   browser,
@@ -2096,7 +2096,7 @@ async function checkboxByHand(page: Page, at: string): Promise<void> {
 /** The open item's head holds Copy reference in its menu, a thread's head holds Dismiss, and an
  *  ask's or an approval request's holds none; `e` and the selection bar's Dismiss take a thread
  *  row out; and in the view of handled items a dismissed thread's row and its head keep Move to
- *  Inbox (that view is INFRA-8121's, whose merge this reading waits for). */
+ *  Inbox (this reading requires that view). */
 async function headsAndDismissals(page: Page, wants: CompactWants): Promise<void> {
   const byKind = (kind: string) =>
     [...wants].filter(([, want]) => want.kind === kind).map(([id]) => id);

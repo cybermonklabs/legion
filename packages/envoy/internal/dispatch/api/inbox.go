@@ -17,7 +17,7 @@ import (
 )
 
 // inboxIssue is the issue an ask-owned row names. Status is the Inbox's alone: its row and its
-// ask card draw the issue's status as an icon beside the key (INFRA-6758), and the other reads
+// ask card draw the issue's status as an icon beside the key, and the other reads
 // that carry this shape leave it out.
 type inboxIssue struct {
 	Key      string  `json:"key"`

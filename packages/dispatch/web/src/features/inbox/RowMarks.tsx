@@ -143,8 +143,7 @@ export function RowStatusMark({ status }: { status: string | undefined }): React
 /** The urgency's word in its `row` place (`UrgencyWord`) in a fixed 64 px column beside the
  *  priority's, kept empty on a row with none, so every row's urgency stands at one x. The
  *  architect approved 64 px at both layouts instead of the mock's 56 px: Blocking measures
- *  57.84375 px in the Inbox's existing font (plan v65,
- *  dispatch://INFRA-6758/comment/d19a2ccb-6ad8-4f7f-a4ef-3f5932450810). */
+ *  57.84375 px in the Inbox's existing font (plan v65). */
 export function RowUrgencyColumn({ urgency }: { urgency: AskUrgency | null }): ReactNode {
   return (
     <span className="flex w-16 shrink-0 items-center" data-inbox-urgency-column="">
@@ -153,7 +152,7 @@ export function RowUrgencyColumn({ urgency }: { urgency: AskUrgency | null }): R
   );
 }
 
-/** The words of a step's document's approval, as the issue page says them (INFRA-4948's R2): no
+/** The words of a step's document's approval, as the issue page says them: no
  *  document, or one still a draft, is "Not requested". */
 function approvalWords(line: ApprovalGateLine): {
   readonly changed: boolean;
@@ -199,7 +198,7 @@ const APPROVAL_TONES: Record<string, string> = {
 
 /**
  * Where the row's issue's approval stands, as words at the start of line two (the panels
- * design, 18.2; the architect's ruling, dispatch://INFRA-6758/comment/a06cf9db-14f3-46c6-8d48-38ebda7f2cc7):
+ * design, 18.2):
  * `Approved v<N>`, `Approved v<N> · changed since`, `Awaiting approval`, `Changes requested` or
  * `Not requested`, the step's name first where the project gates more than one step and this
  * build names that step (`Verification · Awaiting approval`, `gateStepLabel`); a step it does not

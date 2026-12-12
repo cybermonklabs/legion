@@ -1,4 +1,4 @@
-/** The seeds of `header-ask-card.e2e.ts` (dispatch://INFRA-6758, c-fixes and c-quality): each
+/** The seeds of `header-ask-card.e2e.ts` (c-fixes and c-quality): each
  *  is made-up data shaped as one of R1's copied issues, since this repository is public and names
  *  no real person or project. Every row seeds its own through these helpers. */
 import { deflateSync } from "node:zlib";
@@ -151,7 +151,7 @@ export interface OpenAskSeed {
 }
 
 /**
- * An open question on an issue, shaped as INFRA-672's ask (the design's 17.1): a backlog issue
+ * An open question on an issue (the design's 17.1): a backlog issue
  * at P1, a question with two options (`options`, `OPTIONS` with no description unless a row
  * names its own), asked of the reader, with `replies` replies.
  */
@@ -453,7 +453,7 @@ const ROOT_REPOSITORY =
  *  768 px up, 3 on a phone), so the group draws its "+N" pill, which the height audit reads. */
 const ROOT_LABELS = Array.from({ length: 12 }, (_, index) => `area-${index + 1}`);
 
-/** An issue shaped as INFRA-1196, the root of a tree: a long title, P0, in progress, with two
+/** An issue at the root of a tree: a long title, P0, in progress, with two
  *  children, a long repository of its own and more labels than its sidebar group shows. */
 export async function seedRootIssue(): Promise<string> {
   const key = await project();
@@ -472,7 +472,7 @@ export async function seedRootIssue(): Promise<string> {
   return issue.key;
 }
 
-/** An approval request shaped as INFRA-6366's (the design's 17.3): the spec at version 2, with
+/** An approval request (the design's 17.3): the spec at version 2, with
  *  version 1 approved before it, and `replies` replies under the request. */
 export async function seedApprovalWithReplies(replies = 3): Promise<OpenAskSeed> {
   const issue = await newIssue("The ledger's rollout order", {
@@ -496,18 +496,18 @@ export async function seedApprovalWithReplies(replies = 3): Promise<OpenAskSeed>
 /** How many questions wait on the reader beside the approval request on the issue row 26 reads
  *  the Review group on (`seedApprovalOnALongDashboard`). The Dashboard draws the first five
  *  items of what waits (`dashboard/WaitingList.tsx`'s `WAITING_STEP`) with More under them, so
- *  this is more than the list draws at once, as INFRA-481's own is. */
+ *  this is more than the list draws at once. */
 const LONG_DASHBOARD_ASKS = 8;
 
 /** An approval request that waits on the reader, on an issue whose Dashboard is of real length,
- *  as INFRA-481's copy is: eight questions wait on the reader beside the request, each handed
+ *  with eight questions waiting on the reader beside the request, each handed
  *  to her and replied to by the agent that asked, so each is an item of what waits on her and
  *  the Dashboard's list draws its first five with "Show the next five · 4 left" under them
  *  (`dashboard/WaitingList.tsx`). With options to draw, the list fills the column above the
  *  sidebar on a phone, where the sidebar stands after the body (the design's 11.2).
  *  Row 26 reads the Review group's controls on it: at `929e82fb` the group was drawn in the
  *  first quiet moment of that filling and carried thousands of pixels down the page by the rest
- *  of it (dispatch://INFRA-6758/comment/257ac11d-e0e7-474e-a032-1f22161d247e). The glue audit's
+ *  of it. The glue audit's
  *  own surface reads the control under the list (`header-ask-card.e2e.ts`'s `GLUED_PARTS`). */
 export async function seedApprovalOnALongDashboard(): Promise<OpenAskSeed> {
   const issue = await newIssue(
@@ -550,7 +550,7 @@ export async function seedApprovalOnALongDashboard(): Promise<OpenAskSeed> {
   return { askId: opened.ask.id, issueKey: issue.key };
 }
 
-/** An approval request shaped as INFRA-481's sample on the preview (R1's list, item 9): the spec
+/** An approval request from R1's list, item 9: the spec
  *  approved at version 1 by a person, then written again to version 2, a Verification document
  *  at version 1, and one request that covers spec v2 and verification.md v1 together (opened with
  *  `include_verification`), with two replies under it. */
@@ -621,7 +621,7 @@ const loader = {
 };
 
 /** Three open questions on one issue, each made the way one of the owner's Inbox held
- *  (dispatch://INFRA-6758, c-fixes row 11): one through the route `dispatch ask` uses, handed to
+ *  (c-fixes row 11): one through the route `dispatch ask` uses, handed to
  *  the reader; one a document's ask block holds; and one a load seeds, an agent's question with
  *  options and no block, under an issue whose thread holds replies, as LAY-10's did. Each waits
  *  on the reader, so the Inbox lists all three. */
@@ -687,7 +687,7 @@ export async function seedThreeOpenQuestions(): Promise<ThreeQuestionsSeed> {
 const DECISION_BLOCK = "boot-image";
 
 /** The text of a document that holds one ask block, `blockId`, with two choices: the agent's
- *  `boot-test-envs.md` of LINUX-1622's sample. */
+ *  `boot-test-envs.md`. */
 function bootDocument(blockId: string): string {
   return [
     "# Boot test environments",
@@ -721,7 +721,7 @@ interface DecisionBlockSeed extends OpenAskSeed {
   sessionId: string;
 }
 
-/** A decision asked in an ask block, shaped as LINUX-1622's sample on the preview (R1's list,
+/** A decision asked in an ask block (R1's list,
  *  item 10): a document that is not the spec, `boot-test-envs.md`, written by the agent, holds a
  *  block with two choices, and `replies` replies stand under the ask the block opened. With
  *  `handles` the asking session stamps the title it gave itself and its tmux target
@@ -779,8 +779,8 @@ export async function seedDecisionBlock({
 /** The words of the spec that `seedAnchoredAsk`'s question quotes. */
 export const ANCHOR_QUOTE = "rebuilds its index overnight";
 
-/** A question anchored to a quote of an issue's spec, shaped as INFRA-1196's margin card on the
- *  preview (R1's list, item 14), so the spec page's comments margin draws it as a card. It has an
+/** A question anchored to a quote of an issue's spec (R1's list, item 14),
+ *  so the spec page's comments margin draws it as a card. It has an
  *  issue of its own, so the root's pages that other rows read stay as `seedRootIssue` makes them. */
 export async function seedAnchoredAsk(): Promise<OpenAskSeed> {
   const key = await project();
@@ -891,10 +891,10 @@ export async function seedMarginCards(): Promise<OpenAskSeed & { decidedAskId: s
 }
 
 /** R1's shapes at once, for the 1024 px row, the audits and the surface inventory: the root
- *  (INFRA-1196's shape), an open question with two replies (INFRA-672's), an approval with
- *  replies (INFRA-6366's), the approval of two documents (INFRA-481's sample), the decision block
- *  (LINUX-1622's sample), the anchored question (INFRA-1196's margin card), an issue whose
- *  Dashboard holds more items than the list draws at once (INFRA-481's own), the one surface
+ *  issue, an open question with two replies, an approval with
+ *  replies, the approval of two documents, the decision block,
+ *  the anchored question, an issue whose
+ *  Dashboard holds more items than the list draws at once, the one surface
  *  that draws "Show the next five", and the reader's Reply row and Agent row (`seedThreadRows`),
  *  so the Inbox lists a row of every kind its short rows draw. */
 export interface R1Seeds {
@@ -1067,10 +1067,10 @@ async function referTo(seed: OpenAskSeed): Promise<void> {
 }
 
 /** The card's shapes the row "inventory: the card holds each field of Part 2" reads: the open
- *  question with three replies (INFRA-1196's preview sample), referenced once; a settled question
- *  the reader answered; an approval request with three replies (INFRA-6366's sample); a decision
- *  block ask with three replies (LINUX-1622's sample); and the anchored question (INFRA-1196's
- *  margin card), whose quote is what it is about. Nobody holds the open ones' issues, so each
+ *  question with three replies, referenced once; a settled question
+ *  the reader answered; an approval request with three replies; a decision
+ *  block ask with three replies; and the anchored question,
+ *  whose quote is what it is about. Nobody holds the open ones' issues, so each
  *  offers Assign to me. */
 export interface CardShapes {
   anchored: OpenAskSeed;
@@ -2077,7 +2077,7 @@ interface RootLinksSeed {
   readonly underIt: { readonly done: number; readonly total: number };
 }
 
-/** The root of `seedRootIssue` (INFRA-1196's shape) with a blocker and an issue it blocks, for
+/** The root of `seedRootIssue` with a blocker and an issue it blocks, for
  *  the build rows of today's sidebar and of the new page and for the Collaborators cases. Its
  *  first child has a child of its own and its second child is done, so All under it counts the
  *  subtree, each child's own included: one of three done, where the root has two children. The
@@ -2173,7 +2173,7 @@ function drainSteps(count: number): string {
  *  a one-line paragraph about 40 px tall, so these steps leave room over that 100,000 px. */
 export const TALL_DOCUMENT_STEPS = 3000;
 
-/** An approval request of a long spec, shaped as INFRA-6366's (the design's 9.6 and 17.3): the
+/** An approval request of a long spec (the design's 9.6 and 17.3): the
  *  spec of `steps` drain steps approved at version 1 by the reader, then written again up to
  *  version `versions`, each version adding one line at its end, and one request of its latest
  *  version with `replies` replies under it. The pane's pinned foot reads it with replies and
@@ -2323,8 +2323,7 @@ export async function seedAnsweredOptions(): Promise<
 
 /** Two Legion roles' session titles, each 60 characters long and holding an issue key, as a
  *  role's title does: the names c-fixes row 25 reads in the chips that name an agent, where a
- *  name that wrapped broke inside a word and inside the key (INFRA-6757's acceptance,
- *  dispatch://INFRA-6757/comment/3e696175-fcd3-4e44-9bab-6c25fcd75499). */
+ *  name that wrapped broke inside a word and inside the key. */
 export const AGENT_TITLES = {
   /** Who asked the question the reader asked back on, and who that question now waits on. */
   askedBack: "Legion reviewer HAC-1196: the header and the ask card, reads",
@@ -2546,8 +2545,8 @@ interface DocumentReferences {
 
 /** One section of the long document: prose, the references the step rests on, the formula that
  *  bounds it and the command that runs it. A section is about 2,000 px tall at 1440 px, so
- *  `LONG_DOCUMENT_SECTIONS` of them make a document of the order the owner reads (INFRA-481's,
- *  85,156 px at 1440).  */
+ *  `LONG_DOCUMENT_SECTIONS` of them make a document of the order the owner reads
+ *  (85,156 px at 1440). */
 function documentSection(
   index: number,
   picture: string | undefined,
@@ -2574,12 +2573,12 @@ const WRAPPING_ADDRESSES = 8;
  *  a line's break opportunity, so an address holding one is broken across two lines wherever
  *  the room on a line is larger than its first piece, and it then begins no line at all. A
  *  comment's address carries the hyphens of its id and an issue's the hyphen of its key, so
- *  the run cites a document of the project, whose address is `dispatch://HAC/artifact/<name>`
- *  and holds none (row 26, read at 1022 px: every address of the run was broken after a
+ *  the run cites a document of the project, whose Dispatch project-artifact address
+ *  holds none (row 26, read at 1022 px: every address of the run was broken after a
  *  hyphen of its id and the row's reach failed, `logs/infra-6758-e2e-t6-diag-tgpvg.log`). */
 const WRAPPING_DOCUMENT = "mirrorwindowreadings.md";
 
-/** Writes the project document `WRAPPING_DOCUMENT` and gives its `dispatch://` address. */
+/** Writes the project document `WRAPPING_DOCUMENT` and gives its Dispatch address. */
 async function wrappingDocumentReference(): Promise<string> {
   const readings = await createProjectDocument(await project(), {
     content: "# The mirror's window\n\nEvery reading the drain was decided on.\n",
@@ -2589,13 +2588,13 @@ async function wrappingDocumentReference(): Promise<string> {
 }
 
 /**
- * A section whose one paragraph writes the same long `dispatch://` address over and over, with
+ * A section whose one paragraph writes the same long Dispatch address over and over, with
  * a comma and a space between them. The address is one word with no break in it, and a comma
  * stays with the address before it, so every line break of that paragraph falls right before an
  * address: the words before it end at the line above, and the address stands at the start of
  * the next line while the title's own static place is where those words ended. A title left at
  * that place stands past the pane's edge and widens its scroller
- * (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775; c-fixes row 26). Eight
+ * (c-fixes row 26). Eight
  * of them reach the wrap at every width the row reads, where a run of sentences of different
  * lengths only reaches it at some of them.
  */
@@ -2624,8 +2623,8 @@ interface LongDocumentSeed extends OpenAskSeed {
 }
 
 /**
- * An approval request of a long document shaped as a real one, copied as INFRA-481's
- * `1a3f2c2a` is (`preview-load.ts` writes a copy's documents as their markdown and uploads its
+ * An approval request of a long document shaped as a real copied issue
+ * (`preview-load.ts` writes a copy's documents as their markdown and uploads its
  * pictures as artifacts of the issue, and its approval request over the version that markdown
  * made): `LONG_DOCUMENT_SECTIONS` sections of prose, each with a formula in its words and a
  * code block under it, three pictures of their own sizes among them, approved at version 1 and
@@ -2635,8 +2634,7 @@ interface LongDocumentSeed extends OpenAskSeed {
  * document is drawn and the document grows by what it then takes unless the page gave it its
  * height first, and a reference's title lands with its own read and is drawn in place of the
  * words the document holds, which reflows every paragraph holding one unless the reference
- * keeps its box (c-fixes row 26; the fault INFRA-1196's architect read at 1440, 1022 and
- * 390 px, dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 3).
+ * keeps its box (c-fixes row 26, read at 1440, 1022 and 390 px).
  */
 export async function seedLongRealDocument(): Promise<LongDocumentSeed> {
   const issue = await newIssue("The queue's drain, shard by shard, through the freeze", {
@@ -2691,9 +2689,8 @@ export async function seedLongRealDocument(): Promise<LongDocumentSeed> {
   return { askId: opened.ask.id, cited, issueKey: issue.key, pictures, specId: spec };
 }
 
-/** A parent title of 200 characters, the length INFRA-1196's architect read the fault at: a
- *  copied issue's placeholder title is this long, and real parents carry long titles too
- *  (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 4). */
+/** A parent title of 200 characters: a copied issue's placeholder title is this long,
+ *  and real parents carry long titles too. */
 const LONG_PARENT_TITLE =
   "The ledger's move to the new region, shard by shard, with the mirror held at its cap through every freeze "
     .repeat(3)
@@ -2734,11 +2731,10 @@ async function headersProject(): Promise<string> {
   return "HEADERS";
 }
 
-/** An issue under a parent in a project whose key is as wide as the pictures' - "HEADERS-1"
- *  against "INFRA-222", nine characters each - so the phone's crumb row holds what the
- *  pictures held: the seed project's own "HAC-12" is four characters narrower, and the row
- *  read it as fitting where "INFRA-222 › INFRA-481" did not
- *  (`header-481-new-390x844-whole-1.png`; row 45). */
+/** An issue under a parent in a project whose keys have nine characters, as in the pictures,
+ *  so the phone's crumb row holds what the pictures held: the seed project's own "HAC-12"
+ *  is four characters narrower, and the row read that narrower parent/child pair as fitting
+ *  where the wider pair did not (`header-481-new-390x844-whole-1.png`; row 45). */
 export async function seedWideKeyParent(): Promise<{
   issueKey: string;
   parent: { key: string; title: string };
@@ -2762,7 +2758,7 @@ export async function seedWideKeyParent(): Promise<{
 const WIDE_STRIP_DOCUMENT = "map-ci-scripts-docs.md";
 
 /** An approval request as the phone's strip draws the worst of them, which is the item the
- *  pictures read: a project whose key is as wide as theirs ("HEADERS-1" against "INFRA-6758"),
+ *  pictures read: a project whose issue keys are as wide as those in the pictures,
  *  an issue with a long title and a P1 priority, and a document whose name fills the strip's
  *  pill. Row 69 reads the strip's issue and the card's head on it at 390 px. */
 export async function seedWideStripApproval(): Promise<{
@@ -3219,7 +3215,7 @@ export async function seedInheritedRepository(): Promise<{ issueKey: string }> {
 }
 
 /** The title a Legion role's claim gives its session, which ends in the issue's key: the name
- *  the pictures show cut as "Legion architect · INFRA-…" and "INFRA-119…"
+ *  the pictures show cut inside the issue key
  *  (`doc-block-ask-linux1622-390x844.png`, `margin-anchored-1196-1440x900.png`). */
 export const KEY_ENDED_TITLE = "Legion architect, the header and the ask card · HAC-1196";
 
@@ -3273,7 +3269,7 @@ export async function seedKeyNamedAsks(): Promise<{
 /** A decision block whose ask a session with no title retracted, on an issue that is then
  *  closed: the document's current version draws the ask row's own record there
  *  (`doc/ProofDocument.tsx`'s `rowResolution={isClosed}`), which is the surface the pictures
- *  read "Retracted by session:01a1dd49…" and "LINUX-1622 · comment by session:01a1dd49…" on
+ *  read the retractor and the referenced comment's author as a raw session address
  *  (`doc-boot-test-envs-1440x900-whole-19.png`, `-390x844-whole-36.png`). The reason names a
  *  comment that same session wrote, so the record draws that comment's reference and the
  *  reference's own title names its author. */
@@ -3309,14 +3305,13 @@ export async function seedSettledBlockOfClosedIssue(): Promise<{
 }
 
 /** The words that follow the reference in `seedReferenceInProse`'s spec, which a title drawn
- *  over them hid (`issue-1196-today-1440x900-whole-3.png`: "INFRA-1098" overprinting "and of
- *  this"). */
+ *  over them hid (`issue-1196-today-1440x900-whole-3.png`: the key overprinting "and of this"). */
 export const WORDS_AFTER_REFERENCE = "and the mirror holds its cap.";
 
 /**
  * A document whose prose holds two inline references and an approval request over it. One names
  * another issue, whose title is far longer than the address it is stored as: the title drawn
- * over that address was cut to its width ("◐ INFRA-6…"). The other names a document of the
+ * over that address was cut to its width, inside the key. The other names a document of the
  * project, whose title is far shorter than its address: a title drawn over that one left the
  * rest of the address blank behind it (the triage's item 1). Both run before more words, which
  * an overprinting title hid.

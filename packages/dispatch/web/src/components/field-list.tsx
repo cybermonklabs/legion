@@ -16,7 +16,7 @@ import {
 /**
  * The field list: one column of rows, each a field's label and its value on named tracks, which
  * the Inbox's **Filter** panel, its **View** menu and the phone's options sheet draw (the panels
- * design, dispatch://INFRA-6758/artifact/panels-design-md, 4.2). A row is 12 px of inset, the
+ * design, 4.2). A row is 12 px of inset, the
  * label track (88 px, which holds the longest label of either panel, "Thread order"), 8 px, the
  * value track (140 px), 8 px, the mark track (16 px, the chevron or a ×) and 12 px of inset: 284
  * px, the panel's own width inside its 4 px inset and 1 px edge (`PanelTrigger`'s `fields`). A

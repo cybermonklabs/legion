@@ -30,8 +30,7 @@ import { stillSendingText } from "../writes/write-words";
 export const ASK_CARD_WORDS = Object.freeze({
   /** The state of an answered ask, which its head names once (`inbox/AskFrameHead.tsx`'s
    *  `askStateWord`): a settled ask that was closed rather than answered is named by how it
-   *  closed (`ASK_SHARED_WORDS.resolution`). The card draws no badge of its own beside it
-   *  (dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be, CR-1 and CR-3). */
+   *  closed (`ASK_SHARED_WORDS.resolution`). The card draws no badge of its own beside it. */
   answered: "Answered",
   /** An answered approval's state. The head adds its reviewed version, "Approved v19", or says
    *  "Changes requested", consistently with its row. */
@@ -110,7 +109,7 @@ export const ASK_APPROVAL_WORDS = Object.freeze({
   /** The quiet third send of an open approval's one note box, which posts the note as a plain
    *  reply and approves nothing: a reader who has a question about the request answers neither
    *  Approve nor Request changes to ask it (the accepted root R37, "one box"; step 9's review,
-   *  fix 6, and INFRA-6758's architect's ruling of 2026-12-03). */
+   *  fix 6). */
   reply: "Reply",
   /** While that reply is out. */
   replying: "Replying…",

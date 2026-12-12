@@ -114,8 +114,8 @@ const tables = [
   // `issues` or `priority_nodes`, so the closure below does not find it: a membership a row
   // wrote - by reparenting an issue under one that advances a priority, or by stating an
   // `advances` of its own - would otherwise stand in the next row's work table and off its
-  // fault lists, under the issue key and the priority id that row seeds again
-  // (dispatch://INFRA-6758). The fill's own row stays (`priority_members_fill`, migration
+  // fault lists, under the issue key and the priority id that row seeds again.
+  // The fill's own row stays (`priority_members_fill`, migration
   // 20261203101734): it records that the fill finished, and a reset that took it would leave
   // every read walking the issues and the server reporting a progress row that is gone.
   "priority_members",

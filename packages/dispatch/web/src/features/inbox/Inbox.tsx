@@ -1055,7 +1055,7 @@ function AnsweredCardRow({
 
 /**
  * The drawer's open row: the question's whole card, whose frame's head is the row's two lines
- * made one (dispatch://INFRA-6758; the design's Part 2, 9.1): the kind, the urgency and the
+ * made one (the design's Part 2, 9.1): the kind, the urgency and the
  * priority control beside it, the issue or document the question belongs to, the reply chip,
  * and at the right "Assign to me", Snooze and the "⋯" menu. Each control shows once, and too
  * narrow a head wraps them as whole controls. An open card draws no mark checkbox: its head
@@ -2269,8 +2269,7 @@ function InboxBody({
   /** The drawer's one open row, by its row id, or undefined while every row is closed. In the
    *  drawer a closed row is the short row with its mark checkbox, as the list's rows are, and
    *  the open one is the card: "The open row draws no mark checkbox … The checkbox comes back
-   *  when the row closes, one press away" (the design's Part 2, 9.1, the drawer's line; the
-   *  INFRA-6758 architect, dispatch://INFRA-6758/comment/42920208-8f79-4f6f-8a54-49c835ad93ab).
+   *  when the row closes, one press away" (the design's Part 2, 9.1, the drawer's line).
    *  Every row drawn as a card left the reader no way to mark one, so the bulk bar counted
    *  nothing the drawer showed. A press on a closed row opens it and a press on the open row,
    *  away from its controls (`InboxRowShell`), closes it again. */

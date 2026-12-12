@@ -105,7 +105,7 @@ function stripName(name: string): string {
  * waits on the reader: which one, at the version the request names, in the awaiting pill's
  * colour, or how many. The strip drew the request's first document's chip alone, so a request
  * whose spec stays approved while its Verification document waits read "Approved v1" there, the
- * fault this column fixes (dispatch://INFRA-6757/spec#b-r-approve). One line, as wide as that
+ * fault this column fixes. One line, as wide as that
  * chip: at 390 px the strip holds the item's key beside about 110 px of mark, and "Verification
  * v2 awaits you" whole, 172 px, pushed the key under it and More off the screen. So "awaits you"
  * is read out and shown as the mark's title, and the pill shows the document and its version.
@@ -136,7 +136,7 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
 }
 
 /**
- * An approval request's state in the card (dispatch://INFRA-6758; the design's Part 2, 9.6 row
+ * An approval request's state in the card (the design's Part 2, 9.6 row
  * 2): the document's own chip - "Awaiting approval of spec.md v2 and verification.md v1",
  * "Approved v1", "Approved by plan review v1", "Changes requested", "Approved v1 · changed
  * since" - and each document the request covers at the version it names, with whether it stands
@@ -171,7 +171,7 @@ export function ApprovalState({
   const approval = ask.kind === "approval" ? ask.approval : undefined;
   const documents = useRequestDocuments(approval, artifact !== undefined);
   // Inside `NoTooltips` the state draws in the page's colours, as the rest of the card does
-  // (`AskCard`'s palette, dispatch://INFRA-3940 R13): the document's name in the muted ink, its
+  // (`AskCard`'s palette): the document's name in the muted ink, its
   // version and what it awaits quiet, and an approved document in the page's passed colour.
   const tooltips = useTooltips();
   const page = usePageWords();

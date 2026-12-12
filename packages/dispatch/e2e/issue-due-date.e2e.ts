@@ -9,7 +9,7 @@
  * said in the pages' own sentence, with no Retry, and the page keeps the day it had.
  *
  * Both pages draw the control as the value of the `Due date` row of the sidebar, in Where it
- * sits directly after `All under it` (dispatch://INFRA-6758, the design's 11.2: the panel of
+ * sits directly after `All under it` (the design's 11.2: the panel of
  * properties each page kept it behind is gone, and the sidebar's groups always show). Today's
  * page draws the row's value as a date box `Due date of <KEY>` and, while the issue has a day, a
  * clear control `Clear the due date of <KEY>`; the new page, inside its own words, draws a button

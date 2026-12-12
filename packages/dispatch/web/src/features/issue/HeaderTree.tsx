@@ -9,7 +9,7 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { foldAncestors, foldedAncestorsLabel, useHeaderAncestors } from "./header-ancestors";
 
 /**
- * The header's tree, its first line (dispatch://INFRA-6758; the design's Part 2, 11.1 row 1):
+ * The header's tree, its first line (the design's Part 2, 11.1 row 1):
  * the project, then the issue's ancestors, then its key and the control that copies it. Each
  * part above the issue is the way back up to it. Deeper than three levels the ancestors between
  * the root and the parent fold into "… N more", which opens the whole chain. Each ancestor's
@@ -51,7 +51,7 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
         <span className="flex min-w-0 items-center gap-x-2" key={ancestor.key}>
           <Link
             // Below 768 px the ancestor keeps its whole key (`max-md:shrink-0`): the key gave
-            // way there and today's INFRA-481 read "INFRA-2" with "INFRA-481" drawn over it
+            // way there and the issue's own key was drawn over its parent's cut key
             // (`header-481-today-390x844-whole-1.png`). The title it would draw is said in the
             // link's name alone at that width, so the key is all the link takes.
             className={`min-w-0 truncate hover:underline max-md:shrink-0 ${linkHoverText}`}

@@ -210,8 +210,9 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
 }
 
 /** The labels' control in the sidebar, by the name it has for the issue as it is now
- *  (`labelsControlName`): "Add a label to CORE-1" while it has no label, "Edit labels" once it
- *  has one, and "Saving labels of CORE-1" while a save of them is out. */
+ *  (`labelsControlName`): "Add a label to" followed by the key while it has no label,
+ *  "Edit labels" once it has one, and "Saving labels of" followed by the key
+ *  while a save is out. */
 function labelsControl(
   issueKey: string,
   saving: boolean,

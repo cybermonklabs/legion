@@ -446,8 +446,7 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
       const other = body.getByRole(role, { exact: true, name: "Other" });
       await expect(other).not.toHaveAttribute("data-ask-option");
       // The box's one line of controls, left to right: the way out of the question, then what
-      // sends it - Ask back, then Answer, the filled one at the right end (CR-8 of
-      // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+      // sends it - Ask back, then Answer, the filled one at the right end.
       await expectOrdered([
         ...(surface.block ? [] : [body.getByText(surface.question, { exact: true }).first()]),
         ...options,
@@ -468,10 +467,8 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
       // puts a reply box: at the thread's end.
       if (surface.multiple) {
         // The card's thread stands in its one body, under the question and its options, with
-        // the box the reader answers in beside its newest reply (dispatch://INFRA-6758 c-fixes
-        // row 12, the owner's finding of 2026-11-30 15:58Z, which replaces rows 8 and 10 of
-        // the design's Part 2, 9.2: the options stood under the thread until then), and only
-        // once.
+        // the box the reader answers in beside its newest reply (c-fixes row 12, replacing
+        // rows 8 and 10 of the design's Part 2, 9.2), and only once.
         const thread = card.getByTestId(`thread-${surface.id(data)}`);
         await expect(thread).toContainText(ASK_TODAY.reply);
         await expect(thread).toHaveCount(1);
@@ -627,8 +624,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
-    // The new page's Threads view, with the ask opened as its record, whose root is the ask body
-    // (dispatch://INFRA-1196/spec#b-r-one-component).
+    // The new page's Threads view, with the ask opened as its record, whose root is the ask body.
     name: "the new page's Threads",
     async open(page, seed, long) {
       if (!issuePagePhone(page)) await wide(page);
@@ -938,7 +934,7 @@ test("the reading pane draws its approval in the card and the block draws the bo
     pane.getByRole("region", { name: `Document version ${data.asks.approval.version}` })
   ).toBeVisible();
   // The request stands in the card's frame, with its document inside it and its Approve under
-  // the thread rather than in the pane's head (dispatch://INFRA-6758; the design's Part 2, 9.4
+  // the thread rather than in the pane's head (the design's Part 2, 9.4
   // and 9.6, and c-fixes row 12).
   const approvalCard = ask(pane, data.asks.approval.id);
   await expect(approvalCard.locator("[data-ask-card-head]")).toBeVisible();
@@ -955,7 +951,7 @@ test("the reading pane draws its approval in the card and the block draws the bo
   await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
   // The urgency stands in the card's head now, once: the card around the document draws the
   // kind and the urgency, so the block inside it draws neither a second time
-  // (dispatch://INFRA-6758; the design's Part 2, 9.6 row 3, and c-fixes rows 11 and 13). The
+  // (the design's Part 2, 9.6 row 3, and c-fixes rows 11 and 13). The
   // document inside the card also draws the spec's other ask blocks - the seed's answered
   // decision among them - each with that ask's own urgency in its own header, so the marks are
   // read per record: this ask's one in the card's head, none in this ask's own block, and every
@@ -984,7 +980,7 @@ test("the reading pane draws its approval in the card and the block draws the bo
     )
     .toBe(1);
   // The card around the document draws the question, who asked and the answer, so the block
-  // inside that document draws no card of its own (dispatch://INFRA-6758; the design's Part 2,
+  // inside that document draws no card of its own (the design's Part 2,
   // 9.6 row 3, and c-fixes row 11).
   await expect(ask(frame, data.records.block)).toHaveCount(0);
   // The card's own body and byline: the document inside it holds the spec's other ask blocks,
@@ -1970,8 +1966,7 @@ function compareInventory(before: Inventory, after: Inventory): void {
       if (id === RESOLUTION_BADGE) {
         // `main`'s card drew how a settled question closed in a badge of its own; this card
         // names it once in its head instead, as the card's state (`ask-body/AskHeader.tsx`'s
-        // `data-ask-state-label`, `inbox/AskFrameHead.tsx`'s `data-ask-state`;
-        // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be, CR-1 and CR-3).
+        // `data-ask-state-label`, `inbox/AskFrameHead.tsx`'s `data-ask-state`).
         // The mapping holds only while the head names a state and names it with a word the
         // badge said, so a head that draws none, or another word, is a loss.
         const said = (now.states ?? []).filter((word) => old.words.includes(word));

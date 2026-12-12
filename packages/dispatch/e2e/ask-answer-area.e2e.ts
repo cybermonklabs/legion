@@ -111,9 +111,8 @@ function conversationTurn(page: Page, askId: string): Locator {
 const ASKED_BEFORE_MS = 45 * 60_000;
 
 /** What the card says of its ask wherever it is drawn: the head's kind word, its state word -
- *  the urgency while the ask is open and how it settled once it has (CR-1 and CR-5 of
- *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be: the head names one or
- *  the other and never both, and a settled ask is neither urgent nor deferrable) - the
+ *  the urgency while the ask is open and how it settled once it has: the head names one or
+ *  the other and never both, and a settled ask is neither urgent nor deferrable - the
  *  reference its "⋯" menu copies (`data-ask-copy`), the asker's name and the instant its time
  *  names, from the byline under it, and the place's own anchor quote. A decision block draws
  *  its own header over a card with no head of its own, so the fields are collected across

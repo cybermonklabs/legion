@@ -81,12 +81,12 @@ function StripIssue({
 /** The open item's title on a phone's strip: the issue, document or session it belongs to, as
  *  the list's row names it, on one line that ends in an ellipsis; a project document's question
  *  says so (the design's Part 2, 9.2 row 2). Its box clips what runs past its room, so the card's
- *  kind the strip carries beside it (`StripMark`) is never drawn over (dispatch://INFRA-6758).
+ *  kind the strip carries beside it (`StripMark`) is never drawn over.
  *
  *  An issue is the same unit the card's head draws at every other width - its status, its key and
  *  its title, cut after a whole word (`AskFrameHead`'s `IssueUnit`) - since below 768 px the
  *  strip is where the issue stands and the head draws none, so the issue reads the same way
- *  wherever it is drawn (INFRA-6758's architect, Verification v25; c-fixes row 16).
+ *  wherever it is drawn (Verification v25; c-fixes row 16).
  *
  *  A question on a project document has no issue, so its owner link draws the strip's own form
  *  (`AskOwnerLink`'s `fitStrip`): the project and name shorten to their first three characters
@@ -437,7 +437,7 @@ export function PhoneReadingView({
       ref={viewRef}
     >
       {/* 8 px between the strip's 36 px controls, so the centres stand 44 px apart and each
-          control's 44 px hit target (`ds-control`) is its own (dispatch://INFRA-6758).
+          control's 44 px hit target (`ds-control`) is its own.
 
           The strip lies over the column, so only its own controls take a press: the blank
           ground between and around them passes one on. Otherwise a press beside a control of
@@ -494,8 +494,7 @@ export function PhoneReadingView({
           browser: in a window with touch that the browser does not read as a phone's - a
           tri-fold's 1022 px, a desktop Chromium with touch on - a swipe across the item that
           reached the browser was its own back gesture, so a swipe to the right left the Inbox
-          and the next left Dispatch
-          (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 2).
+          and the next left Dispatch (fault 2).
 
           `touch-action` stands on the scroller rather than on this box, which is the element
           the swipe is read on (`swipe-between-items.ts`): the browser reads the chain from

@@ -128,7 +128,7 @@ const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 export const DETAILS_ATTRIBUTE = "data-details";
 
 /** The box at the head of the margin's column that today's issue page draws its sidebar's
- *  groups into (dispatch://INFRA-6758; the INFRA-1196 architect's ruling of 2026-11-30: at a
+ *  groups into (at a
  *  desktop width the sidebar stands in the right column, above Comments and Pinned, as the
  *  design's right column draws it, and never between the header and the body). Null while the
  *  margin keeps no column of its own: below `xl`, collapsed to its rail, under a phone's margin
@@ -211,10 +211,8 @@ export function useMarginSidebarBoxRef(): (box: HTMLElement | null) => void {
  * The margin's own code is fetched after the first paint (`features/margin/MarginColumn.tsx`),
  * and the box at the head of its column comes with it. A sidebar drawn in the page's own column
  * before then is one the margin takes into its own the moment that code lands, and every
- * property in it moves - the approval's state, Approve and Request changes among them, which
- * the owner of dispatch://INFRA-1196 reported on 2026-12-02 04:44Z ("'Approve,' 'Approved V1,'
- * and 'Request changes' just appear on the page wherever they happen to flow after the page
- * reloads") and row 26 of INFRA-6758's Verification reads.
+ * property in it moves - the approval's state, Approve and Request changes among them.
+ * Row 26 of Verification checks that these stay in place after a reload.
  *
  * The wait ends on the margin's own answer rather than on a clock: the box arrives, or the code
  * cannot be fetched, which throws where the shell's boundary around the margin catches it and

@@ -1459,7 +1459,7 @@ async function refusalBelowTrigger(trigger: Locator, refusal: Locator) {
 
 // The Repository row of the sidebar wraps, so the server's refusal moves whole onto the line
 // under the list's trigger rather than standing beside it and squeezing it
-// (dispatch://INFRA-5200, c-review F3). At 360 px: a name that is no `owner/name` writes
+// (c-review F3). At 360 px: a name that is no `owner/name` writes
 // nothing, and the open list says so itself, under its options, and stays open; a name that
 // passes is written, and the server's refusal of it, with its Retry, stands under the trigger
 // inside the row's cell.

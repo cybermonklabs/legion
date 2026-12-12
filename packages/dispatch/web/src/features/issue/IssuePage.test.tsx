@@ -757,8 +757,7 @@ test("IssuePage hides the route's warnings after a save with no answer until the
 
 // The route editor lives in the sidebar, which stays mounted while it is folded away, so an
 // edit not saved lives through a fold and the groups open as the reader left them
-// (`SidebarFold`; the INFRA-1196 architect's ruling of 2026-11-30, where today's Details gave
-// the edit up). The header's warning speaks for the saved route throughout, and nothing is
+// (`SidebarFold`). The header's warning speaks for the saved route throughout, and nothing is
 // written.
 test("IssuePage's sidebar, folded over a route edit not saved, keeps the edit and shows the route's warning", async () => {
   const user = userEvent.setup();
@@ -3361,8 +3360,8 @@ test("IssuePage keeps state actions available while approval awaits", async () =
 // The priorities an issue advances are chips with the picker's "+" after them, the value of the
 // Advances row of the sidebar's Where it sits group at every width: Advances is one of the
 // properties the sidebar holds, and the header's state line holds the issue's own status and
-// P0-P3 tag, not the priorities it advances (dispatch://INFRA-5200, which moves them from where
-// #4316 placed them; `e2e/priorities.e2e.ts` reads them at a desktop's width and a phone's).
+// P0-P3 tag, not the priorities it advances (`e2e/priorities.e2e.ts` reads them at a desktop's
+// width and a phone's).
 test("IssuePage draws the priorities' chips in the Advances row of the sidebar, not in the state row", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);

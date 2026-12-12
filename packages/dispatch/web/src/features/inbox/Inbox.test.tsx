@@ -5119,7 +5119,7 @@ test("choosing Blocked on you narrows the list to what waits on the reader, with
     await user.click(screen.getByRole("button", { name: /Blocked on you: 1 item/ }));
 
     // The press writes the section and takes the assignee parameter off, so the list is the
-    // reader's own again (INFRA-3135, R7). The row the reading column shows stays in the
+    // reader's own again. The row the reading column shows stays in the
     // address beside it: `?item=` is the page's whole memory of that selection
     // (`inbox-route.ts`), and the narrowing is no reason to drop it.
     await waitFor(() =>

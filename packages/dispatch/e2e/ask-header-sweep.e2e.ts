@@ -915,8 +915,7 @@ test("the answered, resolved, retracted and declined records' headers hold their
     ] as const) {
       const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
       // The record names its state in the card's head, the one place the card names it, and
-      // draws no badge of its own under it (CR-1 and CR-3 of
-      // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+      // draws no badge of its own under it.
       await expect(turn.locator("[data-ask-card-head] [data-ask-state]")).toHaveText(label);
       await holdsCard(turn, `the ${state} record`);
     }
@@ -947,7 +946,7 @@ const FAILED_COPY = '[data-copy-status="failed"]';
  *  selects, and the label and the header's one control stand where they stood before the press.
  *
  *  The control is the "⋯" menu, which holds Copy reference since the design's Part 2, 9.4 gave
- *  it the copy icon's place (INFRA-6758's architect, 2026-12-03), so the press opens the menu
+ *  it the copy icon's place, so the press opens the menu
  *  first and the failure's words print inside it, over the card, as the card's own head prints
  *  them (`holdsFailedCardCopy`). They take no line of the header. */
 async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {

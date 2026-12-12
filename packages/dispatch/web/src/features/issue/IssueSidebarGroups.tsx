@@ -84,7 +84,7 @@ export const PARENT_ERROR_ID = "issue-parent-error";
  * reads nothing more on load; while that read is out it says so beside the control; then the
  * control is the count, and a press of it opens the list in the row ("Collaborators: a count,
  * and the list one press away"; 11.3 lists the collaborators under "their count"); and, where
- * the read failed, what failed with its Retry (dispatch://INFRA-6758).
+ * the read failed, what failed with its Retry.
  *
  * It is one control through all of those states, never a control replaced by another: the focus
  * a key or an address put on it stays there as the read lands and the list opens (`t o` and
@@ -370,17 +370,15 @@ function ProgressValue({
  *    opens, so root R43 holds it to 2.5 s of the navigation whatever the page is still reading.
  *    `FIRST_SCREEN_LIMIT_MS` is that 2.5 s less the frames it takes to draw the controls and
  *    read them, and it is counted from the navigation rather than from the group's own mount,
- *    which is where R43 counts from (Verification v58, the INFRA-6758 architect of 2026-12-02,
- *    dispatch://INFRA-6758/comment/1a1d5aa3-3bdd-451d-a5fa-31383406cdc6).
+ *    which is where R43 counts from (Verification v58).
  *  - At 760 px and below the sidebar stands after the body, thousands of pixels below the first
  *    screen on an issue of real length: nothing of the group is in front of the reader until
  *    they scroll to it, so a late drawing costs them nothing, while a drawing the filling body
  *    then carries away is the fault itself. There the group keeps the longer bound, which is
  *    what a Dashboard of real length needs to fill under a loaded machine. At `929e82fb` three
- *    seconds was not enough: on INFRA-481 at 390 px the column above the group grew from 844 to
+ *    seconds was not enough: at 390 px the column above the group grew from 844 to
  *    11,011 px as that list filled, and Approve, drawn at the first quiet moment of that
- *    filling, was carried from y 2,375 to 12,542
- *    (dispatch://INFRA-6758/comment/257ac11d-e0e7-474e-a032-1f22161d247e). The group says it is
+ *    filling, was carried from y 2,375 to 12,542. The group says it is
  *    loading until then (`REVIEW_LOADING`), and the request is answerable on the Dashboard's own
  *    list of what waits on the reader meanwhile (`dashboard/WaitingList.tsx`). */
 const SETTLED_QUIET_MS = 200;
@@ -450,7 +448,7 @@ function boundLeft(afterTheBody: boolean): number {
  *   the column of groups it stands in, which the groups above it grow, and the header that
  *   column hangs under. Those two boxes are watched and the page's reads are not: a read that
  *   fills the body beside the group would otherwise hold the controls back to the cap on every
- *   issue of real length (INFRA-6758's architect on the preview of `8642fe22`: the group drawn
+ *   issue of real length (on the preview of `8642fe22`: the group drawn
  *   at 2,257 to 2,651 ms, against 956 to 1,246 ms at `b959aba2`).
  * - At 760 px and below the sidebar stands after the body, so the whole body is above the
  *   group: there the body's box is watched, and the page's reads with it. The group also waits
@@ -882,9 +880,7 @@ export function IssueSidebarGroups({
                   words wrap rather than being cut. */}
               <ClaimChip claim={issue.claim} inRow liveness={issue} />
               {/* The name says what the tooltip said, so the control says it where the page
-                  carries no tooltip: no element of the new issue page does (root R6; the
-                  INFRA-6758 architect, 2026-12-03,
-                  dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03). Today's
+                  carries no tooltip: no element of the new issue page does (root R6). Today's
                   page keeps the tooltip, which R6 does not bind. The name begins with the word
                   on the button, so a voice reader who says what it reads presses it (WCAG
                   2.5.3). */}
@@ -971,9 +967,9 @@ export function IssueSidebarGroups({
             externalLinks={issue.external_links ?? []}
             // Inside `NoTooltips` the control the group draws while the issue has no label says
             // what it does, "Add a label", and its name ends with the issue's key, as the
-            // Advances row's "Add a priority to CORE-1" does, so a voice user saying what they
-            // read presses it (WCAG 2.5.3). The new page's key `l` finds it by that name
-            // (`slots/sidebar.tsx`).
+            // Advances row's "Add a priority to" followed by the key does, so a voice user
+            // saying what they read presses it (WCAG 2.5.3). The new page's key `l` finds it
+            // by that name (`slots/sidebar.tsx`).
             issueKey={issue.key}
             labels={issue.labels ?? []}
             max={listMax}
@@ -1099,8 +1095,7 @@ export function IssueSidebarGroups({
               Request changes are drawn in the place and at the width they will keep, and never
               in a place they leave (row 26). A reader who jumps to the group before then - by
               `#${REVIEW_GROUP_ID}` - finds that line in its place rather
-              than an empty box (INFRA-1196's architect, 2026-12-02,
-              dispatch://INFRA-6758/comment/6255de3e-7a3b-473e-908f-f54ee1fb7557), and the line
+              than an empty box, and the line
               stands one control tall, so what the sidebar draws below it does not move when the
               controls take its place. */}
           {!(settledAboveIt && typeLanded) ? (
@@ -1189,8 +1184,7 @@ export function IssueSidebarGroups({
               <AgentName actor={issue.created_by} inline />
             </span>
           ) : (
-            // Where the page carries no tooltip (root R6; the INFRA-6758 architect, 2026-12-03,
-            // dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03), the row draws
+            // Where the page carries no tooltip (root R6), the row draws
             // in words what the tooltip said: the author's whole label, their name with the
             // owner it acts for. Today's page keeps the tooltip, which R6 does not bind.
             // Terminal icon-font characters have no glyph in the page's fonts. Keep the

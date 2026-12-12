@@ -346,8 +346,7 @@ test("on a phone an opened item's card body starts within 92 px of the top, unde
     // An urgent question's content starts as high, and its urgency is a word in the card's own
     // actions line under the question - "High", as the design writes each urgency (design v7,
     // Part 2, 9.2 row 1): on a phone the card draws its own actions rather than the strip above
-    // it (the owner's finding of 2026-11-30 01:39Z, item 4; dispatch://INFRA-6758 c-fixes
-    // row 3), so the strip holds the kind, the title and the item's place alone.
+    // it (c-fixes row 3), so the strip holds the kind, the title and the item's place alone.
     await selectRow(page, seed.longId);
     const longCard = view.getByTestId(`ask-${seed.longId}`);
     const longWords = longCard.getByText(seed.longFirstLine);

@@ -136,7 +136,7 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     // Two taps answer it: the option, then Answer. The answer box stands in place and keeps
     // nothing the reader did not type - a reader who picks an option is done - and nothing else
     // is pressed. The card stands around the document the block is in, and the block itself
-    // draws no second card (dispatch://INFRA-6758, c-fixes row 11).
+    // draws no second card (c-fixes row 11).
     const card = pane.locator(`[data-ask-card="${seed.decisionAskId}"]`).first();
     const answerBox = card.locator("[data-ask-answer]");
     await expect(answerBox).toHaveValue("");
@@ -402,8 +402,7 @@ test("a withdrawn question the reader was answering keeps its text in the column
 
     // The one exception to the rule above: the column keeps the question, shows its closed state
     // in place of the answer form, and keeps what the reader typed where they can copy it.
-    // The card's head names the state once; the record under it draws no badge (CR-1, CR-3 of
-    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    // The card's head names the state once; the record under it draws no badge.
     await expect(
       inboxPane(page).locator(`[data-ask-card="${seed.anchoredAskId}"] [data-ask-state]`)
     ).toBeVisible();
@@ -881,7 +880,7 @@ test("Open page opens the document of the question, at its section, for each kin
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item.row);
       await item.shows();
       // Open page stands in the "⋯" menu of the card's frame head, which replaces the column's
-      // own head line, for a question and for a thread alike (dispatch://INFRA-6758; the
+      // own head line, for a question and for a thread alike (the
       // reviewed design's Part 2, 9.4, and 10.3 row 1).
       await expect
         .soft(await openPage(), `item ${index + 1}'s Open page`)
@@ -1215,7 +1214,7 @@ function readDrawnText(
 
 /** The card of the request's row: the column's at 1440 px, the reading view's on a phone. The
  *  request's state, the documents it covers and the controls that answer it stand in the card
- *  now, not in the head over it (dispatch://INFRA-6758, c-fixes rows 12 and 13). */
+ *  now, not in the head over it (c-fixes rows 12 and 13). */
 async function pairedCard(page: Page, askId: string): Promise<Locator> {
   if (hasReadingPane(page)) {
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -1325,7 +1324,7 @@ test("an approval whose Verification changed since its request is approved from 
       await reviews.getByRole("button", { exact: true, name: "Close" }).click();
       await expect(reviews, "the Reviews dialog stays open after Close").toHaveCount(0);
       // The strip's one rule, at every width and with every key: no part of a letter is drawn
-      // cut, and a label the strip shortens ends in an ellipsis (INFRA-6757's Verification v17).
+      // cut, and a label the strip shortens ends in an ellipsis (Verification v17).
       const label = await strip.evaluate(readDrawnText, { allowEllipsis: true, width });
       expect(label.cutText, `the strip draws a cut letter: ${label.cutText}`).toBeNull();
     }

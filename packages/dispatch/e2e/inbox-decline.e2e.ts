@@ -131,8 +131,7 @@ test("a question declined from the Inbox with a note leaves the list and reads d
   // The issue page reads the closed question as the act the person took: declined, by them, with
   // what they wrote. It is none of the other three ways a question closes.
   const record = await conversationCard(page, issue.key, ask.id);
-  // The state stands once, in the card's head, and the record says the act in words (CR-1,
-  // CR-3 of dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+  // The state stands once, in the card's head, and the record says the act in words.
   await expect(page.locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText("Declined");
   await expect(record).toContainText("alice declined to answer");
   await expect(record).toContainText(note);
@@ -221,7 +220,7 @@ test("an approval request beside a question in one Inbox draws no Decline to ans
   // Its head names its kind (the design's Part 2, 9.2 row 1).
   await expect(approvalCard.locator("[data-ask-kind]")).toContainText("Approval request");
   // Its two controls answer it, in place of the option rows a question draws
-  // (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+  // (the design's Part 2, 9.2 row 10d).
   await expect(approvalCard.getByRole("button", { exact: true, name: "Approve" })).toHaveCount(1);
   await expect(
     approvalCard.getByRole("button", { exact: true, name: "Request changes" })

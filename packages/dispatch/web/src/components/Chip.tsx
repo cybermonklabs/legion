@@ -46,7 +46,7 @@ type ChipSize = ControlSize | "narrow-or-short";
 /** One of the issue page's own shapes, which a host inside `NoTooltips` may pick in place of
  *  `Chip`'s own: the page's pill (the prototype's chip); its ghost switch, a row of chips drawn
  *  as ghost controls with the one that is on marked by the page's own selected ground (the
- *  Threads view's choices, dispatch://INFRA-6758, the design's Part 5, 21.2 rules 3 and 7, the
+ *  Threads view's choices, the design's Part 5, 21.2 rules 3 and 7, the
  *  triage's item 28); or its composer's kind chip (`theme/classes.ts`'s `pageComposer`),
  *  smaller, outlined in the kind's colour at rest and filled with it while pressed, and on a
  *  phone drawn only while the box holds the caret. */

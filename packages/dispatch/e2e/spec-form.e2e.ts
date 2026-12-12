@@ -328,7 +328,7 @@ test("the person's Approve on the header of a broken statement under the root sh
     const tree = await seedTree(home);
     await page.goto(`/issues/${tree.header.key}`);
     // The header's own Approve, named apart from the card's: the Needs you card of the same
-    // request now draws its own Approve too (dispatch://INFRA-6758; the design's 9.2 row 10d).
+    // request now draws its own Approve too (the design's 9.2 row 10d).
     const approve = page
       .getByTestId("issue-review")
       .getByRole("button", { exact: true, name: "Approve" });
@@ -387,7 +387,7 @@ test("the person's Approve on the Inbox card of a broken statement under the roo
     const card = drawer(page).getByTestId(`ask-${tree.asks.card}`);
     await expect(card).toBeVisible();
     // The card answers an approval with its own two controls and no option rows and no Answer
-    // button (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+    // button (the design's Part 2, 9.2 row 10d).
     await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(card.getByRole("alert")).toContainText(
       "Dispatch refused this approval, because 1 text breaks the form of The Spec."
@@ -688,7 +688,7 @@ test("the person's Approve on the Needs you card of the issue page shows Dispatc
       .locator(`[data-margin-item="${tree.asks.card}"]`)
       .getByTestId(`ask-${tree.asks.card}`);
     // The card answers an approval with Approve and, once Dispatch refuses it, Send request
-    // for changes with the reason it wrote (dispatch://INFRA-6758; the design's 9.2 row 10d).
+    // for changes with the reason it wrote (the design's 9.2 row 10d).
     await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(card.getByRole("alert")).toContainText(
       "Dispatch refused this approval, because 1 text breaks the form of The Spec."

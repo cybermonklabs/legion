@@ -189,7 +189,7 @@ test("an Agent row's owner opens no hover card and carries its whole session nam
 });
 
 // The Inbox row's issue is one unit: its status as one compact icon before the key, no word
-// beside it (dispatch://INFRA-6758 R2). The status is optional on the row, so a row from a server
+// beside it. The status is optional on the row, so a row from a server
 // that does not write the field draws the key and the title alone rather than an empty box.
 
 test("an Inbox row whose issue carries a status draws that status's icon before the key", () => {

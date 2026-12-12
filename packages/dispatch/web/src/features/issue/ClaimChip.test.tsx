@@ -99,7 +99,7 @@ test("a claimed issue names its holder and releases the claim from the header", 
     );
     expect(screen.queryByText("not running")).not.toBeInTheDocument();
     // The sidebar's control says in words what a tooltip would, so its name runs on past the
-    // key: "Release the claim on CORE-1 so another agent can take the issue" (R6).
+    // key with "so another agent can take the issue" (R6).
     await view.user.click(screen.getByRole("button", { name: /^Release the claim on CORE-1/ }));
     await waitFor(() => expect(release).toHaveBeenCalledWith("CORE-1", keyedAttempt));
   } finally {

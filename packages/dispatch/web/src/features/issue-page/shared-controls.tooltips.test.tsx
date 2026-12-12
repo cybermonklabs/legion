@@ -2248,8 +2248,8 @@ const NOT_VALUES: readonly (readonly [what: string, selector: string])[] = [
  * row 25 holds it to one line, cut with an ellipsis, with the whole name in the chip's own text,
  * which is what a screen reader reads out and what the chip's accessible name carries: an
  * agent's name is a session title of about sixty characters holding an issue key, and wrapped at
- * its spaces it read as two names on a phone and broke inside the key (c-fixes row 25,
- * INFRA-6757's acceptance). Other names wrap inside their row. The chip cuts the name inside
+ * its spaces it read as two names on a phone and broke inside the key (c-fixes row 25).
+ * Other names wrap inside their row. The chip cuts the name inside
  * the name's own run (`data-name-cut`, `refs/SessionName.tsx`), so the state mark after the name
  * stays whole beside the cut; that run is passed over inside the chip alone.
  */

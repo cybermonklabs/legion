@@ -181,8 +181,7 @@ test("the answer box stands in place under the options with the split button's a
     const save = within(bodyOf(mine.container)).getByRole("button", { name: "Save answer" });
     const cancel = within(bodyOf(mine.container)).getByRole("button", { name: "Cancel" });
     expect(save.parentElement).toBe(cancel.parentElement);
-    // Cancel, then Save answer: what sends the box keeps the line's right end (CR-8 of
-    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    // Cancel, then Save answer: what sends the box keeps the line's right end.
     expect(precedes(cancel, save)).toBe(true);
   } finally {
     mine.unmount();
@@ -664,7 +663,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
     const line = kind.parentElement;
     if (line === null) throw new Error("the kind stands in no line");
     // The line comes before the words and holds none of them: the words have a line of their
-    // own under it, as wide as the body (dispatch://INFRA-6757/spec#b-r-source-line).
+    // own under it, as wide as the body.
     expect(line.contains(words)).toBe(false);
     expect(precedes(line, words)).toBe(true);
     // On the line: the kind, then who asked, then when.

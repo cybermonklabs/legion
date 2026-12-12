@@ -58,7 +58,7 @@ export const ROW_SNOOZE_SELECTOR = `[${ROW_SNOOZE_ATTRIBUTE}]`;
  * a press of it opens no list, and a pick from a list that stood open as the hold began writes
  * nothing.
  *
- * `look` is what the trigger draws (dispatch://INFRA-6758): `badge`, the Inbox row's and the
+ * `look` is what the trigger draws: `badge`, the Inbox row's and the
  * pane head's tinted badge, or `design`, the ask card's head - a ghost control of the design
  * language's one height with the clock, whose word gives way to the clock alone on a phone, the
  * list's name staying the trigger's.
@@ -207,9 +207,9 @@ export function SnoozeControl({
 }: {
   askId: string;
   label: string;
-  /** `badge`, the Inbox row's and the pane head's; `design`, the ask card's head
-   *  (dispatch://INFRA-6758): the design language's ghost controls with the clock, whose words
-   *  give way to the clock alone on a phone. */
+  /** `badge`, the Inbox row's and the pane head's; `design`, the ask card's head:
+   *  the design language's ghost controls with the clock, whose words give way to the clock
+   *  alone on a phone. */
   look?: "badge" | "design";
   /** The row's own snooze while its moment is still ahead; null on an ordinary row. */
   snoozedUntil: string | null;

@@ -1,8 +1,7 @@
 /**
  * The swipe between the Inbox's items on a phone (`PhoneReadingView`): on a touch screen, a
  * horizontal swipe across the opened item opens the item beside it, as the strip's Previous and
- * Next do - a swipe to the left opens the next item, a swipe to the right the previous one
- * (INFRA-6758's owner, 2026-12-01 17:37Z: "You can't swipe between items in the inbox").
+ * Next do - a swipe to the left opens the next item, a swipe to the right the previous one.
  *
  * The rule, whole: one finger, which lands outside every block inside the item that pans
  * sideways in itself, and whose travel from where it landed to where it lifted is at least
@@ -19,9 +18,7 @@
  * in a desktop Chromium with touch a swipe to the right was read as the browser's back gesture
  * and carried the reader out of the Inbox; neither `overscroll-behavior-x: none` nor
  * `touch-action: pan-y pinch-zoom` stopped it where the item scrolled nowhere, since a scroller
- * that takes no pan is no part of the chain the browser reads
- * (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775; the reading of
- * 2026-12-03, where the finger's chain held both rules and the gesture ran all the same).
+ * that takes no pan is no part of the chain the browser reads.
  *
  * Nothing else is taken: a move the rule has not read as sideways is left to the browser, so
  * the item scrolls down under the finger as it always did; a finger that lands in a code block,

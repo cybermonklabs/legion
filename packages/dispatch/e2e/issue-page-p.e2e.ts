@@ -282,7 +282,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       const band = identityBand(page);
       const inTheHeader: readonly (readonly [string, Locator, (string | RegExp)?])[] = [
         // The project and the "›" after it stand from 768 px up. Below that the tree begins at
-        // the parent, as the design's 18.1 draws it at 390 px ("INFRA-222 › INFRA-481"), and
+        // the parent, as the design's 18.1 draws it at 390 px, and
         // the navigation this row opens reaches the project's own page (11.1 row 9; step 9's
         // review, fix 7).
         ...(width < 768

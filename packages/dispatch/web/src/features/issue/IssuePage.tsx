@@ -322,11 +322,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
   const [artifactToolbar, setArtifactToolbar] = useState<DocumentToolbar | undefined>(undefined);
-  // The sidebar's place (dispatch://INFRA-6758; the design's Part 2, 11.2, and the INFRA-1196
-  // architect's ruling of 2026-11-30): never between the header and the body where a column
-  // beside it can hold it. While the margin is a column, the sidebar stands in it, above Comments
-  // and Pinned (`useMarginSidebarBox`), and the body keeps the page's column; with the margin
-  // collapsed to its rail, beside the body where the page's column holds both. From 761 to
+  // The sidebar's place (the design's Part 2, 11.2): never between the header and the body where
+  // a column beside it can hold it. While the margin is a column, the sidebar stands in it,
+  // above Comments and Pinned (`useMarginSidebarBox`), and the body keeps the page's column;
+  // with the margin collapsed to its rail, beside the body where the page's column holds both.
+  // From 761 to
   // 1279 px it stands under the header folded to one line of its group names (`SidebarFold`); at
   // 760 px and below, after the body. The header draws the sidebar's groups into whichever box
   // this is, and opens the fold when a press of its own opens an editor in it (the "⋯" menu's
@@ -338,7 +338,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // sidebar comes with it (`useMarginSidebarComing`). Until then the page draws no sidebar at
   // all: one drawn in the page's own column now is one the margin takes into its own the moment
   // that code lands, and every property moves with it - the approval's state, Approve and
-  // Request changes among them (row 26 of INFRA-6758's Verification).
+  // Request changes among them (row 26 of Verification).
   const marginSidebarComing = useMarginSidebarComing();
   const desktopLayout = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
   const phoneLayout = useMediaQuery(HEADER_SCROLLS_QUERY);

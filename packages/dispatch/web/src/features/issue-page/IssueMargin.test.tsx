@@ -1183,7 +1183,7 @@ const MANY_ENTRIES: IssueDetails = {
   ],
 };
 
-/** `MANY` pins of the reader's: comments of CORE-1, and lines of its history after them, which
+/** `MANY` pins of the reader's: comments of the issue, and lines of its history after them, which
  *  Pinned lists as one list. */
 const MANY_PINS = [
   ...numbered("00000000-0000-4000-8000-0000000000", PAGE_SIZE + 5).map((id) =>
@@ -1899,7 +1899,8 @@ const oneLivePriority: Priorities = {
 };
 
 // On an issue that advances no priority, the Advances row draws the control that adds one
-// ("Add a priority to CORE-1"), as the Add menu's Advances used to press. It opens the
+// ("Add a priority to" followed by the key), as the Add menu's Advances used to press.
+// It opens the
 // priorities' picker with the focus in its search box; Escape closes the picker, gives the focus
 // back to that control and writes nothing.
 test("the Advances row's control opens the priorities' picker with the focus in its search box, and Escape gives the focus back and writes nothing", async () => {
@@ -1955,7 +1956,7 @@ async function evalsOption(): Promise<HTMLElement> {
 }
 
 /** The issue of the case above: a value for every property but Advances, so Add's one entry is
- *  Advances, and Add is drawn exactly while "Add a priority to CORE-1" takes a press. */
+ *  Advances, and Add is drawn exactly while the Add a priority control takes a press. */
 const advancesOnly: IssueDetails = {
   ...issue,
   advances: [],
@@ -4695,7 +4696,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       focused: async () =>
         within(await drawnRow(PROPERTY_LABELS.claim)).findByRole("button", {
           // The sidebar's control says in words what a tooltip would, so its name runs on past
-          // the key: "Release the claim on CORE-1 so another agent can take the issue" (R6).
+          // the key with "so another agent can take the issue" (R6).
           name: /^Release the claim on CORE-1/,
         }),
     },

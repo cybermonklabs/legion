@@ -6,9 +6,8 @@
  * thread, a document block's thread, a document page's margin thread and the Conversation tab's
  * threads, all of which lay their replies out by it (`thread-layout.ts`). Three controls set
  * that one choice: the Inbox's View menu, the order control on the ask card's thread head
- * (`inbox/AskThread.tsx`), and Threads' own (dispatch://INFRA-6935), each writing the reader's
- * one preference, which INFRA-1196's architect approved as shared
- * (dispatch://INFRA-6935/comment/1a10a40a-b07a-4abb-94bd-38ad9cd85e01). It is kept for the
+ * (`inbox/AskThread.tsx`), and Threads' own, each writing the reader's
+ * one shared preference. It is kept for the
  * reader's browser, and the stored key is still `inbox.thread-order`: it is the reader's own
  * choice, not worth dropping to a rename.
  */

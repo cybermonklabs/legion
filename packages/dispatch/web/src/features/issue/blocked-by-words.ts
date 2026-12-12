@@ -3,7 +3,7 @@ import { MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 /**
  * What the blocked-by editor says when Dispatch refuses the list it saved
  * (`BlockedByControl.tsx`), one sentence per refusal, in place of the server's message, which
- * names the field by its wire token (`blocked_by issue CORE-9 not found`, R21). Each sentence is
+ * names the field by its wire token (`blocked_by issue <key> not found`, R21). Each sentence is
  * cut where the issue it is about goes: that key is the server's detail and the reader's own
  * text, drawn between `before` and `after`. `BLOCKED_BY_INPUT` is three refusals, told apart by
  * the key it names: no issue, the issue itself, or none at all for a list over the limit; and

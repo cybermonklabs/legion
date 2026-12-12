@@ -150,8 +150,8 @@ export function PriorityEditor({
   /** P0's mark in the `design` control, which the page that owns the control names: the square
    *  of today's header by default, the bars of the new page's header where that page says so. */
   urgentMark?: PriorityUrgentMark;
-  /** `design`: the ask card's and today's header's control in the design language
-   *  (dispatch://INFRA-6758): a ghost control of the one control height, P1 to P3 the bars and
+  /** `design`: the ask card's and today's header's control in the design language:
+   *  a ghost control of the one control height, P1 to P3 the bars and
    *  P0 the owning page's mark (`urgentMark`), "No priority" when none, in the page's ink
    *  and muted grey. */
   variant?: "badge" | "header" | "design";

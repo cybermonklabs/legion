@@ -23,7 +23,7 @@ export const ReadingViewSlotsContext = createContext<ReadingViewSlots | null>(nu
  * question's kind with its word (`AskCard`), an approval's state (`PaneHead`'s `mark`). Each is
  * a word short enough for the strip's one line, which never wraps: the request's state is drawn
  * here by `RequestAwaits`, which names the one document that awaits the reader and no more
- * (INFRA-5200 took the request's whole chip out of the strip, which was cut there; the card
+ * (the request's whole chip was cut in the strip, so it was removed; the card
  * draws that chip in full under the question, `ApprovalState`). The strip keeps the marks in the
  * order they are drawn. Nothing anywhere else, nor before the strip is drawn.
  */

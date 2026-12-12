@@ -260,7 +260,7 @@ export const UNNAMED_AGENT = "An agent";
 
 /** `actorLabelText` with a word for a session nothing names (`UNNAMED_AGENT`), for text a
  *  reader is shown rather than text that is stored or sent: a reference's own title reads
- *  "LINUX-1622 · comment by An agent" and never the session's address
+ *  the issue key followed by " · comment by An agent" and never the session's address
  *  (`refs/reference-names.tsx`; `doc-boot-test-envs-390x844-whole-36.png`). */
 export function actorShownText(actor: Actor): string {
   const text = actorLabelText(actor);
@@ -348,7 +348,7 @@ export function useAgentText(): AgentText {
     return {
       // Outside `NoTooltips` an author is `label`'s name, with one rule over it: a session
       // nothing names is the one word for it, never its short address, which names nobody
-      // ("LINUX-1622 · comment by session:01a1dd49…" in a reference's own title; the design's
+      // (a raw session id in a reference's own title; the design's
       // Part 2, 9.2 row 4, root R22).
       author: (actor: Actor | undefined) =>
         page !== null

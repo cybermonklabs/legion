@@ -1426,7 +1426,7 @@ test("an approval-kind ask names the reason Request changes needs, focuses its f
     const hint = "Add a reason to send the request for changes";
     expect(view.queryByText(hint)).not.toBeInTheDocument();
     // Request changes turns the box into the reason the request carries, with the press that
-    // sends it in its place (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+    // sends it in its place (the design's Part 2, 9.2 row 10d).
     await user.click(await view.findByRole("button", { name: "Request changes" }));
     const reasonField = view.getByLabelText("Reason (required)");
     expect(reasonField).toHaveFocus();
@@ -2817,8 +2817,7 @@ test("a resolved ask keeps its question and options, names how it closed once in
   try {
     expect(await view.findByText(input.question)).toBeTruthy();
     expect(view.getByRole("list", { name: "Options" }).children).toHaveLength(2);
-    // The state stands once, in the card's head; the record under it draws no badge (CR-1 and
-    // CR-3 of dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    // The state stands once, in the card's head; the record under it draws no badge.
     expect(view.container.querySelector("[data-ask-state]")?.textContent).toBe("Retracted");
     expect(view.queryByTestId("ask-resolution-badge")).toBeNull();
     const resolution = input.resolution;

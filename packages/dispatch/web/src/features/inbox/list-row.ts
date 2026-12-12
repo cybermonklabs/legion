@@ -255,7 +255,7 @@ export function threadReferenceRoute(row: MyReplyRow): DispatchReferenceRoute | 
   };
 }
 
-/** The `dispatch://` reference an answered ask's row copies: the ask under its issue, or under
+/** The Dispatch reference an answered ask's row copies: the ask under its issue, or under
  *  its project document; none for an ask on neither. */
 export function answeredReferenceRoute(answered: AnsweredAsk): DispatchReferenceRoute | undefined {
   const { owner } = answered.entries[0];

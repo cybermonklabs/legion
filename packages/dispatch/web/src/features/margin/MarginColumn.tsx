@@ -43,8 +43,7 @@ const Margin = lazy(() => import("./Margin").then((module) => ({ default: module
  * The room, because the page beside it is laid out in what is left of the window: a fallback
  * that takes none leaves the body a column wider for the frames before the code lands and
  * narrows it when it does, which moves every line of the body and every control in it - the
- * same move row 26 holds the approval's controls to (INFRA-6758's architect, 2026-12-02,
- * dispatch://INFRA-6758/comment/5d31ddaa-3e2b-4c35-b498-7fd0805e06f7). It is the margin's own
+ * same move row 26 holds the approval's controls to. It is the margin's own
  * box with nothing in it: the same class the margin's column carries, so the breakpoint that
  * places the column places this too, and the same width, which the margin's own rule reads from
  * the reader's preference the shell holds and clamps (`useMarginLayout.ts`). It is empty and

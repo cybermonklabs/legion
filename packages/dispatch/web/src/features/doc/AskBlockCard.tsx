@@ -228,8 +228,8 @@ export function AskBlockCard({
  *
  * The menu takes the copy icon's place rather than standing beside it: 9.4 reads "The copy icon
  * on a line of its own, and the chevron on the asker's name | The '⋯' menu holds the copy
- * handles", so the block's header keeps one control and the one row it had (INFRA-6758's
- * architect, 2026-12-03; `e2e/ask-header-at-width.e2e.ts`, `e2e/ask-header-sweep.e2e.ts`). The
+ * handles", so the block's header keeps one control and the one row it had
+ * (`e2e/ask-header-at-width.e2e.ts`, `e2e/ask-header-sweep.e2e.ts`). The
  * reference is the ask's own, read exactly as the header read it (`itemRoute`), so the words
  * copied do not change with the place the control stands in.
  *

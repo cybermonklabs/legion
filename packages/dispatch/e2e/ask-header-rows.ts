@@ -140,7 +140,7 @@ export const CARD_BYLINE: Drawn = {
 /** A closed issue's answered block, whose own header draws everything. Its one control is the
  *  "⋯" menu, which holds Copy reference and the asking session's copy handles: the design's
  *  Part 2, 9.4 gives the menu the copy icon's own place, so the header draws no copy icon of
- *  its own (`ask-body/AskHeader.tsx`'s `BlockAskHeader`; INFRA-6758's architect, 2026-12-03). */
+ *  its own (`ask-body/AskHeader.tsx`'s `BlockAskHeader`). */
 export const ANSWERED_BLOCK: Drawn = {
   fields: {
     answered: "[data-dispatch-ask-answered]",

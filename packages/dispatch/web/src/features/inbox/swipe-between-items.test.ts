@@ -129,8 +129,8 @@ test("a finger that lands in a block that pans sideways pans it and opens no ite
 
 // The browser's own history gesture: a sideways move is taken from it as soon as the rule reads
 // the gesture as this one's (`swipeTaken`), since neither `overscroll-behavior-x: none` nor
-// `touch-action: pan-y pinch-zoom` kept Chromium off a swipe on an item that scrolls nowhere
-// (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775). A scroll down is left to
+// `touch-action: pan-y pinch-zoom` kept Chromium off a swipe on an item that scrolls nowhere.
+// A scroll down is left to
 // the browser, which is what scrolls the item under the finger.
 test("a sideways move is taken from the browser, and a move down is left to it", () => {
   const { box, words } = item();

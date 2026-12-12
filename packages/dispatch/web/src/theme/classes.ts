@@ -978,8 +978,7 @@ export const pageField =
  *  token held the blue rule 7 keeps for links, focus, the selected item and the unread dot, so
  *  the half-filled circle drew the wrong job's colour. The token itself is the page's amber
  *  now (`styles.css`, `palette.ts`; the design's Part 5, 21.2 rule 7, and 22.1 row 3, "a
- *  half-filled yellow circle for in progress"; the triage's item 35; INFRA-6758's architect,
- *  2026-12-04). */
+ *  half-filled yellow circle for in progress"; the triage's item 35). */
 export const pageStatusProgressText = "text-page-in-progress";
 export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
@@ -1008,7 +1007,7 @@ export const pageFailedText = "text-page-failed";
 export const pageDecisionText = "text-page-decision";
 
 /**
- * The design language of the issue header and the ask card (dispatch://INFRA-6758, the design's
+ * The design language of the issue header and the ask card (the design's
  * Part 3): its colour tokens are the issue page's own palette, so each composite here names a
  * `page-*` colour by the job the design gives it. The card is the pane grey inside a hairline
  * rule, its head the mark grey; a ghost control fills with the mark grey under the pointer, or

@@ -4,7 +4,7 @@ import type { UserEvent } from "@testing-library/user-event";
 
 /**
  * The issue page's sidebar, where every property today's header kept behind Details now stands
- * (dispatch://INFRA-6758; the design's Part 2, 11.2). Nothing is behind a Details panel: the
+ * (the design's Part 2, 11.2). Nothing is behind a Details panel: the
  * groups always show, and where the page folds them under the header, from 761 to 1279 px
  * (`SidebarFold`), this opens the fold as a reader does, by the control that names the box the
  * groups stand in.

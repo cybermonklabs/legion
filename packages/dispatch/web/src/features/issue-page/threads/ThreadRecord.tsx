@@ -122,7 +122,7 @@ function escapeTakesTheCaret(event: KeyboardEvent<HTMLElement>): void {
 }
 
 /**
- * The opened record (dispatch://INFRA-5704/spec#b-r-open, R9), in the main column.
+ * The opened record (R9), in the main column.
  *
  * A question's record is the one ask card (`inbox/AskCard.tsx`, the design's 9.1 and 17.7) and
  * nothing else: its head holds the kind, the urgency, the issue's priority, Snooze and the "⋯"
@@ -433,7 +433,7 @@ export function OpenedRecord({
 
   return (
     // 8 px between the record's parts, its head among them, where main put 12: the owner found
-    // the thread view's head too tall (dispatch://INFRA-6758 R2), so a comment's words stand
+    // the thread view's head too tall, so a comment's words stand
     // nearer the record's top than on main.
     <article
       className="min-w-0 space-y-2"

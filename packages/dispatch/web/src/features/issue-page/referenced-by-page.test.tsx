@@ -50,8 +50,8 @@ beforeAll(async () => {
 beforeEach(() => setSystemTime(NOON));
 afterEach(() => setSystemTime());
 
-/** A query client that already holds the summaries of the issues the lists cite (CORE-1,
- *  CORE-2, CORE-3), as `ReferencedBy.test.tsx`'s `renderPanel` seeds them, so the renderer
+/** A query client that already holds the summaries of the issues the lists cite,
+ *  as `ReferencedBy.test.tsx`'s `renderPanel` seeds them, so the renderer
  *  reads a bare key in a citing comment's excerpt without hitting the network. */
 function clientWithSummaries(options?: { readonly staleTime: number }): QueryClient {
   const client = new QueryClient({

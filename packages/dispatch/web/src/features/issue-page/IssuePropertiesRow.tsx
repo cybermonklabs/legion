@@ -99,11 +99,10 @@ export function IssuePropertiesRow({
     >
       {drawsState ? (
         <>
-          {/* The status as one compact icon with no word beside it (dispatch://INFRA-6758 R2):
+          {/* The status as one compact icon with no word beside it:
           the status is the select's value, which a screen reader reads with its name, and its
           menu lists each status by its word. The control carries no tooltip - no element of this
-          page does (root R6) - so its name holds the status's word itself (the INFRA-6758
-          architect, 2026-12-03, dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03),
+          page does (root R6) - so its name holds the status's word itself,
           which is what the tooltip said.
 
           A closed issue's status is a value and no control: its mark alone, with no chevron to
@@ -182,7 +181,7 @@ export function IssuePropertiesRow({
  * it, so the pull request's own line at 760 px and below makes none of its reads.
  */
 function WhoseTurnCount({ issue }: { issue: IssueDetails }): ReactNode {
-  // The count's press (dispatch://INFRA-3940 R5, the plan's ST-3): the focus goes to the next
+  // The count's press (the plan's ST-3): the focus goes to the next
   // item of Dashboard's list, and Dashboard opens first where another control of the row or a
   // document is drawn (`waiting.ts`).
   const pressCount = useWaitingPress(issue.key);

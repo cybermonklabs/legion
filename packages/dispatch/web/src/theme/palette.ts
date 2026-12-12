@@ -187,7 +187,7 @@ export const PAGE_CHECK = swatch("page-check", 0.4568, 0.2146, 277.023);
 export const PAGE_CHECK_TINT = swatch("page-check-tint", 0.9619, 0.0179, 272.314);
 /** Work in progress on the new page. Yellow-700 (#a16207, 4.92:1 on the paper) in place of the
  *  amber-700 the design's table had: beside the waiting orange (#c2410c) that amber read as a
- *  second orange (dispatch://INFRA-6758/comment/dbb95c90-1a59-4de7-a06f-f74afac1afce, O8). */
+ *  second orange (O8). */
 export const PAGE_STEP = swatch("page-step", 0.5538, 0.1207, 66.4416);
 export const PAGE_STEP_TINT = swatch("page-step-tint", 0.9869, 0.0214, 95.277);
 export const PAGE_CHILD = swatch("page-child", 0.5916, 0.218, 0.584);
@@ -204,8 +204,8 @@ export const PAGE_FAILED = swatch("page-failed", 0.5054, 0.1905, 27.518);
 export const PAGE_NOT_RUN = swatch("page-not-run", 0.551, 0.0234, 264.364);
 /** An issue in progress, in review or under test: the page's yellow, the one rule 7 gives that
  *  state, which the half-filled circle and the Dashboard's children bar draw. It was the blue
- *  of INFRA-3913's first table, a colour rule 7 keeps for links, focus, the selected item and
- *  the unread dot (the triage's item 35; INFRA-6758's architect, 2026-12-04). */
+ *  of the design's first table, a colour rule 7 keeps for links, focus, the selected item and
+ *  the unread dot (the triage's item 35). */
 export const PAGE_IN_PROGRESS = swatch("page-in-progress", 0.5538, 0.1207, 66.4416);
 /** The icon rail the issue page draws in place of the shell's navigation column: the
  *  prototype's `#rail`, a fixed dark surface in both schemes like the shell's own rail. Its

@@ -193,8 +193,7 @@ test("on the phone layout a row holds, in order, its checkbox, who wrote, its st
     expect(urgentRow.priority?.textContent).toBe("P1");
     expect(urgentRow.urgency?.textContent).toBe("High");
     expect(urgentRow.approval?.textContent).toBe("Verification · Awaiting approval");
-    // Every urgency has its word, not only an urgent one's (INFRA-6778's R3 drew `high` and
-    // `blocking` alone).
+    // Every urgency has its word, not only an urgent one's.
     expect(parts("ask-plain").urgency?.textContent).toBe("Medium");
     expect(parts("ask-plain").priority).toBeNull();
     expect(parts("ask-plain").approval?.textContent).toBe("Not requested");

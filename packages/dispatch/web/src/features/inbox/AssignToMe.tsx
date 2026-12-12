@@ -281,9 +281,8 @@ export function AssignToMe({
    *  of the same issue has a write of its own. */
   askId: string;
   issueKey: string;
-  /** `button`, the Inbox row's and the pane head's; `design`, the ask card's head
-   *  (dispatch://INFRA-6758): a ghost control of the design language's one height, the assign
-   *  mark alone on a phone. */
+  /** `button`, the Inbox row's and the pane head's; `design`, the ask card's head:
+   *  a ghost control of the design language's one height, the assign mark alone on a phone. */
   look?: "button" | "design";
   viewer: string;
 }): ReactNode {

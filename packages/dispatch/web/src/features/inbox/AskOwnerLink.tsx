@@ -199,7 +199,7 @@ export function InboxOwnerLink({
       sizedByKey={sizedByKey}
     />
   );
-  // The issue's status as its one compact icon before the key (dispatch://INFRA-6758 R2), where
+  // The issue's status as its one compact icon before the key, where
   // the row's read carries it.
   return withStatus(link, ask.issue?.status);
 }
@@ -228,7 +228,7 @@ function withStatus(link: ReactNode, status: string | undefined, threadRow = fal
  *  way.
  *
  *  A Reply row's issue draws its status as the one compact icon before the key, as an ask row's
- *  does (`InboxOwnerLink`; dispatch://INFRA-6758 R2), where the replies read carries it: without
+ *  does (`InboxOwnerLink`), where the replies read carries it: without
  *  the mark the reply row's key stood about 24 px left of the ask rows' above and below it (the
  *  Inbox list's item 2). A read from a server that sends no status draws the key alone. */
 export function ThreadOwnerLine({

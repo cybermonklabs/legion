@@ -375,7 +375,7 @@
    browser does not read it as a phone's - a tri-fold phone's 1022 px browser, a desktop
    Chromium with touch on - Chromium read a swipe across the Inbox's open item as its own back
    gesture, so a swipe to the right left the Inbox for the list and the next left Dispatch
-   (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 2). The rule
+   (fault 2). The rule
    stands on the root as well as on the scroller the finger lands in
    (`inbox/PhoneReadingView.tsx`), since a scroller passes up its chain what it does not take. */
 html,
@@ -857,8 +857,7 @@ html:has([data-issue-page]) {
   /* A name its chip cuts to one line stands in that chip's own line box: the padding above
      would reach past a box that clips, where it reads as a part of the card cut off, and the
      line box the chip draws is the target the reader presses. A link inside a sentence is
-     exempt from 2.5.5 and 2.5.8 in any case, as above (c-fixes rows 21 and 25:
-     dispatch://INFRA-6758). */
+     exempt from 2.5.5 and 2.5.8 in any case, as above (c-fixes rows 21 and 25). */
   [data-one-line-name] .dispatch-inline-link {
     padding-block: 0;
   }
@@ -871,7 +870,7 @@ html:has([data-issue-page]) {
 
 /* The asker's name in the ask card's byline (`ask-body/AskBody.tsx`'s `data-byline-name`) is the
    link to its live view: a link a reader presses on its own, not one inside running prose, as
-   `main`'s live link beside the name was (INFRA-6758's implementer, 2026-12-05). So under a
+   `main`'s live link beside the name was. So under a
    finger it takes the 44 px press square a design control draws (below), a box that takes no
    room in the layout, and the name keeps its place and its line. The byline cuts the name across
    its line and no longer down it, so the square reaches past the line's 24 px, where a press on
@@ -896,7 +895,7 @@ html:has([data-issue-page]) {
   }
 }
 
-/* The design language's controls (dispatch://INFRA-6758 R2): the issue header's and the ask
+/* The design language's controls: the issue header's and the ask
    card's, each marked `ds-control`. Each draws at its own classes' height at every width -
    28 px on a desktop, 36 px on a phone - so the 44 px floor above gives way to it, and a text
    box keeps its 14 px words under a mouse. With a finger the press lands on a box of at least
@@ -922,8 +921,8 @@ html:has([data-issue-page]) {
    was squeezed into a column of its own. The owner read it at the middle widths: "the hover card
    seems to be broken up into three columns for some reason ... the title is compressed into this
    one tiny little column", with "It doesn't do that on the large view" - at 1280 px and above the
-   floor does not hold (dispatch://INFRA-1196/ask/b3a37684-e6e4-46e1-8ee3-0a052995442c, c-fixes
-   row 30). The card is no press target: it draws on hover alone, any press dismisses it, and the
+   floor does not hold (c-fixes row 30). The card is no press target: it draws on hover alone,
+   any press dismisses it, and the
    reference under it is the target the press lands on. So nothing in it takes the floor, and each
    part of it keeps the display and the size its own classes give it. The selectors carry the
    card's id, (1,0,1), which outranks the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
@@ -981,8 +980,8 @@ html:has([data-issue-page]) {
 
   /* A field inside the box that carries its square - its design control's label, or a box
      marked `ds-press` - stands above that square, so a press on the field lands on the field
-     itself and one beside it on the box, which hands it on to the field
-     (dispatch://INFRA-6758). A native select takes the lift in a `ds-press` box, where it
+     itself and one beside it on the box, which hands it on to the field.
+     A native select takes the lift in a `ds-press` box, where it
      stands in the line; inside a label it is left alone, since the select a label holds is the
      invisible one laid over a design control's box (`ds-overlay`), and a position of its own
      would put it back in the line and move everything beside it. */

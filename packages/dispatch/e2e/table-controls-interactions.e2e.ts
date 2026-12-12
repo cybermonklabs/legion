@@ -364,7 +364,7 @@ const READING_WIDTHS = [
 /** Whether the Inbox's bar `row`, standing for the narrowings that are on, draws no chip in its
  *  line: below 640 px of its own width, where the bar is in its narrow layout (R8), and below
  *  this part's split width, where the Inbox's head is the phone layout's one bar and its
- *  narrowings stand behind Filter (the design's Part 2, 10.2; row 27 of INFRA-6758). Read here,
+ *  narrowings stand behind Filter (the design's Part 2, 10.2; row 27). Read here,
  *  so a row that reads the chips line reads the wide layout alone, and the Filter panel, which
  *  lists every chip there, is read by `k-bar`. */
 async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
@@ -2214,7 +2214,7 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
       )
       .toMatch(/^(gone|Retracted|left)$/);
     // No live answer box anywhere in the ask's card: the record a withdrawal draws keeps the
-    // reader's text closed, to copy (INFRA-575's rule).
+    // reader's text closed, to copy.
     await expect(page.locator(`[data-ask-card="${withdrawn}"] [data-ask-answer]`)).toHaveCount(0);
     // The card's own hand-off runs in the commit, and a component's focus effect after its
     // commit: both are done by now.

@@ -134,7 +134,7 @@ function QuestionCard({
 }
 
 /** An anchored question, and a question in no document: the card, whose frame's head carries
- *  the issue and the Inbox's controls (dispatch://INFRA-6758), so the column draws no head line
+ *  the issue and the Inbox's controls, so the column draws no head line
  *  of its own above it. In a phone's reading view the strip carries the kind, the urgency and
  *  the title, and the card its own actions under its question; the view draws no More, since
  *  the head's panel holds nothing (step 9's review, fix 5). */
@@ -249,7 +249,7 @@ function FloorHeld({ children, per }: { children: ReactNode; per: string }): Rea
   return (
     // The box carries its own name: this part's card draws it inside the frame, under the
     // question, the request's state and its replies, so the rows that hold its floor find it by
-    // this mark rather than as the question's next element (INFRA-5200's own rows).
+    // this mark rather than as the question's next element.
     <div className="min-w-0" data-approval-held="" ref={hold}>
       <div>{children}</div>
     </div>
@@ -260,8 +260,8 @@ function FloorHeld({ children, per }: { children: ReactNode; per: string }): Rea
  *  request names them. */
 type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version: number };
 
-/** The line over an approval's document that says what is marked in it (dispatch://INFRA-6758;
- *  the design's Part 2, 9.6 row 3): the document and the version the panel draws, how many
+/** The line over an approval's document that says what is marked in it (the design's Part 2,
+ *  9.6 row 3): the document and the version the panel draws, how many
  *  blocks changed since the version a person last approved, and who approved it where the
  *  request names them, or that nothing is marked because no earlier version was approved.
  *
@@ -307,8 +307,8 @@ function MarkingLine({
 }
 
 /** One tab for each document and version an approval request covers ("spec.md v53",
- *  "verification.md v17"), which picks the document the column draws (dispatch://INFRA-6758;
- *  the design's Part 2, 9.6 row 3). Nothing for a request on one document. */
+ *  "verification.md v17"), which picks the document the column draws (the design's Part 2,
+ *  9.6 row 3). Nothing for a request on one document. */
 function DocumentTabs({
   documents,
   onPick,
@@ -346,7 +346,7 @@ function DocumentTabs({
 }
 
 /** The version of the shown document the panel draws, which reaches every version the document
- *  has (dispatch://INFRA-6758; the design's Part 2, 9.6 row 3): picking one marks it against the
+ *  has (the design's Part 2, 9.6 row 3): picking one marks it against the
  *  earlier approval, and the marking line names it. The control names itself, as the document
  *  page's own picker does (`issue/SpecToolbar.tsx`), so the panel takes no label row above it. */
 function VersionControl({
@@ -661,13 +661,12 @@ function ApprovalDocument({
 }
 
 /**
- * An approval request in the card's frame (dispatch://INFRA-6758; the design's Part 2, 9.6): the
+ * An approval request in the card's frame (the design's Part 2, 9.6): the
  * card's head, its source line and the request's question, then the approval's state and the
  * approval it follows with Show diff, then the document inside the card - the tabs, the version
  * control, the marking line and the version with every change since the last approval marked -
  * and under it the thread, with Approve, the request for changes and the note box standing next
- * to the newest reply, as every card's answer stands (c-fixes row 12; INFRA-6758's architect,
- * dispatch://INFRA-6758/comment/788d895d-8660-4435-8d28-570471f8f84e). "Next change" stands in
+ * to the newest reply, as every card's answer stands (c-fixes row 12). "Next change" stands in
  * the document's own head, beside the marking line that counts what it steps, never on a loose
  * line over the card (the design's Part 2, 9.6 row 3; step 9's review, fix 5).
  */
@@ -830,8 +829,8 @@ function ApprovalBody({
         }
         ask={ask}
         documentPanel={
-          // The document's box never grows shorter while its reads land (`FloorHeld`,
-          // INFRA-5200): the card holds it under the question, so a reader who has scrolled
+          // The document's box never grows shorter while its reads land (`FloorHeld`):
+          // the card holds it under the question, so a reader who has scrolled
           // into the request is not pulled up as the skeleton gives way to the document.
           <FloorHeld per={ask.id}>
             <ApprovalDocument
@@ -856,7 +855,7 @@ function ApprovalBody({
   );
 }
 
-/** A question written as a decision block, in the card's frame (dispatch://INFRA-6758; the
+/** A question written as a decision block, in the card's frame (the
  *  design's Part 2, 9.6 row 3): the card's head, source line, question and options, then the
  *  live document inside the card, drawn by the document page's own component in its pane
  *  surface, scrolled so that the heading of the question's section sits at the top of the

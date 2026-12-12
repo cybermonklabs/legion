@@ -392,8 +392,7 @@ function Excerpt({
  *  nothing references the node. `controls` names the panel the host renders when expanded.
  *
  *  It reads "Referenced by (N)", the count in brackets, and it is a quiet control of the design
- *  language - one control height, in the ink - not a link (CR-6 of
- *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22). Its
+ *  language - one control height, in the ink - not a link (c-fixes row 22). Its
  *  chevron says it opens, and turns over while the panel stands open: without one it read as a
  *  heading.
  *

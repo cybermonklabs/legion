@@ -751,7 +751,7 @@ test("a first approval request shows no earlier approval and no diff control", a
   const card = within(view.container);
   try {
     // The card answers an approval with its own two controls, not with option rows
-    // (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+    // (the design's Part 2, 9.2 row 10d).
     await card.findByRole("button", { name: "Approve" });
     // The card's head names the kind (the design's Part 2, 9.2 row 1), where the body's first
     // line said "Approval requested".
@@ -1283,7 +1283,7 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     { login: "bob" },
   ]);
   // The card's head reads the issue it stands on, for its state and its priority
-  // (`AskFrameHead`; dispatch://INFRA-6758).
+  // (`AskFrameHead`).
   const getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
   } as unknown as IssueDetails);

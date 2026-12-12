@@ -35,7 +35,7 @@ function boxPlaceOf(address: IssueAddress): BoxPlace {
  * and 1rem clear of the floats above it while they show (`End` leaves that row 8 px above the
  * box), and on an outline shorter than the screen at once. It is drawn while the address names
  * Conversation and no document, the one place the conversation's outline ends: a view,
- * Dashboard among them (dispatch://INFRA-5702/spec#b-r-new-page), draws no outline.
+ * Dashboard among them, draws no outline.
  */
 export function OutlineEndSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
@@ -83,8 +83,8 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
   // gone meanwhile.
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   const shown = useComposerShown(place);
-  // Threads draws no box, at rest or with a held target (dispatch://INFRA-5704/spec#b-r-joins,
-  // R16): a record opened there has a box of its own. A held target still draws the box under
+  // Threads draws no box, at rest or with a held target (R16): a record opened there has a box
+  // of its own. A held target still draws the box under
   // every other view (`useComposerShown`), so under Threads the slot mounts no box at all.
   const threads = address.preset === "threads";
   const wrapper = useRef<HTMLDivElement>(null);

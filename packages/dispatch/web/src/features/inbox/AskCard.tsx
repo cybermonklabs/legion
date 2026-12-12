@@ -132,7 +132,7 @@ export interface AskCardProps {
 }
 
 /**
- * One ask on every surface, in the design the owner reviewed (dispatch://INFRA-6758; the
+ * One ask on every surface, in the design the owner reviewed (the
  * design's Parts 2 to 5): a frame in the card grey inside a hairline rule, whose head carries the
  * kind, the urgency word, the issue's priority beside it and, in the Inbox, the issue as one unit
  * and the Inbox's controls (`AskFrameHead`); under it the ask body (`ask-body/AskBody.tsx`): who
@@ -477,9 +477,9 @@ export function AskCard({
   }
 
   // The card takes the whole width of the column it stands in, inside that column's own padding,
-  // on every surface: no column of the app chooses a width of its own for it (the owner's words
-  // of 2026-11-30 19:45Z and 20:04Z; INFRA-6758's architect, Verification v26 row 10, which
-  // takes away Part 5's rule 8 for the card). The columns' own widths are dispatch://INFRA-6938's.
+  // on every surface: no column of the app chooses a width of its own for it (Verification v26
+  // row 10, which takes away Part 5's rule 8 for the card).
+  // The columns' own widths are set separately.
   return (
     <article
       aria-label={label}

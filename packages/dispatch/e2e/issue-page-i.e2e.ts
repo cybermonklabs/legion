@@ -1600,7 +1600,7 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
       await expect(link, `the Inbox draws no link to ${seeded.key} at ${at}`).toBeVisible();
       await link.click();
       // Below 1280 px a row of the Inbox opens in place, in the reading view the list gives way
-      // to (INFRA-5200), and the issue is one more press away: the link the card's head draws
+      // to, and the issue is one more press away: the link the card's head draws
       // for it. That link is the issue's own address, which opens Dashboard with its waiting
       // items (R2), so the reader moves on to Conversation from there, as they do from the
       // parent's outline below. From 1280 px the row's own link opens the question's address,

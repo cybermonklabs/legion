@@ -353,7 +353,7 @@ const PHONE_WORDS_TOP = 56;
  *  44 px strip, the card's one 36 px head line and the design's 12 px step under it (Part 5,
  *  21.2 rule 2). The 56 px above was measured for a reading view that drew no head over the
  *  card; the owner's finding of 2026-11-30 16:03Z puts the priority and Snooze there
- *  (difference 18; dispatch://INFRA-6758 c-fixes row 15, Verification v25). */
+ *  (difference 18; c-fixes row 15, Verification v25). */
 export const PHONE_ASK_BODY_TOP = 92;
 
 interface PhoneBarScene {

@@ -4,8 +4,8 @@ import { dsGhostHoverOnHead } from "../theme/classes";
 import { focusVisibleRing } from "../theme/shell-classes";
 
 /**
- * The design language's controls on the ask card and the issue header (dispatch://INFRA-6758,
- * the design's Part 3 and Part 5, rule 3): one height, 28 px from 768 px up and 36 px on a phone;
+ * The design language's controls on the ask card and the issue header (the design's Part 3 and
+ * Part 5, rule 3): one height, 28 px from 768 px up and 36 px on a phone;
  * the ghost look, words that fill with the control-edge grey under the pointer; and `ds-control`,
  * which keeps the height at every width and gives a finger a 44 px target (styles.css).
  */

@@ -3,7 +3,7 @@
  *  builds from them, and time the header on a copy the server's block index has taken in */
 
 /*
- * Two rows of part N (dispatch://INFRA-3940), moved for piece 2 (dispatch://INFRA-6229):
+ * Two rows of part N, moved for piece 2:
  * the header links the issue's pull request, and the title block draws its lower line from the
  * first pixel scrolled. Both read the new issue page (`withIssuePage`).
  */

@@ -3429,7 +3429,7 @@ test("an issue's header names the priorities it advances and links to each", asy
     // Each priority is a chip of its place alone, with its title in its name and its tooltip, in
     // the Advances row of the sidebar: that row's name is the only "Advances", and the header's
     // state line, which holds the issue's own status and P0-P3 tag, holds none of them
-    // (dispatch://INFRA-5200, which moves them from the state row #4316 placed them in). The
+    // (the priorities moved out of the state row). The
     // line is `issue-state` now: this part's header draws the status as one compact icon with
     // the priority beside it, in place of `main`'s "issue-state-actions" group (R2).
     await openIssueDetails(page);

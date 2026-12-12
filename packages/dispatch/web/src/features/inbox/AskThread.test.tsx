@@ -215,8 +215,7 @@ test("an edited reply in an ask thread marks its byline edited, and one nobody e
     const [corrected, kept] = rows as [Element, Element];
     // The byline is the reply's first line, above its body (the design's Part 2, 9.2 row 8),
     // its "·" held to the words beside it by no-break spaces. It opens with the author's
-    // avatar, whose initials a screen reader skips (CR-4 of
-    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be), so the name is read
+    // avatar, whose initials a screen reader skips, so the name is read
     // from the end of the line.
     await waitFor(() => expect(corrected.textContent).toContain("Holding until Friday."));
     expect(corrected.firstElementChild?.textContent).toMatch(/alice\s·\s.+ · edited$/);

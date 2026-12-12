@@ -107,7 +107,7 @@ function AskReply({
   const reference = itemRoute("comment", comment, owner);
   // Inside `NoTooltips` a reply draws in the page's colours, as the rest of the card does
   // (`AskCard`'s palette): its byline quiet, its words the ink, its avatar the page's tile
-  // (dispatch://INFRA-3940 R13, the design's Part 2, 9.2 row 8).
+  // (the design's Part 2, 9.2 row 8).
   const tooltips = useTooltips();
   // Inside `NoTooltips` every text carries one of the page's two marks (R21): a reply's words
   // are a value, and the "·" between its author and its time is the page's own, as the card's
@@ -157,7 +157,7 @@ function AskReply({
           <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
         </span>
         {/* A reply is a node like any other, so it carries the one copy control for its own
-            reference (`dispatch://<KEY>/comment/<id>`), as a margin thread's comments do, at the
+            reference to the reply, as a margin thread's comments do, at the
             design language's one control height. Up to a thread 80 rem wide it stands at the
             end of the byline's line, away from the thread head's own controls, so no finger's
             target covers another's; in a wider thread (2560 and 3840 px) it stands beside the
@@ -670,7 +670,7 @@ export interface AskThreadProps {
    *  (`threads/thread-order.ts`). */
   order: ThreadOrder;
   /** Changes the reader's thread order. Given, the thread draws its head: "N replies", then the
-   *  order control, which sets the one preference every thread reads (dispatch://INFRA-6758; the
+   *  order control, which sets the one preference every thread reads (the
    *  design's Part 2, 9.2 row 8). */
   onOrderChange?: (next: ThreadOrder) => void;
   /** The thread's quote target and the reply box's intake key, private to this card. */

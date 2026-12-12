@@ -71,7 +71,7 @@ test("a half-typed message in a live conversation survives opening the drawer, a
   }
 });
 
-// The rows of dispatch://INFRA-299 where the Inbox drawer opens over an issue page: the row the
+// The rows where the Inbox drawer opens over an issue page: the row the
 // drawer opens as its card carries a priority picker of its own (`InboxDrawer`, `pane={false}`),
 // so the issue's priority has a second picker beside the page's own, and the drawer lists the
 // reader's own rows, so an assignee picked on the page decides whether the issue's row is listed
@@ -154,7 +154,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
   try {
     const page = await context.newPage();
     // The page's own picker, wherever today's page draws it: this part gives today's page the
-    // sidebar of dispatch://INFRA-1196, which holds the assignee and stands outside `main`
+    // sidebar, which holds the assignee and stands outside `main`
     // where the width folds it under the header, so the reading is `ISSUE_PAGE_PICKERS` - the
     // same place `pagePicker` below makes the pick in.
     const shownOnPage = await watchShown(page, `Assignee of ${key}`, ISSUE_PAGE_PICKERS);

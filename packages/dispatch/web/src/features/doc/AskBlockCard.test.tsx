@@ -1037,8 +1037,7 @@ test("a resolved decision hosts the shared resolution record, with Write a reply
   const card = renderCard({ ask: resolved, node: askNode({ state: "resolved" }) });
   try {
     expect(card.section.querySelector("form")).toBeNull();
-    // The record draws no badge: how the question closed is the sentence it says in words
-    // (CR-3 of dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    // The record draws no badge: how the question closed is the sentence it says in words.
     expect(card.footer.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
     expect(card.section).toHaveTextContent(/Resolved by /);
     expect(card.footer.getByRole("button", { name: "Write a reply" })).toBeInTheDocument();

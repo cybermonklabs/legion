@@ -203,8 +203,7 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
       // a press anywhere else in the row does (`PhoneRowKey` in `PhoneRows.tsx`, and the rule for
       // `[data-inbox-row-head] a[data-inbox-owner][href]` in styles.css). The 44 px is then the
       // row's own box, an equivalent target (WCAG 2.2's 2.5.8), and both halves of that are read
-      // here (INFRA-6758's architect's ruling,
-      // dispatch://INFRA-6758/comment/fab6ef72-f4f4-4d7f-992d-e39a137887d3).
+      // here.
       atLeast44(
         await box(inboxRow(page, seed.askId).first(), "the Inbox key's row"),
         "the Inbox key's row"

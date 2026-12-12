@@ -61,8 +61,7 @@ const DESIGN: readonly DesignRow[] = [
   ["--color-page-not-run", "#6b7280", "#99a1af"],
   // Rule 7 gives yellow to "an issue in progress or in review", and keeps blue for links,
   // focus, the selected item and the unread dot; the table's first value was that blue (the
-  // design's Part 5, 21.2 rule 7, and 22.1 row 3; the triage's item 35; INFRA-6758's
-  // architect, 2026-12-04).
+  // design's Part 5, 21.2 rule 7, and 22.1 row 3; the triage's item 35).
   ["--color-page-in-progress", "#a16207", "#ffb900"],
   // A held send's ground and words, and an author's tile and its letters: the light scheme's
   // hairline grey and muted words, and its ink and paper, unchanged; the dark scheme's own, a

@@ -276,7 +276,7 @@ interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved" | "ref"> {
   onEditingChange: (editing: boolean) => void;
 }
 
-/** A sidebar value that opens its editor (dispatch://INFRA-6758; the design's Part 3, 15.2: a
+/** A sidebar value that opens its editor (the design's Part 3, 15.2: a
  *  quiet button, text that fills on hover, at the one control height - 28 px, 36 px on a phone,
  *  with a finger's 44 px target from `ds-control`). Its padding is the spacing scale's 8 px, and
  *  it stands that far into the label's gap, so its words stand flush on the value's edge as the
