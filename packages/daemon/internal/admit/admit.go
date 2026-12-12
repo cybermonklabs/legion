@@ -434,7 +434,7 @@ func (a *Admission) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 			return err
 		}
 	}
-	if _, err := a.keepLastAcross(ctx, tx, func() error { return a.wakeForOwedTodo(ctx, tx, final) }); err != nil {
+	if err := a.wakeForOwedTodo(ctx, tx, final); err != nil {
 		return err
 	}
 	if err := a.wakeForFreeSlot(ctx, tx, released, final); err != nil {
@@ -571,7 +571,7 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	var moves passMoves
 	release, _ := ctx.Value(holdReleaseKey{a}).(*holdRelease)
 	heldKeys := a.heldForPass(release == nil || !release.caughtUp)
-	if _, err := a.restoreContinuations(ctx, tx, judged.issues, judged.slots, judged.judgedFacts, heldKeys, &moves); err != nil {
+	if _, err := a.restoreContinuations(ctx, tx, judged.issues, judged.slots, judged.judgedFacts, heldKeys, &moves, nil); err != nil {
 		return err
 	}
 	// The cached final judgement stays identical only when settlement changed no input.
@@ -819,10 +819,10 @@ func (a *Admission) oweWritten(ctx context.Context) {
 // the transaction that ended its wait rather than one rest later. A close that leaves another link
 // or child open ends no wait, nor does an act that leaves the root's wait unanswered, and the fact
 // owes its pass. The lookup is one keyed read and no read of the project's live records, and a
-// fact that wrote or mirrored no issue makes none. Every other fact owes its pass as before. It
+// fact that wrote or mirrored no issue makes none. Every other fact owes its pass (oweWritten). It
 // reports the slots its pass released, and whether it ran one.
 func (a *Admission) passForEndedWait(ctx context.Context, tx pgx.Tx) ([]string, bool, error) {
-	keys := slices.Concat(record.IssuesWritten(ctx), record.IssuesMirrored(ctx))
+	keys := append(record.IssuesWritten(ctx), record.IssuesMirrored(ctx)...)
 	if len(keys) == 0 {
 		return nil, false, nil
 	}
@@ -3374,24 +3374,20 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	decided := facts.RankCurrent
 	// Restore all runnable permitted rows before counting the ceiling for new runs. A legacy
 	// post-review issue may owe no start, so the line alone is not a complete holder inventory.
-	// Where the read the line was judged from still stood before the restore (lastStands), the
-	// read after it is that read with the restored issues, and every issue the restore's writes
-	// named, read again by key (refreshWritten), rather than a second read of the project;
-	// otherwise it is the project's full read.
-	stood, err := a.lastStands(ctx, tx)
-	if err != nil {
-		return 0, released, err
-	}
+	// Where the read the line was judged from still stood just before the restore's first grant
+	// (lastStands), the read after it is that read with the restored issues, and every issue the
+	// restore's writes named, read again by key (refreshWritten), rather than a second read of the
+	// project; otherwise it is the project's full read. A restore that grants nothing takes no count.
+	var stood bool
 	restoredFrom := len(slots)
-	if slots, err = a.restoreContinuations(ctx, tx, issues, slots, facts, heldKeys, &moves); err != nil {
+	if slots, err = a.restoreContinuations(ctx, tx, issues, slots, facts, heldKeys, &moves, func() (err error) {
+		stood, err = a.lastStands(ctx, tx)
+		return err
+	}); err != nil {
 		return 0, released, err
 	}
 	if len(slots) != restoredFrom {
-		restored := make([]string, 0, len(slots)-restoredFrom)
-		for _, slot := range slots[restoredFrom:] {
-			restored = append(restored, slot.Issue)
-		}
-		if read, err = a.refreshWritten(ctx, tx, read, restored, stood); err != nil {
+		if read, err = a.refreshWritten(ctx, tx, read, holderKeys(slots[restoredFrom:]), stood); err != nil {
 			return 0, released, err
 		}
 		issues, slots = read.issues, read.slots

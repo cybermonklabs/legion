@@ -824,8 +824,7 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			}
 		}
 	}
-	noteRecordWrite(ctx)
-	noteIssueRecords(ctx, v.Issue)
+	noteIssueRecordWrite(ctx, v.Issue)
 	return nil
 }
 
@@ -840,8 +839,8 @@ const planRetroBesideMerge = `coalesce((select run_retros.retro_beside_merge fro
 // giver, at at, becomes GivenBy, which a release before this column reads as the one giver. It
 // answers whether it changed the row: a giver the version names already, as GivenBy or among the
 // earlier givers, changes nothing, so an earlier giver never becomes GivenBy again; and so does a
-// version the store does not hold. A change keeps the mark of a write to a plan's rows
-// (noteRowsWritten), which admission reads (RecordsWritten).
+// version the store does not hold. A change keeps the mark of a write to a plan's rows and names
+// its issue (noteIssueRecordRowsWritten), which admission reads (RecordsWritten).
 func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, `update issue_plans set earlier_givers = earlier_givers || given_by, given_by = $4, given_at = $5
 		where issue = $1 and generation = $2 and version = $3 and given_by <> $4 and not ($4 = any(earlier_givers))`,
@@ -849,8 +848,7 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 	if err != nil {
 		return false, fmt.Errorf("add %s to the givers of version %d of the plan of %s at generation %d: %w", giver, version, issue, generation, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return tag.RowsAffected() > 0, nil
 }
 
@@ -1309,8 +1307,7 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			return fmt.Errorf("%s: %w", describe, err)
 		}
 	}
-	noteRecordWrite(ctx)
-	noteIssueRecords(ctx, issue)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }
 
@@ -1321,8 +1318,7 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 	if err != nil {
 		return fmt.Errorf("delete the plan of %s at generation %d: %w", issue, generation, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -1351,8 +1347,7 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 		return fmt.Errorf("%s: the plan holds no waiting or stopped task %v", describe, kept)
 	}
 	if len(deleted) > 0 {
-		noteRecordWrite(ctx)
-		noteIssueRecords(ctx, issue)
+		noteIssueRecordWrite(ctx, issue)
 	}
 	return nil
 }
@@ -1395,8 +1390,7 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, issue string, genera
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is in the workflow, or the task no such step", describe)
 	}
-	noteRecordWrite(ctx)
-	noteIssueRecords(ctx, issue)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }
 
@@ -1422,8 +1416,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, issue string, genera
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is not done and in the workflow", describe)
 	}
-	noteRecordWrite(ctx)
-	noteIssueRecords(ctx, issue)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }
 
@@ -1564,8 +1557,7 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task", describe)
 	}
-	noteRecordWrite(ctx)
-	noteIssueRecords(ctx, issue)
+	noteIssueRecordWrite(ctx, issue)
 	return nil
 }
 

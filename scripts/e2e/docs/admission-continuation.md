@@ -90,7 +90,7 @@ The script removes the broker store and driver work directory after stopping its
 Only an absent `LEGION_E2E_ADMISSION_OLD_BIN` skips ordinary CI.
 When it is supplied, missing or wrong fixture inputs fail rather than skip.
 The released executable must report `v27.8.0 commit 781f505eb33a2c1944b8bcfc0d840880b0e5bd73`.
-It is `legion-v27.8.0`, the newest release that is an ancestor of this head and whose migrations differ from this head only by this change's `20261208082032_run_permit`, so its documented rollback removes only that migration.
+It is `legion-v27.8.0`, the newest release that is an ancestor of this head and whose migrations differ from this head only by `20261208082032_run_permit`, so its documented rollback removes only that migration.
 Its contract is read from that executable's `version --contracts` output and passed to the existing RPC stand-in.
 Neither release sources nor current production files are overlaid onto it.
 

@@ -208,22 +208,21 @@ func (a *Admission) keepLastAcross(ctx context.Context, tx pgx.Tx, write func() 
 // the slots and the line facts are read afresh beside them. That holds for every promotion a round
 // makes, a first phase's start and the members a re-admitted tree's promotion brings back among
 // them, and for the rows restoreContinuations gives back. keys are the issues the caller's writes
-// were about: a round's promotions, or the restored rows' issues. Otherwise, or where that read by
-// key cannot stand, it is the project's full read (readPass).
+// were about: a round's promotions, or the restored rows' issues, a slice the caller reads no more,
+// which the issues the writes named are appended to. Otherwise, or where that read by key cannot
+// stand, it is the project's full read (readPass).
 func (a *Admission) refreshWritten(ctx context.Context, tx pgx.Tx, read passRead, keys []string, stood bool) (passRead, error) {
-	if stood {
-		if named, ok := record.IssueRecordsSince(ctx, read.named); ok {
-			keys = slices.Clone(keys)
-			for _, key := range named {
-				if !slices.Contains(keys, key) {
-					keys = append(keys, key)
-				}
-			}
-			refreshed, ok, err := a.refreshIssues(ctx, tx, read, keys)
-			if err != nil || ok {
-				return refreshed, err
-			}
+	named, ok := record.IssueRecordsSince(ctx, read.named)
+	if !stood || !ok {
+		return a.readPass(ctx, tx)
+	}
+	for _, key := range named {
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
 		}
+	}
+	if refreshed, ok, err := a.refreshIssues(ctx, tx, read, keys); err != nil || ok {
+		return refreshed, err
 	}
 	return a.readPass(ctx, tx)
 }

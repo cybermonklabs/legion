@@ -24,8 +24,10 @@ func (a *Admission) heldForPass(respectHolds bool) func(string) bool {
 // Some legacy post-review runs have neither a row nor an owed start, so the waiting line alone
 // cannot find them. This is a restoration of capacity, never a grant of new run permission.
 // The same repair runs after workflow settlement can make a held parent runnable at commit.
+// beforeGrant, where not nil, runs once, just before the first grant and after no write of the
+// restore's own, so a caller reads there what stands before the restore writes (promoteHolds).
 func (a *Admission) restoreContinuations(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
-	facts record.LineFacts, heldKeys func(string) bool, moves *passMoves,
+	facts record.LineFacts, heldKeys func(string) bool, moves *passMoves, beforeGrant func() error,
 ) ([]record.Slot, error) {
 	type runSlot struct {
 		index int
@@ -67,6 +69,12 @@ func (a *Admission) restoreContinuations(ctx context.Context, tx pgx.Tx, issues 
 		_, running := live[issue.Tree]
 		if !facts.NeedsSlot(*issue, issues[root.index], running) {
 			continue
+		}
+		if beforeGrant != nil {
+			if err := beforeGrant(); err != nil {
+				return slots, err
+			}
+			beforeGrant = nil
 		}
 		slot, err := a.grantSlot(ctx, tx, *issue, slots, a.now())
 		if err != nil {

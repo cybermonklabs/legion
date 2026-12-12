@@ -21,14 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// countReads makes a's store count the reads of the project's live records it makes from here on
-// (passReads), so a case asserts the reads of one fact's transaction.
-func countReads(a *Admission) *passReads {
-	reads := &passReads{Store: a.store}
-	a.store = reads
-	return reads
-}
-
 // returnedInFact fails unless key's row and the processed mark of the Dispatch fact id were written
 // by one transaction: the run took its row back in the pass of the fact that ended its wait, not in
 // a later pass.

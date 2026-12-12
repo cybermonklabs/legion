@@ -476,9 +476,9 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			t.Errorf("the fact kind %s has no row here: say whether the pass rule runs its pass or owes one", kind)
 		}
 	}
-	for _, kind := range slices.Sorted(maps.Keys(rows)) {
-		tc := rows[kind]
-		t.Run(kind, func(t *testing.T) {
+	for _, name := range slices.Sorted(maps.Keys(rows)) {
+		tc := rows[name]
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			admission, reads := passCounted(t, 1)
@@ -502,53 +502,48 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			switch tc.rule {
 			case runsItsPass:
 				if tc.adds != "" {
-					assertNotStarted(t, pool, root, kind+"'s own pass")
+					assertNotStarted(t, pool, root, name+"'s own pass")
 				} else if !holdsSlot(t, pool, root) {
-					t.Fatalf("%s left %s waiting with a slot free, want it admitted by the fact's own pass", kind, root)
+					t.Fatalf("%s left %s waiting with a slot free, want it admitted by the fact's own pass", name, root)
 				}
 				if reads.live == 0 {
-					t.Fatalf("%s read none of the project's live records, want its own pass's read", kind)
+					t.Fatalf("%s read none of the project's live records, want its own pass's read", name)
 				}
 				if afterOwed != 1 || afterPaid != 1 {
 					t.Fatalf("%s left the owed count %d and the count paid %d, want 1 and 1: its pass pays the pass the push before it owed",
-						kind, afterOwed, afterPaid)
+						name, afterOwed, afterPaid)
 				}
 				if tc.adds != "" {
-					ask := rankAsk(t, admission)
-					if len(ask.Starting) != 2 || !slices.Contains(ask.Starting, root) || !slices.Contains(ask.Starting, tc.adds) {
-						t.Fatalf("%s's own pass asked %+v, want a read of a line where %s and the new root %s start", kind, ask, root, tc.adds)
-					}
-					assertTheAnswerStarts(t, pool, admission, reads, ask, root)
-					assertNotStarted(t, pool, tc.adds, "the answer")
+					assertTheAnswerStartsAheadOf(t, pool, admission, reads, root, tc.adds, name+"'s own pass")
 				}
 			case owesItsPass:
 				if reads.live != 0 {
-					t.Fatalf("%s read the project's live records %d times, want none: it owes its pass", kind, reads.live)
+					t.Fatalf("%s read the project's live records %d times, want none: it owes its pass", name, reads.live)
 				}
 				if holdsSlot(t, pool, root) {
-					t.Fatalf("%s admitted %s in its own transaction, want the owed pass to", kind, root)
+					t.Fatalf("%s admitted %s in its own transaction, want the owed pass to", name, root)
 				}
 				if afterOwed != 2 || afterPaid != 0 {
-					t.Fatalf("%s left the owed count %d and the count paid %d, want 2 and 0: it owes one pass more", kind, afterOwed, afterPaid)
+					t.Fatalf("%s left the owed count %d and the count paid %d, want 2 and 0: it owes one pass more", name, afterOwed, afterPaid)
 				}
 				_, _, last := admission.OwedPasses()
 				applyOwedPass(t, pool, admission, last.Began)
 				if !holdsSlot(t, pool, root) {
-					t.Fatalf("the owed pass after %s left %s waiting, want it admitted", kind, root)
+					t.Fatalf("the owed pass after %s left %s waiting, want it admitted", name, root)
 				}
 				if owed, paid := owedCounts(admission); owed != 2 || paid != 2 {
-					t.Fatalf("the owed pass after %s left the owed count %d and the count paid %d, want both 2", kind, owed, paid)
+					t.Fatalf("the owed pass after %s left the owed count %d and the count paid %d, want both 2", name, owed, paid)
 				}
 			case judgesTheBlock, sweepsTheEntries:
 				if holdsSlot(t, pool, root) {
-					t.Fatalf("%s admitted %s, want it to promote nothing", kind, root)
+					t.Fatalf("%s admitted %s, want it to promote nothing", name, root)
 				}
 				if reads.live == 0 {
-					t.Fatalf("%s read none of the project's live records, want its own read", kind)
+					t.Fatalf("%s read none of the project's live records, want its own read", name)
 				}
 				if afterOwed != owed || afterPaid != paid {
 					t.Fatalf("%s moved the owed count from %d to %d and the count paid from %d to %d, want neither moved: it owes and pays nothing",
-						kind, owed, afterOwed, paid, afterPaid)
+						name, owed, afterOwed, paid, afterPaid)
 				}
 			}
 		})
@@ -1221,12 +1216,7 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 				t.Fatalf("the event left the owed count %d and the count paid %d, want 1 and 1: its pass pays what the push owed", owed, paid)
 			}
 			if tc.addsRoot {
-				ask := rankAsk(t, admission)
-				if len(ask.Starting) != 2 || !slices.Contains(ask.Starting, root) || !slices.Contains(ask.Starting, moved) {
-					t.Fatalf("the event's own pass asked %+v, want a read of a line where %s and the new root %s start", ask, root, moved)
-				}
-				assertTheAnswerStarts(t, pool, admission, reads, ask, root)
-				assertNotStarted(t, pool, moved, "the answer")
+				assertTheAnswerStartsAheadOf(t, pool, admission, reads, root, moved, "the event's own pass")
 			}
 		})
 	}

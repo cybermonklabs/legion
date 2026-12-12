@@ -752,13 +752,12 @@ func (r *loadRig) placeOnBoard(i *loadIssue) {
 	if i.blockers != nil {
 		r.board.block(i.key, i.blockers)
 	}
-	level := loadPriorityLevel
-	r.board.prioritize(i.key, liveDispatchPriority{own: &level, resolved: &level, from: i.key})
+	level := loadPriority.Level()
+	r.board.prioritize(i.key, liveDispatchPriority{own: level, resolved: level, from: i.key})
 }
 
-// loadPriorityLevel is the Dispatch priority level of every issue of the seed and of every root a
-// step mints: 2, the P2 the seed records (record.P2).
-const loadPriorityLevel = 2
+// loadPriority is the Dispatch priority of every issue of the seed and of every root a step mints.
+const loadPriority = record.P2
 
 // serveBoard answers the listings a whole daemon makes that the board answers whole (every issue,
 // whatever the query asks), the children of an issue and the parked labelled roots, by the query,
@@ -829,11 +828,10 @@ func (r *loadRig) seedRecords() {
 				continue
 			}
 			parent := record.ParentOf(i.parent)
-			priority := record.P2
 			issue := record.Issue{
 				Key: i.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: loadProject, Tree: i.tree, Parent: parent,
 				Title: i.key, Phase: i.phase, Generation: 1, Status: i.status, DispatchStatus: i.status, Rank: i.rank,
-				LastDispatchSeq: i.seq, HandedOver: i.handed, Priority: priority, Resolved: record.Resolved{Priority: priority, From: i.key, Known: true},
+				LastDispatchSeq: i.seq, HandedOver: i.handed, Priority: loadPriority, Resolved: record.Resolved{Priority: loadPriority, From: i.key, Known: true},
 			}
 			if i.phase == phase.AwaitingChildren {
 				since := time.Now().Add(-time.Hour)
@@ -943,7 +941,7 @@ func (r *loadRig) token(key string, role claim.Role) claim.Token {
 func (r *loadRig) writeConfig() {
 	t := r.t
 	var wrapper string
-	wrapper, r.standinLog = standinOMP(t, r.home, r.in.contract, r.in.standin)
+	wrapper, r.standinLog = standinOMP(t, r.home, r.in.contract, r.in.standin, "")
 	seedRepo, seedSHA := r.seedRepository()
 	gitRoot := filepath.Join(r.home, "git")
 	local := filepath.Join(gitRoot, "acme", "widgets")
@@ -1279,7 +1277,7 @@ func (r *loadRig) publishIssue(i *loadIssue) string {
 	if i.parent != "" {
 		parent, ancestors = i.parent, []string{i.parent}
 	}
-	level := loadPriorityLevel
+	level := loadPriority.Level()
 	number, _ := strconv.Atoi(strings.TrimPrefix(i.key, loadProject+"-"))
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	labels := liveDispatchLabels(i.handed)

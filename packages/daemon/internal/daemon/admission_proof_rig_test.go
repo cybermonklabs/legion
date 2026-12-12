@@ -310,8 +310,9 @@ func (r *admissionProject) keepsPermit(key string, want record.RunPermit) {
 }
 
 // passesSettled waits until the daemon has judged every fact it committed before the call on a
-// current delivery-rank decision, so a check made next reads the state those passes left. Two
-// passes can stand between such a fact and a start: the owed pass and the pass of a rank read.
+// current delivery-rank decision, so a check made next reads the state those passes left, and
+// answers the daemon's state it read when the wait ended. Two passes can stand between such a fact
+// and a start: the owed pass and the pass of a rank read.
 //
 // A fact whose transaction wrote a record admission reads, such as the copy of a Dispatch issue an
 // edit changes, runs no pass of its own: it owes one, which the owed-pass timer applies after its
@@ -343,7 +344,7 @@ func (r *admissionProject) keepsPermit(key string, want record.RunPermit) {
 //
 // A commit whose outcome the store could not say runs its hooks after the turn is handed on, which
 // this does not order.
-func (r *admissionProject) passesSettled() {
+func (r *admissionProject) passesSettled() api.State {
 	r.t.Helper()
 	passes, facts := r.board.owedPasses, r.facts
 	if passes == nil || facts == nil {
@@ -371,12 +372,13 @@ func (r *admissionProject) passesSettled() {
 			paid = passes.paid
 			return owed <= paid
 		}) {
-			rank := r.d.state().Admission.Rank
+			state := r.d.state()
+			rank := state.Admission.Rank
 			if rank == nil {
 				r.t.Fatal("the daemon's state serves no admission rank to read the delivery-rank decision from")
 			}
 			if rank.Unread == nil || rank.Unread.Reason == record.RankReasonNoRoute {
-				return
+				return state
 			}
 			unread = rank.Unread.Reason
 		}
@@ -391,11 +393,11 @@ func (r *admissionProject) passesSettled() {
 // forbidden fails where any of keys started a new run: a live permit, a row, a runtime start or a
 // queued start. It reads once every admission pass owed for the facts applied before it is paid
 // and a current delivery-rank decision covers the line (passesSettled), so a start that the owed
-// pass or the rank read's pass made fails it.
+// pass or the rank read's pass made fails it. The rows are the state that wait read; each
+// permit is read afresh.
 func (r *admissionProject) forbidden(keys ...string) {
 	r.t.Helper()
-	r.passesSettled()
-	state := r.d.state()
+	state := r.passesSettled()
 	for _, key := range keys {
 		issue := recordOf(r.t, r.st.Pool(), r.records, key)
 		if record.Continues(issue) || state.Issues[key].Slot != nil {

@@ -53,6 +53,14 @@ func passCounted(t *testing.T, cap int) (*Admission, *passReads) {
 	return admission, reads
 }
 
+// countReads makes a's store count the reads of the project's live records it makes from here on
+// (passReads), so a case asserts the reads of one fact's transaction.
+func countReads(a *Admission) *passReads {
+	reads := &passReads{Store: a.store}
+	a.store = reads
+	return reads
+}
+
 // A GitHub fact whose transaction writes no record of the project runs no admission pass: a push
 // to an issue branch no pull request records, and a push to a base no recorded pull request is
 // on. A root waits in the line with a slot free, so any pass would admit it; after the push no
@@ -292,6 +300,42 @@ func assertFreshPass(t *testing.T, ctx context.Context, tx pgx.Tx, a *Admission,
 	}
 }
 
+// tickToTheFinalJudgement applies a controller tick through a's handlers (Handlers, over reads) in
+// one serialized transaction that keeps its writes (record.WithIssueWrites) and settles them, as
+// the daemon applies a fact, with before, where not nil, run in that transaction ahead of the tick.
+// It answers the final judgement after settlement (finalJudgement), which it holds to a fresh read
+// of the transaction (assertFreshPass).
+func tickToTheFinalJudgement(t *testing.T, pool *pgxpool.Pool, a *Admission, reads *passReads, before func(context.Context, pgx.Tx)) *passJudgement {
+	t.Helper()
+	var final *passJudgement
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		ctx = record.WithIssueWrites(ctx)
+		handlers := Handlers(reads, testProject, a.engine, a)
+		ctx, settle := intake.OpenSettlers(ctx, handlers...)
+		if before != nil {
+			before(ctx, tx)
+		}
+		if _, err := intake.ApplyHandlers(ctx, tx, intake.ControllerTick{}, handlers); err != nil {
+			return err
+		}
+		if err := settle(ctx, tx); err != nil {
+			return err
+		}
+		var err error
+		if final, err = a.finalJudgement(ctx, tx); err != nil {
+			return err
+		}
+		assertFreshPass(t, ctx, tx, a, final)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return final
+}
+
 // Each transaction reads the project once, including a matched answer's validation and
 // ensuing promotion. The original aggregate assertions above and in admission_block_test.go
 // remain separate: independent answer commits must not be hidden inside this measurement.
@@ -392,33 +436,13 @@ func TestPromotionRefreshMatchesTheFinalSnapshot(t *testing.T) {
 			}
 			seedFixtureRank(t, pool, a)
 			reads.live = 0
-			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := intake.SerializeFacts(ctx, tx); err != nil {
-					return err
-				}
-				ctx = record.WithIssueWrites(ctx)
-				handlers := Handlers(reads, testProject, a.engine, a)
-				ctx, settle := intake.OpenSettlers(ctx, handlers...)
+			tickToTheFinalJudgement(t, pool, a, reads, func(ctx context.Context, tx pgx.Tx) {
 				// Establish the fixture's real line kind before running its consumer.
 				before := freshPass(t, ctx, tx, a)
 				if len(before.line) != 1 || before.line[0].Kind != kind {
 					t.Fatalf("fixture line = %+v, want one %v", before.line, kind)
 				}
-				if _, err := intake.ApplyHandlers(ctx, tx, intake.ControllerTick{}, handlers); err != nil {
-					return err
-				}
-				if err := settle(ctx, tx); err != nil {
-					return err
-				}
-				final, err := a.finalJudgement(ctx, tx)
-				if err != nil {
-					return err
-				}
-				assertFreshPass(t, ctx, tx, a, final)
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+			})
 			if reads.live != 1 {
 				t.Fatalf("%v promotion read the project %d times, want one read and a keyed refresh", kind, reads.live)
 			}
@@ -454,28 +478,7 @@ func TestARestoredRowsRefreshMatchesTheFinalSnapshot(t *testing.T) {
 	})
 	seedFixtureRank(t, pool, a)
 	reads.live = 0
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		ctx = record.WithIssueWrites(ctx)
-		handlers := Handlers(reads, testProject, a.engine, a)
-		ctx, settle := intake.OpenSettlers(ctx, handlers...)
-		if _, err := intake.ApplyHandlers(ctx, tx, intake.ControllerTick{}, handlers); err != nil {
-			return err
-		}
-		if err := settle(ctx, tx); err != nil {
-			return err
-		}
-		final, err := a.finalJudgement(ctx, tx)
-		if err != nil {
-			return err
-		}
-		assertFreshPass(t, ctx, tx, a, final)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	tickToTheFinalJudgement(t, pool, a, reads, nil)
 	if reads.live != 1 {
 		t.Fatalf("the restore's pass read the project %d times, want one read and a keyed refresh", reads.live)
 	}
@@ -556,6 +559,43 @@ func TestAdmissionOutputsKeepOnlyAStandingJudgement(t *testing.T) {
 	}
 }
 
+// A pass that pays the project's held todo wake (wakeForOwedTodo) writes that outbox row alone, an
+// output no judgement reads, so the pass's read stands across the payment (keepLastAcross): the
+// wake is made due where a controller is registered and a slot is free, and consumed where no
+// controller is registered. The tick's pass reads the project once, and its final judgement is the
+// judgement of a fresh read of the transaction.
+func TestAPassThatPaysTheHeldTodoWakeKeepsItsRead(t *testing.T) {
+	t.Parallel()
+	const held = "LEGION-1"
+	for _, payment := range []string{"made due", "consumed"} {
+		t.Run(payment, func(t *testing.T) {
+			pool := migratedPool(t)
+			a, reads := passCounted(t, 1)
+			firstAdmissionProject(t, pool, testProject)
+			if payment == "made due" {
+				registerController(t, pool)
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := a.holdTodoWake(t.Context(), tx, held, fixedNow); err != nil {
+					t.Fatal(err)
+				}
+			})
+			assertTodoWakeRow(t, pool, held, fixedNow, record.TodoHeldAt)
+			seedFixtureRank(t, pool, a)
+			reads.live = 0
+			tickToTheFinalJudgement(t, pool, a, reads, nil)
+			if reads.live != 1 {
+				t.Fatalf("the pass that paid the todo wake read the project %d times, want one read kept across the payment", reads.live)
+			}
+			if payment == "made due" {
+				assertTodoWakeRow(t, pool, held, fixedNow, fixedNow.Add(todoWakeDelay))
+			} else {
+				assertNoTodoWake(t, pool)
+			}
+		})
+	}
+}
+
 // A promotion of each of these kinds refreshes by key: a first phase's start, a queued root with
 // another member of its tree, and a queued root past admitted. Every write of an issue's record
 // names its issue (record.IssueRecordsSince), so the read after the round is the round's first read
@@ -594,42 +634,22 @@ func TestAPromotionRefreshesByKeyUnlessItsReadNoLongerStands(t *testing.T) {
 			}
 			seedFixtureRank(t, pool, a)
 			reads.live = 0
-			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := intake.SerializeFacts(ctx, tx); err != nil {
-					return err
-				}
-				ctx = record.WithIssueWrites(ctx)
-				handlers := Handlers(reads, testProject, a.engine, a)
-				ctx, settle := intake.OpenSettlers(ctx, handlers...)
+			final := tickToTheFinalJudgement(t, pool, a, reads, func(ctx context.Context, tx pgx.Tx) {
 				before := freshPass(t, ctx, tx, a)
 				if !slices.ContainsFunc(before.line, func(entry record.LineEntry) bool {
 					return entry.Issue.Key == root && entry.Kind == expectedKind
 				}) {
 					t.Fatalf("fixture line = %+v, want %s as %v", before.line, root, expectedKind)
 				}
-				if _, err := intake.ApplyHandlers(ctx, tx, intake.ControllerTick{}, handlers); err != nil {
-					return err
+			})
+			if boundary == "slot wait mark" {
+				found := false
+				for _, slot := range final.slots {
+					found = found || slot.Issue == "LEGION-102" && slot.WaitsSince != nil
 				}
-				if err := settle(ctx, tx); err != nil {
-					return err
+				if !found {
+					t.Fatal("the pre-loop holder's slot wait was not marked; the fallback premise is missing")
 				}
-				final, err := a.finalJudgement(ctx, tx)
-				if err != nil {
-					return err
-				}
-				assertFreshPass(t, ctx, tx, a, final)
-				if boundary == "slot wait mark" {
-					found := false
-					for _, slot := range final.slots {
-						found = found || slot.Issue == "LEGION-102" && slot.WaitsSince != nil
-					}
-					if !found {
-						t.Fatal("the pre-loop holder's slot wait was not marked; the fallback premise is missing")
-					}
-				}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
 			}
 			want, why := 1, "the initial snapshot and a refresh by key"
 			if boundary == "slot wait mark" {
@@ -676,34 +696,14 @@ func TestARefreshAfterAReadmittedTreesPromotionReadsItsMembersByKey(t *testing.T
 	})
 	seedFixtureRank(t, pool, a)
 	reads.live = 0
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		ctx = record.WithIssueWrites(ctx)
-		handlers := Handlers(reads, testProject, a.engine, a)
-		ctx, settle := intake.OpenSettlers(ctx, handlers...)
+	tickToTheFinalJudgement(t, pool, a, reads, func(ctx context.Context, tx pgx.Tx) {
 		before := freshPass(t, ctx, tx, a)
 		if !slices.ContainsFunc(before.line, func(entry record.LineEntry) bool {
 			return entry.Issue.Key == rmRoot && entry.Kind == record.LineQueuedRoot
 		}) {
 			t.Fatalf("fixture line = %+v, want %s as a queued root", before.line, rmRoot)
 		}
-		if _, err := intake.ApplyHandlers(ctx, tx, intake.ControllerTick{}, handlers); err != nil {
-			return err
-		}
-		if err := settle(ctx, tx); err != nil {
-			return err
-		}
-		final, err := a.finalJudgement(ctx, tx)
-		if err != nil {
-			return err
-		}
-		assertFreshPass(t, ctx, tx, a, final)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	if reads.live != 1 {
 		t.Fatalf("the re-admitted root's promotion read the project %d times, want the initial snapshot and a refresh by key", reads.live)
 	}
@@ -728,7 +728,7 @@ func (s uncountedPassStore) JudgedWrites(context.Context, pgx.Tx) (int64, bool, 
 func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-100"
-	for _, boundary := range []string{"untrusted", "uncounted snapshot", "counts unavailable", "new issue", "missing issue", "done issue", "unknown key"} {
+	for _, boundary := range []string{"not stood", "uncounted snapshot", "counts unavailable", "new issue", "missing issue", "done issue", "unknown key"} {
 		t.Run(boundary, func(t *testing.T) {
 			pool := migratedPool(t)
 			a, reads := passCounted(t, 1)
@@ -742,14 +742,15 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				read, keys, trusted := before.passRead, []string{root}, true
-				// A handout changes an issue column without IssuesWritten naming it.
+				read, keys, stood := before.passRead, []string{root}, true
+				// A handout writes the root's record after the read, so the read no longer stands,
+				// and the fallback reads the project again.
 				if err := a.store.StartHandout(ctx, tx, root); err != nil {
 					return err
 				}
 				switch boundary {
-				case "untrusted":
-					trusted = false
+				case "not stood":
+					stood = false
 				case "uncounted snapshot":
 					read.counted = false
 				case "counts unavailable":
@@ -772,7 +773,7 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 				case "unknown key":
 					keys = append(keys, "LEGION-199")
 				}
-				refreshed, err := a.refreshWritten(ctx, tx, read, keys, trusted)
+				refreshed, err := a.refreshWritten(ctx, tx, read, keys, stood)
 				if err != nil {
 					return err
 				}

@@ -118,8 +118,7 @@ func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T)
 	t.Parallel()
 	const queued = "LEGION-3"
 	pool, a := migratedPool(t), publishingAdmission(t, 2)
-	reads := &passReads{Store: a.store}
-	a.store = reads
+	reads := countReads(a)
 	// The work of rankFirst came back. rankSecond is a root at admitted whose design gate stands
 	// open, so its own first phase waits for a slot. queued stays in the line behind the full cap.
 	seedUnslottedRoot(t, pool, rankFirst, "A", phase.Implementing)

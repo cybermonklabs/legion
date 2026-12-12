@@ -667,8 +667,7 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	if err != nil {
 		return fmt.Errorf("mark issue %s moved at %s: %w", key, at, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, key)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -709,8 +708,7 @@ func (s *Postgres) MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root stri
 	if err != nil {
 		return fmt.Errorf("mark the tree of %s told stalled at %s: %w", root, at, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, root)
+	noteIssueRecordRowsWritten(ctx, tag, root)
 	return nil
 }
 
@@ -898,8 +896,7 @@ func (s *Postgres) CorrectIssueRepository(ctx context.Context, tx pgx.Tx, key, r
 	if err != nil {
 		return false, fmt.Errorf("correct the repository of %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, key)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return tag.RowsAffected() == 1, nil
 }
 
@@ -913,8 +910,7 @@ func (s *Postgres) NoteIssueRepositoryChange(ctx context.Context, tx pgx.Tx, key
 	if err != nil {
 		return fmt.Errorf("note the repository change of %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, key)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -1434,8 +1430,7 @@ func (s *Postgres) ConfirmNeverMerged(ctx context.Context, tx pgx.Tx, key string
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("confirm that the work of %s never merged: the issue has no record", key)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, key)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -1448,8 +1443,7 @@ func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx
 	if err != nil {
 		return false, fmt.Errorf("take the never-merged confirmation of %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, key)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return tag.RowsAffected() == 1, nil
 }
 
@@ -3452,8 +3446,7 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	if err != nil {
 		return nil, fmt.Errorf("%s: raise its tree generation: %w", describe, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, tree)
+	noteIssueRecordRowsWritten(ctx, tag, tree)
 	return s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe)
 }
 
@@ -3785,10 +3778,7 @@ func clearNeverMergedConfirmations(ctx context.Context, tx pgx.Tx, where, key, d
 	if err != nil {
 		return fmt.Errorf("%s: reset the never-merged confirmation: %w", describe, err)
 	}
-	if len(reset) > 0 {
-		noteRecordWrite(ctx)
-		noteIssueRecords(ctx, reset...)
-	}
+	noteIssueRecordWrite(ctx, reset...)
 	return nil
 }
 
@@ -4844,8 +4834,7 @@ func (s *Postgres) StartHandout(ctx context.Context, tx pgx.Tx, issue string) er
 	if err != nil {
 		return fmt.Errorf("start a handout to %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -4854,8 +4843,7 @@ func (s *Postgres) RestartCaughtUp(ctx context.Context, tx pgx.Tx, issue string)
 	if err != nil {
 		return fmt.Errorf("restart the catch-up cursor of %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -5055,8 +5043,7 @@ func (s *Postgres) Declare(ctx context.Context, tx pgx.Tx, issue string, mark Ev
 	if err != nil {
 		return fmt.Errorf("declare a hand-back of %s at %d: %w", issue, mark.Seq, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -5068,8 +5055,7 @@ func (s *Postgres) TakeInThrough(ctx context.Context, tx pgx.Tx, issue string, s
 	if err != nil {
 		return fmt.Errorf("take in the hand-backs of %s through %d: %w", issue, seq, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -5078,8 +5064,7 @@ func (s *Postgres) ClearDeclared(ctx context.Context, tx pgx.Tx, issue string) e
 	if err != nil {
 		return fmt.Errorf("clear the hand-back of %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -5102,8 +5087,7 @@ func (s *Postgres) SetCaughtUp(ctx context.Context, tx pgx.Tx, issue string, seq
 	if err != nil {
 		return fmt.Errorf("set the catch-up cursor of %s at %d: %w", issue, seq, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -5217,7 +5201,7 @@ func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 // naming the slot, from that index to null, due at that time (slotReleased). A release of an issue
 // holding no slot deletes nothing and queues nothing.
 func (s *Postgres) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {
-	if err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `delete from slots where issue = $1 returning index, now()`, issue), false); err != nil {
+	if _, err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `delete from slots where issue = $1 returning index, now()`, issue)); err != nil {
 		return fmt.Errorf("release slot for %s: %w", issue, err)
 	}
 	return nil
@@ -5228,39 +5212,41 @@ func (s *Postgres) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) err
 // away without the mark nor mark an issue that kept its row. An issue holding no row is marked
 // by neither, which is the truth about it — nothing released it for a wait. The statement returns
 // the index the delete took and the transaction's own time, and with the state events on
-// (PublishState) the release queues the state change naming the slot, as ReleaseSlot's does.
+// (PublishState) the release queues the state change naming the slot, as ReleaseSlot's does. A
+// release that found a row names the issue's record, whose release mark it wrote (noteIssueRecords).
 func (s *Postgres) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
-	if err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `with released as (delete from slots where issue = $1 returning issue, index),
+	released, err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `with released as (delete from slots where issue = $1 returning issue, index),
 			marked as (update issues set released_for_wait_at = $2 from released where issues.key = released.issue)
-		select index, now() from released`, issue, at), true); err != nil {
+		select index, now() from released`, issue, at))
+	if released {
+		noteIssueRecords(ctx, issue)
+	}
+	if err != nil {
 		return fmt.Errorf("release the slot of %s for what it waits on: %w", issue, err)
 	}
 	return nil
 }
 
 // slotReleased reads the index and the time a release's delete of issue's slot returned (deleted),
-// keeps that the release wrote a record admission reads (noteRecordWrite), names issue's record
-// where the release's statement also wrote the issue's release mark (marks, noteIssueRecords), and
-// with the state events on queues the state change naming the slot (queueSlotRelease). A delete
-// that found no slot returns no row, keeps nothing, names nothing and queues nothing.
-func (s *Postgres) slotReleased(ctx context.Context, tx pgx.Tx, issue string, deleted pgx.Row, marks bool) error {
+// keeps that the release wrote a record admission reads (noteRecordWrite), with the state events on
+// queues the state change naming the slot (queueSlotRelease), and answers whether the delete found
+// a slot, true even where the queue fails. A delete that found no slot returns no row, keeps
+// nothing, queues nothing and answers false.
+func (s *Postgres) slotReleased(ctx context.Context, tx pgx.Tx, issue string, deleted pgx.Row) (bool, error) {
 	var index int
 	var due time.Time
 	if err := deleted.Scan(&index, &due); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	noteRecordWrite(ctx)
-	if marks {
-		noteIssueRecords(ctx, issue)
-	}
 	state := s.state.Load()
 	if state == nil {
-		return nil
+		return true, nil
 	}
-	return s.queueSlotRelease(ctx, tx, state, issue, index, due)
+	return true, s.queueSlotRelease(ctx, tx, state, issue, index, due)
 }
 
 // queueSlotRelease queues the state change of a release of issue's slot, carrying state's run: the
@@ -5285,8 +5271,7 @@ func (s *Postgres) ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue st
 	if err != nil {
 		return fmt.Errorf("clear the release of %s's slot for what it waits on: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -5303,10 +5288,7 @@ func (s *Postgres) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string)
 	if err != nil {
 		return nil, fmt.Errorf("clear the releases for a wait of %s's tree: %w", tree, err)
 	}
-	if len(unmarked) > 0 {
-		noteRecordWrite(ctx)
-		noteIssueRecords(ctx, unmarked...)
-	}
+	noteIssueRecordWrite(ctx, unmarked...)
 	type releasedSlot struct {
 		issue string
 		index int
@@ -5351,8 +5333,7 @@ func (s *Postgres) OweMembers(ctx context.Context, tx pgx.Tx, key string) error 
 	if err != nil {
 		return fmt.Errorf("owe the members of %s their return: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, key)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -5361,8 +5342,7 @@ func (s *Postgres) ClearMembersOwed(ctx context.Context, tx pgx.Tx, key string) 
 	if err != nil {
 		return fmt.Errorf("clear the return owed to the members of %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, key)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -5387,8 +5367,7 @@ func (s *Postgres) RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, l
 	if err != nil {
 		return fmt.Errorf("record the claim left on %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, key)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -5409,8 +5388,7 @@ func (s *Postgres) MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue strin
 	if err != nil {
 		return fmt.Errorf("mark the start of %s's working copy at its branch in generation %d: %w", issue, generation, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 

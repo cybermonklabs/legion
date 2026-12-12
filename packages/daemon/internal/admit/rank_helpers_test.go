@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -197,36 +197,17 @@ func buildTestRank(t testing.TB, pool store.TxPool, a *Admission, ask intake.Ran
 	return answer
 }
 
-// lineEntryOf is key's entry in the test project's waiting line, judged as waitingLine judges it,
-// and false where the line holds none.
+// lineEntryOf is key's entry in the test project's waiting line, judged as waitingLine judges it
+// (judgedLine), and false where the line holds none.
 func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry, bool) {
 	t.Helper()
 	var found record.LineEntry
 	var stands bool
-	inTx(t, pool, func(tx pgx.Tx) {
-		records, ctx := record.NewStore(), context.Background()
-		issues, err := records.Issues(ctx, tx)
-		if err != nil {
-			t.Fatalf("list issues: %v", err)
+	for _, entry := range judgedLine(t, pool, testProject, nil) {
+		if entry.Issue.Key == key {
+			found, stands = entry, true
 		}
-		slots, err := records.Slots(ctx, tx)
-		if err != nil {
-			t.Fatalf("list slots: %v", err)
-		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
-		if err != nil {
-			t.Fatalf("read the line facts: %v", err)
-		}
-		_, _, line, _, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, time.Now())
-		if err != nil {
-			t.Fatalf("judge the waiting line: %v", err)
-		}
-		for _, entry := range line {
-			if entry.Issue.Key == key {
-				found, stands = entry, true
-			}
-		}
-	})
+	}
 	return found, stands
 }
 
@@ -279,4 +260,17 @@ func assertTheAnswerStarts(t *testing.T, pool *pgxpool.Pool, a *Admission, reads
 	if queued := len(admissionEvents(t, pool)) - events; queued > 1 {
 		t.Fatalf("the answer's pass queued %d admission block events, want at most one", queued)
 	}
+}
+
+// assertTheAnswerStartsAheadOf reads the rank ask a's last pass made (rankAsk), the pass asked
+// names, and fails unless it asks for a line where key and added, a new root, start; then the
+// answer to that ask starts key (assertTheAnswerStarts) and leaves added unstarted.
+func assertTheAnswerStartsAheadOf(t *testing.T, pool *pgxpool.Pool, a *Admission, reads *passReads, key, added, asked string) {
+	t.Helper()
+	ask := rankAsk(t, a)
+	if len(ask.Starting) != 2 || !slices.Contains(ask.Starting, key) || !slices.Contains(ask.Starting, added) {
+		t.Fatalf("%s asked %+v, want a read of a line where %s and the new root %s start", asked, ask, key, added)
+	}
+	assertTheAnswerStarts(t, pool, a, reads, ask, key)
+	assertNotStarted(t, pool, added, "the answer")
 }

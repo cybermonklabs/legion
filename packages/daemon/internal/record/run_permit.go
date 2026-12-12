@@ -68,8 +68,7 @@ func (s *Postgres) GrantRunPermit(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return false, fmt.Errorf("grant run permission for %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return tag.RowsAffected() != 0, nil
 }
 
@@ -85,8 +84,7 @@ func (s *Postgres) ClearRunPermit(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return fmt.Errorf("clear run permission for %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -103,10 +101,7 @@ func (s *Postgres) clearRunPermits(ctx context.Context, tx pgx.Tx, by clearIssue
 	if err != nil {
 		return fmt.Errorf("clear run permissions for %s: %w", key, err)
 	}
-	if len(cleared) > 0 {
-		noteRecordWrite(ctx)
-		noteIssueRecords(ctx, cleared...)
-	}
+	noteIssueRecordWrite(ctx, cleared...)
 	return nil
 }
 
@@ -172,9 +167,6 @@ func (s *Postgres) CutOverRunPermits(ctx context.Context, tx pgx.Tx, project str
 	if err != nil {
 		return nil, false, fmt.Errorf("grant the run permits of %s's runs in flight: %w", project, err)
 	}
-	if len(granted) > 0 {
-		noteRecordWrite(ctx)
-		noteIssueRecords(ctx, granted...)
-	}
+	noteIssueRecordWrite(ctx, granted...)
 	return granted, true, nil
 }

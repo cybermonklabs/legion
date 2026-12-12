@@ -18,12 +18,10 @@ type issueWritesKey struct{}
 // each, each issue whose row of the copy of Dispatch's issues they changed, in the same order, and
 // whether a write matched a row of a record admission reads (RecordsWritten).
 type issueWrites struct {
-	order []string
-	seen  map[string]bool
-	// mirrored is each issue whose row of the copy a write changed (IssuesMirrored), once, in the
-	// order of its first such write; mirroredSeen is the set of them.
-	mirrored     []string
-	mirroredSeen map[string]bool
+	// written is each issue a write touched (IssuesWritten).
+	written keySet
+	// mirrored is each issue whose row of the copy a write changed (IssuesMirrored).
+	mirrored keySet
 	// records is whether a write matched a row of a record admission reads that IssuesWritten
 	// does not name (RecordsWritten).
 	records bool
@@ -31,6 +29,24 @@ type issueWrites struct {
 	// namings, issueRecordNamings, at its last naming. IssueRecordsSince reads them.
 	issueRecords       map[string]int
 	issueRecordNamings int
+}
+
+// keySet is a set of issue keys in the order of the first add of each. The zero keySet is empty.
+type keySet struct {
+	keys []string
+	seen map[string]bool
+}
+
+// add keeps key in s once, at the place of its first add.
+func (s *keySet) add(key string) {
+	if s.seen[key] {
+		return
+	}
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	s.seen[key] = true
+	s.keys = append(s.keys, key)
 }
 
 // WithIssueWrites answers ctx in which the store keeps each issue a write touches — its record
@@ -45,8 +61,7 @@ func WithIssueWrites(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
 		return ctx
 	}
-	return context.WithValue(ctx, issueWritesKey{}, &issueWrites{seen: map[string]bool{}, mirroredSeen: map[string]bool{},
-		issueRecords: map[string]int{}})
+	return context.WithValue(ctx, issueWritesKey{}, &issueWrites{issueRecords: map[string]int{}})
 }
 
 // IssuesWritten is the key of each issue a write in ctx touched, in the order of the first write of
@@ -56,7 +71,7 @@ func IssuesWritten(ctx context.Context) []string {
 	if !ok {
 		return nil
 	}
-	return slices.Clone(writes.order)
+	return slices.Clone(writes.written.keys)
 }
 
 // IssuesMirrored is the key of each issue whose row of the copy of Dispatch's issues a write in ctx
@@ -70,7 +85,7 @@ func IssuesMirrored(ctx context.Context) []string {
 	if !ok {
 		return nil
 	}
-	return slices.Clone(writes.mirrored)
+	return slices.Clone(writes.mirrored.keys)
 }
 
 // IssueRecordMark is a moment of one transaction's writes of issues' records (IssueRecordsMark),
@@ -132,7 +147,7 @@ func IssueRecordsSince(ctx context.Context, mark IssueRecordMark) ([]string, boo
 // (WithIssueWrites).
 func RecordsWritten(ctx context.Context) bool {
 	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
-	return ok && (len(writes.order) > 0 || writes.records)
+	return ok && (len(writes.written.keys) > 0 || writes.records)
 }
 
 // noteRecordWrite keeps that a write in ctx matched a row of a record admission reads
@@ -155,12 +170,9 @@ func noteRowsWritten(ctx context.Context, tag pgconn.CommandTag) {
 // noteIssueWrite keeps key among the issues the writes of ctx touched, once per key, in the order
 // of the transaction's first write of each. A ctx that keeps no writes keeps nothing.
 func noteIssueWrite(ctx context.Context, key string) {
-	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
-	if !ok || writes.seen[key] {
-		return
+	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
+		writes.written.add(key)
 	}
-	writes.seen[key] = true
-	writes.order = append(writes.order, key)
 }
 
 // noteMirrorWrite keeps key among the issues whose row of the copy of Dispatch's issues the writes
@@ -169,11 +181,10 @@ func noteIssueWrite(ctx context.Context, key string) {
 // writes keeps nothing.
 func noteMirrorWrite(ctx context.Context, tag pgconn.CommandTag, key string) {
 	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
-	if !ok || tag.RowsAffected() == 0 || writes.mirroredSeen[key] {
+	if !ok || tag.RowsAffected() == 0 {
 		return
 	}
-	writes.mirroredSeen[key] = true
-	writes.mirrored = append(writes.mirrored, key)
+	writes.mirrored.add(key)
 }
 
 // noteIssueRecords keeps each of keys among the issues whose record the writes of ctx may have
@@ -194,6 +205,24 @@ func noteIssueRecords(ctx context.Context, keys ...string) {
 func noteIssueRecordRows(ctx context.Context, tag pgconn.CommandTag, keys ...string) {
 	if tag.RowsAffected() > 0 {
 		noteIssueRecords(ctx, keys...)
+	}
+}
+
+// noteIssueRecordWrite keeps that a write of the records of keys matched a row admission reads
+// (noteRecordWrite) and names each of keys (noteIssueRecords). With no keys it keeps nothing.
+func noteIssueRecordWrite(ctx context.Context, keys ...string) {
+	if len(keys) == 0 {
+		return
+	}
+	noteRecordWrite(ctx)
+	noteIssueRecords(ctx, keys...)
+}
+
+// noteIssueRecordRowsWritten is noteIssueRecordWrite for a statement that matched rows (tag), and
+// nothing for one that matched none.
+func noteIssueRecordRowsWritten(ctx context.Context, tag pgconn.CommandTag, keys ...string) {
+	if tag.RowsAffected() > 0 {
+		noteIssueRecordWrite(ctx, keys...)
 	}
 }
 

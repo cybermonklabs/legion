@@ -43,8 +43,7 @@ func (s *Postgres) BindSlot(ctx context.Context, tx pgx.Tx, issue string, b Slot
 	if err != nil {
 		return fmt.Errorf("bind the admission slot of %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
-	noteIssueRecordRows(ctx, tag, issue)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -67,9 +66,6 @@ func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIss
 	if err != nil {
 		return fmt.Errorf("clear admission slot bindings for %s: %w", key, err)
 	}
-	if len(cleared) > 0 {
-		noteRecordWrite(ctx)
-		noteIssueRecords(ctx, cleared...)
-	}
+	noteIssueRecordWrite(ctx, cleared...)
 	return nil
 }
