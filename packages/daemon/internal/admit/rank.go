@@ -185,18 +185,20 @@ func issueRankInput(key string, seq int64, revision *int64, status string, block
 }
 
 func (i rankInput) change(set record.RankReadSet, revisions *record.RankReadSet) string {
+	var issueRevisions, projectRevisions map[string]int64
+	if revisions != nil {
+		issueRevisions, projectRevisions = revisions.Issues, revisions.Projects
+	}
 	switch {
 	case i.isBoot():
 		return record.RankReasonBoot
 	case i.issue != "":
 		if seq, found := set.Issues[i.issue]; found {
-			if revisions != nil && i.revision != nil && *i.revision >= 0 {
-				if revision, present := revisions.Issues[i.issue]; present && revision >= 0 {
-					if *i.revision > revision {
-						return fmt.Sprintf("A newer Dispatch rank input changed %s.", i.issue)
-					}
-					return ""
+			if comparable, newer := newerRevision(i.revision, issueRevisions, i.issue); comparable {
+				if newer {
+					return fmt.Sprintf("A newer Dispatch rank input changed %s.", i.issue)
 				}
+				return ""
 			}
 			if i.seq == 0 {
 				return fmt.Sprintf("The observation of %s has no comparable sequence.", i.issue)
@@ -213,13 +215,11 @@ func (i rankInput) change(set record.RankReadSet, revisions *record.RankReadSet)
 		}
 	default:
 		if seq, found := set.Projects[i.project]; found {
-			if revisions != nil && i.revision != nil && *i.revision >= 0 {
-				if revision, present := revisions.Projects[i.project]; present && revision >= 0 {
-					if *i.revision > revision {
-						return fmt.Sprintf("A Dispatch update changed the rank setting of %s.", i.project)
-					}
-					return ""
+			if comparable, newer := newerRevision(i.revision, projectRevisions, i.project); comparable {
+				if newer {
+					return fmt.Sprintf("A Dispatch update changed the rank setting of %s.", i.project)
 				}
+				return ""
 			}
 			if i.seq == 0 || i.seq > seq {
 				return fmt.Sprintf("A Dispatch update may have changed the rank setting of %s.", i.project)
@@ -227,6 +227,21 @@ func (i rankInput) change(set record.RankReadSet, revisions *record.RankReadSet)
 		}
 	}
 	return ""
+}
+
+// newerRevision answers whether the observation's revision and the decision's revision of key are
+// comparable, both present and neither negative, and where they are, whether the observation's is
+// the later. Where they are not, the caller compares sequences: an observation an older Dispatch
+// wrote carries no revision, and a decision it answered carries none.
+func newerRevision(observed *int64, read map[string]int64, key string) (comparable, newer bool) {
+	if observed == nil || *observed < 0 {
+		return false, false
+	}
+	revision, present := read[key]
+	if !present || revision < 0 {
+		return false, false
+	}
+	return true, *observed > revision
 }
 
 func (a *operation) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {

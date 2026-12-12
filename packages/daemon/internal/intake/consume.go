@@ -480,7 +480,9 @@ func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.Cons
 	slices.Sort(keys)
 	filters := []string{"notifications.dispatch.issue.>"}
 	for _, project := range slices.Compact(keys) {
-		filters = append(filters, projectUpdatedSubject(project), projectAccessSubject(project))
+		for _, eventType := range projectRankEventTypes {
+			filters = append(filters, projectEventSubject(project, eventType))
+		}
 	}
 	return jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),

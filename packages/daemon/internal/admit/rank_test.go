@@ -158,6 +158,12 @@ func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T)
 // again, though the line, its holders and every journaled input are unchanged.
 func TestRankDiscardsAnAnswerReadForOtherIssuesWaitingForASlot(t *testing.T) {
 	t.Parallel()
+	rankRuleWaiting(t, false)
+}
+
+// rankRuleWaiting is TestRankDiscardsAnAnswerReadForOtherIssuesWaitingForASlot, its answers
+// carrying revisions (sameRevisions) where revisions is set.
+func rankRuleWaiting(t *testing.T, revisions bool) {
 	const blocker = "LEGION-77"
 	pool, a := migratedPool(t), quiet(t, 1)
 	seedWaiting(t, pool, rankFirst, "A")
@@ -168,7 +174,7 @@ func TestRankDiscardsAnAnswerReadForOtherIssuesWaitingForASlot(t *testing.T) {
 	if !slices.Equal(ask.Starting, []string{rankFirst}) || len(ask.Waiting) != 0 {
 		t.Fatalf("ask = %+v, want %s starting and nothing waiting for a slot alone", ask, rankFirst)
 	}
-	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	answer := buildRuleRank(t, pool, a, ask, revisions)
 	inTx(t, pool, func(tx pgx.Tx) {
 		done := record.DispatchReading{Key: blocker, Project: testProject, Seq: 2,
 			Status: record.Carry("done"), Parent: record.Carry(""), Blockers: record.Carry([]string{})}
@@ -187,11 +193,22 @@ func TestRankDiscardsAnAnswerReadForOtherIssuesWaitingForASlot(t *testing.T) {
 	if !slices.Equal(retry.Waiting, []string{rankFirst}) {
 		t.Fatalf("retry = %+v, want %s waiting for a slot", retry, rankFirst)
 	}
-	fresh := buildTestRank(t, pool, a, retry, record.PriorityFirst)
+	fresh := buildRuleRank(t, pool, a, retry, revisions)
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: retry, Answer: &fresh})
 	if !holdsSlot(t, pool, rankFirst) {
 		t.Fatalf("%s did not take the free slot on the answer read for it", rankFirst)
 	}
+}
+
+// buildRuleRank is buildTestRank's priority-first answer to ask, carrying revisions
+// (sameRevisions) where revisions is set: the rank-rule tests run with and without them.
+func buildRuleRank(t *testing.T, pool *pgxpool.Pool, a *Admission, ask intake.RankAsk, revisions bool) record.RankDecision {
+	t.Helper()
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	if revisions {
+		sameRevisions(&answer)
+	}
+	return answer
 }
 
 // An answer read while two returned issues stood in one order, applied after they swapped with
@@ -199,6 +216,12 @@ func TestRankDiscardsAnAnswerReadForOtherIssuesWaitingForASlot(t *testing.T) {
 // each band, which its first depends on. It is discarded and read again for the new order.
 func TestRankDiscardsAnAnswerReadForAnotherOrderOfTheReturnedIssues(t *testing.T) {
 	t.Parallel()
+	rankRuleLine(t, false)
+}
+
+// rankRuleLine is TestRankDiscardsAnAnswerReadForAnotherOrderOfTheReturnedIssues, its answers
+// carrying revisions where revisions is set.
+func rankRuleLine(t *testing.T, revisions bool) {
 	const older, newer = "LEGION-31", "LEGION-32"
 	pool, a := migratedPool(t), quiet(t, 1)
 	returnedAt := func(key string, at time.Time) {
@@ -220,7 +243,7 @@ func TestRankDiscardsAnAnswerReadForAnotherOrderOfTheReturnedIssues(t *testing.T
 	if !slices.Equal(ask.Returned, []string{older, newer}) {
 		t.Fatalf("ask = %+v, want %s then %s returned", ask, older, newer)
 	}
-	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	answer := buildRuleRank(t, pool, a, ask, revisions)
 	returnedAt(older, fixedNow.Add(-30*time.Minute))
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
 	if got := readTestRank(t, pool, a); got.Decision != nil || got.Unread == nil || !strings.Contains(got.Unread.Reason, "current line") {
@@ -233,7 +256,7 @@ func TestRankDiscardsAnAnswerReadForAnotherOrderOfTheReturnedIssues(t *testing.T
 	if !slices.Equal(retry.Returned, []string{newer, older}) {
 		t.Fatalf("retry = %+v, want %s then %s returned", retry, newer, older)
 	}
-	fresh := buildTestRank(t, pool, a, retry, record.PriorityFirst)
+	fresh := buildRuleRank(t, pool, a, retry, revisions)
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: retry, Answer: &fresh})
 	assertSlots(t, pool, []record.Slot{{Issue: newer, Index: 0, AdmittedAt: fixedNow}})
 }
@@ -372,6 +395,12 @@ func TestRankHolderBoardMoveInvalidatesAnAnswerInFlightAndAfterAcceptance(t *tes
 
 func TestRankDiscardsAnswersWithTheWrongHolders(t *testing.T) {
 	t.Parallel()
+	rankRuleHolders(t, false)
+}
+
+// rankRuleHolders is TestRankDiscardsAnswersWithTheWrongHolders, its answers carrying revisions
+// where revisions is set.
+func rankRuleHolders(t *testing.T, revisions bool) {
 	for _, tc := range []struct {
 		name string
 		edit func(*record.RankDecision, func())
@@ -396,7 +425,7 @@ func TestRankDiscardsAnswersWithTheWrongHolders(t *testing.T) {
 			if !slices.Equal(ask.Holding, []string{low, high}) {
 				t.Fatalf("holding = %v, want sorted keys %s, %s", ask.Holding, low, high)
 			}
-			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+			answer := buildRuleRank(t, pool, a, ask, revisions)
 			tc.edit(&answer, func() {
 				inTx(t, pool, func(tx pgx.Tx) {
 					if err := a.store.ReleaseSlot(t.Context(), tx, high); err != nil {
@@ -452,12 +481,18 @@ func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {
 
 func TestRankHiddenInputsExpireBeforeTheNextGrant(t *testing.T) {
 	t.Parallel()
+	rankRuleHiddenExpiry(t, false)
+}
+
+// rankRuleHiddenExpiry is TestRankHiddenInputsExpireBeforeTheNextGrant, its answer carrying
+// revisions where revisions is set.
+func rankRuleHiddenExpiry(t *testing.T, revisions bool) {
 	pool, a := migratedPool(t), quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-9", "A")
 	seedWaiting(t, pool, rankFirst, "B")
 	rankBoot(t, pool, a)
 	ask := rankAsk(t, a)
-	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	answer := buildRuleRank(t, pool, a, ask, revisions)
 	answer.HiddenInputs = true
 	answer.RequestedAt = fixedNow
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
@@ -779,7 +814,10 @@ func TestASettingChangeOfAnotherProjectMakesTheDecisionStale(t *testing.T) {
 }
 
 // The rules of the rank decision that revisions do not replace still hold for a decision that
-// carries revisions, with every observation at the decision's own revisions.
+// carries revisions, with every observation at the decision's own revisions: the four tests of
+// those rules run again with revisions (rankRuleLine, rankRuleHolders, rankRuleWaiting,
+// rankRuleHiddenExpiry), and an issue outside the read that waits on one in it still makes the
+// decision stale.
 func TestTheRestOfTheRankRuleHoldsWithRevisions(t *testing.T) {
 	t.Parallel()
 	t.Run("outside-blocker", func(t *testing.T) {
@@ -788,8 +826,7 @@ func TestTheRestOfTheRankRuleHoldsWithRevisions(t *testing.T) {
 		seedWaiting(t, pool, rankFirst, "A")
 		rankBoot(t, pool, a)
 		ask := rankAsk(t, a)
-		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-		sameRevisions(&answer)
+		answer := buildRuleRank(t, pool, a, ask, true)
 		applyUnsettled(t, pool, "rank-test", "new-dependency", intake.ForeignIssue{
 			Key: "OTHER-4", Seq: 2, RankRevision: new(int64), Status: "todo", Blockers: []string{rankFirst},
 		}, a)
@@ -798,94 +835,14 @@ func TestTheRestOfTheRankRuleHoldsWithRevisions(t *testing.T) {
 			t.Fatal("an issue outside the read that waits on one in it did not make the decision stale")
 		}
 	})
-	t.Run("line", func(t *testing.T) {
-		t.Parallel()
-		const older, newer = "LEGION-31", "LEGION-32"
-		pool, a := migratedPool(t), quiet(t, 1)
-		returnedAt := func(key string, at time.Time) {
-			t.Helper()
-			if _, err := pool.Exec(t.Context(), `update outbox set created_at = $2 where kind = $3 and issue = $1`,
-				key, at, string(record.OutboxKindSupervise)); err != nil {
-				t.Fatalf("date the owed start of %s: %v", key, err)
-			}
-		}
-		for _, key := range []string{older, newer} {
-			putIssue(t, pool, quietRootRecord(key, "A", phase.Implementing))
-			seedLifecycle(t, pool, key)
-			oweStart(t, pool, key, key, phase.Implementing)
-		}
-		returnedAt(older, fixedNow.Add(-2*time.Hour))
-		returnedAt(newer, fixedNow.Add(-time.Hour))
-		rankBoot(t, pool, a)
-		ask := rankAsk(t, a)
-		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-		sameRevisions(&answer)
-		returnedAt(older, fixedNow.Add(-30*time.Minute))
-		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-		if got := readTestRank(t, pool, a); got.Decision != nil || got.Unread == nil || !strings.Contains(got.Unread.Reason, "current line") {
-			t.Fatalf("rank state = %+v, unread %+v; want the line mismatch", got, got.Unread)
-		}
-	})
-	t.Run("holders", func(t *testing.T) {
-		t.Parallel()
-		const low, high = "LEGION-8", "LEGION-9"
-		pool, a := migratedPool(t), quiet(t, 3)
-		seedQuietRoot(t, pool, high, "D", phase.Implementing)
-		seedQuietRoot(t, pool, low, "C", phase.Implementing)
-		seedWaiting(t, pool, rankFirst, "A")
-		rankBoot(t, pool, a)
-		ask := rankAsk(t, a)
-		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-		sameRevisions(&answer)
-		// The answer names a holder the line does not have.
-		answer.Holders[1].Issue = "OTHER-5"
-		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-		if got := readTestRank(t, pool, a); got.Decision != nil || got.Unread == nil || got.Unread.Reason != record.RankReasonHoldersChanged {
-			t.Fatalf("rank state = %+v, unread %+v; want the holder mismatch", got, got.Unread)
-		}
-	})
-	t.Run("waiting", func(t *testing.T) {
-		t.Parallel()
-		const blocker = "LEGION-77"
-		pool, a := migratedPool(t), quiet(t, 1)
-		seedWaiting(t, pool, rankFirst, "A")
-		seedMirror(t, pool, rankFirst, "todo", blocker)
-		seedMirror(t, pool, blocker, "in_progress")
-		rankBoot(t, pool, a)
-		ask := rankAsk(t, a)
-		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-		sameRevisions(&answer)
-		inTx(t, pool, func(tx pgx.Tx) {
-			done := record.DispatchReading{Key: blocker, Project: testProject, Seq: 2,
-				Status: record.Carry("done"), Parent: record.Carry(""), Blockers: record.Carry([]string{})}
-			if err := record.NewStore().PutDispatchIssue(t.Context(), tx, done); err != nil {
-				t.Fatal(err)
-			}
+	for name, rule := range map[string]func(*testing.T, bool){
+		"line": rankRuleLine, "holders": rankRuleHolders, "waiting": rankRuleWaiting, "hidden-expiry": rankRuleHiddenExpiry,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rule(t, true)
 		})
-		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-		if got := readTestRank(t, pool, a); got.Decision != nil || got.Unread == nil || got.Unread.Reason != record.RankReasonWaitingChanged {
-			t.Fatalf("rank state = %+v, unread %+v; want %q", got, got.Unread, record.RankReasonWaitingChanged)
-		}
-	})
-	t.Run("hidden-expiry", func(t *testing.T) {
-		t.Parallel()
-		pool, a := migratedPool(t), quiet(t, 1)
-		seedSlotted(t, pool, "LEGION-9", "A")
-		seedWaiting(t, pool, rankFirst, "B")
-		rankBoot(t, pool, a)
-		ask := rankAsk(t, a)
-		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-		sameRevisions(&answer)
-		answer.HiddenInputs = true
-		answer.RequestedAt = fixedNow
-		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-		deadline := fixedNow.Add(record.HiddenRankTTL)
-		a.UseClock(func() time.Time { return deadline })
-		rankFact(t, pool, a, "expired", intake.RankExpired{At: deadline})
-		if got := readTestRank(t, pool, a).Unread; got == nil || got.Reason != record.RankReasonExpired {
-			t.Fatalf("expiry = %+v, want an unread decision", got)
-		}
-	})
+	}
 }
 
 // Listing, detail and controller observations preserve a rank-revision-aware answer across a

@@ -408,9 +408,12 @@ func (p *deliveryRankProof) unrelatedDuringRead() {
 }
 
 // An old Dispatch event lacks a revision. It must fence the answer by the legacy sequence.
+// dispatchWithoutRankRevisions is main at #9131, the last main this change was built on whose
+// Dispatch writes no rank_revision: legacyDuringRead's older Dispatch.
+const dispatchWithoutRankRevisions = "f7705423a455c87742034d80b5b62f0f02a56b96"
+
 func (p *deliveryRankProof) legacyDuringRead() {
-	p.t.Setenv("DELIVERY_RANK_BASE_COMMIT", "f7705423a455c87742034d80b5b62f0f02a56b96")
-	p.buildBase()
+	p.buildBaseAt(dispatchWithoutRankRevisions)
 	board := p.board()
 	a := board.project("A", rankBoard, 1)
 	proxy := newRankProxy(p.t, board.server.base, nil)
