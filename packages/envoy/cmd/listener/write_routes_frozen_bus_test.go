@@ -191,10 +191,12 @@ func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.Respo
 
 // Every /v1 route that writes - subscribe, unsubscribe, DELETE /v1/interests/<session_id>, POST
 // /v1/roles/set and DELETE /v1/sessions/<session_id> - does its store work within
-// sendRequestBudget of the request's own context. nats.go's KV reads and writes take no context
-// and wait out the JetStream MaxWait (10 s), as long as this listener's HTTP write timeout, so on a
-// bus that went silent without closing the connection each route must still answer the named 503
-// with Retry-After: 1 inside the caller's 5 s attempt.
+// sendRequestBudget of the request's own context. A read through nats.go's legacy KV handle takes
+// no context and waits out the JetStream MaxWait (10 s), as long as this listener's HTTP write
+// timeout, and the writes and deletes are sent under the request's context (bus.KeyValue's
+// CreateWithin, UpdateWithin, DeleteWithin and DeleteAtRead), so on a bus that went silent without
+// closing the connection each route must still answer the named 503 with Retry-After: 1 inside the
+// caller's 5 s attempt.
 //
 // The record each frozen request needs is not in the interest cache, so the read it makes first
 // goes to the bucket; for subscribe and unsubscribe a second request names a session whose record

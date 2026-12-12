@@ -188,6 +188,8 @@ filegroup(
         "//packages/envoy/internal/cipher/secretstore/gcp:all_files",
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:all_files",
         "//packages/envoy/internal/cipher/secretstore/memory:all_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword:all_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest:all_files",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest:all_files",
         "//packages/envoy/internal/cipher/settingsfields:all_files",
         "//packages/envoy/internal/cipher/store:all_files",
@@ -587,6 +589,8 @@ filegroup(
         "//packages/envoy/internal/cipher/secretstore/gcp:context_files",
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:context_files",
         "//packages/envoy/internal/cipher/secretstore/memory:context_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword:context_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest:context_files",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest:context_files",
         "//packages/envoy/internal/cipher/settingsfields:context_files",
         "//packages/envoy/internal/cipher/store:context_files",
@@ -852,8 +856,9 @@ filegroup(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and the step
-# targets of //.github/ci/jobs, whose setup-go reads it.
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, the step
+# targets of //.github/ci/jobs, whose setup-go reads it, and bus_test of
+# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
 # keep
 exports_files(
     ["go.mod"],
@@ -861,6 +866,7 @@ exports_files(
         "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -1107,13 +1113,9 @@ step_test(
 
 # Job envoy-go-build: its step "Vet envoy for darwin, its tagged tests included"
 # (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
-# go_vet_darwin). The adapter lets Go reuse identical-input vet actions across tag configurations.
-# The unit passes the step's own GOCACHE (--test_env=GOCACHE).
+# go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
-go_vet_darwin(
-    name = "go_vet_darwin",
-    reuse_tag_cache = True,
-)
+go_vet_darwin(name = "go_vet_darwin")
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the
@@ -1428,6 +1430,8 @@ go_srcs(
         "//packages/envoy/internal/cipher/secretstore/gcp",
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
         "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/secretstore/onepassword",
+        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/cipher/store",
@@ -1799,6 +1803,8 @@ filegroup(
         "//packages/envoy/internal/cipher/secretstore/gcp:go_files",
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:go_files",
         "//packages/envoy/internal/cipher/secretstore/memory:go_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword:go_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest:go_files",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest:go_files",
         "//packages/envoy/internal/cipher/settingsfields:go_files",
         "//packages/envoy/internal/cipher/store:go_files",
