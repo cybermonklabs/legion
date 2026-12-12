@@ -283,3 +283,52 @@ func TestALevelResumeOfAStepTheKeyHasLeftReRolesNothing(t *testing.T) {
 		})
 	}
 }
+
+// A start of the critic's own entry, on the claim that works the critic's run, that names another
+// plan task than the one that run is of is no work of that run: the start fence finishes it
+// (fenceRun), nothing resumes the claim and it is handed no task. The control is the same start
+// naming the run's own task, which resumes the claim as the critic.
+func TestAStartOfAnotherPlanTaskThanItsClaimsRunResumesNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		otherTask bool
+	}{
+		{name: "control: the start names the task of the claim's run"},
+		{name: "the start names another plan task", otherTask: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			runner, sup, rt, keyed, critic := keyedCheckerCriticRunner(t, 1, 1)
+			task := critic.Ref.Task().String()
+			if tc.otherTask {
+				task = "b"
+			}
+			machine := suspendedKeyedClaim(t, sup, keyed, stepCritic, "ses-k", supervise.SuspendedByDaemon, "its turn ended")
+			resumes := len(rt.CallsOf("Resume"))
+
+			start := mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: stepCritic, Claim: keyed,
+				Phase: phase.Step, Entry: 1, PlanTask: task, Task: "Critique the widget.", Generation: 1}, time.Now())
+			start.ID = 74
+			if err := runner.execute(ctx, start); err != nil {
+				t.Fatalf("the critic's start naming task %q: %v", task, err)
+			}
+			calls := rt.CallsOf("Resume")[resumes:]
+			got := machine.Claim()
+			if !tc.otherTask {
+				if len(calls) != 1 || calls[0].Spec.Role != stepCritic {
+					t.Fatalf("the critic's start naming its run's task relaunched the claim as %+v, want the critic, resumed once", calls)
+				}
+				return
+			}
+			if len(calls) != 0 {
+				t.Errorf("the critic's start naming task %q relaunched the claim as %+v, want no relaunch", task, calls)
+			}
+			if got.Role != stepCritic || got.State != supervise.StateSuspended || got.Pending != nil {
+				t.Errorf("the critic's start naming task %q left the claim %s as %s holding %+v, want the critic suspended with no task",
+					task, got.State, got.Role, got.Pending)
+			}
+		})
+	}
+}

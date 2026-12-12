@@ -1196,7 +1196,8 @@ func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
 // in t-pr-b's place. The start of t-mechanism's step, at a higher entry of that run, is no second
 // prompt for the kept work, so the retry relaunches the claim and delivers the start's own task,
 // which takes the kept task's place (supervise.Delivery.SupersededByPlanTask). The claim holds
-// t-mechanism's start, and nothing of t-pr-b's.
+// t-mechanism's start, and nothing of t-pr-b's. The start names the plan task of the run its
+// claim works, as every start of a step does (startFenceOf's fenceRun): that run is t-mechanism's.
 //
 // The task-first cases keep the launching-state assertions. The fast-ready cases register and
 // report ready inside beforeStartTask, after the retry launches but before Handle receives the
@@ -1221,6 +1222,17 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			putOutboxIssue(t, pool, records, issue)
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			var mechanism string
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				run, found, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+				if err == nil && !found {
+					err = errors.New("the implementer runs no run")
+				}
+				mechanism = run.Ref.Task().String()
+				return err
+			}); err != nil {
+				t.Fatalf("read the run of the implementer's claim: %v", err)
+			}
 			kept := supervise.Delivery{ID: "kept-task", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-pr-b.",
 				PlanTask: "t-pr-b", Phase: phase.Implementing, Generation: issue.Generation, QueuedAt: time.Now(), Interrupted: true}
 			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
@@ -1231,7 +1243,7 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			}
 			replacing := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 				Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-mechanism.", Phase: phase.Implementing,
-				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
+				Generation: issue.Generation, Entry: 2, PlanTask: mechanism}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
 			conn := fake.NewConn()
