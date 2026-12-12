@@ -766,7 +766,10 @@ func newestApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model.S
 	if err != nil || review == nil || review.State != "approved" {
 		return nil, err
 	}
-	return &model.SupersededApproval{ReviewID: review.ID, ApprovedVersion: review.Version, ApprovedBy: review.Actor, Kind: review.Kind}, nil
+	return &model.SupersededApproval{
+		ReviewID: review.ID, ApprovedVersion: review.Version, CarriesVersion: review.CarriesVersion,
+		ApprovedBy: review.Actor, Kind: review.Kind,
+	}, nil
 }
 
 // reportApprovals records what the pass did to each document's approval: the spec's approval -
