@@ -27,6 +27,7 @@ import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
+import { engineDocument, engineDocumentWriting } from "./read-back";
 
 /** The deployment Rewrite and Define's model group names in the harness (`e2e/run-server.sh`),
  *  which every one of their calls to the stand-in carries as its model. */
@@ -430,24 +431,21 @@ export async function keptRewrite(
   return rewriteText(change(await recordedQuestion(ask)), options, ask.multiple);
 }
 
-/** The question as the record of a Rewrite holds it: the ask's own, or a decision block's as the
- *  document holds it, in markdown with its picture and links, which the ask's row leaves out
- *  (the server's `docs.AskBlockQuestionMarkdown`): the paragraphs between the block's opening
- *  line and its options. */
+/** A decision's question keeps its paragraph markup, but not its option list. Reading the tree
+ *  avoids depending on the writer's choice of list marker. */
 async function recordedQuestion(
   ask: Pick<Ask, "block_artifact" | "block_id" | "question">
 ): Promise<string> {
   if (ask.block_id === null || ask.block_artifact === undefined) return ask.question;
-  const lines = (await getArtifactText(ask.block_artifact.id)).markdown.split("\n");
-  const opener = lines.findIndex((line) => line.startsWith(`:::ask{#${ask.block_id}`));
-  if (opener < 0) throw new Error(`the document holds no decision block ${ask.block_id}`);
-  const end = lines.findIndex(
-    (line, index) => index > opener && (line.startsWith("- ") || line.startsWith(":::"))
+  const document = engineDocument((await getArtifactText(ask.block_artifact.id)).markdown);
+  const block = document.content?.find(
+    ({ attrs, type }) => type === "ask" && attrs?.blockId === ask.block_id
   );
-  return lines
-    .slice(opener + 1, end)
-    .join("\n")
-    .trim();
+  if (block === undefined) throw new Error(`the document holds no decision block ${ask.block_id}`);
+  return engineDocumentWriting({
+    content: block.content?.filter(({ type }) => type === "paragraph"),
+    type: "doc",
+  }).trim();
 }
 
 /** The stand-in's answer to a Rewrite whose request holds `contains` (any rewrite where it is
