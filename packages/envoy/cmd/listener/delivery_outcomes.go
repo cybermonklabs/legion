@@ -1,19 +1,20 @@
 // The series of what each delivery to a session came to, from the frame a session relay sends to
 // the session's receipt (docs/architecture.md, "Delivery and traffic series"): one counter of the
 // outcomes, the refusals and the expiries by their reasons, the receipts after a hand-over, the
-// open receipts a relay counts when it ends and the relays' moves by kind (relay_moves.go), and
-// the gauges of the receipts open now, the messages framed with no receipt yet, the age of the
-// oldest message owed and the owed messages waiting for a presence read. Every label takes its
-// values from a fixed list, and metrics.Other for a value outside it, so the series a listener
-// serves stay the ones these lists name. The session relay that owns a frame counts it once
-// (sessionRelays and its identity records, delivery_identity.go); the socket bridge counts nothing
-// a second time.
+// open receipts a relay counts when it ends, the replies by word and the relays' moves by kind
+// (relay_moves.go), and the gauges of the receipts open now, the messages framed with no receipt
+// yet, the age of the oldest message owed and the owed messages waiting for a presence read.
+// Every label takes its values from a fixed list, and metrics.Other for a value outside it, so
+// the series a listener serves stay the ones these lists name. The session relay that owns a
+// frame counts it once (sessionRelays and its identity records, delivery_identity.go); the
+// socket bridge counts nothing a second time.
 
 package main
 
 import (
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -28,21 +29,23 @@ const (
 	awaitingReceiptMetric   = "envoy_session_delivery_awaiting_receipt"
 	owedOldestMetric        = "envoy_session_delivery_owed_oldest_seconds"
 	presenceBacklogMetric   = "envoy_session_delivery_presence_backlog"
+	relayRepliesMetric      = "envoy_relay_replies_total"
 )
 
 // The outcomes envoy_session_delivery_outcomes_total counts, each written at 0 from the start.
 const (
-	// outcomeSent: a frame a session relay published, once for each copy; a task frame and a
-	// connection probe are no frame of a relay and count nothing.
+	// outcomeSent: a frame a session relay published, once for each copy; a connection probe is no
+	// frame of a relay and counts nothing.
 	outcomeSent = "sent"
-	// outcomeReceived: the relay's first receipt of a message, above its boundary H: the delivered
-	// count.
+	// outcomeReceived: the relay's first receipt of a message above its stream's boundary H:
+	// the delivered count.
 	outcomeReceived = "received"
 	// outcomeDone: the relay's first completion of a message by the session.
 	outcomeDone = "done"
 	// outcomeNak: a session's nak of a frame.
 	outcomeNak = "nak"
-	// outcomeRedelivered: a copy that is not the message's first send in the relay.
+	// outcomeRedelivered: a copy of an identity the relay sent before, with delivery count above 1,
+	// or at or below its stream's prior-delivered position; the copy after a session nak is excluded.
 	outcomeRedelivered = "redelivered"
 	// outcomeRefused: the relay's first refusal of a message, by its reason
 	// (envoy_session_delivery_refusals_total).
@@ -81,6 +84,9 @@ const (
 // deliveryExpiryReasons is the fixed list of envoy_session_delivery_expiries_total's reason label.
 var deliveryExpiryReasons = []string{expiryKeptHour, expiryStreamRemoved, expirySessionGone}
 
+// relayReplyWords are the session reply words; FixedCounter also serves metrics.Other at 0.
+var relayReplyWords = []string{bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak}
+
 // The states envoy_session_delivery_owed_oldest_seconds reads the oldest owed message by: the
 // state of the session it is owed to (session.SessionRegistry.Lookup). A session past its gone
 // horizon whose relay still runs answers nothing either, and reads unresponsive.
@@ -98,6 +104,7 @@ type deliveryOutcomes struct {
 	handovers  *metrics.FixedCounter
 	openTotals *metrics.FixedCounter
 	moves      *metrics.FixedCounter
+	replies    *metrics.FixedCounter
 	// presence is the owed messages the presence observer left for its next cycle to read
 	// (presenceObserver.cycle).
 	presence *metrics.FixedGauge
@@ -112,7 +119,7 @@ type deliveryOutcomes struct {
 func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 	o := &deliveryOutcomes{
 		outcomes: met.NewFixedCounter(deliveryOutcomesMetric,
-			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a copy that is not the message's first send in the relay), refused, expired, dead_letter, gap, other",
+			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its stream's boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a repeated stored identity, a server delivery count above 1, or a sequence at or below the largest prior-delivered position read by the relay's starts on that stream; except the copy after a session nak), refused, expired, dead_letter, gap, other",
 			metrics.Label{Name: "outcome", Values: deliveryOutcomeValues}),
 		refusals: met.NewFixedCounter(deliveryRefusalsMetric,
 			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, or the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), other",
@@ -121,12 +128,15 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"Owed messages the delivery path dropped, by reason: kept_hour (a kept role copy past its keep window), stream_removed (a framed copy the stream removed before its completion), session_gone (the messages a deleted session consumer still owed), other",
 			metrics.Label{Name: "reason", Values: deliveryExpiryReasons}),
 		handovers: met.NewFixedCounter(handoverReceiptsMetric,
-			"First receipts of a session relay for a message at or below the relay's boundary, the stream's last sequence when the relay started or last recreated its consumer: messages an earlier relay may have framed and counted"),
+			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last recreated its consumer there: messages an earlier relay may have framed and counted"),
 		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
 			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
 		moves: met.NewFixedCounter(relayMovesMetric,
-			"Session relay starts that take a session over from another listener, once for each relay at its first consumer start, by kind: machine (the session's previous entry named consumer delivery on another machine id), binding (an estimate: the session's previous relay ran in another process of this machine, whose binding this process took), other",
+			"Session relay starts that take a session over from another listener, once for each relay at its first consumer start, by kind: machine (an estimate: the session's previous entry named consumer delivery on another machine id), binding (an estimate: the session's previous relay ran in another process of this machine, whose binding this process took), other",
 			metrics.Label{Name: "kind", Values: relayMoveKinds}),
+		replies: met.NewFixedCounter(relayRepliesMetric,
+			"Replies on a relay frame's reply subject, once each by word: received, progress, done, nak, other; the socket's marked withheld answers count nothing",
+			metrics.Label{Name: "word", Values: relayReplyWords}),
 		presence: met.NewFixedGauge(presenceBacklogMetric,
 			"Owed messages, framed to a session with no completion seen, that the presence observer has yet to read for their presence in the stream: those its last cycle left over its bound of reads, or after a read that failed"),
 	}
@@ -157,9 +167,18 @@ func (o *deliveryOutcomes) count(outcome string) {
 	}
 }
 
-// sent counts one copy a relay published, and redelivered beside it when it is not the message's
-// first send in the relay. The load harness's count_at_send fault (fault_count_at_send.go, the tag
-// envoyharnessfault) counts received here as well; every other build counts nothing more.
+// replied counts one reply by word, not a delivery outcome: repeated and unknown replies count
+// too, but the socket's own marked answer to a withheld frame is no session's reply.
+func (o *deliveryOutcomes) replied(word string, withheld bool) {
+	if o != nil && !withheld {
+		o.replies.Inc(word)
+	}
+}
+
+// sent counts one copy a relay published, and redelivered beside it when the relay classified it
+// as a repeat by stored identity, server delivery count or that stream's prior-delivered position.
+// The load harness's count_at_send fault (fault_count_at_send.go, the tag envoyharnessfault) counts
+// received here as well; every other build counts nothing more.
 func (o *deliveryOutcomes) sent(redelivered bool) {
 	if o == nil {
 		return
@@ -172,7 +191,7 @@ func (o *deliveryOutcomes) sent(redelivered bool) {
 }
 
 // received counts a relay's first receipt of a message: as a receipt after a hand-over where its
-// sequence is at or below the relay's boundary, and as received otherwise.
+// sequence is at or below that stream's boundary, and as received otherwise.
 func (o *deliveryOutcomes) received(handover bool) {
 	if o == nil {
 		return

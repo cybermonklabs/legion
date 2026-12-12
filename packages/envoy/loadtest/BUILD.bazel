@@ -168,6 +168,7 @@ go_test(
         "loopseed_write_test.go",
         "loopsessions_test.go",
         "main_test.go",
+        "marked_log_helpers_test.go",
         "marker_test.go",
         "mentions_test.go",
         "metrics_test.go",
@@ -187,6 +188,7 @@ go_test(
         "pgwire_test.go",
         "plandocs_test.go",
         "polls_mix_test.go",
+        "pullspy_test.go",
         "reconnect_test.go",
         "recovery_test.go",
         "refs_landed_test.go",
@@ -246,10 +248,13 @@ go_test(
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/testexec",
@@ -299,17 +304,6 @@ go_srcs(
 
 # Files the tests of other packages read, each named in the data of that test.
 # keep
-exports_files(
-    [
-        "README.md",
-    ],
-    visibility = [
-        "//packages/envoy/internal/textcheck:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
 filegroup(
     name = "files_any_go_but_all_any_test_go",
     srcs = glob(
@@ -343,7 +337,7 @@ filegroup(
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh
-# and run-series.sh (fakes go and uv; no stack).
+# and run-series.sh and native Postgres root safety (fakes go and PostgreSQL metadata; no stack).
 # keep
 harness_test(
     name = "run_step_test",

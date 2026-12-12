@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -18,6 +19,9 @@ import (
 type Service struct {
 	MachineID string
 	NATSURLs  []string
+	// InboxPrefix is ENVOY_INBOX_PREFIX, used as written. Empty keeps NATS's default, or an
+	// edge listener's machine-scoped default; an explicit edge prefix must fit its existing grant.
+	InboxPrefix string
 	// NATSReplicas is ENVOY_NATS_REPLICAS (bus.ParseNATSReplicas): the deployment's replica count
 	// for the stream and every bucket the listener opens, which the listener raises them to at
 	// start and every keeper period after (bus.ConnectOwningStream).
@@ -41,6 +45,14 @@ type Service struct {
 	// AllowedHosts are the ENVOY_ALLOWED_HOSTS names, each as HostName writes it, that an
 	// unauthenticated listener serves /v1 to beside loopback.
 	AllowedHosts []string
+	// ConsumerNames is ENVOY_CONSUMER_NAMES (consumernames.ModeFromEnv): how the listener names
+	// the session consumers it creates, read once here and never again; fixed when unset. A value
+	// it does not know refuses the start.
+	ConsumerNames consumernames.Mode
+	// HostListener is ENVOY_LISTENER_ROLE=host (bus.ParseListenerRole): the listener of a host,
+	// connecting as the NATS user its sessions share, which runs fixed names for good and reads no
+	// cutover marker. The fresh naming mode is refused beside it.
+	HostListener bool
 	// EdgeProjects is ENVOY_EDGE_PROJECTS (parseEdgeProjects): the project keys an edge listener
 	// serves, sorted, each once. Non-empty is edge mode, in which the listener runs under the edge
 	// listener's NATS grant for these projects (natsgrant.Edge; cmd/listener's edge_nats.go) and
@@ -69,14 +81,19 @@ func (s Service) ListenAddress() string {
 // PORT is unset. With ENVOY_LISTEN_FD it inspects the inherited socket that names, and
 // ENVOY_LISTEN_HOST and PORT, each only when set, must name the socket's address: no default stands
 // in for one that is unset, and PORT=0 names no socket. It only inspects the socket; main adopts
-// it. It refuses an ENVOY_MACHINE_ID whose NATS names another id can give, or NATS refuses
-// (bus.CheckListenerMachineID).
+// it. It refuses an ENVOY_MACHINE_ID whose NATS names another id can give, or NATS refuses, by the
+// rule of the naming mode ENVOY_CONSUMER_NAMES sets (bus.CheckListenerMachineIDInMode), so it reads
+// ENVOY_CONSUMER_NAMES before it checks the id.
 func Load(defaultPort int) (Service, error) {
 	machine := strings.TrimSpace(os.Getenv("ENVOY_MACHINE_ID"))
 	if machine == "" {
 		return Service{}, fmt.Errorf("ENVOY_MACHINE_ID is required")
 	}
-	if err := bus.CheckListenerMachineID(machine); err != nil {
+	consumerNames, err := consumernames.ModeFromEnv()
+	if err != nil {
+		return Service{}, err
+	}
+	if err := bus.CheckListenerMachineIDInMode(machine, consumerNames); err != nil {
 		return Service{}, fmt.Errorf("ENVOY_MACHINE_ID %q %w", machine, err)
 	}
 	raw := strings.TrimSpace(os.Getenv("NATS_URLS"))
@@ -133,6 +150,14 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	hostListener, err := bus.ParseListenerRole(os.Getenv(bus.ListenerRoleEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
+	if hostListener && consumerNames == consumernames.ModeFresh {
+		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener runs fixed names for good, since the NATS user its sessions share holds no selection bucket and no fresh name",
+			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, consumernames.ModeEnvVar, consumernames.ModeFresh)
+	}
 	edgeProjects, err := parseEdgeProjects(os.Getenv(EdgeProjectsEnvVar))
 	if err != nil {
 		return Service{}, err
@@ -150,6 +175,7 @@ func Load(defaultPort int) (Service, error) {
 		return Service{}, err
 	}
 	return Service{
+		InboxPrefix:              os.Getenv(InboxPrefixEnvVar),
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
 		NATSURLs:                 urls,
@@ -159,6 +185,8 @@ func Load(defaultPort int) (Service, error) {
 		ListenHost:               listenHost,
 		Port:                     port,
 		ListenSocket:             listenSocket,
+		ConsumerNames:            consumerNames,
+		HostListener:             hostListener,
 		EdgeProjects:             edgeProjects,
 		ProfileAddress:           profileAddress,
 		StreamCensusListInterval: censusListInterval,
@@ -216,6 +244,9 @@ func HostName(host string) string {
 	}
 	return strings.TrimSuffix(fold.ASCII(host), ".")
 }
+
+// InboxPrefixEnvVar names the listener's NATS inbox prefix (Service.InboxPrefix).
+const InboxPrefixEnvVar = "ENVOY_INBOX_PREFIX"
 
 // ProfilePortEnvVar names the port of the listener's profile server (Service.ProfileAddress).
 const ProfilePortEnvVar = "ENVOY_PROFILE_PORT"

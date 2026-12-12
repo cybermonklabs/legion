@@ -308,6 +308,7 @@ type jobTemplateData struct {
 	Bucket              string
 	ResultsFolder       string
 	HarnessCommit       string
+	HarnessControls     string
 	HarnessRepo         string
 	BundleObject        string
 	BundleGeneration    string
@@ -348,6 +349,10 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	if opts.Observers != nil {
 		override = strings.Join(plan.Observers, ",")
 	}
+	controls, err := json.Marshal(plan.Run.Harness.Controls)
+	if err != nil {
+		return "", err
+	}
 	tmpl, err := template.New("job.yaml.tmpl").Option("missingkey=error").Funcs(template.FuncMap{"q": yamlQuote}).Parse(jobTemplate)
 	if err != nil {
 		return "", err
@@ -363,6 +368,7 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		Bucket:              opts.Bucket,
 		ResultsFolder:       opts.ResultsFolder,
 		HarnessCommit:       opts.HarnessCommit,
+		HarnessControls:     string(controls),
 		HarnessRepo:         opts.HarnessRepo,
 		BundleObject:        opts.BundleObject,
 		BundleGeneration:    opts.BundleGeneration,

@@ -1,7 +1,7 @@
 package envoyload
 
-// api_subjects.go is the committed table of the `$JS.API.` subject forms of nats-server v2.15.3
-// (H17): the subject constants of `server/jetstream_api.go`, each with the API operation the audit
+// api_subjects.go is the committed table of the `$JS.API.` subject forms of nats-server v2.15.3:
+// the subject constants of `server/jetstream_api.go`, each with the API operation the audit
 // tally files its advisories under. A whole subject holds a stream's, a consumer's or a filter's
 // name, so it has one key for each session at ten times; the operation cuts each name to `*`.
 

@@ -1,16 +1,20 @@
 package envoyload
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // ScheduledEvent is an offset from the start of the steady workload.
@@ -31,17 +35,18 @@ type EventEvidence struct {
 // EventRecord writes the common schema fields and the maker's specific fields
 // at the same level. Extensions do not need to modify the Side A record type.
 type EventRecord struct {
-	Name        string          `json:"-"`
-	Phase       *string         `json:"phase"`
-	AtS         *float64        `json:"at_s"`
-	StartedAt   time.Time       `json:"started_at"`
-	EndedAt     *time.Time      `json:"ended_at"`
-	Params      map[string]any  `json:"params"`
-	Outcome     string          `json:"outcome"`
-	NotRunRoute *string         `json:"not_run_route"`
-	Error       *string         `json:"error"`
-	Evidence    []EventEvidence `json:"evidence"`
-	Fields      map[string]any  `json:"-"`
+	Name         string          `json:"-"`
+	Phase        *string         `json:"phase"`
+	AtS          *float64        `json:"at_s"`
+	StartedAt    time.Time       `json:"started_at"`
+	EndedAt      *time.Time      `json:"ended_at"`
+	Params       map[string]any  `json:"params"`
+	Outcome      string          `json:"outcome"`
+	NotRunRoute  *string         `json:"not_run_route"`
+	Error        *string         `json:"error"`
+	Evidence     []EventEvidence `json:"evidence"`
+	Fields       map[string]any  `json:"-"`
+	Observations []SessionTiming `json:"-"`
 }
 
 func (r EventRecord) MarshalJSON() ([]byte, error) {
@@ -65,6 +70,75 @@ func (r EventRecord) MarshalJSON() ([]byte, error) {
 		fields[key] = encoded
 	}
 	return json.Marshal(fields)
+}
+
+// SessionTiming is one session's recovery observation. A missing origin, answer or delivery is
+// null, never a zero duration. ListenerInstance is the harness's assignment, not a process
+// identity inferred from a frame's reply subject.
+type SessionTiming struct {
+	SessionID        string     `json:"session_id"`
+	ListenerInstance string     `json:"listener_instance"`
+	EventStartedAt   time.Time  `json:"event_started_at"`
+	Phase            *string    `json:"phase"`
+	Step             *int       `json:"step"`
+	OriginAt         *time.Time `json:"origin_at"`
+	ObservedAt       *time.Time `json:"observed_at"`
+	ThroughAt        time.Time  `json:"observed_through_at"`
+	MS               *float64   `json:"ms"`
+	StreamSeq        *uint64    `json:"stream_seq"`
+	StoredAt         *time.Time `json:"stored_at"`
+}
+
+func timingSamples(observations []SessionTiming) (int, []float64) {
+	missing, samples := 0, make([]float64, 0, len(observations))
+	for _, observation := range observations {
+		if observation.MS == nil {
+			missing++
+		} else {
+			samples = append(samples, *observation.MS)
+		}
+	}
+	return missing, samples
+}
+
+// completeKillTimings selects each recipient's FIRST post-kill frame by receive time, not
+// transcript append order, stream sequence or the post-move stored subset. At step end it runs
+// again over the step's whole transcript, excluding frames received after that boundary.
+func completeKillTimings(record *EventRecord, frames []FrameTranscript, through time.Time) {
+	if record.Name != "kill_delivering_replica" {
+		return
+	}
+	origin, _ := record.Fields["killed_at"].(time.Time)
+	bySession := make(map[string]*SessionTiming, len(record.Observations))
+	for i := range record.Observations {
+		observation := &record.Observations[i]
+		observation.ThroughAt = through
+		bySession[observation.SessionID] = observation
+		observation.OriginAt, observation.ObservedAt, observation.MS = nil, nil, nil
+		observation.StreamSeq, observation.StoredAt = nil, nil
+		if origin.IsZero() {
+			continue
+		}
+		observation.OriginAt = new(origin)
+	}
+	if !origin.IsZero() {
+		for i := range frames {
+			frame := &frames[i]
+			observation := bySession[frame.SessionID]
+			if observation == nil || frame.ReceivedAt.Before(origin) || frame.ReceivedAt.After(through) {
+				continue
+			}
+			if observation.ObservedAt == nil || frame.ReceivedAt.Before(*observation.ObservedAt) {
+				observation.ObservedAt = new(frame.ReceivedAt)
+				observation.ListenerInstance = frame.ListenerInstance
+				observation.StreamSeq, observation.StoredAt = new(frame.StreamSeq), new(frame.StoredAt)
+				observation.MS = new(float64(frame.ReceivedAt.Sub(origin)) / float64(time.Millisecond))
+			}
+		}
+	}
+	missing, samples := timingSamples(record.Observations)
+	record.Fields["next_delivery"], record.Fields["no_delivery"] = latencySummary(samples), missing
+	record.Fields["timing_observed_through_at"] = through
 }
 
 type EventMaker func(context.Context, *EventContext, ScheduledEvent) (EventRecord, error)
@@ -98,11 +172,7 @@ func LookupEventMaker(name string) (EventMaker, bool) {
 func RegisteredEventMakers() map[string]string {
 	eventMakers.RLock()
 	defer eventMakers.RUnlock()
-	out := make(map[string]string, len(eventMakers.kinds))
-	for name, kind := range eventMakers.kinds {
-		out[name] = kind
-	}
-	return out
+	return maps.Clone(eventMakers.kinds)
 }
 
 func RegisterPreKillHook(hook PreKillHook) {
@@ -193,23 +263,16 @@ func (e *EventContext) now() time.Time {
 	return time.Now()
 }
 func (e *EventContext) sleep(ctx context.Context, d time.Duration) error {
+	if e.Sleep == nil {
+		return sleepContext(ctx, d)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if d <= 0 {
 		return nil
 	}
-	if e.Sleep != nil {
-		return e.Sleep(ctx, d)
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return e.Sleep(ctx, d)
 }
 func (e *EventContext) bound() time.Duration {
 	if e.SettleBound > 0 {
@@ -226,11 +289,9 @@ func (e *EventContext) evidence(r *EventRecord, kind string, value any) {
 }
 
 func beginEvent(e *EventContext, event ScheduledEvent) EventRecord {
-	at := event.At.Seconds()
-	r := EventRecord{Name: event.Name, AtS: &at, StartedAt: e.now(), Params: event.Params, Outcome: "made", Evidence: []EventEvidence{}, Fields: map[string]any{}}
+	r := EventRecord{Name: event.Name, AtS: new(event.At.Seconds()), StartedAt: e.now(), Params: event.Params, Outcome: "made", Evidence: []EventEvidence{}, Fields: map[string]any{}}
 	if event.Phase != "" {
-		phase := event.Phase
-		r.Phase = &phase
+		r.Phase = new(event.Phase)
 	}
 	if r.Params == nil {
 		r.Params = map[string]any{}
@@ -238,11 +299,9 @@ func beginEvent(e *EventContext, event ScheduledEvent) EventRecord {
 	return r
 }
 func finishEvent(e *EventContext, record EventRecord, err error) (EventRecord, error) {
-	at := e.now()
-	record.EndedAt = &at
+	record.EndedAt = new(e.now())
 	if err != nil {
-		text := err.Error()
-		record.Error = &text
+		record.Error = new(err.Error())
 		if record.Outcome == "made" {
 			record.Outcome = "failed"
 		}
@@ -275,7 +334,7 @@ func eventCount(params map[string]any, key string, fallback int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if n < 0 || n != math.Trunc(n) || n >= float64(int(^uint(0)>>1)) {
+	if n < 0 || n != math.Trunc(n) || n >= math.MaxInt {
 		return 0, fmt.Errorf("event parameter %s is not a count", key)
 	}
 	return int(n), nil
@@ -313,14 +372,24 @@ type NoJSRequests struct {
 	Evidence []EventEvidence
 }
 
-func init() {
-	for _, name := range []string{"register", "clean_stop", "new_delivery_epoch", "reconnect", "reconnect_all", "slow_recipients", "absent_recipients", "kill_delivering_replica", "rolling_restart", "kill_nats_server", "revoke_credential", "run_end_stop"} {
-		RegisterEventMaker(name, "event", makeSideAEvent)
-	}
-	RegisterEventMaker("nojs_requests", "event", makeNoJSRequests)
+// sideAEventNames are the events of side A's catalogue, each recorded under events.<name>, in the
+// order the judge reads them.
+var sideAEventNames = []string{
+	"register", "clean_stop", "new_delivery_epoch", "reconnect", "reconnect_all", "slow_recipients", "absent_recipients",
+	"kill_delivering_replica", "rolling_restart", "kill_nats_server", "revoke_credential", "nojs_requests", "run_end_stop",
 }
 
-// makeNoJSRequests is the maker of nojs_requests (H17): JetStream API requests from NOJS, an
+func init() {
+	for _, name := range sideAEventNames {
+		maker := EventMaker(makeSideAEvent)
+		if name == "nojs_requests" {
+			maker = makeNoJSRequests
+		}
+		RegisterEventMaker(name, "event", maker)
+	}
+}
+
+// makeNoJSRequests is the maker of nojs_requests: JetStream API requests from NOJS, an
 // account without JetStream, at share of the step's calls. The audit tallies their advisories
 // apart from the comparison with api.total. The run needs audit.nojs: true for the user.
 func makeNoJSRequests(ctx context.Context, e *EventContext, event ScheduledEvent) (record EventRecord, err error) {
@@ -353,10 +422,15 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 	if e.Sessions == nil {
 		return record, errors.New("event: no sessions driver")
 	}
+	// own is the sessions the event acts on through the driver, whose registrations and frames its
+	// evidence keeps (ownRegistrations, ownFrames); kill_nats_server and run_end_stop act on none.
+	// nil keeps every session's, for reconnect_all, which acts on all of them.
+	own := map[string]bool{}
 	switch event.Name {
 	case "kill_delivering_replica", "rolling_restart":
-		err = e.moveReplica(ctx, event, &record)
+		err = e.moveReplica(ctx, event, &record, own)
 	case "reconnect_all":
+		own = nil
 		replicas := e.liveReplicas()
 		if len(replicas) < 2 {
 			return record, errors.New("reconnect_all needs two live replicas")
@@ -366,29 +440,38 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		if !ok {
 			return record, errors.New("reconnect_all needs connection-only session moves")
 		}
-		for _, spec := range e.SessionSpecs {
-			if err = connections.DisconnectSession(ctx, spec.ID); err != nil {
-				return record, err
-			}
-		}
-		moved := make([]SessionSpec, 0, len(e.SessionSpecs))
-		for i := range e.SessionSpecs {
-			spec := e.SessionSpecs[i]
+		moved := make([]SessionSpec, len(e.SessionSpecs))
+		for i, spec := range e.SessionSpecs {
 			index := slices.IndexFunc(replicas, func(r ReplicaProcess) bool { return r.InstanceID == spec.Listener })
 			if index < 0 {
 				return record, fmt.Errorf("session %s has no live replica", spec.ID)
 			}
 			spec.Listener = replicas[(index+1)%len(replicas)].InstanceID
+			moved[i] = spec
+		}
+		// Retain identities and nulls even when a disconnect or move fails partway through.
+		defer func() {
+			if record.Observations == nil {
+				record.Observations = e.registrationTimings(moved, record.StartedAt, minTime(e.now(), record.StartedAt.Add(e.bound())))
+			}
+			for i := range record.Observations {
+				record.Observations[i].EventStartedAt, record.Observations[i].Phase = record.StartedAt, record.Phase
+			}
+			missing, samples := timingSamples(record.Observations)
+			record.Fields["sessions"], record.Fields["not_current"], record.Fields["current_again"] = len(moved), missing, latencySummary(samples)
+		}()
+		for _, spec := range e.SessionSpecs {
+			if err = connections.DisconnectSession(ctx, spec.ID); err != nil {
+				return record, err
+			}
+		}
+		for i, spec := range moved {
 			if err = connections.MoveSession(ctx, spec.ID, spec.Listener); err != nil {
 				return record, err
 			}
 			e.SessionSpecs[i] = spec
-			moved = append(moved, spec)
 		}
-		var unanswered int
-		var latencies []float64
-		unanswered, latencies, err = e.waitRegistrations(ctx, moved, record.StartedAt)
-		record.Fields["sessions"], record.Fields["not_current"], record.Fields["current_again"] = len(moved), unanswered, latencySummary(latencies)
+		record.Observations, err = e.waitRegistrations(ctx, moved, record.StartedAt)
 	case "register":
 		var count int
 		count, err = eventCount(event.Params, "sessions", 1)
@@ -413,6 +496,7 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 				return record, err
 			}
 			e.SessionSpecs = append(e.SessionSpecs, spec)
+			own[spec.ID] = true
 		}
 		record.Fields["sessions"] = count
 	case "slow_recipients", "absent_recipients":
@@ -426,6 +510,7 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		}
 		count := int(math.Ceil(float64(len(e.SessionSpecs)) * share))
 		for i := range count {
+			own[e.SessionSpecs[i].ID] = true
 			policy := e.SessionSpecs[i].Policy
 			if event.Name == "slow_recipients" {
 				policy.SlowInterval = SlowRecipientInterval
@@ -453,6 +538,7 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		selected := slices.Clone(e.SessionSpecs[:count])
 		revoked := make([]map[string]any, 0, count)
 		for _, spec := range selected {
+			own[spec.ID] = true
 			if event.Name == "revoke_credential" {
 				if e.RevokeCredential == nil {
 					return record, errors.New("no credential revoker")
@@ -577,8 +663,8 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		}
 		record.Fields["answers"] = answers
 	}
-	e.evidence(&record, "registration_transcripts", e.Sessions.Registrations())
-	e.evidence(&record, "recipient_transcripts", e.Sessions.Transcripts())
+	e.evidence(&record, "registration_transcripts", e.ownRegistrations(own))
+	e.evidence(&record, "recipient_transcripts", e.ownFrames(own))
 	return record, err
 }
 
@@ -615,7 +701,9 @@ func (e *EventContext) recordWait(ctx context.Context, replica ReplicaProcess, r
 	return nil
 }
 
-func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, record *EventRecord) (err error) {
+// moveReplica moves the sessions of the replica the event names to the replicas that take them, and
+// adds the id of each session it moves to own.
+func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, record *EventRecord, own map[string]bool) (err error) {
 	if e.ReplicaController == nil {
 		return errors.New("move needs a replica controller")
 	}
@@ -634,17 +722,24 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 	if err != nil {
 		return err
 	}
-	// The controller's assignment must match the driver's population exactly.
-	seen := map[string]bool{}
+	// The controller's assignment must match the driver's population exactly. places is each
+	// session's place in the population, the first where an id is twice; the move adds, drops and
+	// reorders no spec, so the moves below read the same places.
+	places := make(map[string]int, len(e.SessionSpecs))
+	for i, spec := range e.SessionSpecs {
+		if _, ok := places[spec.ID]; !ok {
+			places[spec.ID] = i
+		}
+	}
 	for _, id := range ids {
-		i := e.specIndex(id)
-		if seen[id] || i < 0 || e.SessionSpecs[i].Listener != old.InstanceID {
+		i, ok := places[id]
+		if own[id] || !ok || e.SessionSpecs[i].Listener != old.InstanceID {
 			return fmt.Errorf("invalid assigned session %q", id)
 		}
-		seen[id] = true
+		own[id] = true
 	}
 	for _, spec := range e.SessionSpecs {
-		if spec.Listener == old.InstanceID && !seen[spec.ID] {
+		if spec.Listener == old.InstanceID && !own[spec.ID] {
 			return fmt.Errorf("controller omitted assigned session %s", spec.ID)
 		}
 	}
@@ -656,6 +751,11 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 	var targets []ReplicaProcess
 	if event.Name == "kill_delivering_replica" {
 		record.Fields["instance_id"], record.Fields["killed_at"], record.Fields["next_delivery"], record.Fields["no_delivery"] = old.InstanceID, nil, LatencySummary{}, len(ids)
+		for _, id := range ids {
+			record.Observations = append(record.Observations, SessionTiming{SessionID: id, ListenerInstance: old.InstanceID,
+				EventStartedAt: record.StartedAt, Phase: record.Phase})
+		}
+		defer func() { completeKillTimings(record, e.Sessions.Transcripts(), e.now()) }()
 		for _, replica := range replicas {
 			if replica.InstanceID != old.InstanceID {
 				targets = append(targets, replica)
@@ -718,20 +818,24 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 	moved := make([]SessionSpec, 0, len(ids))
 	moveAt := e.now()
 	for i, id := range ids {
-		j := e.specIndex(id)
+		j := places[id]
 		spec := e.SessionSpecs[j]
 		spec.Listener = targets[i%len(targets)].InstanceID
 		if err := connections.MoveSession(ctx, id, spec.Listener); err != nil {
 			return err
 		}
 		e.SessionSpecs[j] = spec
+		if event.Name == "kill_delivering_replica" {
+			record.Observations[i].ListenerInstance = spec.Listener
+		}
 		moved = append(moved, spec)
 	}
-	unanswered, _, err := e.waitRegistrations(ctx, moved, moveAt)
+	registrations, err := e.waitRegistrations(ctx, moved, moveAt)
 	if event.Name == "rolling_restart" {
+		unanswered, _ := timingSamples(registrations)
 		record.Fields["unanswered_within_bound"] = unanswered
 	}
-	e.evidence(record, "moved_registration_transcripts", e.Sessions.Registrations())
+	e.evidence(record, "moved_registration_transcripts", e.ownRegistrations(own))
 	if err != nil {
 		return err
 	}
@@ -749,13 +853,15 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 			return fmt.Errorf("post-move stream stored %d messages, want %d", len(stored), messages)
 		}
 		for _, message := range stored {
-			if !seen[message.SessionID] || message.Stored.StreamSeq == 0 || message.Stored.StoredAt.Before(moveAt) {
+			if !own[message.SessionID] || message.Stored.StreamSeq == 0 || message.Stored.StoredAt.Before(moveAt) {
 				return errors.New("invalid post-move storage evidence")
 			}
 		}
 		missing, latency, err := e.waitMovedFrames(ctx, moved, stored)
-		record.Fields["next_delivery"], record.Fields["no_delivery"] = latencySummary(latency), missing
-		e.evidence(record, "post_move_recipient_transcripts", e.Sessions.Transcripts())
+		if event.Name == "rolling_restart" {
+			record.Fields["next_delivery"], record.Fields["no_delivery"] = latencySummary(latency), missing
+		}
+		e.evidence(record, "post_move_recipient_transcripts", e.ownFrames(own))
 		if err != nil {
 			return err
 		}
@@ -763,30 +869,139 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 	return nil
 }
 
-func (e *EventContext) waitRegistrations(ctx context.Context, moved []SessionSpec, since time.Time) (int, []float64, error) {
+// ownRegistrations is the step's registration answers of the sessions in own, in their order, from
+// the step's start: what an event's evidence keeps of them. A nil own keeps every session's.
+func (e *EventContext) ownRegistrations(own map[string]bool) []RegistrationTranscript {
+	return sessionRecords(e.Sessions.Registrations(), own, func(r RegistrationTranscript) string { return r.SessionID })
+}
+
+// ownFrames is the step's frames of the sessions in own, as ownRegistrations is of their answers.
+func (e *EventContext) ownFrames(own map[string]bool) []FrameTranscript {
+	return sessionRecords(e.Sessions.Transcripts(), own, func(f FrameTranscript) string { return f.SessionID })
+}
+
+// sessionRecords is the records of all whose session is in own, in their order; a nil own keeps all.
+func sessionRecords[T any](all []T, own map[string]bool, session func(T) string) []T {
+	if own == nil {
+		return all
+	}
+	kept := []T{}
+	for _, record := range all {
+		if own[session(record)] {
+			kept = append(kept, record)
+		}
+	}
+	return kept
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func (e *EventContext) registrationTimings(moved []SessionSpec, since, through time.Time) []SessionTiming {
+	observations := make([]SessionTiming, len(moved))
+	bySession := make(map[string]*SessionTiming, len(moved))
+	for i, spec := range moved {
+		observations[i] = SessionTiming{SessionID: spec.ID, ListenerInstance: spec.Listener, OriginAt: new(since), ThroughAt: through}
+		bySession[spec.ID] = &observations[i]
+	}
+	for _, answer := range e.Sessions.Registrations() {
+		observeRegistration(bySession[answer.SessionID], answer, since, through)
+	}
+	return observations
+}
+
+func observeRegistration(observation *SessionTiming, answer RegistrationTranscript, since, through time.Time) {
+	if observation == nil || answer.ListenerInstance != observation.ListenerInstance || answer.At.Before(since) || answer.At.After(through) || answer.Status/100 != 2 || answer.Err != "" {
+		return
+	}
+	if observation.ObservedAt == nil || answer.At.Before(*observation.ObservedAt) {
+		observation.ObservedAt = new(answer.At)
+		observation.MS = new(float64(answer.At.Sub(since)) / float64(time.Millisecond))
+	}
+}
+
+// waitRegistrations retains each moved session's first successful registration at its new
+// listener, or a null observation through the settle bound or early failure. It reads only the
+// answers past the last check, and returns those same observations to the event's summary.
+func (e *EventContext) waitRegistrations(ctx context.Context, moved []SessionSpec, since time.Time) ([]SessionTiming, error) {
 	deadline := since.Add(e.bound())
-	for {
-		missing := 0
-		latency := make([]float64, 0, len(moved))
+	observations := make([]SessionTiming, len(moved))
+	bySession := make(map[string]*SessionTiming, len(moved))
+	for i, spec := range moved {
+		observations[i] = SessionTiming{SessionID: spec.ID, ListenerInstance: spec.Listener, OriginAt: new(since)}
+		bySession[spec.ID] = &observations[i]
+	}
+	read := 0
+	_, _, err := e.awaitChecks(ctx, deadline, "moved sessions unanswered", func() (int, []float64) {
 		answers := e.Sessions.Registrations()
-		for _, spec := range moved {
-			found := false
-			for _, answer := range answers {
-				if answer.SessionID == spec.ID && answer.ListenerInstance == spec.Listener && !answer.At.Before(since) && !answer.At.After(deadline) && answer.Status/100 == 2 && answer.Err == "" {
-					latency = append(latency, float64(answer.At.Sub(since))/float64(time.Millisecond))
-					found = true
-					break
+		for _, answer := range answers[read:] {
+			observeRegistration(bySession[answer.SessionID], answer, since, deadline)
+		}
+		read = len(answers)
+		return timingSamples(observations)
+	})
+	through := minTime(e.now(), deadline)
+	for i := range observations {
+		observations[i].ThroughAt = through
+	}
+	return observations, err
+}
+
+// waitMovedFrames waits until each of messages has a frame at its session's new listener (the first
+// of moved with its id, none where moved has no such session), at or after its storage and within
+// the settle bound, and answers how many have none and the latency from storage of each one's first
+// such frame, in messages' order. As in waitRegistrations, each check reads only the new frames.
+func (e *EventContext) waitMovedFrames(ctx context.Context, moved []SessionSpec, messages []MovedMessage) (int, []float64, error) {
+	deadline := e.now().Add(e.bound())
+	listeners := make(map[string]string, len(moved))
+	for _, spec := range moved {
+		if _, ok := listeners[spec.ID]; !ok {
+			listeners[spec.ID] = spec.Listener
+		}
+	}
+	type delivery struct {
+		session string
+		seq     uint64
+	}
+	byDelivery := make(map[delivery][]int, len(messages))
+	for i, message := range messages {
+		key := delivery{message.SessionID, message.Stored.StreamSeq}
+		byDelivery[key] = append(byDelivery[key], i)
+	}
+	found, latency, read := make([]bool, len(messages)), make([]float64, len(messages)), 0
+	return e.awaitChecks(ctx, deadline, "post-move messages have no delivery", func() (int, []float64) {
+		frames := e.Sessions.Transcripts()
+		for _, frame := range frames[read:] {
+			if frame.ListenerInstance != listeners[frame.SessionID] || frame.ReceivedAt.After(deadline) {
+				continue
+			}
+			for _, i := range byDelivery[delivery{frame.SessionID, frame.StreamSeq}] {
+				stored := messages[i].Stored.StoredAt
+				if !found[i] && !frame.ReceivedAt.Before(stored) {
+					found[i], latency[i] = true, float64(frame.ReceivedAt.Sub(stored))/float64(time.Millisecond)
 				}
 			}
-			if !found {
-				missing++
-			}
 		}
+		read = len(frames)
+		return firstLatencies(found, latency)
+	})
+}
+
+// awaitChecks runs check every 10ms until it finds none missing or deadline passes, and answers its
+// last count of those missing and the latencies it found; missing ones at the deadline are an error
+// that names them as what.
+func (e *EventContext) awaitChecks(ctx context.Context, deadline time.Time, what string, check func() (int, []float64)) (int, []float64, error) {
+	for {
+		missing, latency := check()
 		if missing == 0 {
 			return 0, latency, nil
 		}
 		if !e.now().Before(deadline) {
-			return missing, latency, fmt.Errorf("%d moved sessions unanswered within %s", missing, e.bound())
+			return missing, latency, fmt.Errorf("%d %s within %s", missing, what, e.bound())
 		}
 		if err := e.sleep(ctx, min(10*time.Millisecond, deadline.Sub(e.now()))); err != nil {
 			return missing, latency, err
@@ -794,42 +1009,18 @@ func (e *EventContext) waitRegistrations(ctx context.Context, moved []SessionSpe
 	}
 }
 
-func (e *EventContext) waitMovedFrames(ctx context.Context, moved []SessionSpec, messages []MovedMessage) (int, []float64, error) {
-	deadline := e.now().Add(e.bound())
-	for {
-		missing := 0
-		latency := make([]float64, 0, len(messages))
-		frames := e.Sessions.Transcripts()
-		for _, message := range messages {
-			listener := ""
-			for _, spec := range moved {
-				if spec.ID == message.SessionID {
-					listener = spec.Listener
-					break
-				}
-			}
-			found := false
-			for _, frame := range frames {
-				if frame.SessionID == message.SessionID && frame.ListenerInstance == listener && frame.StreamSeq == message.Stored.StreamSeq && !frame.ReceivedAt.Before(message.Stored.StoredAt) && !frame.ReceivedAt.After(deadline) {
-					latency = append(latency, float64(frame.ReceivedAt.Sub(message.Stored.StoredAt))/float64(time.Millisecond))
-					found = true
-					break
-				}
-			}
-			if !found {
-				missing++
-			}
-		}
-		if missing == 0 {
-			return 0, latency, nil
-		}
-		if !e.now().Before(deadline) {
-			return missing, latency, fmt.Errorf("%d post-move messages have no delivery within %s", missing, e.bound())
-		}
-		if err := e.sleep(ctx, min(10*time.Millisecond, deadline.Sub(e.now()))); err != nil {
-			return missing, latency, err
+// firstLatencies is how many keys found does not mark, and the latency of each marked one, in key
+// order.
+func firstLatencies(found []bool, latency []float64) (int, []float64) {
+	missing, out := 0, make([]float64, 0, len(found))
+	for i, ok := range found {
+		if ok {
+			out = append(out, latency[i])
+		} else {
+			missing++
 		}
 	}
+	return missing, out
 }
 
 // ScheduleRunOptions supplies only the operations outside Sessions. A schedule
@@ -849,6 +1040,19 @@ type ScheduleRunOptions struct {
 	// initial session has started and every role is bound. Each operation runs at that time plus
 	// its offset, so a phase's steady window is measured from it.
 	ScheduleStarted func(time.Time)
+	// BeforeClock, where set, is called once every initial session has started and every role is
+	// bound, before the schedule's clock starts: a planted fault is armed there, before the first
+	// operation. Its error ends the schedule before any operation runs.
+	BeforeClock func(context.Context) error
+	// Acts are more operations of the schedule, each run at its offset in stable order with the
+	// others. An act outside [0, Duration) is refused as any operation is.
+	Acts []ScheduleAct
+}
+
+// ScheduleAct is one operation a caller adds to a schedule: Run runs at the offset At.
+type ScheduleAct struct {
+	At  time.Duration
+	Run func(context.Context) error
 }
 
 // RunScheduleOnSessions merges all schedule operations and events stably by
@@ -872,23 +1076,23 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	if sched.Seed == 0 || sched.Duration <= 0 {
 		return nil, errors.New("schedule: seed and duration are required")
 	}
-	if len(e.liveReplicas()) == 0 {
+	replicas := e.liveReplicas()
+	if len(replicas) == 0 {
 		return nil, errors.New("schedule: no session assignment replicas")
 	}
 	ids := make(map[int]string, len(sched.Sessions))
 	specs := make([]SessionSpec, len(sched.Sessions))
-	replicas := e.liveReplicas()
 	for i, session := range sched.Sessions {
-		id := fmt.Sprintf("load-session-%08d", session.ID)
+		id := scheduleSessionID(session.ID)
 		ids[session.ID] = id
 		policy := AnswerPolicy{ReceivedShare: 1}
 		switch session.AnswerPolicy {
-		case "", "received":
-		case "progress":
+		case "", bus.RelayReplyReceived:
+		case bus.RelayReplyProgress:
 			policy = AnswerPolicy{ProgressShare: 1}
-		case "done":
+		case bus.RelayReplyDone:
 			policy = AnswerPolicy{DoneShare: 1}
-		case "nak":
+		case bus.RelayReplyNak:
 			policy = AnswerPolicy{NakShare: 1}
 		case "slow":
 			policy.SlowInterval = SlowRecipientInterval
@@ -960,7 +1164,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	e.SessionSpecs = append(e.SessionSpecs, specs...)
 	if err := runBounded(len(sched.Roles), func(i int) error {
 		role := sched.Roles[i]
-		return opts.BindRole(ctx, fmt.Sprintf("load-role-%d", role.ID), ids[role.Session])
+		return opts.BindRole(ctx, scheduleRoleID(role.ID), ids[role.Session])
 	}); err != nil {
 		return nil, err
 	}
@@ -1012,12 +1216,12 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 				for _, recipient := range group.IDs {
 					var err error
 					switch group.Kind {
-					case "session", "direct", "agent":
+					case RecipientSession, "direct", "agent":
 						err = sessions.SendDirect(ctx, sender(), ids[recipient], text)
-					case "role", "role_holder":
-						err = sessions.SendRole(ctx, sender(), fmt.Sprintf("load-role-%d", recipient), text)
+					case RecipientRole, "role_holder":
+						err = sessions.SendRole(ctx, sender(), scheduleRoleID(recipient), text)
 					case "topic":
-						err = sessions.PublishTopic(ctx, sender(), fmt.Sprintf("notifications.load.topic.%d", recipient), text)
+						err = sessions.PublishTopic(ctx, sender(), scheduleTopic(recipient), text)
 					default:
 						return fmt.Errorf("schedule: recipient kind %q needs an executor", group.Kind)
 					}
@@ -1034,7 +1238,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	}
 	for _, send := range sched.RoleSends {
 		actions = append(actions, action{send.At, func() error {
-			return sessions.SendRole(ctx, sender(), fmt.Sprintf("load-role-%d", send.Role), "scheduled role send")
+			return sessions.SendRole(ctx, sender(), scheduleRoleID(send.Role), "scheduled role send")
 		}})
 	}
 	for _, webhook := range sched.Webhooks {
@@ -1056,15 +1260,18 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	for _, event := range events {
 		actions = append(actions, action{event.At, func() error { record, err := RunEvent(ctx, e, event); records = append(records, record); return err }})
 	}
-	slices.SortStableFunc(actions, func(a, b action) int {
-		if a.at < b.at {
-			return -1
+	for _, act := range opts.Acts {
+		if act.Run == nil {
+			return nil, errors.New("schedule: an act has nothing to run")
 		}
-		if a.at > b.at {
-			return 1
+		actions = append(actions, action{act.At, func() error { return act.Run(ctx) }})
+	}
+	slices.SortStableFunc(actions, func(a, b action) int { return cmp.Compare(a.at, b.at) })
+	if opts.BeforeClock != nil {
+		if err := opts.BeforeClock(ctx); err != nil {
+			return nil, err
 		}
-		return 0
-	})
+	}
 	start := e.now()
 	if opts.ScheduleStarted != nil {
 		opts.ScheduleStarted(start.UTC())
@@ -1086,7 +1293,25 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 func scheduleTopics(count int) []string {
 	topics := make([]string, count)
 	for i := range topics {
-		topics[i] = fmt.Sprintf("notifications.load.topic.%d", i)
+		topics[i] = scheduleTopic(i)
 	}
 	return topics
+}
+
+// scheduleTopic is the subject of the schedule's topic n.
+func scheduleTopic(n int) string {
+	return fmt.Sprintf("notifications.load.topic.%d", n)
+}
+
+// scheduleSessionPrefix begins the id of each session a schedule names (scheduleSessionID).
+const scheduleSessionPrefix = "load-session-"
+
+// scheduleSessionID is the id of the schedule's session n.
+func scheduleSessionID(n int) string {
+	return fmt.Sprintf(scheduleSessionPrefix+"%08d", n)
+}
+
+// scheduleRoleID is the name of the schedule's role n.
+func scheduleRoleID(n int) string {
+	return fmt.Sprintf("load-role-%d", n)
 }

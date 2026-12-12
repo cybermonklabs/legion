@@ -16,7 +16,8 @@
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
 # gh, git-credential, probe-image and the daemon's own commands), the first PATH entry and the
-# ENTRYPOINT name, with the `agent-secrets` client and the `gh` that runs `legion gh` beside it; the
+# ENTRYPOINT name, with the `agent-secrets` client, `legion-carry` (tools/moves) and the `gh` that
+# runs `legion gh` beside it; the
 # pinned OMP fork build, the linux-x64 archive of the release .omp-pin names, at /opt/omp, laid out
 # as mise's github backend lays out a tmux host's install of that pin (bin/omp; the tools stage);
 # @sjawhar/pi-envoy and @sjawhar/pi-legion packed from this checkout's packages/pi-envoy and
@@ -71,8 +72,9 @@
 # repositories the workers work, specific to none of them: uv and uvx, Node LTS with npm and
 # corepack's pnpm and yarn, the AWS CLI v2, the Google Cloud SDK at /opt/google-cloud-sdk with its
 # gcloud and bq, azure-cli at /opt/azure-cli with its az, kubectl and mikefarah's yq —
-# each of these on PATH at /usr/local/bin or /usr/bin; the warm Go module cache of the two modules
-# go.work binds, at /home/legion/go/pkg/mod/cache/download, which /opt/go/go.env names first in
+# each of these on PATH at /usr/local/bin or /usr/bin; the warm Go module cache of the daemon,
+# Envoy and tools modules go.work binds, at /home/legion/go/pkg/mod/cache/download, which
+# /opt/go/go.env names first in
 # GOPROXY, and which carries no version list, so a version query falls through to the public
 # proxy (the go-modules stage and the toolchain stage say why);
 # USER=legion, the runtime user's name, in the image's environment (the runtime stage's ENV says
@@ -80,12 +82,12 @@
 # and the license of every third-party piece of
 # all that at /usr/share/doc/legion/THIRD_PARTY_NOTICES (the notices stage; its Debian list comes from
 # the image's own dpkg database).
-# Six RUNs of the runtime stage gate the publish, each as the runtime user. The first, right after
+# Seven RUNs of the runtime stage gate the publish, each as the runtime user. The first, right after
 # GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on PATH are the
 # tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
 # tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
-# answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh
-# runs every tar option this repository calls, under ENOSYS. It prints the marker of the
+# answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh's
+# fixed option-compatibility cases pass under ENOSYS. It prints the marker of the
 # tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
 # they can fail, and whose bind mount is what makes BuildKit build that stage; the tar stage itself
 # runs GNU tar's test suite, the same checks and tar-stress.sh (2000 runs of extrac31's two-archive
@@ -103,7 +105,8 @@
 # codegraph-text-check stage, which tests the installed plugin's text against the CodeGraph CLI the
 # image ships. A plugin bump that drops the patch or a CLI bump that adds or changes advice fails
 # the build. Only its marker reaches the runtime stage, whose bind mount makes BuildKit build it.
-# The last
+# The sixth carries a branch's edits across a file split and a rename with the image's own
+# `legion-carry` from PATH, checking its merge parents and every path's bytes. The last
 # runs `legion version` and `legion probe-image`, which makes five launch probes: the pi.agents
 # probe, the contract probe and the plugin load probe (the two the daemon's boot run also makes),
 # the session-storage probe and the Claude lane. With them it holds the Legion plugin to the daemon
@@ -132,16 +135,14 @@ ARG MISE_VERSION=v2026.8.12
 # command reports a good signature from release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
-# A fork of jj, at a release built from sjawhar/jj#9 on top of sjawhar/jj#8, sjawhar/jj#7,
-# sjawhar/jj#6, sjawhar/jj#5, sjawhar/jj#4 and sjawhar/jj#3.
 # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
 # chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
 # budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
 # sjawhar/jj#4 keeps, in a merge of two commits with several merge bases, what both sides hold
 # (jj-vcs/jj#6369). sjawhar/jj#5 makes a `jj git import` that brings in many conflicted merges of
 # many commits take 0.6 to 1.2 s, where 0.46.0-sami.20261120-120102 takes 15 to 27 s and the
-# builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour
-# (INFRA-5926). Only the fork's tests hold #5's change: no Legion test bounds the import's time.
+# builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour.
+# Only the fork's tests hold #5's change: no Legion test bounds the import's time.
 # sjawhar/jj#6 keeps the fork's own CI green. sjawhar/jj#7, #8 and #9 make a checkout create each
 # new file once, with its mode, and read and write files across the process's available CPUs with
 # a bound on the bytes in flight (keeping each worker's directory opens and empty-parent clean-ups
@@ -149,10 +150,19 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # preserving AccessDenied skips), so a checkout of a large tree under gVisor takes a fifth to a
 # half of the time 0.46.0-sami.20261127-111037 takes, depending on the node's machine family and
 # disk.
-# A later pin must carry all seven, or one jj command on a large pack fills an issue pod again, a
-# role's merge silently reverts work, a fresh workspace's import takes about an hour, or a large
-# tree's checkout takes two to five times as long again.
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261128-120945
+# jj fetches a tree, blob or symlink a partial clone lacks through the configured git and the
+# repository's promisor remotes, where that git may use the remote's transport, batching a
+# checkout's or merge's known missing inputs.
+# sjawhar/jj#15 makes `jj git push` show, when git succeeds or fails only on rejected refs, the
+# lines of git's standard error from its first error-looking line on, which it dropped: the lines
+# the pre-push hook prints last (packages/daemon/docker/githooks/pre-push and its step,
+# prepush-check) are such lines.
+# A later pin must retain these fixes, or one jj command on a large pack fills an issue pod again,
+# a role's merge silently reverts work, a fresh workspace's import
+# takes about an hour, a large tree's checkout takes two to five times as long again, a checkout
+# or merge in a partial clone stops again on an object the clone lacks, or a push hides the lines
+# the hook printed last.
+ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261209-063922
 ARG GH_TOOL=gh@2.98.0
 # github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
 # pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
@@ -168,18 +178,20 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261209-063202 pin, jj's at its
-# 0.46.0-sami.20261128-120945 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
+# Oh My Pi's was read at its 18.18.6-sami.20261211-073317 pin, jj's at its
+# 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
 # gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
 # <archive> --repo cli/cli` verified that archive against cli/cli's
 # deployment.yml workflow. Oh My Pi's archive verifies the same way against the fork's
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
-# cybermonklabs/oh-my-pi`); the jj release carries no attestation (the command answers 404). A
-# bump repeats those reads.
-ARG OMP_SHA256=24648f638424fa30434a5c8ee8bbec5fd9525f885e9bd70764e4acfd24537bf1
-ARG JJ_SHA256=7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565
+# cybermonklabs/oh-my-pi`). The jj archive verifies against the fork's sami-build.yml workflow
+# at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
+# c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
+# --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
+ARG OMP_SHA256=2f1c7ec92620f787cbd27ab3802858e7730dc944ebf06bf44bf8fb24493d9481
+ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
 # ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
@@ -204,8 +216,8 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # daemon, which, under that setting, reads the check at it and pushes it to the launcher, and the
 # launcher installs it under the issue's scratch before any role's agent starts
 # (packages/daemon/internal/leakguard's
-# Source and InstallServed). R5 of dispatch://INFRA-1527 requires the newest
-# `leak-check-v<n>` tag at the time the pin is written, never a number a spec fixed, read with
+# Source and InstallServed). The pin is the newest
+# `leak-check-v<n>` tag at the time it is written, never a number a spec fixed, read with
 # `gh api --paginate repos/example-org/deployment/git/matching-refs/tags/leak-check-v`; a bump
 # reads that list again. The runtime stage exports it as
 # LEGION_LEAK_CHECK_TAG, which
@@ -213,7 +225,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v40
+ARG LEAK_CHECK_TAG=leak-check-v44
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -679,9 +691,8 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # whole image build with `unable to resolve git version: failed to execute git version: exec:
 # "git": executable file not found in $PATH` (cybermonklabs/legion#3536, run 43047193527), where
 # the same layer had built from the proxy an hour earlier. git is installed here rather than at
-# the layer that met it, because every `go` command of this stage reads that same GOPROXY. It
-# stays in this stage: the runtime base is debian:trixie-slim, whose own git is what the workers
-# run (/usr/bin/git, above), and nothing of this stage but the two static binaries is copied out.
+# the layer that met it, because every `go` command of this stage reads that same GOPROXY.
+# Workers use the runtime base's own git (/usr/bin/git, above); no runtime layer copies this git.
 # The package carries no version pin, for the reason the apt packages above carry none (DL3008,
 # the ARG block): Alpine's repository serves only its branch's current version of a package, so a
 # pinned version stops resolving at the next update. The base image's digest is the pin.
@@ -722,12 +733,16 @@ ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
-# go.work also uses packages/envoy/infra and tools, which no stage of this image copies or
-# compiles (.dockerignore leaves infra out of the context): the stage drops them from its go.work,
-# since a go command refuses a work file whose module it cannot read. The two still build with the
-# versions the four-module workspace resolves: the test job's .github/scripts/check-go-work-sum.sh
-# fails when go work sync would change any module's go.mod, so each go.mod holds that resolution.
-RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+COPY tools/go.mod tools/go.sum tools/
+# go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
+# (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
+# command refuses a work file whose module it cannot read. tools stays in it, so the download
+# below fetches the modules legion-carry links with the daemon's and Envoy's. The three still
+# build with the versions the four-module workspace resolves: the test job's
+# .github/scripts/check-go-work-sum.sh fails when go work sync would change any module's go.mod,
+# so each go.mod holds that resolution.
+RUN go work edit -dropuse=./packages/envoy/infra
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in
 # GOPROXY falls through to the next source on an error alone, so proxy.golang.org would never be
@@ -738,7 +753,7 @@ RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools
 # a 404 from the file proxy and falls through to the public proxy, while the `.info`, `.mod` and
 # `.zip` of a pinned version still come from the cache. The final stage's toolchain step refuses
 # an image that ships one of these files again.
-# The root go.work.sum and the two modules' go.sum files hold every checksum this download needs.
+# The root go.work.sum and the three modules' go.sum files hold every checksum this download needs.
 # The test job's .github/scripts/check-go-work-sum.sh checks that they stay complete. The download
 # asks sum.golang.org for nothing and writes no sumdb directory into the cache. On a branch that
 # the check has not yet run on, a missing checksum can make the download fetch into that directory
@@ -755,20 +770,24 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     && rm -rf /gomodcache/cache/download/sumdb
 
 # ------------------------------------------------------------------------------------------------
-# go-source: this checkout's two Go modules on go-modules, which the go and go-notices stages build
-# from, beside each other.
+# go-source: this checkout's daemon and Envoy modules and the carry command's tools source on
+# go-modules, which the go and go-notices stages build from, beside each other. No tools registry,
+# documentation or other tools command enters the build.
 FROM go-modules AS go-source
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
+COPY tools/moves/cmd tools/moves/cmd
+COPY tools/moves/internal tools/moves/internal
 WORKDIR /src/packages/daemon
 
 # ------------------------------------------------------------------------------------------------
-# go-notices: the licenses of the Go modules `legion` and `agent-secrets` compile in, with the
-# build's CGO_ENABLED (which decides them, with the GOARCH the go stage builds for); fails the
-# build when one's license cannot be determined. Each binary's notices are read in the directory
-# the go stage builds it in, `legion` in packages/daemon and `agent-secrets` in packages/envoy,
-# both under the root go.work this image copies, so each list names the module versions its binary
-# links (github.com/gorilla/websocket among them at the version that go.work's replace holds:
+# go-notices: the licenses of the Go modules `legion`, `agent-secrets` and `legion-carry` compile
+# in, with the build's CGO_ENABLED (which decides them, with the GOARCH the go stage builds for);
+# fails the build when one's license cannot be determined. Each binary's notices are read in the
+# directory the go stage builds it in, `legion` in packages/daemon, `agent-secrets` in
+# packages/envoy and `legion-carry` in tools, all three under the root go.work this image copies,
+# so each list names the module versions its binary links (github.com/gorilla/websocket among them
+# at the version that go.work's replace holds:
 # .github/ci-notes/ci.md, "The gorilla/websocket hold").
 # go-licenses comes built from the go-licenses stage, at the path go-third-party-notices.sh
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
@@ -779,19 +798,23 @@ COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion \
     && (cd /src/packages/envoy \
-      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher)
+      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
+    && (cd /src/tools \
+      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry)
 
 # ------------------------------------------------------------------------------------------------
 # go: the Go coordinator's `legion`, built as the repository builds it — `go build ./cmd/legion` in
-# packages/daemon under go.work, whose other module (packages/envoy) contributes its go.mod and go.sum
-# to dependency selection and its listenfd package to `legion start` — static, so it runs on any
+# packages/daemon under go.work, whose other modules (packages/envoy and tools) contribute their
+# go.mod and go.sum to dependency selection, and packages/envoy its listenfd package to
+# `legion start` — static, so it runs on any
 # base. LEGION_REVISION is the commit the workflow builds; it is linked in so `legion version` names
 # it, and the build refuses without it. LEGION_CONTRACT_ORDER is that commit's contract entries in
 # main's merge order, the stamp worker-image.yaml reads with scripts/daemon-contract-order.sh from
 # the history this context leaves out; it is linked in as api.contractOrder, from which the daemon
 # numbers each entry by its rank, and the build refuses without it too: an unstamped `legion`
 # numbers its entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty
-# value.
+# value. The same stage builds agent-secrets in packages/envoy and legion-carry in tools, both
+# static, under the same go.work.
 FROM go-source AS go
 # Declared here, after the dependency layers, so a new commit re-runs only the compile.
 ARG LEGION_REVISION
@@ -803,7 +826,8 @@ RUN test -n "$LEGION_REVISION" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
-    && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/agent-secrets ./cmd/cipher
+    && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/agent-secrets ./cmd/cipher \
+    && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
 # ------------------------------------------------------------------------------------------------
 # toolchain: what a worker needs to work a repository that is not Legion's, specific to none: uv (which
@@ -1295,8 +1319,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # also brings ssh, scp, sftp, ssh-agent and ssh-add, which reach no host that curl, wget, git, python3
 # and socat on this line could not already reach (git's ssh transport is what they make runnable; a
 # pod's git speaks https with its role's App token through gh): what a pod may reach is set by the
-# cited issue, the capability table's withheld `network` row
-# (packages/daemon/internal/capabilities/capabilities.go, dispatch://LEGION-5: the pod is the
+# capability table's withheld `network` row
+# (packages/daemon/internal/capabilities/capabilities.go: the pod is the
 # boundary, except a workload a role starts where its deployment's cluster admits it and the
 # Service fronting it, docs/kubernetes.md "Running a workload in the cluster from a role"), a
 # declaration the report renders, not a network control this repository ships. The
@@ -1316,6 +1340,13 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # fails every installing launch. The entry buys nothing today — Debian's priority:required set
 # already brings util-linux into the base — and buys a build failure instead of a fleet-wide launch
 # failure the day a base drops it. Do not delete it as redundant.
+# procps (pgrep, pkill, ps) and util-linux (setsid): the push step, /opt/legion/githooks/prepush-check,
+# runs its work in a session of its own with setsid, reads that session's id with ps, and ends
+# every process left in the session with pkill -s, waiting with pgrep -s between its SIGTERM and
+# its SIGKILL, so no check outlives the step's bound. procps
+# comes into the image today only as a dependency of other packages (ucf's, which postgresql-common
+# needs, and dconf-service's), so it is named for util-linux's reason: a build failure, not a push
+# step that leaves its processes behind, the day those dependencies change.
 # The WebKit list, the four gstreamer1.0- packages and every lib package on the line but libc6-dev:
 # the 56 packages Playwright's own `install-deps` names for WebKit on Debian 13 (its `debian13-x64`
 # table in playwright-core/lib/coreBundle.js, at the Playwright version packages/dispatch locks,
@@ -1472,8 +1503,8 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 \
       libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 \
       libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client patch pigz \
-      postgresql-18 postgresql-18-pgvector postgresql-client-18 python3 python3-yaml redis-tools socat sqlite3 \
-      tmux unzip util-linux wget xz-utils zstd \
+      postgresql-18 postgresql-18-pgvector postgresql-client-18 procps python3 python3-yaml redis-tools socat \
+      sqlite3 tmux unzip util-linux wget xz-utils zstd \
     && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql \
       /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem \
     && find /etc/ssl/certs -xtype l -delete \
@@ -1632,6 +1663,7 @@ COPY --from=debian-packages /debian-packages /in/debian-packages
 COPY --from=textsearch-build /src/pg_textsearch/LICENSE /in/pg_textsearch-LICENSE
 COPY --from=go-notices /out/go-notices-legion /in/go-notices-legion
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
+COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
 COPY --from=plugin /out/pi-legion/dist/THIRD_PARTY_NOTICES /in/pi-legion-notices
 COPY --from=plugin /out/claude-envoy/dist/THIRD_PARTY_NOTICES /in/claude-envoy-notices
@@ -1671,6 +1703,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pg_textsearch for PostgreSQL 18: upstream LICENSE from the source built in textsearch-build" /in/pg_textsearch-LICENSE \
       "Go modules compiled into /opt/legion/bin/legion" /in/go-notices-legion \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
+      "Go modules compiled into /opt/legion/bin/legion-carry" /in/go-notices-legion-carry \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
       "npm packages inlined into the claude-envoy plugin, /opt/legion/claude-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/claude-envoy-notices \
@@ -1716,7 +1749,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pyright: the LICENSE of the typeshed stubs it bundles, /opt/language-servers/node_modules/pyright/dist/typeshed-fallback" /in/pyright-typeshed-LICENSE
 
 # ------------------------------------------------------------------------------------------------
-# webkit-check (build only): the check R7 of dispatch://INFRA-3257 asks for. It downloads the
+# webkit-check (build only): the launch check of Playwright's WebKit build. It downloads the
 # WebKit build of the Playwright packages/dispatch locks (about 90 MB, from Playwright's CDN) and
 # launches it once, headless, through Playwright's own host validation
 # (packages/daemon/docker/webkit-launch.mjs), so a change that moves packages/dispatch to a
@@ -1838,18 +1871,22 @@ RUN --mount=type=bind,from=tar,source=/out/openat2-enosys,target=/tmp/tar/openat
 FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # initdb copies this sample into each cluster, including the browser harness's own cluster
-# (DISPATCH_E2E_PG_BIN). Copy only the installed extension files from the build stage.
+# (DISPATCH_E2E_PG_BIN). Copy only the installed extension files from the build stage. The sample
+# turns pg_textsearch's segment compression off for the reason
+# .github/pgvector-textsearch/pgvector-textsearch.Dockerfile gives: 1.5.1 cannot read a compressed
+# posting block near a segment's end.
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/
 RUN set -eu; \
     sharedir=$(/usr/lib/postgresql/18/bin/pg_config --sharedir); \
-    printf "\nshared_preload_libraries = 'pg_textsearch'\n" >> "$sharedir/postgresql.conf.sample"
+    printf "\nshared_preload_libraries = 'pg_textsearch'\npg_textsearch.compress_segments = off\n" \
+      >> "$sharedir/postgresql.conf.sample"
 
 # The rest of this stage copies the toolchain first. A layer is reused only while every layer before it is,
 # so this stage copies in the order its inputs change, least often first (main commits in the 30
 # days to 2026-11-22): the toolchain pins and gopls (at most two each), GNU tar and the tar gate
-# (tar's pins and patches move only with an Ubuntu fix, the gate's checks with the tar options this
-# repository calls), Bun, jj, gh and mise, the CodeGraph tool's lockfiles (two), Oh My Pi
+# (tar's pins and patches move only with an Ubuntu fix, the gate's checks with tar-options.sh's
+# cases), Bun, jj, gh and mise, the CodeGraph tool's lockfiles (two), Oh My Pi
 # (.omp-pin: nine), legion-testpg (nine), the probe layer, the module cache (go.work's module
 # files: 40), the toolchain step, the Claude Code pin, the WebKit and CodeGraph text markers, the
 # notices, then the plugins (their source: 40 of 180 main commits on 2026-11-21 and 22)
@@ -1987,7 +2024,7 @@ RUN rm -f /opt/codegraph/node /usr/bin/chromium /usr/lib/chromium/chromium \
 # this image, must never phone home for an automatic, non-opt-in tool. CODEGRAPH_NO_WAL_DEFER=1:
 # CodeGraph keeps SQLite's own checkpoint interval during `sync` and an `index` over an existing
 # index, where it would turn the interval off and fold the write-ahead log through a background
-# valve. Measured on CodeGraph 1.6.4 in a Job of an issue pod's shape (INFRA-5717 R3): a `sync` of
+# valve. Measured on CodeGraph 1.6.4 in a Job of an issue pod's shape: a `sync` of
 # 500 changed files of cybermonklabs/legion grew `.codegraph/codegraph.db-wal` to 1,190 MiB without
 # it and to 165 MiB with it, and took 254 s with it against 137 s without; on 1.5.0 the log passed
 # 1 GiB in 9 s, and in an issue pod on 2026-11-26 it passed 15 GB and filled the disk. The warm-up
@@ -2207,6 +2244,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     psql --version; redis-cli --version; sqlite3 --version; nc -h; dig -v; unzip -v; \
     xz --version; pigz --version; zstd --version; bzip2 --version 2> "$scratch/bzip2-version" || { cat "$scratch/bzip2-version" >&2; exit 1; }; sed -n 1p "$scratch/bzip2-version"; \
     grep -Fx "shared_preload_libraries = 'pg_textsearch'" "$(/usr/lib/postgresql/18/bin/pg_config --sharedir)/postgresql.conf.sample"; \
+    grep -Fx "pg_textsearch.compress_segments = off" "$(/usr/lib/postgresql/18/bin/pg_config --sharedir)/postgresql.conf.sample"; \
     legion-testpg check; \
     probe_dsn='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'; \
     LEGION_TESTPG_DIR="$scratch/testpg" LEGION_TEST_PG_DSN="$probe_dsn" legion-testpg ensure; \
@@ -2215,6 +2253,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     probe_db_dsn='postgres://legion_test@127.0.0.1:5433/probe?sslmode=disable'; \
     psql -X -tAq "$probe_db_dsn" -c "select extname from pg_extension where extname = 'vector'" | grep -qx vector; \
     test "$(psql -X -tAq "$probe_db_dsn" -c 'show shared_preload_libraries')" = pg_textsearch; \
+    test "$(psql -X -tAq "$probe_db_dsn" -c 'show pg_textsearch.compress_segments')" = off; \
     test "$(psql -X -tAq "$probe_db_dsn" -c "select extversion from pg_extension where extname = 'pg_textsearch'")" = 1.5.1; \
     psql -X -q -v ON_ERROR_STOP=1 "$probe_db_dsn" -c 'create extension if not exists pg_textsearch'; \
     psql -X -q "$probe_dsn" -c 'drop database probe with (force)'; \
@@ -2288,25 +2327,24 @@ COPY --from=go /out/legion /opt/legion/bin/legion
 # mainEnvironment sets in packages/daemon/internal/runtime/sandbox/manifest.go). The daemon's
 # Tools.AgentSecrets names this path.
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
+# legion-carry (tools/moves): carries a branch across structural moves with the transforms of
+# this image's own commit, so every worker can follow a repository's move maps from PATH.
+COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 # gh in a pod is `legion gh`, first on the image PATH, which runs the real gh at /usr/local/bin/gh
 # (LEGION_GH_PATH, which every agent container is told) with GH_CONFIG_DIR at the gh directory of
 # the repository the command names, or of its owner where the bundle holds the repository none:
 # packages/daemon/docker/gh, the same script a tmux pane's launcher directory holds
 # (packages/daemon/internal/runtime/workerbin).
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
-# git in a pod is Legion's wrapper, first on the image PATH. It changes a commit, a push and every
-# other command of the reviewer's, and runs every other command unchanged with the real git at
-# /usr/bin/git. A commit goes to `legion git`, which adds the commit's Omp-Session and Legion-Role
+# git in a pod is Legion's wrapper, first on the image PATH. It changes a commit and a push,
+# and runs every other command unchanged with the real git at /usr/bin/git, for every role.
+# A commit goes to `legion git`, which adds the commit's Omp-Session and Legion-Role
 # trailers and then runs the real git. A push runs with `-c core.hooksPath=/opt/legion/githooks`
 # in front and every spelling git reads as `--no-verify` taken out, so git's own pre-push hook gets
 # the update lines git computed and a role can neither edit that hook nor skip it. The `-c`
 # outranks the runtime's core.hooksPath=/dev/null pin, which still holds for every other command
-# (mainEnvironment, packages/daemon/internal/runtime/sandbox/manifest.go). A reviewer's command
-# (LEGION_ROLE=reviewer) that is neither a commit nor a push runs with
-# `-c core.fsmonitor=false -c core.hooksPath=/dev/null` in front of its subcommand, and a diff,
-# log, show, format-patch, whatchanged, blame or annotate also with `--no-ext-diff --no-textconv`,
-# so no diff driver, text conversion, hook or fsmonitor command a configuration names runs under
-# the reviewer's claim: packages/daemon/docker/git.
+# (mainEnvironment, packages/daemon/internal/runtime/sandbox/manifest.go):
+# packages/daemon/docker/git.
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 # jj in a pod is Legion's wrapper too, which runs the real jj at /usr/local/bin/jj with the wrapper
 # above as jj's git.executable-path on every command line, and again as the line's last layer
@@ -2325,6 +2363,14 @@ COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
 # command clears with no check a push that can only write to a path on this machine, and runs the
 # leak guard over every other push.
 COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
+# The push step beside the hook, root's in the same directory: for a push the leak check cleared
+# whose destination is on the deployment's trusted list, `legion leak-check pre-push` execs it with
+# git's update lines, and it runs each pushed commit's own `bazel/prepush.sh <commit> <ref>`, read
+# out of that commit, under one bound of 240 seconds (packages/daemon/docker/githooks/prepush-check).
+COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/githooks/prepush-check
+# The push step's work, root's beside it: prepush-check runs it by its path, in a session of its
+# own, and it runs each pushed commit's bazel/prepush.sh (packages/daemon/docker/githooks/prepush-work).
+COPY --chmod=0755 packages/daemon/docker/githooks/prepush-work /opt/legion/githooks/prepush-work
 # The pin of the shared public leak check, re-declared here so the runtime stage can read the
 # global ARG above, and exported as a variable of the image: every process the image runs finds
 # it. The pod's launcher reads the pin from its own environment and names it to the daemon, and
@@ -2338,6 +2384,11 @@ COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/
 ARG LEAK_CHECK_TAG
 ENV LEGION_LEAK_CHECK_TAG=${LEAK_CHECK_TAG}
 ARG GH_STACK_TOOL
+# Run the image's own carry from PATH across a split and a rename before the final probe.
+# The bind mount ships neither the check script nor its fixture, and the script removes its
+# repository, Go build cache and user caches on every exit.
+RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,target=/tmp/legion-carry-check.sh \
+    sh /tmp/legion-carry-check.sh
 # The final step runs `bazel --version` as a role would, from no workspace, with USE_BAZEL_VERSION
 # at ARG BAZEL_VERSION and every proxy at a closed port, so it passes only when bazelisk finds that
 # Bazel in its home through ~/.bazeliskrc and downloads nothing.
@@ -2377,8 +2428,9 @@ ARG BAZEL_VERSION
 # repository under /tmp with a probe identity, LEGION_ROLE=tester and the Oh My Pi session
 # image-probe, must carry the lines `Omp-Session: image-probe` and `Legion-Role: tester`. That
 # runs the image's own git wrapper with the image's own `legion`, which no pod runs before the
-# image rolls out. The pre-push hook itself is root's, executable, and in the root-owned
-# directory checked above, so no role can edit it or put another in its place. flock is pinned
+# image rolls out. The pre-push hook and the push step's prepush-check and prepush-work beside it
+# are root's, executable, and in the root-owned directory checked above, so no role can edit any
+# of them or put another in its place. flock is pinned
 # the same way, and for a reason the other gates do not
 # cover: the installs Legion renders call it as /usr/bin/flock — the plugin pair's for an
 # installing launch (installBlock) and Claude Code's for every Claude launch (claudeCodeBlock), both
@@ -2433,9 +2485,10 @@ ARG BAZEL_VERSION
 # one `probe-image: capability <name>: <status> (<detail>)` line per row, then
 # `probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered
 # agent-models=skipped capabilities=checked model-fallback=on omp-version=omp/<version>
-# omp-session-id=<taken|absent|unread> daemon-api-version=<N>` — `on` here is
-# Oh My Pi's own default for retry.modelFallback, since the build runs under no operator overlay; a
-# probe pod reads the operator's value — and a build whose image lacks a capability fails here, the
+# omp-session-id=<taken|absent|unread> omp-resume-in-cwd=<taken|absent|unread>
+# daemon-api-version=<N>` — both flag marks come from one `omp --help`; `on` is Oh My Pi's
+# own default for retry.modelFallback because the build runs under no operator overlay; a probe
+# pod reads the operator's value — and a build whose image lacks a capability fails here, the
 # probe naming every failure. The daemon's probe Sandbox runs it again at every boot with its own
 # contract, on the pod baseline and under the operator's pod, resolving every agent's model, and
 # refuses an agent-models=skipped result, before any claim runs on the image
@@ -2447,9 +2500,8 @@ ARG BAZEL_VERSION
 # under HOME (the toolchain step's XDG_CONFIG_HOME does not reach a probe that runs as a pod would).
 # It keeps one file Oh My Pi writes: `legion probe-image`'s Oh My Pi run creates the legion
 # profile's agent/agent.db, which the image must keep while Oh My Pi holds its create race on that
-# file (18 failures in 300 starts in a fresh home, 0 in 300 when the file exists;
-# dispatch://INFRA-4226/artifact/open-items-md). So the step's last command fails a build whose
-# image lacks that file or holds it empty.
+# file (18 failures in 300 starts in a fresh home, 0 in 300 when the file exists). So the step's
+# last command fails a build whose image lacks that file or holds it empty.
 # Each plugin root's package.json must name the version of this checkout's manifest (bind-mounted
 # from the build context, so the image keeps no copy), or the release version a release passes
 # (PI_ENVOY_VERSION, PI_LEGION_VERSION): an image whose plugin roots name any other version, or no
@@ -2511,6 +2563,10 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     jj="$(command -v jj)"; echo "jj: $jj"; test "$jj" = /opt/legion/bin/jj; /usr/local/bin/jj --version; \
     hook="$(stat -c '%u:%g %a' /opt/legion/githooks/pre-push)"; echo "pre-push hook: $hook"; \
     test "$hook" = "0:0 755"; test -x /opt/legion/githooks/pre-push; \
+    prepush="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-check)"; echo "prepush-check: $prepush"; \
+    test "$prepush" = "0:0 755"; test -x /opt/legion/githooks/prepush-check; \
+    prepush_work="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-work)"; echo "prepush-work: $prepush_work"; \
+    test "$prepush_work" = "0:0 755"; test -x /opt/legion/githooks/prepush-work; \
     flock="$(command -v flock)"; echo "flock: $flock"; test "$flock" = /usr/bin/flock; \
     nc="$(command -v nc)"; echo "nc: $nc"; test "$nc" = /usr/bin/nc; \
     tar="$(command -v tar)"; echo "tar: $tar"; test "$tar" = /usr/bin/tar; \

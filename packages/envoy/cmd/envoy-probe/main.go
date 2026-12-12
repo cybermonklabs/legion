@@ -5,8 +5,8 @@
 // and the observation build's control; package probe is its logic.
 //
 // It takes no command-line argument: every setting is a variable of its environment. It exits 2
-// for a setting it refuses and 1 for a run that failed, a hub it could not dial among them, and 0
-// once SIGTERM or an interrupt stops it.
+// for settings parsing or refused observation settings, 1 for runtime setup or run failures
+// (token-file reads, socket binds and NATS setup among them), and 0 at SIGTERM or an interrupt.
 package main
 
 import (

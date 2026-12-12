@@ -26,7 +26,8 @@ Every setting is a variable of its environment; the probe takes no command-line 
 | `ENVOY_PROBE_CONTROL_ADDR` | The observation build's control server, a loopback address; every other build refuses it at the start. |
 
 A session id must be one a session consumer can be named for: no `.`, `*`, `>`, `/`, `\` or white space.
-A setting the probe refuses ends it at once, exit 2, with a line on standard error naming the setting.
+Settings parsing and refused observation settings end the probe at once, exit 2, with a line on standard error naming the setting.
+Runtime setup failures, including an unreadable token file, a socket that cannot bind or NATS setup that fails, exit 1.
 
 ### The listener's credential
 
@@ -54,7 +55,12 @@ A hub it cannot connect to within the bus's ten first tries ends the probe, exit
 ## What it does
 
 At its start the probe serves `/metrics`, dials the hub, subscribes its session's relay subject (`bus.DeliverSubject`), registers both sessions in consumer delivery (`POST /v1/interests/subscribe`) under one client instance id it makes for this run, and claims its role for its session as that instance (`POST /v1/roles/set`).
-It registers both again every 90 s, a session plugin's heartbeat (`contracts.SessionHeartbeat`), on the real clock, and claims again at that heartbeat a role whose claim did not land.
+It registers both again every 90 s, a session plugin's heartbeat (`contracts.SessionHeartbeat`), on the real clock.
+At each heartbeat whose registration of its session succeeds, it reads its role's claim back (`GET /v1/roles/<role>`) where a claim landed, as a session plugin does, since a registration renews a claim the listener holds but makes none: a 404, or a holder that is not its session as its instance or as no instance, or that the listener marked handed back, is a claim the listener lost, which it logs and claims again at once, and a read that fails otherwise changes nothing until the next heartbeat.
+At those passes it also claims its role where its claim has not landed.
+A session whose registration the listener refuses or does not answer, or whose answer the probe cannot read, registers again 20 to 40 s later, a fresh draw for each retry and a session plugin's own window (`heartbeatRetryDelayMs` in `packages/envoy-client`), on the real clock and on top of the heartbeat, and again after each retry that fails, until a registration of it succeeds.
+A role claim the listener refuses or does not answer arms that same retry of its session, unless one is pending, and the retry registers the session and then claims the role where its claim has still not landed, again after each retry whose claim fails, until a claim succeeds; a retry reads no claim back.
+While the observation build's control holds the role released (`POST /test/role`), the probe neither reads the claim back nor claims it.
 The session's registration carries its resume point once the listener or a frame named the stream: the highest sequence it answered done, raised to the one below its consumer's start.
 
 One interval after its start, and every interval from then on, the probe sends, as its sender session, a direct message to its session (`POST /v1/messages/send`) and a role message to its role (`POST /v1/messages/publish`, topic `notifications.role.<role>`).
@@ -126,5 +132,9 @@ The control routes, each taking and answering JSON:
 | `POST /test/role` | `{"claim": false}` | releases the role claim through the listener (`POST /v1/interests/unsubscribe` of the role's topic as the claim's client instance), claiming it at no heartbeat after, or claims it again with `true`; 204, or 502 with the listener's answer |
 
 A driver reads `armed` and moves the clock to a moment only once the timer it expects there is armed, and moves it on only once it has read the send, receipt or `held` line the last move made.
+Clock readings across maximum-gauge observations and reads must be nondecreasing for the gauge's lifetime; reads discard expired samples too.
+Set a unit test's initial epoch before its first observation or read, then use `Advance` or forward `Set` moves.
+A running observation process uses its existing epoch or a later one: move `/test/clock` only forward.
+A rewind neither resets the maximum nor recovers discarded history; use a fresh gauge or process for another scenario.
 
 A test build can set two linker variables: `github.com/sjawhar/envoy/internal/metrics.maxWindowBuild`, the maximum gauge's window, and `github.com/sjawhar/envoy/cmd/envoy-probe/probe.heartbeatBuild`, the registrations' interval.

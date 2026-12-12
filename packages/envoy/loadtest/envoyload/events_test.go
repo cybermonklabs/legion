@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -35,6 +36,7 @@ type eventTestSessions struct {
 	specs              map[string]SessionSpec
 	frames             []FrameTranscript
 	registrations      []RegistrationTranscript
+	stops              []StopTranscript
 	unanswered         string
 	unansweredListener string
 }
@@ -59,6 +61,8 @@ func (s *eventTestSessions) StopSession(_ context.Context, id string) error {
 		return errors.New("unknown session")
 	}
 	s.calls = append(s.calls, "stop "+id)
+	s.stops = append(s.stops, StopTranscript{SessionID: id, ListenerInstance: s.specs[id].Listener,
+		StartedAt: s.now(), Delete: StopAnswer{Status: 200, AnsweredAt: s.now()}})
 	delete(s.specs, id)
 	return nil
 }
@@ -376,4 +380,343 @@ func TestTheWorkloadAndTheEventsRunOnAFakeSessionsDriver(t *testing.T) {
 	if err == nil || refused.Outcome != "refused" {
 		t.Fatalf("observer kill was allowed: %+v %v", refused, err)
 	}
+}
+
+// BeforeClock runs once every session has started and every role is bound, before the schedule's
+// clock starts and before its first operation; its error ends the schedule with no operation run.
+// An act runs at its offset among the schedule's other operations, and an act at or past the
+// schedule's duration is refused.
+func TestBeforeClockRunsBeforeTheFirstOperationAndAnActRunsAtItsOffset(t *testing.T) {
+	t.Parallel()
+	sched := Schedule{
+		Seed:          71,
+		Duration:      100 * time.Millisecond,
+		Sessions:      []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}},
+		Roles:         []ProfileRole{{ID: 0, Session: 1}},
+		Registrations: []ProfileRegistration{{At: 10 * time.Millisecond, Session: 0, Topics: 2}},
+		Messages:      []ProfileMessage{{At: 20 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{1}}}}},
+	}
+	run := func(t *testing.T, beforeClock func(*EventContext, *eventTestSessions) func(context.Context) error, acts func(*EventContext, *eventTestSessions, *time.Time) []ScheduleAct) (*eventTestSessions, []EventRecord, error) {
+		t.Helper()
+		e, s, _ := newEventTestContext(t, 0)
+		var start time.Time
+		records, err := RunScheduleOnSessions(context.Background(), sched, s, nil, ScheduleRunOptions{
+			Events: e,
+			BindRole: func(_ context.Context, role, session string) error {
+				s.calls = append(s.calls, "bind "+role+" "+session)
+				return nil
+			},
+			ScheduleStarted: func(at time.Time) { start = at },
+			BeforeClock:     beforeClock(e, s),
+			Acts:            acts(e, s, &start),
+		})
+		return s, records, err
+	}
+	t.Run("before the clock and an act at its offset", func(t *testing.T) {
+		t.Parallel()
+		var beforeClockAt time.Time
+		var actOffset time.Duration
+		s, _, err := run(t, func(e *EventContext, s *eventTestSessions) func(context.Context) error {
+			return func(context.Context) error {
+				s.calls = append(s.calls, "before-clock")
+				beforeClockAt = e.now()
+				return nil
+			}
+		}, func(e *EventContext, s *eventTestSessions, start *time.Time) []ScheduleAct {
+			return []ScheduleAct{{At: 15 * time.Millisecond, Run: func(context.Context) error {
+				s.calls = append(s.calls, "act")
+				actOffset = e.now().Sub(*start)
+				return nil
+			}}}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"start load-session-00000000 r0", "start load-session-00000001 r1", "bind load-role-0 load-session-00000001",
+			"before-clock", "follow load-session-00000000 2", "act", "direct load-session-00000000 load-session-00000001",
+		}
+		if !slices.Equal(s.calls, want) {
+			t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(s.calls, "\n"), strings.Join(want, "\n"))
+		}
+		if actOffset != 15*time.Millisecond {
+			t.Errorf("the act ran %s after the clock started, want 15ms", actOffset)
+		}
+		if beforeClockAt.IsZero() {
+			t.Error("BeforeClock did not run")
+		}
+	})
+	t.Run("an error before the clock runs no operation", func(t *testing.T) {
+		t.Parallel()
+		refused := errors.New("the fault could not be armed")
+		actRan := false
+		s, records, err := run(t, func(*EventContext, *eventTestSessions) func(context.Context) error {
+			return func(context.Context) error { return refused }
+		}, func(*EventContext, *eventTestSessions, *time.Time) []ScheduleAct {
+			return []ScheduleAct{{At: 0, Run: func(context.Context) error { actRan = true; return nil }}}
+		})
+		if err != refused {
+			t.Fatalf("the schedule returned %v, want BeforeClock's error as it is", err)
+		}
+		want := []string{"start load-session-00000000 r0", "start load-session-00000001 r1", "bind load-role-0 load-session-00000001"}
+		if !slices.Equal(s.calls, want) || actRan || len(records) != 0 {
+			t.Fatalf("calls %v, act ran %t, records %v; want only the starts and the bind", s.calls, actRan, records)
+		}
+	})
+	t.Run("an act at the schedule's duration is refused", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := run(t, func(*EventContext, *eventTestSessions) func(context.Context) error { return nil },
+			func(*EventContext, *eventTestSessions, *time.Time) []ScheduleAct {
+				return []ScheduleAct{{At: sched.Duration, Run: func(context.Context) error { return nil }}}
+			})
+		if err == nil || !strings.Contains(err.Error(), "outside duration") {
+			t.Fatalf("an act at the schedule's duration ran: %v", err)
+		}
+	})
+}
+
+// An event's evidence fields hold the registrations and frames of its own sessions alone, from the
+// step's start, those before the event too: an event over two of three sessions and a move of two
+// of four sessions record only those two sessions' records. A reconnect_all acts on every session,
+// so it records all three.
+func TestAnEventRecordsTheTranscriptsOfItsOwnSessionsFromTheStepsStart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		event      ScheduledEvent
+		population int
+		want       []string
+		moveKinds  bool
+	}{
+		{event: ScheduledEvent{Name: "new_delivery_epoch", Params: map[string]any{"sessions": 2}}, population: 3, want: []string{"s0", "s1"}},
+		{event: ScheduledEvent{Name: "kill_delivering_replica", Params: map[string]any{"machine_id": "m0", "messages_after_move": 2}}, population: 4, want: []string{"s0", "s3"}, moveKinds: true},
+		{event: ScheduledEvent{Name: "reconnect_all"}, population: 3, want: []string{"s0", "s1", "s2"}},
+	} {
+		t.Run(row.event.Name, func(t *testing.T) {
+			t.Parallel()
+			e, s, _ := newEventTestContext(t, row.population)
+			stepStart := e.now()
+			for i, spec := range e.SessionSpecs {
+				s.frames = append(s.frames, FrameTranscript{SessionID: spec.ID, ListenerInstance: spec.Listener, StreamSeq: uint64(100 + i), StoredAt: stepStart, ReceivedAt: stepStart})
+			}
+			if err := e.sleep(context.Background(), time.Second); err != nil {
+				t.Fatal(err)
+			}
+			record, err := RunEvent(context.Background(), e, row.event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kinds := []string{"registration_transcripts", "recipient_transcripts"}
+			if row.moveKinds {
+				kinds = append(kinds, "moved_registration_transcripts", "post_move_recipient_transcripts")
+			}
+			for _, kind := range kinds {
+				i := slices.IndexFunc(record.Evidence, func(ev EventEvidence) bool { return ev.Kind == kind })
+				if i < 0 {
+					t.Fatalf("the record holds no %s evidence", kind)
+				}
+				earliest := map[string]time.Time{}
+				note := func(id string, at time.Time) {
+					if first, ok := earliest[id]; !ok || at.Before(first) {
+						earliest[id] = at
+					}
+				}
+				if strings.HasSuffix(kind, "registration_transcripts") {
+					var answers []RegistrationTranscript
+					if err := json.Unmarshal([]byte(record.Evidence[i].Detail), &answers); err != nil {
+						t.Fatalf("%s: %v", kind, err)
+					}
+					for _, answer := range answers {
+						note(answer.SessionID, answer.At)
+					}
+				} else {
+					var frames []FrameTranscript
+					if err := json.Unmarshal([]byte(record.Evidence[i].Detail), &frames); err != nil {
+						t.Fatalf("%s: %v", kind, err)
+					}
+					for _, frame := range frames {
+						note(frame.SessionID, frame.ReceivedAt)
+					}
+				}
+				if got := slices.Sorted(maps.Keys(earliest)); !slices.Equal(got, row.want) {
+					t.Errorf("%s holds the records of sessions %v, want %v", kind, got, row.want)
+				}
+				for id, first := range earliest {
+					if !first.Equal(stepStart) {
+						t.Errorf("%s keeps session %s's records from %s, want from the step's start %s", kind, id, first, stepStart)
+					}
+				}
+			}
+		})
+	}
+}
+
+// timingTestRecoveries uses the same fake session protocol and RunEvent path as the move tests;
+// its written parts are usable by the timing reader, rather than summaries invented by a fixture.
+func timingTestRecoveries(t *testing.T, w *loadWorkload, phase map[string]any) {
+	t.Helper()
+	e, s, _ := newEventTestContext(t, 6)
+	clock := &eventTestClock{at: phase["started_at"].(time.Time).Add(time.Nanosecond)}
+	e.Now, e.Sleep = clock.Now, clock.Sleep
+	s.now = func() time.Time {
+		if err := clock.Sleep(context.Background(), time.Nanosecond); err != nil {
+			t.Fatal(err)
+		}
+		return clock.Now()
+	}
+	for i := range s.registrations {
+		s.registrations[i].At = clock.Now().Add(-time.Nanosecond)
+	}
+	timingTestRecoveryEvents(t, w, phase, e, s)
+}
+
+func timingTestRecoveryEvents(t *testing.T, w *loadWorkload, phase map[string]any, e *EventContext, s *eventTestSessions) {
+	t.Helper()
+	e.StoreMessages = func(ctx context.Context, ids []string, count int) ([]MovedMessage, error) {
+		if err := e.sleep(ctx, 2*time.Millisecond); err != nil {
+			return nil, err
+		}
+		var messages []MovedMessage
+		for i := range count {
+			id := ids[i%len(ids)]
+			message := MovedMessage{SessionID: id, Stored: StoredMessage{StreamSeq: uint64(i + 1), StoredAt: e.now()}}
+			messages = append(messages, message)
+			if err := e.sleep(ctx, time.Millisecond); err != nil {
+				return messages, err
+			}
+			s.frames = append(s.frames, FrameTranscript{SessionID: id, ListenerInstance: s.specs[id].Listener,
+				StreamSeq: message.Stored.StreamSeq, StoredAt: message.Stored.StoredAt, ReceivedAt: e.now(), ReplySubject: "_INBOX.opaque.receipt"})
+		}
+		return messages, nil
+	}
+	name, step := phase["name"].(string), phase["step"].(int)
+	for _, event := range []ScheduledEvent{
+		{Name: "reconnect_all", Phase: name},
+		{Name: "kill_delivering_replica", Phase: name, Params: map[string]any{"machine_id": "m0", "messages_after_move": 4}},
+	} {
+		if err := e.sleep(context.Background(), time.Nanosecond); err != nil {
+			t.Fatal(err)
+		}
+		record, err := RunEvent(context.Background(), e, event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		completeKillTimings(&record, s.Transcripts(), phase["ended_at"].(time.Time))
+		if err := w.writeEventRecord(context.Background(), &record, step); err != nil {
+			t.Fatal(err)
+		}
+		w.events[event.Name] = append(w.events[event.Name], record)
+	}
+	phase["events"] = []string{"reconnect_all", "kill_delivering_replica"}
+	phase["registration_transcripts"], phase["recipient_transcripts"] = s.Registrations(), s.Transcripts()
+	phase["session_stops"] = append([]StopTranscript{}, s.stops...)
+}
+
+func TestRecoveryTimesRetainEachSessionAndUseTheKillTime(t *testing.T) {
+	t.Parallel()
+	t.Run("each reconnect including an unanswered session", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 3)
+		s.now = func() time.Time {
+			if err := e.sleep(context.Background(), 3*time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			return e.now()
+		}
+		s.unanswered, s.unansweredListener = "s2", "r0"
+		record, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "reconnect_all", Phase: "recovery"})
+		if err == nil || record.Outcome != "failed" {
+			t.Fatalf("the unanswered reconnect did not keep the failure policy: %+v %v", record, err)
+		}
+		w, store := timingTestWorkload(t)
+		if err := w.writeEventRecord(context.Background(), &record, 0); err != nil {
+			t.Fatal(err)
+		}
+		parts := record.Fields["timing_observations"].(*ObservationParts)
+		observed := map[string]SessionTiming{}
+		var samples []float64
+		for _, line := range timingTestLines(t, store, parts.Parts) {
+			var observation SessionTiming
+			if line.Kind != "current_again" || json.Unmarshal(line.Value, &observation) != nil {
+				t.Fatalf("no reconnect observation: %+v", line)
+			}
+			observed[observation.SessionID] = observation
+			if observation.MS != nil {
+				samples = append(samples, *observation.MS)
+			}
+		}
+		if len(observed) != 3 || parts.Count != 3 || observed["s0"].MS == nil || *observed["s0"].MS != 3 ||
+			observed["s1"].MS == nil || *observed["s1"].MS != 6 || observed["s2"].MS != nil || observed["s2"].ObservedAt != nil ||
+			!sameLatency(latencySummary(samples), record.Fields["current_again"].(LatencySummary)) || record.Fields["not_current"] != 1 {
+			t.Fatalf("the reconnect lost a session or its own timing: %+v, %+v", observed, record.Fields)
+		}
+	})
+	t.Run("kill to the first frame for every recipient through step end", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 9)
+		origin := e.now()
+		e.StoreMessages = func(_ context.Context, ids []string, count int) ([]MovedMessage, error) {
+			if len(ids) != 3 || count != 1 {
+				t.Fatalf("post-move storage changed: %v %d", ids, count)
+			}
+			if err := e.sleep(context.Background(), 15*time.Millisecond); err != nil {
+				return nil, err
+			}
+			stored := StoredMessage{StreamSeq: 11, StoredAt: e.now()}
+			// Later frames are deliberately appended first. s3 is not in the post-move
+			// stored subset; s6 has no frame until after the step's boundary.
+			for _, frame := range []struct {
+				id         string
+				seq        uint64
+				at, stored time.Duration
+			}{{"s0", 11, 17 * time.Millisecond, 15 * time.Millisecond},
+				{"s0", 19, 4 * time.Millisecond, -2 * time.Millisecond},
+				{"s0", 1, -time.Millisecond, -3 * time.Millisecond},
+				{"s3", 20, 25 * time.Millisecond, 22 * time.Millisecond},
+				{"s6", 21, 35 * time.Millisecond, 32 * time.Millisecond}} {
+				s.frames = append(s.frames, FrameTranscript{SessionID: frame.id, ListenerInstance: s.specs[frame.id].Listener,
+					StreamSeq: frame.seq, ReceivedAt: origin.Add(frame.at), StoredAt: origin.Add(frame.stored), ReplySubject: "_INBOX.opaque.receipt"})
+			}
+			return []MovedMessage{{SessionID: "s0", Stored: stored}}, nil
+		}
+		record, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "kill_delivering_replica", Phase: "recovery",
+			Params: map[string]any{"machine_id": "m0", "messages_after_move": 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !record.Fields["killed_at"].(time.Time).Equal(origin) {
+			t.Fatalf("kill origin moved to storage: %+v", record.Fields)
+		}
+		through := origin.Add(30 * time.Millisecond)
+		completeKillTimings(&record, s.Transcripts(), through)
+		w, store := timingTestWorkload(t)
+		if err := w.writeEventRecord(context.Background(), &record, 1); err != nil {
+			t.Fatal(err)
+		}
+		parts := record.Fields["timing_observations"].(*ObservationParts)
+		observed := map[string]SessionTiming{}
+		var samples []float64
+		for _, line := range timingTestLines(t, store, parts.Parts) {
+			var observation SessionTiming
+			if line.Kind != "next_delivery" || json.Unmarshal(line.Value, &observation) != nil {
+				t.Fatalf("no next-delivery observation: %+v", line)
+			}
+			observed[observation.SessionID] = observation
+			if observation.MS != nil {
+				samples = append(samples, *observation.MS)
+			}
+			if observation.OriginAt == nil || !observation.OriginAt.Equal(origin) || !observation.ThroughAt.Equal(through) {
+				t.Fatalf("delivery has a storage origin or an early observation boundary: %+v", observation)
+			}
+		}
+		if len(observed) != 3 || parts.Count != 3 || observed["s0"].MS == nil || *observed["s0"].MS != 4 ||
+			observed["s3"].MS == nil || *observed["s3"].MS != 25 || observed["s6"].MS != nil || observed["s6"].ObservedAt != nil ||
+			observed["s0"].StreamSeq == nil || *observed["s0"].StreamSeq != 19 ||
+			!sameLatency(latencySummary(samples), record.Fields["next_delivery"].(LatencySummary)) || record.Fields["no_delivery"] != 1 {
+			t.Fatalf("kill timings lost identities, measured storage time, or chose a later frame: %+v, %+v", observed, record.Fields)
+		}
+		data, err := json.Marshal(record)
+		if err != nil || strings.Contains(string(data), "\"origin_at\"") || strings.Contains(string(data), "\"session_id\"") {
+			t.Fatalf("the aggregate event duplicates individual observations: %s %v", data, err)
+		}
+	})
 }

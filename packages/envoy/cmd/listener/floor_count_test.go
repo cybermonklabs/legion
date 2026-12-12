@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -390,6 +391,15 @@ func (h *floorHolder) list(t *testing.T) bus.ConsumerList {
 func (h *floorHolder) read(t *testing.T) {
 	t.Helper()
 	h.readList(t, h.list(t))
+}
+
+// readSelected is read with the selection records read beside the list, as the census's list tick
+// reads them (bus.SessionConsumers.ReadSelections).
+func (h *floorHolder) readSelected(t *testing.T) {
+	t.Helper()
+	list := h.list(t)
+	list.Selections = h.consumers.ReadSelections(testwait.Context(t), list, nil)
+	h.readList(t, list)
 }
 
 // readList is the holder's floor counting at list, a list read the row may have changed.
@@ -1160,7 +1170,7 @@ func TestTheFloorPositionIsTheLowestFloorOfItsValue(t *testing.T) {
 	}
 	var durables censusDurables
 	durables.read(list, func(string) bool { return false })
-	if filters, ok := (*durables.listed.Load())[readerName]; ok {
+	if filters, ok := durables.listed.Load().filters[readerName]; ok {
 		t.Fatalf("the census counts the read consumer %s as a service durable filtered on %v", readerName, filters)
 	}
 
@@ -1172,6 +1182,101 @@ func TestTheFloorPositionIsTheLowestFloorOfItsValue(t *testing.T) {
 	a.counter.tick(rig.ctx, a.pin, a.list(t))
 	if got, ok := a.sample(t, floorPositionSeries(floorWakeValue)); ok {
 		t.Fatalf("a listener the census entry does not pin serves the position %v, want none", got)
+	}
+}
+
+// In the fresh naming mode the listener's own durable is the consumer its selection record
+// selects, which the census reads with a plain read of the record's key at each list read
+// (bus.SessionConsumers.ReadSelections): its position is that consumer's floor, under the value of
+// its logical name, and no other consumer of it serves one, neither a candidate made before the
+// record publishes it nor a predecessor still held after the record moved on. A read whose record
+// proves nothing, here a delete marker over its key, switches nothing: the durable keeps the
+// contribution it last served, as a consumer missing from an incomplete list does, beside another
+// machine's durable of the same value, rather than the floor the list reads now or none at all. A
+// holder's first read takes no baseline of the durable while its record proves nothing, and takes
+// the selected consumer's once it does. No floor-passed or uncounted total is made for the
+// listener's durable, whose acknowledgements its listener counts when it sends them.
+func TestOnlyTheSelectedFreshListenerDurableServesItsPosition(t *testing.T) {
+	t.Parallel()
+	rig := newFloorCountRig(t)
+	if _, err := consumernames.CreateSessionBucket(rig.ctx, testnats.Connect(t, rig.url), 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		t.Fatalf("create the selection bucket: %v", err)
+	}
+	selection, err := rig.js.KeyValue(rig.ctx, consumernames.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the selection bucket: %v", err)
+	}
+	logical := bus.ListenerDurable("fresh-m")
+	key := consumernames.DurableKey(logical)
+	selects := func(t *testing.T, record consumernames.Record) {
+		t.Helper()
+		record.Key = key
+		data, err := consumernames.EncodeRecord(record)
+		if err != nil {
+			t.Fatalf("encode the record %+v: %v", record, err)
+		}
+		if _, err := selection.Put(rig.ctx, key, data); err != nil {
+			t.Fatalf("write the record %+v: %v", record, err)
+		}
+	}
+	unreadable := func(t *testing.T) {
+		t.Helper()
+		if err := selection.Delete(rig.ctx, key); err != nil {
+			t.Fatalf("delete the record of %s: %v", logical, err)
+		}
+	}
+	fresh := func(config *jetstream.ConsumerConfig) {
+		config.Name, config.Metadata = config.Durable, consumernames.DurableNaming().Metadata(key)
+	}
+	rig.durable(t, floorWake, []string{floorWakeSubject})
+	stored := rig.storeN(t, floorWakeSubject, 12)
+	fixed := rig.durable(t, bus.ListenerDurable("fixed-m"), []string{floorWakeSubject})
+	fixed.acked(t, stored[:11]...)
+	fixed.awaitFloor(t, stored[10])
+	predecessor := rig.durable(t, consumernames.FreshName(logical), []string{floorWakeSubject}, fresh)
+	predecessor.acked(t, stored[:5]...)
+	predecessor.awaitFloor(t, stored[4])
+	candidate := rig.durable(t, consumernames.FreshName(logical), []string{floorWakeSubject}, fresh)
+	if !candidate.consumer.CachedInfo().Created.After(predecessor.consumer.CachedInfo().Created) {
+		t.Fatalf("UNKNOWN: the candidate %s was not created after %s", candidate.name, predecessor.name)
+	}
+	listener := floorPositionSeries(servicedurables.Label(logical))
+
+	selects(t, consumernames.Record{Current: predecessor.name, Start: 1,
+		Op: &consumernames.Op{Kind: consumernames.OpReplace, Candidate: candidate.name, Old: predecessor.name, ReservedAt: time.Now()}})
+	a := rig.holder(t, "a")
+	a.readSelected(t)
+	a.served(t, "a first read of two consumers of the durable, the record selecting the older and naming the newer its candidate", listener, stored[4])
+
+	predecessor.acked(t, stored[5:9]...)
+	predecessor.awaitFloor(t, stored[8])
+	unreadable(t)
+	a.readSelected(t)
+	a.served(t, "a read whose record proves nothing, the selected consumer's floor moved on", listener, stored[4])
+
+	candidate.acked(t, stored[:10]...)
+	candidate.awaitFloor(t, stored[9])
+	selects(t, consumernames.Record{Current: candidate.name, Start: 1, Retired: []string{predecessor.name}})
+	a.readSelected(t)
+	a.served(t, "the record selecting the candidate, its predecessor still held below it", listener, stored[9])
+
+	b := rig.holder(t, "b")
+	unreadable(t)
+	b.readSelected(t)
+	b.served(t, "a holder's first read while the record proves nothing", listener, stored[10])
+	selects(t, consumernames.Record{Current: candidate.name, Start: 1, Retired: []string{predecessor.name}})
+	b.readSelected(t)
+	b.served(t, "that holder's read once the record answers", listener, stored[9])
+
+	for _, metric := range []string{floorPassedMetric, floorUncountedMetric} {
+		for line := range strings.Lines(string(a.met.Text(metric))) {
+			if strings.Contains(line, `durable="listener"`) {
+				t.Fatalf("the holder serves a total of the listener's durable: %q", line)
+			}
+		}
+	}
+	if _, state := rig.checkpoint(t); slices.ContainsFunc(slices.Collect(maps.Keys(state.Durables)), func(name string) bool { return strings.HasPrefix(name, consumernames.ListenerDurablePrefix) }) {
+		t.Fatalf("the checkpoint tracks a listener's durable among %v", slices.Sorted(maps.Keys(state.Durables)))
 	}
 }
 

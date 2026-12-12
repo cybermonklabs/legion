@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -185,20 +186,11 @@ func samplesOf(record Frontier) map[string]string {
 func censusGrant(drop ...string) []string {
 	var grant []string
 	for _, subject := range append([]string{"$JS.API.INFO"}, natsgrant.Census()...) {
-		if !contains(drop, subject) {
+		if !slices.Contains(drop, subject) {
 			grant = append(grant, subject)
 		}
 	}
 	return grant
-}
-
-func contains(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
-	}
-	return false
 }
 
 // A store whose NATS user may not open the bucket opens all the same, within one attempt's wait,

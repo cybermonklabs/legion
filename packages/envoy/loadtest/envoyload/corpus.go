@@ -12,8 +12,9 @@ import (
 	"strings"
 )
 
-// CorpusManifest is version 1 of testdata/corpus-manifest-v1.schema.json.
-// Readers ignore unknown fields so generated corpora can add metadata.
+// CorpusManifest is version 1 of testdata/corpus-manifest-v1.schema.json, the fixture corpus's
+// form, and the form LoadAndVerifyCorpus hands the replay for a corpus of either form. Readers
+// ignore unknown fields.
 type CorpusManifest struct {
 	Schema     int               `json:"schema"`
 	Name       string            `json:"name"`
@@ -137,9 +138,11 @@ func marshalCorpusManifest(manifest CorpusManifest) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-// LoadAndVerifyCorpus returns a verified snapshot: manifest.json as read, plus
-// every file named by files or deliveries. It checks repeated references too.
-// Byte counts are checked when present, as version 1 makes them optional.
+// LoadAndVerifyCorpus returns a verified snapshot: manifest.json as read, plus every file the
+// manifest names. A manifest.json with a nonempty generator string and no schema is the
+// generator's form, which verifyGeneratorCorpus reads; any other is version 1, whose files and
+// deliveries name the files, repeated references checked too, and whose byte counts are checked
+// where present, as version 1 makes them optional.
 // os.Root prevents symlinks as well as relative paths from escaping dir.
 func LoadAndVerifyCorpus(dir string) (CorpusManifest, map[string][]byte, error) {
 	root, err := os.OpenRoot(dir)
@@ -150,6 +153,13 @@ func LoadAndVerifyCorpus(dir string) (CorpusManifest, map[string][]byte, error) 
 	raw, err := root.ReadFile("manifest.json")
 	if err != nil {
 		return CorpusManifest{}, nil, fmt.Errorf("corpus manifest.json: %w", err)
+	}
+	if isGeneratorManifest(raw) {
+		corpus, err := verifyGeneratorCorpus(root, raw)
+		if err != nil {
+			return CorpusManifest{}, nil, err
+		}
+		return corpus.corpusManifest(), corpus.files, nil
 	}
 	var disk struct {
 		CorpusManifest
@@ -171,36 +181,9 @@ func LoadAndVerifyCorpus(dir string) (CorpusManifest, map[string][]byte, error) 
 	}
 	manifest.Files = make([]CorpusFileEntry, 0, len(disk.Files))
 	manifest.Deliveries = make([]CorpusDelivery, 0, len(disk.Deliveries))
-	files := map[string][]byte{"manifest.json": raw}
-	hashes := make(map[string]string, len(disk.Files))
-	verify := func(name, hash string, size *int64) error {
-		if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:") {
-			return fmt.Errorf("corpus: unsafe relative path %q", name)
-		}
-		body, ok := files[name]
-		if !ok {
-			body, err = root.ReadFile(filepath.FromSlash(name))
-			if err != nil {
-				return fmt.Errorf("corpus %s: %w", name, err)
-			}
-		}
-		actualHash, hashed := hashes[name]
-		if !hashed {
-			actualHash = sha256Hex(body)
-			hashes[name] = actualHash
-		}
-		if actualHash != hash || (size != nil && int64(len(body)) != *size) {
-			var expectedSize any = "not specified"
-			if size != nil {
-				expectedSize = *size
-			}
-			return fmt.Errorf("corpus %s: manifest SHA-256 %s, actual SHA-256 %s; manifest bytes %v, actual bytes %d", name, hash, actualHash, expectedSize, len(body))
-		}
-		files[name] = body
-		return nil
-	}
+	snapshot := newCorpusSnapshot(root, raw)
 	for _, file := range disk.Files {
-		if err := verify(file.Path, file.SHA256, file.Bytes); err != nil {
+		if err := snapshot.verify(file.Path, file.SHA256, file.Bytes); err != nil {
 			return CorpusManifest{}, nil, err
 		}
 		entry := file.CorpusFileEntry
@@ -210,7 +193,7 @@ func LoadAndVerifyCorpus(dir string) (CorpusManifest, map[string][]byte, error) 
 		manifest.Files = append(manifest.Files, entry)
 	}
 	for _, delivery := range disk.Deliveries {
-		if err := verify(delivery.BodyFile, delivery.BodySHA256, delivery.BodyBytes); err != nil {
+		if err := snapshot.verify(delivery.BodyFile, delivery.BodySHA256, delivery.BodyBytes); err != nil {
 			return CorpusManifest{}, nil, err
 		}
 		entry := delivery.CorpusDelivery
@@ -219,11 +202,105 @@ func LoadAndVerifyCorpus(dir string) (CorpusManifest, map[string][]byte, error) 
 		}
 		manifest.Deliveries = append(manifest.Deliveries, entry)
 	}
-	return manifest, files, nil
+	return manifest, snapshot.files, nil
 }
 
-// RunCorpusCommand builds the public fixture corpus from an Envoy checkout.
+// corpusManifestFiles lists the files a manifest.json of either form names besides itself, each
+// once, in the manifest's order: the generator's files, or version 1's files and delivery bodies.
+// The driver downloads a staged corpus by this list.
+func corpusManifestFiles(raw []byte) ([]string, error) {
+	var names []string
+	if isGeneratorManifest(raw) {
+		m, err := parseGeneratorManifest(raw)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range m.Files {
+			names = append(names, file.Path)
+		}
+	} else {
+		var m CorpusManifest
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return nil, fmt.Errorf("corpus manifest.json: %w", err)
+		}
+		for _, file := range m.Files {
+			names = append(names, file.Path)
+		}
+		for _, delivery := range m.Deliveries {
+			names = append(names, delivery.BodyFile)
+		}
+	}
+	seen := map[string]bool{"manifest.json": true}
+	unique := names[:0]
+	for _, name := range names {
+		if !seen[name] {
+			seen[name] = true
+			unique = append(unique, name)
+		}
+	}
+	return unique, nil
+}
+
+// checkCorpusPath refuses a path that is not one plain relative path inside the corpus directory.
+func checkCorpusPath(name string) error {
+	if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:") {
+		return fmt.Errorf("corpus: unsafe relative path %q", name)
+	}
+	return nil
+}
+
+// corpusSnapshot holds the bytes of each corpus file read so far, each read once through root, so
+// that a file a manifest names twice is checked against both of its entries.
+type corpusSnapshot struct {
+	root   *os.Root
+	files  map[string][]byte
+	hashes map[string]string
+}
+
+func newCorpusSnapshot(root *os.Root, manifest []byte) *corpusSnapshot {
+	return &corpusSnapshot{root: root, files: map[string][]byte{"manifest.json": manifest}, hashes: map[string]string{}}
+}
+
+// verify reads name and checks its SHA-256 against hash and, where size is not nil, its byte count.
+func (s *corpusSnapshot) verify(name, hash string, size *int64) error {
+	if err := checkCorpusPath(name); err != nil {
+		return err
+	}
+	body, ok := s.files[name]
+	if !ok {
+		var err error
+		body, err = s.root.ReadFile(filepath.FromSlash(name))
+		if err != nil {
+			return fmt.Errorf("corpus %s: %w", name, err)
+		}
+	}
+	actualHash, hashed := s.hashes[name]
+	if !hashed {
+		actualHash = sha256Hex(body)
+		s.hashes[name] = actualHash
+	}
+	if actualHash != hash || (size != nil && int64(len(body)) != *size) {
+		var expectedSize any = "not specified"
+		if size != nil {
+			expectedSize = *size
+		}
+		return fmt.Errorf("corpus %s: manifest SHA-256 %s, actual SHA-256 %s; manifest bytes %v, actual bytes %d", name, hash, actualHash, expectedSize, len(body))
+	}
+	s.files[name] = body
+	return nil
+}
+
+// corpusUsage is envoy-corpus's two forms: the fixture corpus, and the reduction of a generator's corpus.
+const corpusUsage = `usage: loadgen envoy-corpus -out <dir> [-name <name>] [-github-dir <dir>] [-slack-dir <dir>]
+       loadgen envoy-corpus reduce -in <generator corpus> -out <new dir> -max-body-bytes <n>
+         (-out may hold one README.md, which it keeps)`
+
+// RunCorpusCommand builds the public fixture corpus from an Envoy checkout, or, as
+// `envoy-corpus reduce`, cuts a smaller corpus of the generator's form from one the generator wrote.
 func RunCorpusCommand(args []string) error {
+	if len(args) > 0 && args[0] == "reduce" {
+		return runCorpusReduce(args[1:])
+	}
 	fs := flag.NewFlagSet("envoy-corpus", flag.ContinueOnError)
 	out := fs.String("out", "", "the corpus output directory (required)")
 	name := fs.String("name", "", "the corpus name (default: fixtures-<manifest hash>)")
@@ -233,7 +310,7 @@ func RunCorpusCommand(args []string) error {
 		return err
 	}
 	if fs.NArg() != 0 || *out == "" {
-		return errors.New("usage: loadgen envoy-corpus -out <dir> [-name <name>] [-github-dir <dir>] [-slack-dir <dir>]")
+		return errors.New(corpusUsage)
 	}
 	manifest, err := BuildFixtureCorpus(*github, *slack, *out, *name)
 	if err != nil {

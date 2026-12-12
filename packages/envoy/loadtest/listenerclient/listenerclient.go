@@ -1,10 +1,10 @@
 // Package listenerclient is the load-test harness's client of the Envoy listener: the
 // registrations and heartbeats of its sessions, their sends and publishes, their role claims, a
-// session's unsubscribe and its delete, and the stack check's read of the session list. Every call
-// the harness makes to the listener goes through it, each body a listenerwire type, so
-// listenerwire's clients test reads this package whole; it cannot read the harness's main package,
-// which also calls Dispatch, NATS and Cloud SQL with bodies of their own, and holds that package to
-// naming no listener route.
+// session's unsubscribe and its delete, the stack check's read of the session list, and the raw
+// /metrics reads of a planted fault. Every call the harness makes to the listener goes through it,
+// each body a listenerwire type, so listenerwire's clients test reads this package whole; it
+// cannot read the harness's main package, which also calls Dispatch, NATS and Cloud SQL with
+// bodies of their own, and holds that package to naming no listener route.
 package listenerclient
 
 import (
@@ -125,6 +125,32 @@ func (c *Client) Sessions(ctx context.Context) (int, []byte, error) {
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	return response.StatusCode, body, err
+}
+
+// Metrics reads the listener's complete raw Prometheus text from GET /metrics.
+// A complete answer outside 2xx is a Refusal.
+// A failed body read returns its error and no bytes, even if the received prefix is valid text.
+// Unlike the status-only calls through do, a counter observation requires the whole body.
+func (c *Client) Metrics(ctx context.Context) ([]byte, error) {
+	const path = "/metrics"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.authorize(request)
+	response, err := c.HTTP.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, fmt.Errorf("%s: reading the %d answer: %w", c.URL+path, response.StatusCode, err)
+	}
+	if response.StatusCode/100 != 2 {
+		return body, &Refusal{URL: c.URL + path, Status: response.StatusCode, Body: body}
+	}
+	return body, nil
 }
 
 // post sends body as JSON to path and answers what the listener said; an answer outside 2xx is a

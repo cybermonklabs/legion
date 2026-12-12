@@ -89,25 +89,32 @@ func Reconnecting(err error) error {
 // error it returns while nats.go connects or reconnects that connection as the ErrReconnecting it
 // is. It is the one place this package names the error of such a request, so no call through the
 // context names it again. Every other method is the context's own: a publish names its own error
-// (Client.refused, window.unsent), and ConsumerNames answers no error.
+// (Client.refused, window.unsent). No path of this package calls a listing method, whose list
+// answers no error: a start's migration lists the stream's consumers with a page request of its own,
+// which returns each page's error (consumerNamesOn).
 //
-// conn is the connection the context sends on, whose state namedWith reads.
+// conn is the connection the context sends on, whose state namedWith reads. operations is the bank
+// each method counts its outcome in, once per call (countedOperation), under the fixed caller of
+// the method: durable for a consumer's, kv for a bucket's, the account's info and a message get,
+// stream_subjects for a stream's (docs/architecture.md, "JetStream API families and callers"). It
+// is nil where nothing counts them: a context no client's bank observes, and one a refusalReads
+// holds, which counts each call itself, so no call counts twice (withoutOperations).
 type namedRequests struct {
 	nats.JetStreamContext
-	conn *nats.Conn
+	conn       *nats.Conn
+	operations *JetStreamAPIBank
 }
 
 // JetStreamOn is conn's legacy JetStream context, built with opts, with its requests named
 // (namedRequests). Every legacy JetStream context this package builds is built here. A caller
 // outside the package that sends a request through a context of its own builds the context here
 // too, so the request's error names a reconnect as every other does: the known-session store's
-// lookup of its bucket (internal/session openKnownBucket).
+// lookup of its bucket (internal/session openKnownBucket), and each store that opens its bucket on
+// a context of its own. The context carries the trace of the bank of the client that owns conn
+// (JetStreamAPIBankOn, observedBy), and counts its operations' outcomes in that bank; on a
+// connection whose client counts nothing it is built with opts alone.
 func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
-	js, err := conn.JetStream(opts...)
-	if err != nil {
-		return nil, err
-	}
-	return namedRequests{JetStreamContext: js, conn: conn}, nil
+	return jetStreamObservedBy(JetStreamAPIBankOn(conn), conn, opts...)
 }
 
 // namedJetStream is js, a context a caller handed this package, with its requests named
@@ -117,7 +124,9 @@ func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, er
 // context). A refusalReads over a context that names nothing gets the names under its refusal
 // reads, in the same order: so a refusal the server reports on the connection is returned as the
 // server's answer (ErrPublishDenied, refusedBy) and is never named a reconnect, and a caller that
-// then reads the refusals too (readsRefusals) finds them read already and adds nothing.
+// then reads the refusals too (readsRefusals) finds them read already and adds nothing. A context
+// built outside JetStreamOn carries no bank's trace, so the names put on it count no operation
+// either.
 func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
 	switch wrapped := js.(type) {
 	case namedRequests:
@@ -127,6 +136,31 @@ func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamCon
 		return wrapped
 	}
 	return namedRequests{JetStreamContext: js, conn: conn}
+}
+
+// withoutOperations is js with its operation observers disabled, and the bank they counted in.
+// An outer refusalReads counts the final result itself (readsRefusals, readsOwnRefusals), as does
+// KeptRoleForLaneSubjectsBy when its caller supplies an operation caller. SDK traces and request
+// behavior stay unchanged.
+func withoutOperations(js nats.JetStreamContext) (nats.JetStreamContext, *JetStreamAPIBank) {
+	switch wrapped := js.(type) {
+	case namedRequests:
+		bank := wrapped.operations
+		wrapped.operations = nil
+		return wrapped, bank
+	case refusalReads:
+		inner, bank := withoutOperations(wrapped.JetStreamContext)
+		if wrapped.operations != nil {
+			bank = wrapped.operations
+		}
+		wrapped.JetStreamContext, wrapped.operations = inner, nil
+		return wrapped, bank
+	case contextRequests:
+		inner, bank := withoutOperations(wrapped.JetStreamContext)
+		wrapped.JetStreamContext = inner
+		return wrapped, bank
+	}
+	return js, nil
 }
 
 // namedWith is err, the answer of a request j made with opts, named by the state of j's connection
@@ -204,12 +238,12 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	info, err := j.JetStreamContext.AddStream(cfg, opts...)
-	return info, namedWith(j, err, opts)
+	return countedOperation(j.operations, CallerStreamSubjects, info, namedWith(j, err, opts))
 }
 
 func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	info, err := j.JetStreamContext.UpdateStream(cfg, opts...)
-	return info, namedWith(j, err, opts)
+	return countedOperation(j.operations, CallerStreamSubjects, info, namedWith(j, err, opts))
 }
 
 // namedRead bounds the call with the context in its options.
@@ -231,52 +265,60 @@ func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOp
 }
 
 func (j namedRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	info, err := namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 		return j.JetStreamContext.StreamInfo(stream, opts...)
 	})
+	return countedOperation(j.operations, CallerStreamSubjects, info, err)
 }
 
 // AccountInfo reads the account's JetStream info: the first request of the create of a bucket's
 // stream (createBucketStream).
 func (j namedRequests) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
-	return namedRead(j, opts, j.JetStreamContext.AccountInfo)
+	info, err := namedRead(j, opts, j.JetStreamContext.AccountInfo)
+	return countedOperation(j.operations, CallerKV, info, err)
 }
 
 func (j namedRequests) PurgeStream(stream string, opts ...nats.JSOpt) error {
-	return namedWith(j, j.JetStreamContext.PurgeStream(stream, opts...), opts)
+	err := namedWith(j, j.JetStreamContext.PurgeStream(stream, opts...), opts)
+	j.operations.operationReturned(CallerStreamSubjects, OperationAPI, err)
+	return err
 }
 
 func (j namedRequests) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	msg, err := namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 		return j.JetStreamContext.GetLastMsg(stream, subject, opts...)
 	})
+	return countedOperation(j.operations, CallerKV, msg, err)
 }
 
 func (j namedRequests) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
 	info, err := j.JetStreamContext.AddConsumer(stream, cfg, opts...)
-	return info, namedWith(j, err, opts)
+	return countedOperation(j.operations, CallerDurable, info, namedWith(j, err, opts))
 }
 
 func (j namedRequests) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
 	info, err := j.JetStreamContext.UpdateConsumer(stream, cfg, opts...)
-	return info, namedWith(j, err, opts)
+	return countedOperation(j.operations, CallerDurable, info, namedWith(j, err, opts))
 }
 
 func (j namedRequests) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+	info, err := namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
 		return j.JetStreamContext.ConsumerInfo(stream, consumer, opts...)
 	})
+	return countedOperation(j.operations, CallerDurable, info, err)
 }
 
 func (j namedRequests) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt) error {
-	return namedWith(j, j.JetStreamContext.DeleteConsumer(stream, consumer, opts...), opts)
+	err := namedWith(j, j.JetStreamContext.DeleteConsumer(stream, consumer, opts...), opts)
+	j.operations.operationReturned(CallerDurable, OperationAPI, err)
+	return err
 }
 
 // KeyValue looks the bucket up: a STREAM.INFO of its stream, after a check of the server's version.
 // The call takes no options, so it is made with no nats.Context.
 func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
 	kv, err := j.JetStreamContext.KeyValue(bucket)
-	return kv, namedWith[nats.JSOpt](j, err, nil)
+	return countedOperation(j.operations, CallerKV, kv, namedWith[nats.JSOpt](j, err, nil))
 }
 
 // CreateKeyValue creates the bucket: after a check of the server's version, the account's
@@ -284,14 +326,14 @@ func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
 // nats.Context.
 func (j namedRequests) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, error) {
 	kv, err := j.JetStreamContext.CreateKeyValue(cfg)
-	return kv, namedWith[nats.JSOpt](j, err, nil)
+	return countedOperation(j.operations, CallerKV, kv, namedWith[nats.JSOpt](j, err, nil))
 }
 
 // Subscribe binds or creates the subscription's consumer: a CONSUMER.INFO, and a CONSUMER.CREATE
 // when it creates one.
 func (j namedRequests) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
 	sub, err := j.JetStreamContext.Subscribe(subject, handler, opts...)
-	return sub, namedWith(j, err, opts)
+	return countedOperation(j.operations, CallerDurable, sub, namedWith(j, err, opts))
 }
 
 // reconnectWaitEnded is the error of a wait for a connection nats.go is reconnecting whose ctx
@@ -388,18 +430,17 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // and waits for its answer until ctx ends. answered is false when read has not answered by then.
 // nats.go holds that lock for microseconds to read or write a frame, and through a whole reconnect
 // attempt, its dial and its handshake, up to the attempt's connect timeout (connectTimeout, 5 s).
-// So each caller takes a read that has not answered when ctx ends for one made during a
-// reconnect's handshake, and answers as for a reconnect. A write to a slow socket also holds the
-// lock, for as long as the write takes, and a read that such a write keeps waiting past ctx is
-// answered the same way: nothing tells the two apart without the lock.
+// A write to a slow socket also holds the lock, for as long as the write takes, and without the
+// lock nothing tells a read held past ctx by such a write from one held by a reconnect's handshake.
 //
 // It is the one rule for every read of a connection's state that a caller's ctx bounds: Bounded's
 // and BoundedOn's (awaitConnected, endedUnsent), the client's wait for a connection
 // (ensureConnWithContext), a core publish's reads before and after its send (publishConfirmed,
 // confirmPublished), a window request's read before its send, which its own deadline bounds
 // (window.observeToSend), a request's read of the connection it watches for a loss
-// (watchConnectionWithin: requestConfirmed, RequestCore, RequestOnConnection), and the read that
-// names a request's error (namedOn).
+// (watchConnectionWithin: requestConfirmed, RequestCore, RequestOnConnection), the read that
+// names a request's error (namedOn), and a publish's read of the connection's advertised max
+// payload before its send (checkEnvelopePayload).
 //
 // The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after
@@ -505,7 +546,8 @@ func connecting(conn *nats.Conn) bool {
 // GetMsg is the stream message get of one sequence (KeyValue.GetRevisionFromLeader), named as
 // GetLastMsg is.
 func (j namedRequests) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	msg, err := namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 		return j.JetStreamContext.GetMsg(stream, seq, opts...)
 	})
+	return countedOperation(j.operations, CallerKV, msg, err)
 }

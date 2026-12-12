@@ -160,8 +160,11 @@ func familyOf(subject string) uint8 {
 
 // JetStreamCaller is the fixed caller of a raw request or of a repository operation: each raw
 // one-request sender and each operation of the inventory takes one of these values, and each
-// value counts one fixed thing, never a caller a request or a goroutine carries. An SDK request
-// has no caller: its trace names none.
+// value counts one fixed thing, never a caller a request or a goroutine carries. The one
+// exception is CallerKeptLane: the listener's kept lane passes it at each of its own call sites
+// (the senders' ...By forms, such as NextStoredMessageBy and PublishStoredAckKeptForBy), so each
+// request and publish the kept lane makes counts under it and under no sender's own caller. An
+// SDK request has no caller: its trace names none.
 type JetStreamCaller uint8
 
 // The callers of a raw request or an operation (docs/architecture.md, "JetStream API families and
@@ -544,12 +547,16 @@ func (a RawAPIAttempt) Refused(sendErr error) {
 		return
 	}
 	b := a.bank
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	totals := &b.totals[a.family]
-	totals.refusals++
-	wrapped := b.refusals.add(refusalKey{family: a.family, caller: uint8(a.caller), cause: cause})
-	b.overflowed = b.overflowed || wrapped || totals.refusals == 0
+	observeAPI(b, "api-raw-refusal-before-accounting", a.family, originRaw, a.caller, codeNone)
+	if !apiCountsOff(b) {
+		b.mu.Lock()
+		totals := &b.totals[a.family]
+		totals.refusals++
+		wrapped := b.refusals.add(refusalKey{family: a.family, caller: uint8(a.caller), cause: cause})
+		b.overflowed = b.overflowed || wrapped || totals.refusals == 0
+		b.mu.Unlock()
+	}
+	observeAPI(b, "api-raw-refusal-accounted", a.family, originRaw, a.caller, codeNone)
 }
 
 // OperationSucceeded counts a repository operation of caller and kind that returned no error:
@@ -577,22 +584,29 @@ func (b *JetStreamAPIBank) OperationReturnedError(caller JetStreamCaller, kind J
 
 // countAttempt counts an attempt of family from origin and caller.
 func (b *JetStreamAPIBank) countAttempt(family, origin uint8, caller JetStreamCaller) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	totals := &b.totals[family]
-	totals.attempts++
-	wrapped := b.attempts.add(attemptKey{family: family, origin: origin, caller: uint8(caller)})
-	b.overflowed = b.overflowed || wrapped || totals.attempts == 0
+	if !apiCountsOff(b) {
+		b.mu.Lock()
+		totals := &b.totals[family]
+		totals.attempts++
+		wrapped := b.attempts.add(attemptKey{family: family, origin: origin, caller: uint8(caller)})
+		b.overflowed = b.overflowed || wrapped || totals.attempts == 0
+		b.mu.Unlock()
+	}
+	observeAPI(b, "api-attempt-recorded", family, origin, caller, codeNone)
 }
 
 // countAnswer counts an answer to a request of family from origin and caller, by its code.
 func (b *JetStreamAPIBank) countAnswer(family, origin uint8, caller JetStreamCaller, code uint16) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	totals := &b.totals[family]
-	totals.answers++
-	wrapped := b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code})
-	b.overflowed = b.overflowed || wrapped || totals.answers == 0
+	observeAPI(b, "api-answer-before-accounting", family, origin, caller, code)
+	if !apiCountsOff(b) {
+		b.mu.Lock()
+		totals := &b.totals[family]
+		totals.answers++
+		wrapped := b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code})
+		b.overflowed = b.overflowed || wrapped || totals.answers == 0
+		b.mu.Unlock()
+	}
+	observeAPI(b, "api-answer-accounted", family, origin, caller, code)
 }
 
 // countOperation counts an operation's outcome, apart from every request count.
@@ -601,10 +615,13 @@ func (b *JetStreamAPIBank) countOperation(caller JetStreamCaller, kind JetStream
 		return
 	}
 	key := operationKey{caller: uint8(caller.raw()), kind: kind.kind(), outcome: outcome, code: code}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	wrapped := b.operations.add(key)
-	b.overflowed = b.overflowed || wrapped
+	if !apiCountsOff(b) {
+		b.mu.Lock()
+		wrapped := b.operations.add(key)
+		b.overflowed = b.overflowed || wrapped
+		b.mu.Unlock()
+	}
+	observeAPIOperation(b, key)
 }
 
 // jetStreamCut is one cut of a bank: a copy of every field, taken under the bank's mutex with the
@@ -624,8 +641,7 @@ type jetStreamCut struct {
 // cut is a cut of the bank, the one event-consistent copy a scrape serves.
 func (b *JetStreamAPIBank) cut() jetStreamCut {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return jetStreamCut{
+	c := jetStreamCut{
 		lifetime:   b.lifetime,
 		start:      b.start,
 		at:         b.now(),
@@ -636,6 +652,9 @@ func (b *JetStreamAPIBank) cut() jetStreamCut {
 		totals:     b.totals,
 		overflowed: b.overflowed,
 	}
+	b.mu.Unlock()
+	observeAPI(b, "api-cut-copied", familyOther, originSDK, callerNone, codeNone)
+	return c
 }
 
 // valid reports whether a reading may take the cut: no count of its lifetime went past the largest

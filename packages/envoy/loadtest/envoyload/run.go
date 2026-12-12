@@ -24,7 +24,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -120,6 +119,7 @@ func (b RunBuild) Spec() BuildSpec {
 		Digest:          b.Digest,
 		Baseline:        b.Baseline,
 		Tags:            slices.Clone(b.Tags),
+		LDFlags:         slices.Clone(b.LDFlags),
 		Flags:           maps.Clone(b.Flags),
 		Controls:        slices.Clone(b.Controls),
 		Settings:        maps.Clone(b.Settings),
@@ -242,9 +242,6 @@ func decodeNamedEntry(node *yaml.Node, key string, name *string) (map[string]any
 	}
 	*name = s
 	delete(m, key)
-	if m == nil {
-		m = map[string]any{}
-	}
 	return m, nil
 }
 
@@ -357,9 +354,10 @@ func (e *EffectiveRun) Meta(file string, data []byte) (RunMeta, error) {
 }
 
 // Observer is one observer a run starts (README "observers"). Prepare runs once started.json is
-// written, before the builds; each of Finalizers then runs, in the run's observer order, on the
-// completed evidence of the attempt's end. Side A registers core; another side registers its own
-// with RegisterObserverImpl.
+// written, before the builds, on a context that ends at the attempt's work deadline
+// (runAttempt.run): what it starts that must run past that deadline takes a lifetime of its own.
+// Each of Finalizers then runs, in the run's observer order, on the completed evidence of the
+// attempt's end. Side A registers core; another side registers its own with RegisterObserverImpl.
 type Observer interface {
 	Name() string
 	Prepare(ctx context.Context, oc *ObserverContext) error
@@ -402,12 +400,15 @@ func lookupObserver(name string) (Observer, bool) {
 
 // attachObservers prepares each of the run's observers in order and appends its finalizers to the
 // recorder's, so FinalizeAndPublish runs them in the run's observer order. Each finalizer carries
-// its own observer's name.
+// its own observer's name. It prepares no observer once ctx has ended.
 func attachObservers(ctx context.Context, oc *ObserverContext) error {
 	for _, name := range oc.Run.Observers {
 		o, ok := lookupObserver(name)
 		if !ok {
 			return fmt.Errorf("observer %q is not registered", name)
+		}
+		if err := notStarted(ctx, "observer "+name); err != nil {
+			return err
 		}
 		if err := o.Prepare(ctx, oc); err != nil {
 			return fmt.Errorf("observer %s: %w", name, err)
@@ -514,7 +515,7 @@ type programIndex struct {
 }
 
 // ValidateRunFile applies a run file's defaults and refuses it where it breaks a rule of README
-// "The run file": H6's and H7's among them, each program generation's own identities, each
+// "The run file": each program generation's own identities, each
 // session's listener replica, each phase's profile, events and fault, and the question-map rate
 // that needs Dispatch. observersOverride, where not nil, replaces the file's observers. Each rule
 // registered with RegisterRunRule then judges the run files it applies to. The error names every
@@ -719,8 +720,11 @@ func durationKnob(v any) error {
 	return nil
 }
 
+// knobCount reads a knob's value as a count, as eventCount reads an event's parameter.
+func knobCount(v any) (int, error) { return eventCount(map[string]any{"value": v}, "value", 0) }
+
 func countKnob(v any) error {
-	if n, err := eventCount(map[string]any{"value": v}, "value", 0); err != nil || n == 0 {
+	if n, err := knobCount(v); err != nil || n == 0 {
 		return fmt.Errorf("%v is not a count above 0", v)
 	}
 	return nil
@@ -878,7 +882,7 @@ func (c *runCheck) programs(rf *RunFile) programIndex {
 			switch {
 			case g.InstanceID == "":
 				c.add("%s: a generation needs its instance_id", gw)
-			case strings.ContainsFunc(g.InstanceID, unicode.IsSpace) || !instanceIDPattern.MatchString(g.InstanceID):
+			case !instanceIDPattern.MatchString(g.InstanceID):
 				c.add("%s: instance_id %q holds whitespace or is not a plain name", gw, g.InstanceID)
 			default:
 				c.ownIdentity(instances, "instance_id", g.InstanceID, gw)
@@ -1075,7 +1079,7 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 		case server == rf.ObserverServer:
 			c.add("%s: a kill of %s, the observer_server, is refused", where, server)
 		}
-		if d, err := time.ParseDuration(eventString(params, "down_for")); err != nil || d <= 0 {
+		if durationKnob(params["down_for"]) != nil {
 			c.add("%s: down_for %v is not a positive duration", where, params["down_for"])
 		}
 	case "nojs_requests":
@@ -1101,10 +1105,8 @@ func (c *runCheck) fault(rf *RunFile, kinds map[string]string, phase, where stri
 	}) {
 		c.add("%s: count_at_send needs a listener build with tags: [%s]", where, faultBuildTag)
 	}
-	if _, ok := f.Params["every"]; ok {
-		if n, err := eventCount(f.Params, "every", 0); err != nil || n == 0 {
-			c.add("%s: every %v is not a count above 0", where, f.Params["every"])
-		}
+	if every, ok := f.Params["every"]; ok && countKnob(every) != nil {
+		c.add("%s: every %v is not a count above 0", where, every)
 	}
 	c.share(where, f.Params, "absent_share")
 	return &ScheduledEvent{Name: f.Fault, Phase: phase, Params: maps.Clone(f.Params)}
@@ -1137,14 +1139,17 @@ func positiveDuration(field, value string) (time.Duration, error) {
 	return d, nil
 }
 
-// AnswerSummary is the answer times of one kind of request and its answers by HTTP status,
-// transport_error for a request that got no HTTP answer (results-v1.schema.json, answer_summary).
+// AnswerSummary is the answer times of one kind of request and its answers by outcome: an HTTP
+// status, or transport_error for a request that got no HTTP answer; and for a native publish
+// pub_ack, flushed or publish_error, never an HTTP status (results-v1.schema.json,
+// answer_summary).
 type AnswerSummary struct {
 	LatencySummary
 	ByStatus map[string]int `json:"by_status"`
 }
 
-// R3Answers is a phase's answer times by kind of request.
+// R3Answers is a phase's answer times by kind of request. Publish holds the listener's topic
+// publishes and the harness's own native publishes, each with its own transport's outcome.
 type R3Answers struct {
 	SendDirect AnswerSummary `json:"send_direct"`
 	SendRole   AnswerSummary `json:"send_role"`
@@ -1159,6 +1164,11 @@ type R3Phase struct {
 	Offered                 *OfferedMeasures         `json:"offered"`
 	Counts                  *StorageToReceiptSummary `json:"counts"`
 	Answers                 *R3Answers               `json:"answers"`
+	Step                    *int                     `json:"step,omitempty"`
+	StartedAt               *time.Time               `json:"started_at,omitempty"`
+	RampEndAt               *time.Time               `json:"ramp_end_at,omitempty"`
+	EndedAt                 *time.Time               `json:"ended_at,omitempty"`
+	RequestAnswers          *ObservationParts        `json:"request_answers,omitempty"`
 	KVWritesPerS            map[string]float64       `json:"kv_writes_per_s"`
 	StreamBytesRead         *uint64                  `json:"stream_bytes_read"`
 	StreamBytesPerDelivered *float64                 `json:"stream_bytes_per_delivered"`
@@ -1166,21 +1176,24 @@ type R3Phase struct {
 
 // R3ReconnectAll is a reconnect_all event's time until each session was current again.
 type R3ReconnectAll struct {
-	Sessions     int            `json:"sessions"`
-	CurrentAgain LatencySummary `json:"current_again"`
-	NotCurrent   int            `json:"not_current"`
+	Sessions           int               `json:"sessions"`
+	CurrentAgain       LatencySummary    `json:"current_again"`
+	NotCurrent         int               `json:"not_current"`
+	TimingObservations *ObservationParts `json:"timing_observations,omitempty"`
 }
 
 // R3ReplicaKill is a kill_delivering_replica event's time from the kill to each moved session's
 // next delivery.
 type R3ReplicaKill struct {
-	MachineID         string         `json:"machine_id"`
-	InstanceID        string         `json:"instance_id"`
-	KilledAt          *time.Time     `json:"killed_at"`
-	MovedSessions     int            `json:"moved_sessions"`
-	MessagesAfterMove int            `json:"messages_after_move"`
-	NextDelivery      LatencySummary `json:"next_delivery"`
-	NoDelivery        int            `json:"no_delivery"`
+	MachineID               string            `json:"machine_id"`
+	InstanceID              string            `json:"instance_id"`
+	KilledAt                *time.Time        `json:"killed_at"`
+	MovedSessions           int               `json:"moved_sessions"`
+	MessagesAfterMove       int               `json:"messages_after_move"`
+	NextDelivery            LatencySummary    `json:"next_delivery"`
+	NoDelivery              int               `json:"no_delivery"`
+	TimingObservations      *ObservationParts `json:"timing_observations,omitempty"`
+	TimingObservedThroughAt *time.Time        `json:"timing_observed_through_at,omitempty"`
 }
 
 // R3ServerKill is a kill_nats_server event's time until the stream accepted a publish again.
@@ -1210,13 +1223,16 @@ type R3LastMessages struct {
 	Topic  *time.Time `json:"topic"`
 }
 
-// R3ConsumerReads is the reads of the JetStream consumers, every interval_s.
+// R3ConsumerReads is the reads of the JetStream consumers, every interval_s. MaxGapS is the
+// longest time between the starts of two consecutive reads on one step's cadence, over its
+// schedule's span; 0 where no step made two.
 type R3ConsumerReads struct {
 	IntervalS float64    `json:"interval_s"`
 	Reads     int        `json:"reads"`
 	Missed    int        `json:"missed"`
 	FirstAt   *time.Time `json:"first_at"`
 	LastAt    *time.Time `json:"last_at"`
+	MaxGapS   *float64   `json:"max_gap_s"`
 }
 
 // R3Process is one process's peak and end memory and CPU (results-v1.schema.json,
@@ -1252,7 +1268,7 @@ func SummarizeR3(rec EndRecord) (R3Summary, error) {
 	}
 	l := rec.LoadSections
 	decode := func(name string, raw json.RawMessage, v any) error {
-		if len(raw) == 0 || string(raw) == "null" {
+		if !presentJSON(raw) {
 			return nil
 		}
 		if err := json.Unmarshal(raw, v); err != nil {
@@ -1282,9 +1298,8 @@ func SummarizeR3(rec EndRecord) (R3Summary, error) {
 	return s, nil
 }
 
-// Missing names each R3 count or time the summary lacks: a section or an event that is absent, a
-// value that is null, and a time summary with no sample. None means every R3 value is in the
-// record.
+// Missing names absent R3 aggregate values and references to individual observation parts.
+// It checks presence only; the timing verdict reads the parts and checks their observations.
 func (s R3Summary) Missing() []string {
 	var missing []string
 	need := func(ok bool, format string, args ...any) {
@@ -1292,34 +1307,36 @@ func (s R3Summary) Missing() []string {
 			missing = append(missing, fmt.Sprintf(format, args...))
 		}
 	}
-	sampled := func(l LatencySummary) bool {
-		return l.Count > 0 && l.P50MS != nil && l.P99MS != nil && l.MaxMS != nil
-	}
 	need(len(s.Phases) > 0, "phases")
 	for _, p := range s.Phases {
 		at := "phases[" + p.Name + "]"
 		need(p.Offered != nil, "%s.offered", at)
-		need(p.Counts != nil && sampled(p.Counts.StorageToReceipt), "%s.counts.storage_to_receipt", at)
+		need(p.Counts != nil && p.Counts.StorageToReceipt.sampled(), "%s.counts.storage_to_receipt", at)
 		if p.Answers == nil {
 			need(false, "%s.answers", at)
 		} else {
-			need(sampled(p.Answers.SendDirect.LatencySummary), "%s.answers.send_direct", at)
-			need(sampled(p.Answers.SendRole.LatencySummary), "%s.answers.send_role", at)
-			need(sampled(p.Answers.Publish.LatencySummary), "%s.answers.publish", at)
-			need(sampled(p.Answers.Webhook.LatencySummary), "%s.answers.webhook", at)
+			need(p.Answers.SendDirect.sampled(), "%s.answers.send_direct", at)
+			need(p.Answers.SendRole.sampled(), "%s.answers.send_role", at)
+			need(p.Answers.Publish.sampled(), "%s.answers.publish", at)
+			need(p.Answers.Webhook.sampled(), "%s.answers.webhook", at)
 		}
+		need(p.RequestAnswers != nil && p.RequestAnswers.Count > 0 && len(p.RequestAnswers.Parts) > 0, "%s.request_answers", at)
 		need(len(p.KVWritesPerS) > 0, "%s.kv_writes_per_s", at)
 		need(p.StreamBytesRead != nil, "%s.stream_bytes_read", at)
 		need(p.StreamBytesPerDelivered != nil, "%s.stream_bytes_per_delivered", at)
 	}
 	need(len(s.ReconnectAll) > 0, "events.reconnect_all")
 	for i, e := range s.ReconnectAll {
-		need(sampled(e.CurrentAgain), "events.reconnect_all[%d].current_again", i)
+		need(e.CurrentAgain.sampled(), "events.reconnect_all[%d].current_again", i)
+		need(e.TimingObservations != nil && e.TimingObservations.Count == e.Sessions && len(e.TimingObservations.Parts) > 0,
+			"events.reconnect_all[%d].timing_observations", i)
 	}
 	need(len(s.KillDeliveringReplica) > 0, "events.kill_delivering_replica")
 	for i, e := range s.KillDeliveringReplica {
 		need(e.KilledAt != nil, "events.kill_delivering_replica[%d].killed_at", i)
-		need(sampled(e.NextDelivery), "events.kill_delivering_replica[%d].next_delivery", i)
+		need(e.NextDelivery.sampled(), "events.kill_delivering_replica[%d].next_delivery", i)
+		need(e.TimingObservations != nil && e.TimingObservations.Count == e.MovedSessions && len(e.TimingObservations.Parts) > 0,
+			"events.kill_delivering_replica[%d].timing_observations", i)
 	}
 	need(len(s.KillNATSServer) > 0, "events.kill_nats_server")
 	for i, e := range s.KillNATSServer {
@@ -1344,11 +1361,6 @@ func (s R3Summary) Missing() []string {
 	return missing
 }
 
-// newLoadWorkload makes the workload of a load run's phases on the attempt: the cluster, the
-// programs it measures, the sessions and the schedule. The work that assembles the workload sets
-// it; while it is nil, a load attempt ends failed with a workload failure and never complete.
-var newLoadWorkload func(ctx context.Context, oc *ObserverContext) (LoadWorkload, error)
-
 // runAttempt is one attempt of a validated run: its recorder, its working directory, its
 // finalization bound, and what fetches and builds its programs and makes its execution.
 type runAttempt struct {
@@ -1364,58 +1376,80 @@ type runAttempt struct {
 }
 
 // run writes started.json, prepares each observer and registers its finalizers in the recorder,
-// fetches or builds each program, and hands the attempt to its executor. Every path after
-// started.json ends in the attempt's one end record: a build that fails writes failed.json with
-// its error, and a step that fails before the executor writes its end writes failed.json with
-// that step's failure.
+// fetches or builds each program, and hands the attempt to its executor. Observer preparation,
+// the builds and the setup run on one context, work, which ends DeadlineReserve before the
+// attempt's deadline, where the executors end their own work: no step starts once work has
+// ended, and a step still running sees it end. Every path after started.json ends in the
+// attempt's one end record. A step that work's deadline cut while ctx still lives writes
+// results.json cut_short with each of that step's failures; a build that fails writes failed.json
+// with its error; and any other step that fails before the executor writes its end, ctx's
+// cancellation among them, writes failed.json with that step's failure.
 func (a *runAttempt) run(ctx context.Context) (EndRecord, error) {
+	a.rec.Execution = ExecutionRecord{Executor: a.eff.Executor}
+	if a.eff.ExternalTest != nil {
+		a.rec.Execution.ExternalTest = new(a.eff.ExternalTest.clone())
+	}
 	if _, err := a.rec.WriteStarted(ctx); err != nil {
 		return EndRecord{}, err
 	}
+	// RunExternalTest and loadWorkload.Run end the executor's work at this same moment.
+	work, cancel := context.WithDeadline(ctx, a.rec.DeadlineAt.Add(-DeadlineReserve))
+	defer cancel()
 	oc := &ObserverContext{Run: a.eff, Recorder: a.rec, WorkDir: a.workDir}
-	if err := attachObservers(ctx, oc); err != nil {
-		return a.fail(ctx, "observer", err)
+	if err := attachObservers(work, oc); err != nil {
+		return a.fail(ctx, reserveCut(ctx, work), "observer", err)
 	}
-	builds, err := a.buildAll(ctx)
-	if err != nil {
-		return a.fail(ctx, "build", err)
-	}
-	if slices.ContainsFunc(builds, func(b BuildResult) bool { return b.Error != nil }) {
+	builds, err := a.buildAll(work)
+	failures := buildFailures(builds)
+	if err == nil && len(failures) > 0 && !reserveCut(ctx, work) {
 		rec, _, err := a.rec.WriteFailedBuild(ctx, builds, nil)
 		return rec, err
 	}
 	a.rec.RecordBuilds(builds)
+	if err != nil || len(failures) > 0 {
+		return a.fail(ctx, reserveCut(ctx, work), "build", err, failures...)
+	}
 	execute, ok := LookupExecutor(a.eff.Executor)
 	if !ok {
-		return a.fail(ctx, "execution", fmt.Errorf("executor %q is not registered", a.eff.Executor))
+		return a.fail(ctx, false, "execution", fmt.Errorf("executor %q is not registered", a.eff.Executor))
 	}
 	in := ExecutorInput{Recorder: a.rec, Bound: a.bound}
 	switch {
 	case a.eff.Executor == ExecutorLoad && a.workload == nil:
-		return a.fail(ctx, "workload", errors.New("no load workload is linked into this driver"))
+		return a.fail(ctx, false, "workload", errors.New("no load workload is linked into this driver"))
 	case a.eff.Executor == ExecutorLoad:
-		if in.Workload, err = a.workload(ctx, oc); err != nil {
-			return a.fail(ctx, "workload", err)
+		if err = notStarted(work, "load workload"); err == nil {
+			in.Workload, err = a.workload(work, oc)
+		}
+		if err != nil {
+			return a.fail(ctx, reserveCut(ctx, work), "workload", err)
 		}
 	case a.eff.ExternalTest != nil && a.external == nil:
-		return a.fail(ctx, "setup", errors.New("no external test setup is linked into this driver"))
+		return a.fail(ctx, false, "setup", errors.New("no external test setup is linked into this driver"))
 	case a.eff.ExternalTest != nil:
-		if in.ExternalTest, err = a.external(ctx, builds); err != nil {
-			return a.fail(ctx, "setup", err)
+		if err = notStarted(work, "external test setup"); err == nil {
+			in.ExternalTest, err = a.external(work, builds)
 		}
+		if err != nil {
+			return a.fail(ctx, reserveCut(ctx, work), "setup", err)
+		}
+	}
+	if err := notStarted(work, "executor "+a.eff.Executor); err != nil {
+		return a.fail(ctx, reserveCut(ctx, work), "execution", err)
 	}
 	end, err := execute(ctx, in)
 	if end.Status == "" {
 		if err == nil {
 			err = fmt.Errorf("executor %s wrote no end record", a.eff.Executor)
 		}
-		return a.fail(ctx, "execution", err)
+		return a.fail(ctx, false, "execution", err)
 	}
 	return end, err
 }
 
 // buildAll fetches or builds each program to <work dir>/builds/<program>. A refused spec is an
-// error; a build that could not be fetched or built is a result with its error.
+// error; a build that could not be fetched or built is a result with its error. Once ctx has
+// ended it starts no build, and answers the results it has with the build it did not start.
 func (a *runAttempt) buildAll(ctx context.Context) ([]BuildResult, error) {
 	dir := filepath.Join(a.workDir, "builds")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1425,6 +1459,9 @@ func (a *runAttempt) buildAll(ctx context.Context) ([]BuildResult, error) {
 	for _, spec := range a.eff.Builds {
 		if spec.Baseline && spec.Commit == "" {
 			return nil, fmt.Errorf("build %s: commit baseline is resolved by the render before submission, and this run file still names it", spec.Program)
+		}
+		if err := notStarted(ctx, "build "+spec.Program); err != nil {
+			return results, err
 		}
 		spec.Controls = slices.Clone(spec.Controls)
 		for i, c := range spec.Controls {
@@ -1439,13 +1476,46 @@ func (a *runAttempt) buildAll(ctx context.Context) ([]BuildResult, error) {
 	return results, nil
 }
 
-// fail writes the attempt's end as failed.json with one failure of kind.
-func (a *runAttempt) fail(ctx context.Context, kind string, cause error) (EndRecord, error) {
-	rec, _, err := a.rec.FinalizeAndPublish(context.WithoutCancel(ctx), FinalizeConfig{
-		Bound:    a.bound,
-		Failed:   true,
-		Failures: []FailureRecord{{Kind: kind, Detail: cause.Error(), At: new(time.Now().UTC())}},
-	})
+// buildFailures is a failure of kind build for each build that could not be fetched or built, as
+// WriteFailedBuild writes them.
+func buildFailures(builds []BuildResult) []FailureRecord {
+	var failures []FailureRecord
+	for _, b := range builds {
+		if b.Error != nil {
+			failures = append(failures, FailureRecord{Kind: "build", Detail: b.Program + ": " + *b.Error})
+		}
+	}
+	return failures
+}
+
+// notStarted refuses step once ctx has ended, and is nil while ctx lives.
+func notStarted(ctx context.Context, step string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%s not started: %w", step, err)
+	}
+	return nil
+}
+
+// reserveCut is whether work, the attempt's work, ended at its own deadline while ctx, the
+// caller's context, lives: the deadline reserve ended it, not the caller.
+func reserveCut(ctx, work context.Context) bool {
+	return errors.Is(work.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+}
+
+// fail writes the end of an attempt whose executor wrote none, with failures and cause, where not
+// nil, as one more failure of kind: results.json cut_short where cut, else failed.json. A cut load
+// attempt's record keeps every load section, as no workload work began (loadSectionsBeforeWork).
+// Its finalization runs on ctx without ctx's cancellation, inside the attempt's bound, and stops
+// each child the recorder owns.
+func (a *runAttempt) fail(ctx context.Context, cut bool, kind string, cause error, failures ...FailureRecord) (EndRecord, error) {
+	if cause != nil {
+		failures = append(failures, FailureRecord{Kind: kind, Detail: cause.Error(), At: new(time.Now().UTC())})
+	}
+	cfg := FinalizeConfig{Bound: a.bound, CutShort: cut, Failed: !cut, Failures: failures}
+	if cut && a.eff.Executor == ExecutorLoad {
+		cfg.Load = new(loadSectionsBeforeWork(ctx))
+	}
+	rec, _, err := a.rec.FinalizeAndPublish(context.WithoutCancel(ctx), cfg)
 	if err != nil {
 		return rec, errors.Join(cause, err)
 	}
@@ -1616,17 +1686,16 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 		Job:        JobRecord{Namespace: "builds", Name: o.JobName, UID: o.JobUID, PodName: o.PodName},
 		Run:        meta,
 		Harness:    harness,
-		Execution:  ExecutionRecord{Executor: eff.Executor},
 	}
 	a := &runAttempt{
 		eff:         eff,
 		rec:         rec,
 		workDir:     o.WorkDir,
-		controlsDir: filepath.Join(harnessDir, "loadtest", "envoyload"),
+		controlsDir: controlsRoot(harnessDir),
 		bound:       bound,
 		fetch:       CraneExport{}.Fetch,
 		build:       GitBuild{Repo: harnessDir, WorkDir: filepath.Join(o.WorkDir, "builds")}.Build,
-		workload:    newLoadWorkload,
+		workload:    buildLoadWorkload,
 	}
 	a.external = func(ctx context.Context, builds []BuildResult) (ExternalTestConfig, error) {
 		dir, err := sourceDir(ctx, harnessDir, o.HarnessCommit, eff.ExternalTest.SourceCommit, o.WorkDir)
@@ -1637,11 +1706,15 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 		if err := os.MkdirAll(runDir, 0o755); err != nil {
 			return ExternalTestConfig{}, err
 		}
+		dsn, err := startRecordedPostgres(ctx, rec, o.WorkDir, nil, 90*time.Second)
+		if err != nil {
+			return ExternalTestConfig{}, err
+		}
 		binaries := make([]string, 0, len(builds))
 		for _, b := range builds {
 			binaries = append(binaries, filepath.Join(o.WorkDir, "builds", b.Program))
 		}
-		return ExternalTestConfig{Spec: *eff.ExternalTest, Dir: dir, RunDir: runDir, PostgresDSN: os.Getenv("LEGION_TEST_PG_DSN"), Binaries: binaries, Bound: bound}, nil
+		return ExternalTestConfig{Spec: *eff.ExternalTest, Dir: dir, RunDir: runDir, PostgresDSN: dsn, Binaries: binaries, Bound: bound}, nil
 	}
 	return a, nil
 }
@@ -1658,6 +1731,10 @@ func sourceDir(ctx context.Context, harnessDir, harnessCommit, commit, workDir s
 	}
 	return filepath.Join(dir, "packages", "envoy"), nil
 }
+
+// controlsRoot is the directory that holds the harness controls in the checkout of packages/envoy
+// at repo; a control's path is relative to it.
+func controlsRoot(repo string) string { return filepath.Join(repo, "loadtest", "envoyload") }
 
 // harnessMeta is the harness's identity: its commit, each of its controls with its SHA-256, the
 // driver's SHA-256 and Go version. A control that the checkout does not hold applied is refused.
@@ -1677,7 +1754,7 @@ func harnessMeta(ctx context.Context, harnessDir, commit string, controls []stri
 			return HarnessMeta{}, fmt.Errorf("the harness checkout: %w", err)
 		}
 		for _, c := range controls {
-			patch := filepath.Join(harnessDir, "loadtest", "envoyload", c)
+			patch := filepath.Join(controlsRoot(harnessDir), c)
 			if err := ExecRunner(ctx, strings.TrimSpace(string(top)), "git", "apply", "--check", "--reverse", patch); err != nil {
 				return HarnessMeta{}, fmt.Errorf("harness control %s is not applied to the harness checkout: %w", c, err)
 			}
@@ -1695,16 +1772,11 @@ func harnessMeta(ctx context.Context, harnessDir, commit string, controls []stri
 // clock ticks after /proc/stat's btime. The pod's deadline counts from the pod's start, which
 // precedes this by the image's pull.
 func containerStartedAt() (time.Time, error) {
-	stat, err := os.ReadFile("/proc/1/stat")
+	data, err := os.ReadFile("/proc/1/stat")
 	if err != nil {
 		return time.Time{}, err
 	}
-	i := bytes.LastIndexByte(stat, ')')
-	fields := strings.Fields(string(stat[i+1:]))
-	if i < 0 || len(fields) < 20 {
-		return time.Time{}, errors.New("/proc/1/stat has no start time")
-	}
-	ticks, err := strconv.ParseInt(fields[19], 10, 64)
+	stat, err := ParseProcStat(data)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("/proc/1/stat start time: %w", err)
 	}
@@ -1719,7 +1791,7 @@ func containerStartedAt() (time.Time, error) {
 				return time.Time{}, fmt.Errorf("/proc/stat btime: %w", err)
 			}
 			// /proc counts in USER_HZ, 100 a second on Linux.
-			return time.Unix(boot, 0).Add(time.Duration(ticks) * time.Second / 100).UTC(), nil
+			return time.Unix(boot, 0).Add(time.Duration(stat.StartTime) * time.Second / 100).UTC(), nil
 		}
 	}
 	return time.Time{}, errors.New("/proc/stat has no btime")

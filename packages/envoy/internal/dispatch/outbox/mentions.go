@@ -1449,6 +1449,9 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	// keep's failed probe on a connection the client has replaced since is told from NATS lost.
 	changed := deps.Publisher.ConnectionChanged()
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
+	observe, finishObservation := deps.publications.copies()
+	sender.ObservePublishes(observe)
+	defer finishObservation()
 	handed := newKeptHandovers()
 	var sent []sentCopy
 	probeFailed := false

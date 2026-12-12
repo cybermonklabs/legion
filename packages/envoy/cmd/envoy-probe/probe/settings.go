@@ -121,8 +121,8 @@ func listenerURL(raw string) (string, error) {
 		return "", fmt.Errorf("%s is required: the target listener's base URL", ListenerURLSetting)
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", fmt.Errorf("%s is no absolute http or https URL with no query", ListenerURLSetting)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.ForceQuery || parsed.RawQuery != "" || strings.Contains(raw, "#") {
+		return "", fmt.Errorf("%s is no absolute http or https URL with no query or fragment", ListenerURLSetting)
 	}
 	return strings.TrimRight(raw, "/"), nil
 }

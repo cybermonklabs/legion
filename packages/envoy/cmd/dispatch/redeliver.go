@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // redeliveryPace spaces redelivery requests a second apart, as GitHub's REST best practices ask of
@@ -58,7 +59,10 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 // DATABASE_URL names, as the server does, for the GitHub rate limits every process shares, and
 // migrates nothing. It connects to envoy.natsUrls as the nkey user NATS_NKEY_SEED_FILE (or
 // NATS_NKEY_SEED) names and never runs envoy.natsSeed, so a run against a NATS that requires a
-// user needs NATS_NKEY_SEED_FILE.
+// user needs NATS_NKEY_SEED_FILE. Its client, a dry run's too, counts its JetStream API requests
+// in a bank of the run's own, made before it connects, under the inbox prefix
+// DISPATCH_NATS_INBOX_PREFIX names, and the run serves the bank on ENVOY_METRICS_ADDR, when that
+// is set, until it returns, its final GitHub call included.
 func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -91,6 +95,17 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 			return 2
 		}
 	}
+	// The run's one lifetime and JetStream API bank, served before the database opens or anything
+	// connects, so the bank counts the client's first request (redeliveryMetrics).
+	met, apiBank := redeliveryMetrics()
+	server, err := metrics.Serve(met, env.get("ENVOY_METRICS_ADDR"))
+	if err != nil {
+		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
+		return 1
+	}
+	if server != nil {
+		defer server.Close()
+	}
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: open database: %v\n", err)
@@ -107,7 +122,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithJetStreamAPIBank(apiBank), natsInboxPrefix(env))
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
@@ -144,6 +159,14 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		return 1
 	}
 	return 0
+}
+
+// redeliveryMetrics is the registry redeliver-webhooks serves on ENVOY_METRICS_ADDR: the run's one
+// lifetime and the JetStream API bank its client counts into (processAPIBank), which it answers
+// for that client's connect options.
+func redeliveryMetrics() (*metrics.Registry, *bus.JetStreamAPIBank) {
+	met := metrics.New()
+	return met, processAPIBank(met)
 }
 
 // writeRedeliveryReport writes report to out: a table of its decisions, then one summary line. A

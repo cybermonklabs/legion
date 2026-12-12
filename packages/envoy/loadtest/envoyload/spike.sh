@@ -5,10 +5,10 @@
 #
 # loadtest/envoyload/spike.sh: the spike Job of the Envoy delivery harness (README.md, "The spike
 # Job"). The Job runs a three-server NATS cluster of its own in one pod and captures, from the real
-# servers, the shapes the harness's readers will parse, before any reader exists. This script
-# configures that cluster itself (three servers, three copies of each stream, prof_port and the
-# monitor port, and the accounts ENVOY, AUDIT, SYS and NOJS with the capture users); the harness's
-# own render of the NATS chart comes later.
+# servers, the shapes the harness's readers parse. This script configures that cluster itself
+# (three servers, three copies of each stream, prof_port and the monitor port, and the accounts
+# ENVOY, AUDIT, SYS and NOJS with the capture users); the harness's own runs use the NATS chart's
+# configuration that nats/render.sh renders.
 #
 #   spike.sh stage -out <file>        in a checkout: pack the exact bytes the Job runs
 #   spike.sh render <inputs> -out <f> in a checkout: fill spike/job.yaml.tmpl, refusing an unset input
@@ -40,8 +40,8 @@
 # The bootstrap in spike/job.yaml.tmpl writes spike-failed.json itself when the input cannot be read or
 # checked, or when the driver ends without its end object.
 #
-# The capture (capture.tgz, paths under capture/), each row of the plan's fixtures that names the
-# spike:
+# The capture (capture.tgz, paths under capture/); testdata/captured/README.md maps the files the
+# harness's tests read to these paths:
 #   node/nats-<n>/<tag>/   each NATS container's cgroup v2 files (memory.current, memory.stat,
 #                          io.stat, the cgroup filesystem's type) and its nats-server's /proc/<pid>
 #                          io, status and stat, at quiet, busy-server-<n> and end; node/driver/ the
@@ -49,7 +49,7 @@
 #   nats/server-<n>/       varz (quiet, during the raw block, after), jsz and each jsz-page-<i>,
 #                          raftz, heap.pb.gz and heap-debug1.txt from prof_port, the server's
 #                          configuration; nats/server-<n>/varz-busy/ and server-0/burst.json for api.inflight
-#   taps/server-<n>/       the plan's raw capture block, run once on each server with its RUN,
+#   taps/server-<n>/       the raw capture block (raw_block_text), run once on each server with its RUN,
 #                          PORT and MONITOR: commands.sh as run, commands.trace with each command's
 #                          time, and every .wire file and connz-subs.json it writes; connz-all.json
 #   audit/server-<n>/      the audit connection's advisories (audit-advisories.wire), connz of
@@ -578,12 +578,15 @@ expect_frames() {
 	check "$id" "$category" "$critical" "$ok" "$rel" "at least $least frames matching $(quote "$@"): $res"
 }
 
-# expect_refusals <id> <path> <least> <regex>: -ERR lines of a raw capture.
+# expect_refusals <id> <path> <least> <regex>: -ERR lines of a raw capture that check.py read
+# whole, as expect_frames asks: a truncated capture holds no refusal.
 expect_refusals() {
 	local res n ok=0
 	res=$(scan "$2" --err "$4")
 	n=$(jq -r '.errors // -1' <<<"$res" 2>/dev/null) || n=-1
-	[ "$n" -ge "$3" ] && ok=1
+	if [ "$n" -ge "$3" ] && [ "$(jq -r '.truncated' <<<"$res" 2>/dev/null)" = false ]; then
+		ok=1
+	fi
 	check "$1" shape false "$ok" "$2" "at least $3 -ERR lines matching $4: $res"
 }
 
@@ -692,7 +695,10 @@ copy_checks() {
 }
 
 run_checks() {
-	local n a t q ok type cids listed last acct busy
+	local n a t q ok type cids listed last acct busy raftz
+	# raftz is a /raftz answer as nats-server writes it: raft groups by name by account, with SYS's
+	# meta group _meta_ among them, each group with its id, the state of a running group and its size.
+	raftz='(.SYS._meta_ | type) == "object" and all(.[]; type == "object" and length > 0 and all(.[]; (.id | type) == "string" and .id != "" and (.state | IN("FOLLOWER", "LEADER", "CANDIDATE")) and (.size | type) == "number" and .size >= 1))'
 	for n in 0 1 2; do
 		q=node/nats-$n/quiet
 		type=$(cat "$CAP/$q/cgroup-fs-type.txt" 2>/dev/null || true)
@@ -752,6 +758,9 @@ run_checks() {
 		expect_json "shape.jsz-complete.server-$n" shape false "nats/server-$n/jsz-pagination.json" '.complete == true'
 		expect_json "shape.jsz-population.server-$n" shape false "nats/server-$n/jsz.json" '[.account_details[]?.stream_detail[]? | select(.name == "CAPTURE_PAGES") | .consumer_detail[]?] | length >= 4'
 		expect_json "shape.stream-replicas.server-$n" shape false "nats/server-$n/jsz.json" '[.account_details[]?.stream_detail[]?] | length > 0 and all(.[]; .config.num_replicas == 3)'
+		ok=0
+		[ "$(exit_of "nats/server-$n/raftz.json")" = 0 ] && jq -e "$raftz" "$CAP/nats/server-$n/raftz.json" >/dev/null 2>&1 && ok=1
+		check "shape.raftz.server-$n" shape false "$ok" "nats/server-$n/raftz.json" "curl exit $(exit_of "nats/server-$n/raftz.json"); jq: $raftz"
 		expect_json "shape.connection-map.server-$n" copies true "taps/server-$n/connz-all-final.json" '.total > 0 and (.connections | length) == .total'
 		ok=0
 		[ "$(head -c 2 "$CAP/nats/server-$n/heap.pb.gz" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 1f8b ] && grep -q '^# runtime.MemStats' "$CAP/nats/server-$n/heap-debug1.txt" 2>/dev/null && ok=1
@@ -787,8 +796,9 @@ run_checks() {
 
 # ---- the driver ----
 
-# raw_block_text keeps the plan's raw command arguments, adds a readiness barrier after the five
-# observers subscribe, and waits for each observer's exit rather than letting `wait` hide one.
+# raw_block_text is the raw capture block: each raw command with its arguments, a readiness barrier
+# after the five observers subscribe, and a wait for each observer's exit rather than letting
+# `wait` hide one.
 raw_block_text() {
 	cat <<'BLOCK'
 set -eo pipefail
@@ -854,7 +864,7 @@ done
 BLOCK
 }
 
-# raw_block <n>: the plan's block on server n, as the plan says: spike/ copied into
+# raw_block <n>: the raw capture block on server n: spike/ copied into
 # taps/server-<n>/, with RUN that directory and PORT and MONITOR server n's. commands.sh is the
 # block as it ran, after three lines that set those values and turn on a timed trace
 # (commands.trace); each file the block writes is recorded with its line of the block.
@@ -863,7 +873,7 @@ raw_block() {
 	mkdir -p "$run"
 	cp -r "$SPIKE" "$run/spike"
 	{
-		printf '# The raw capture block of the plan, run on nats-%d by spike.sh raw_block.\n' "$n"
+		printf '# The raw capture block, run on nats-%d by spike.sh raw_block.\n' "$n"
 		printf 'RUN=%q\nPORT=%d\nMONITOR=%d\n' "$run" "${PORT[n]}" "${MON[n]}"
 		printf '%s\n' "PS4='+ \$(date -u +%FT%T.%NZ) '" 'set -x'
 		raw_block_text
@@ -884,7 +894,7 @@ raw_block() {
 	while IFS= read -r line; do
 		if [[ $line =~ $re ]]; then
 			record "taps/server-$n/${BASH_REMATCH[1]}" "$start" "$end" null "$line" \
-				"a command of the plan's raw block, with RUN=taps/server-$n, PORT=${PORT[n]}, MONITOR=${MON[n]}; its time is in commands.trace"
+				"a command of the raw capture block, with RUN=taps/server-$n, PORT=${PORT[n]}, MONITOR=${MON[n]}; its time is in commands.trace"
 		fi
 	done < <(raw_block_text)
 	cap "taps/server-$n/connz-all.json" curl -sS -m 30 --fail-with-body "http://127.0.0.1:${MON[n]}/connz?subs=1&auth=true&state=all&limit=1024"
@@ -998,7 +1008,7 @@ driver() {
 	fi
 
 	# The tools the image lacks, built in this container one after the other, beside the cluster's
-	# start: natscli at the plan's pin, and slow.go with packages/envoy's own nats.go.
+	# start: natscli at its pinned version, and slow.go with packages/envoy's own nats.go.
 	# Its own process group lets finalization stop all compiler children on an early stop.
 	setsid bash "$here/spike.sh" tools-build &
 	BUILD_PID=$!

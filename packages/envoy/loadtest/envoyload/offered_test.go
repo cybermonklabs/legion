@@ -54,6 +54,34 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 		t.Fatalf("the stored families are %v, want %v (bus.SubjectFamily of each subject)", families, wantFamilies)
 	}
 
+	// Subject selection excludes the boundary sequence and returns an independent snapshot.
+	github := func(subject string) bool { return strings.HasPrefix(subject, "notifications.github.") }
+	for _, row := range []struct {
+		seq  uint64
+		want []uint64
+	}{
+		{0, []uint64{1, 3, 6, 9}},
+		{3, []uint64{6, 9}},
+		{9, nil},
+		{10, nil},
+	} {
+		selected := tracker.storedAfterMatching(row.seq, github)
+		var sequences []uint64
+		for _, m := range selected {
+			sequences = append(sequences, m.StreamSeq)
+		}
+		if !slices.Equal(sequences, row.want) {
+			t.Fatalf("the github messages after %d are %v, want %v", row.seq, sequences, row.want)
+		}
+		if len(selected) > 0 {
+			first := selected[0]
+			selected[0].Subject = "changed"
+			if got := tracker.Stored()[first.StreamSeq-1]; got != first {
+				t.Fatalf("changing the selected snapshot changed the recorded message: %+v, want %+v", got, first)
+			}
+		}
+	}
+
 	for seq, byKind := range map[uint64]map[string]int{
 		1: {RecipientSession: 100, RecipientServiceDurable: 100},
 		2: {RecipientSession: 1, RecipientRole: 0, RecipientServiceDurable: 0},

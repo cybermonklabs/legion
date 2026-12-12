@@ -122,9 +122,19 @@ func sameClaim(t *testing.T, got, want supervise.Claim) {
 	}
 }
 
+// everyStoredClaim reads every claim the store holds, of every project, with its pending delivery,
+// in token order, as the boot reads each claim (claimSelect, scanClaim): what a test reads back
+// after it writes. The daemon itself never reads every row of claims (EveryClaimOfProject and the
+// keyed reads beside it), so this read lives in the tests alone.
+func everyStoredClaim(ctx context.Context, s *Store) ([]supervise.Claim, error) {
+	return ReadOnly(ctx, s.pool, "read every stored claim", func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return queryClaims(ctx, tx, claimSelect+" order by c.token")
+	})
+}
+
 func onlyClaim(t *testing.T, store *Store) supervise.Claim {
 	t.Helper()
-	claims, err := store.Claims(context.Background())
+	claims, err := everyStoredClaim(context.Background(), store)
 	if err != nil {
 		t.Fatalf("claims: %v", err)
 	}
@@ -712,9 +722,8 @@ func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 }
 
 // The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation
-// (ReviewLaunchGeneration) are columns of their own: a daemon restarted while the reviewer's
-// process runs reads them back, and with them where the reviewer's own clone stands, so the
-// reviewer's next task goes to the process it found when the head has not moved. A claim written
+// (ReviewLaunchGeneration) survive a daemon restart. An unchanged recorded head can continue in
+// the process the daemon found. A claim written
 // with no reviewer's launch reads back with neither, "" at generation 0.
 func TestAReviewersLaunchHeadRoundTrips(t *testing.T) {
 	t.Parallel()
@@ -1113,7 +1122,7 @@ func TestClaimsRefusesAStoredRoundRepositoryThatIsNoRepository(t *testing.T) {
 		t.Fatalf("write a repository with no slash: %v", err)
 	}
 
-	_, err := store.Claims(ctx)
+	_, err := everyStoredClaim(ctx, store)
 	if err == nil {
 		t.Fatal("claims loaded a round's repository that is no repository")
 	}
@@ -1209,7 +1218,7 @@ func TestClaimsRefusesAStoredWorkingRepositoryThatIsNoRepository(t *testing.T) {
 		t.Fatalf("write a repository with no slash: %v", err)
 	}
 
-	_, err := store.Claims(ctx)
+	_, err := everyStoredClaim(ctx, store)
 	if err == nil {
 		t.Fatal("claims loaded a working repository that is no repository")
 	}
@@ -1237,7 +1246,7 @@ func TestClaimsRefusesAStoredLocatorThatDoesNotValidate(t *testing.T) {
 		t.Fatalf("write a locator with no tmux member: %v", err)
 	}
 
-	_, err := store.Claims(ctx)
+	_, err := everyStoredClaim(ctx, store)
 	if err == nil {
 		t.Fatal("claims loaded a locator with no tmux member")
 	}
@@ -1279,8 +1288,8 @@ func TestClaimByBootTokenHashFindsTheClaimCarryingIt(t *testing.T) {
 }
 
 // The read of one claim after a refused claim write (ReadClaim) answers the row as a daemon start
-// reads it (Claims): the claim with its pending delivery where it holds one, the claim alone where
-// it holds none, and no row, with no error, for a token no claim carries.
+// reads it (EveryClaimOfProject): the claim with its pending delivery where it holds one, the
+// claim alone where it holds none, and no row, with no error, for a token no claim carries.
 func TestReadClaimAnswersTheRowAndItsDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1297,7 +1306,7 @@ func TestReadClaimAnswersTheRowAndItsDelivery(t *testing.T) {
 	if err := store.PutDelivery(ctx, pending.Token, *pending.Pending); err != nil {
 		t.Fatalf("put delivery: %v", err)
 	}
-	listed, err := store.Claims(ctx)
+	listed, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("claims: %v", err)
 	}
@@ -1488,7 +1497,7 @@ func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
 	if err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	claims, err := s.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1499,7 +1508,7 @@ func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
 	if err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	claims, _ = s.Claims(ctx)
+	claims, _ = everyStoredClaim(ctx, s)
 	if claims[0].Enrollment != nil {
 		t.Fatalf("a cleared enrollment read back as %+v", claims[0].Enrollment)
 	}
@@ -1529,7 +1538,7 @@ func TestASuspendedClaimsSourceRoundTripsAndTheSchemaRefusesAnUnknownOne(t *test
 		if err := s.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put a claim suspended by %q: %v", by, err)
 		}
-		claims, err := s.Claims(ctx)
+		claims, err := everyStoredClaim(ctx, s)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1861,7 +1870,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 			name: "the sweep's claim read", kinds: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()
-				held, err := st.Claims(ctx)
+				held, err := everyStoredClaim(ctx, st)
 				if err != nil {
 					t.Fatalf("read the claims: %v", err)
 				}
@@ -2122,7 +2131,7 @@ func TestAStepRecordRoundTripsThroughAReopenedStore(t *testing.T) {
 	sameStep(t, storedStep(t, store, c.Token), want, "the row's step record")
 
 	reopened := reopenStore(t, store)
-	claims, err := reopened.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, reopened)
 	if err != nil {
 		t.Fatalf("claims of the reopened store: %v", err)
 	}
@@ -2367,7 +2376,7 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	}
 	read := func(want time.Time, standing bool) {
 		t.Helper()
-		claims, err := st.Claims(ctx)
+		claims, err := everyStoredClaim(ctx, st)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2412,11 +2421,11 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 // it, in a transaction of its own, and reads it back through that read, which reads the claims of
 // slot holders alone, so the claim's issue holds a slot; the write's own time is the claim's
 // updated_at, which the same statement stamps with Postgres's now(). The read gives the start
-// apart from the claim's task (QueuedAt), and the reading dates a starting claim by its start only
-// where nothing else of it holds a time (record.HolderClaimFacts), as an architect retried or
-// woken with no task stands: a claim starting with a handshake time is dated by that time, and one
-// whose role's start the outbox holds by that start row (StartQueuedAt), though each began its
-// start before.
+// apart from the claim's task (QueuedAt), and the reading takes the oldest of the claim's start,
+// any pending task it holds, and any start row or wake of its role on its way
+// (record.HolderClaimFacts): an earlier entry's handshake never dates anything, a start row queued
+// after the claim's start leaves the claim's own start as the oldest, and a start row queued
+// before it dates the holder at that older start row.
 func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -2464,12 +2473,12 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		return at
 	}
 	_, start = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
-	handshake := start.Add(time.Minute)
+	handshake := start.Add(-time.Minute)
 	read, _ := putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, func(c *supervise.Claim) {
 		c.Handshake = supervise.EntryHandshake{Entry: 1, Generation: 1, QueuedAt: handshake}
 	})
-	if at := since(read); !read.QueuedAt.Equal(handshake) || !read.StartingSince.Equal(start) || at == nil || !at.Equal(handshake) {
-		t.Errorf("a claim starting since %v with a handshake queued at %v reads its task at %v and its start at %v and is dated %v, want the handshake's, its start's and the handshake's",
+	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || at == nil || !at.Equal(start) {
+		t.Errorf("a claim starting since %v with an older handshake queued at %v reads its task at %v and its start at %v and is dated %v, want none, its start's and its start's",
 			start, handshake, read.QueuedAt, read.StartingSince, at)
 	}
 	if _, err := st.Pool().Exec(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -2477,8 +2486,17 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		t.Fatalf("queue a start of the architect: %v", err)
 	}
 	read, _ = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
-	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || read.StartQueuedAt.IsZero() || at == nil || !at.Equal(read.StartQueuedAt) {
-		t.Errorf("a claim starting since %v with no task and no handshake whose role's start the outbox holds reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and the start row's",
-			start, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)
+	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || read.StartQueuedAt.IsZero() || at == nil || !at.Equal(start) {
+		t.Errorf("a claim starting since %v with a newer start row at %v reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and its start's",
+			start, read.StartQueuedAt, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)
+	}
+	earlier := start.Add(-time.Minute)
+	if _, err := st.Pool().Exec(t.Context(), `update outbox set created_at = $1 where issue = 'ACME-1'`, earlier); err != nil {
+		t.Fatalf("backdate the architect's start row: %v", err)
+	}
+	read, _ = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
+	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || !read.StartQueuedAt.Equal(earlier) || at == nil || !at.Equal(earlier) {
+		t.Errorf("a claim starting since %v with an older start row at %v reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and the start row's",
+			start, earlier, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)
 	}
 }

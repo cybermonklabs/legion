@@ -73,3 +73,37 @@ func TestABindKeepsItsFirstHolderReadUntilItSucceeds(t *testing.T) {
 		}
 	}
 }
+
+// The acquisition's first holder read precedes the mark in both rows. Completing the bind must
+// leave that later mark valid; a further holder read after the mark must invalidate it even though
+// the acquisition already kept its first holder as evidence.
+func TestAMoveMarkUsesHolderReadsAfterItNotBindCompletion(t *testing.T) {
+	t.Parallel()
+	for _, anotherRead := range []bool{false, true} {
+		name := "only a holder read before the mark"
+		if anotherRead {
+			name = "another holder read after the mark"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			holder := &bindEvidenceHolder{}
+			acquisition := holder.acquire()
+			info := &nats.ConsumerInfo{PushBound: true, Config: nats.ConsumerConfig{DeliverSubject: "another-process"}}
+			acquisition.read(info, time.Now(), "this-process")
+			marks := &relayMoveMarks{epoch: holder.holderEpoch}
+			const sessionID = "ses_holder_read_order"
+			mark := marks.set(sessionID)
+			marks.stamp(sessionID, mark)
+			if anotherRead {
+				acquisition.read(info, time.Now(), "this-process")
+			}
+			acquisition.bound("this-process")
+			if got := marks.take(sessionID, holder.holderEpoch()); got != !anotherRead {
+				t.Fatalf("take after bind = %t, want %t; only a holder read after the mark invalidates it", got, !anotherRead)
+			}
+			if marks.take(sessionID, holder.holderEpoch()) {
+				t.Fatal("take left a mark for another start")
+			}
+		})
+	}
+}

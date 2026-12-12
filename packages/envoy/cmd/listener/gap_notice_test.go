@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,7 +34,7 @@ var gapSeries = outcomeSeries(outcomeGap)
 func gapMarkOf(rig *outcomeRig, sessionID string) gapMark {
 	rig.relays.gaps.mu.Lock()
 	defer rig.relays.gaps.mu.Unlock()
-	return rig.relays.gaps.marks[sessionID]
+	return rig.relays.gaps.marks[sessionID].mark
 }
 
 // streamFirst is the stream's identity and the first sequence it holds, as the registration
@@ -274,13 +277,14 @@ func TestAFloorBelowTheFirstSequenceIsAFrameGap(t *testing.T) {
 	const sessionID = "ses_gap_frame_floor"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	stored := deletedSession(t, rig, sessionID)
+	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
 	rig.relays.setOwned(true)
 	frame := standIn.receive(t, 1)[0]
 	if frame.seq != stored[2] {
 		t.Fatalf("the first frame carries stream sequence %d, want %d", frame.seq, stored[2])
 	}
 	requireFrameGap(t, frame, true)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 }
 
@@ -304,10 +308,11 @@ func TestAPurgeHidesARemovalFromASessionWithNoResumePoint(t *testing.T) {
 	if floor := ackFloorOf(t, rig, sessionID); floor+1 != stored[2] {
 		t.Fatalf("UNKNOWN: after the purge the consumer of %s has its floor at %d, want %d", sessionID, floor, stored[2]-1)
 	}
+	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
 	rig.relays.setOwned(true)
 	frame := standIn.receive(t, 1)[0]
 	requireFrameGap(t, frame, false)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 0})
 }
 
@@ -320,10 +325,11 @@ func TestAFrameGapSentBeforeTheAnswerIsTheSameNotice(t *testing.T) {
 	const sessionID = "ses_gap_frame_first"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	stored := deletedSession(t, rig, sessionID)
+	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
 	rig.deps.consumers.beforeAnswer = func() {
 		rig.relays.setOwned(true)
 		requireFrameGap(t, standIn.receive(t, 1)[0], true)
-		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 		requireCounts(t, rig.met, outcomeCounts{gapSeries: 0})
 		if mark := gapMarkOf(rig, sessionID); mark != gapFrameTold {
 			t.Errorf("before the answer the mark of %s is %d, want frame told", sessionID, mark)
@@ -349,9 +355,10 @@ func TestAnAnswerGapAndTheNextFrameGapAreOneNotice(t *testing.T) {
 	if mark := gapMarkOf(rig, sessionID); mark != gapAnswered {
 		t.Fatalf("after the answer the mark of %s is %d, want answered", sessionID, mark)
 	}
+	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
 	rig.relays.setOwned(true)
 	requireFrameGap(t, standIn.receive(t, 1)[0], true)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
 		t.Fatalf("after the frame the mark of %s is %d, want none", sessionID, mark)
@@ -378,10 +385,12 @@ func TestTheAnswerMarkCoversOnlyTheNextFrame(t *testing.T) {
 		t.Fatalf("purge the stream below %d: %v", stored[2], err)
 	}
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0])), true)
+	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
 	rig.relays.setOwned(true)
 	first := standIn.receive(t, 1)[0]
 	requireFrameGap(t, first, false)
 	awaitAcked(t, rig.consumers, sessionID, first.seq)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
 		t.Fatalf("after the frame with no gap the mark of %s is %d, want none", sessionID, mark)
 	}
@@ -403,12 +412,14 @@ func TestTheAnswerMarkCoversOnlyTheNextFrame(t *testing.T) {
 			t.Fatalf("delete the stored message at %d: %v", seq, err)
 		}
 	}
+	sent = seriesValue(t, rig.met, outcomeSeries(outcomeSent))
 	rig.relays.setOwned(true)
 	gapped := standIn.receive(t, 1)[0]
 	if gapped.seq != later[1] {
 		t.Fatalf("the frame after the restart carries stream sequence %d, want %d", gapped.seq, later[1])
 	}
 	requireFrameGap(t, gapped, true)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	awaitCounts(t, rig.met, outcomeCounts{gapSeries: 2})
 }
 
@@ -437,10 +448,11 @@ func TestARefusedRegistrationCountsOnlyTheNoticeItSent(t *testing.T) {
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 		stored := deletedSession(t, rig, sessionID)
 		knownRecordWrittenUnder(t, rig, sessionID)
+		sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
 		rig.deps.consumers.beforeAnswer = func() {
 			rig.relays.setOwned(true)
 			requireFrameGap(t, standIn.receive(t, 1)[0], true)
-			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 		}
 		requireKnownRecordRefusal(t, rig.refusedSubscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)))
 		requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
@@ -494,6 +506,105 @@ func TestARegistrationOfTwoPassesCountsOneGap(t *testing.T) {
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 }
 
+// Two requests of one session may overlap before a consumer call or after the entry write.
+// The first holds that boundary while the second either waits for its registration lock or
+// reaches the same hook. The latter is the broken path: let it answer first so duplicate
+// gaps, or two different gaps sharing one mark, are deterministic rather than scheduler-dependent.
+func TestConcurrentRegistrationsSettleEachResumeGapOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		samePoint bool
+	}{
+		{"the same point before the consumer call", true},
+		{"different points before the answer", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOutcomeRig(t)
+			const sessionID = "ses_gap_concurrent"
+			gone := purgedSession(t, rig, sessionID)
+			freezeRegistrationBudgets(rig.deps)
+			reached, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			unhold := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(unhold)
+			passed := make(chan struct{}, 8)
+			var calls atomic.Int32
+			hook := func() {
+				if calls.Add(1) == 1 {
+					close(reached)
+					testwait.Receive(t, "the first registration's release", release)
+				} else {
+					passed <- struct{}{}
+				}
+			}
+			if row.samePoint {
+				rig.deps.consumers.beforeRegister = hook
+			} else {
+				rig.deps.consumers.beforeAnswer = hook
+			}
+			handler := subscribeHandler(rig.deps, "test-machine", rig.harness.config.logger)
+			request := func(body string) <-chan *httptest.ResponseRecorder {
+				done := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					r := httptest.NewRequest(http.MethodPost, subscribeRoute, strings.NewReader(body)).WithContext(testwait.Context(t))
+					r.Header.Set("Content-Type", "application/json")
+					w := httptest.NewRecorder()
+					handler(w, r)
+					done <- w
+				}()
+				return done
+			}
+			first := request(resumeAt(t, rig, sessionID, gone[0]))
+			testwait.Receive(t, "the first registration's held boundary", reached)
+			nextPoint := gone[0]
+			if !row.samePoint {
+				nextPoint = gone[1]
+			}
+			second := request(resumeAt(t, rig, sessionID, nextPoint))
+			overlapped := testwait.Until(t, "the second registration to wait or reach the held boundary", func() (bool, bool) {
+				locks := &rig.deps.consumers.registrationLocks
+				locks.mu.Lock()
+				waiting := locks.locks[sessionID] != nil && locks.locks[sessionID].users == 2
+				locks.mu.Unlock()
+				return len(passed) > 0, waiting || len(passed) > 0
+			})
+			var secondAnswer *httptest.ResponseRecorder
+			if overlapped {
+				secondAnswer = testwait.Receive(t, "the overlapping registration's answer", second)
+			}
+			// No global lock may keep another session from registering while this one waits.
+			other := testwait.Receive(t, "another session's independent registration", request(consumerRegistration("ses_gap_independent", "epoch-1")))
+			if other.Code != http.StatusOK {
+				t.Fatalf("the independent registration answered %d %s", other.Code, other.Body.String())
+			}
+			unhold()
+			firstAnswer := testwait.Receive(t, "the first registration's answer", first)
+			if secondAnswer == nil {
+				secondAnswer = testwait.Receive(t, "the second registration's answer", second)
+			}
+			for i, answer := range []*httptest.ResponseRecorder{firstAnswer, secondAnswer} {
+				var body struct {
+					Delivery struct {
+						Gap *bool `json:"gap"`
+					} `json:"delivery"`
+				}
+				want := i == 0 || !row.samePoint
+				if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &body) != nil || body.Delivery.Gap == nil || *body.Delivery.Gap != want {
+					t.Errorf("registration %d answered %d %s, want 200 with gap %t", i+1, answer.Code, answer.Body.String(), want)
+				}
+			}
+			want := float64(2)
+			if row.samePoint {
+				want = 1
+			}
+			requireCounts(t, rig.met, outcomeCounts{gapSeries: want})
+			requireToldPoint(t, rig, sessionID, nextPoint)
+		})
+	}
+}
+
 // The edge withholds a GitHub event for want of a fresh repository answer, and the session's next
 // frame carries Envoy-Gap with its reason, repository_withheld: a gap notice, counted once.
 func TestTheEdgeRepositoryGapIsAGapNotice(t *testing.T) {
@@ -511,6 +622,7 @@ func TestTheEdgeRepositoryGapIsAGapNotice(t *testing.T) {
 	requireStatus(t, edge.subscribe(t, token, sessionID, "notifications.github.acme.two.>"), http.StatusOK, "the registration of "+sessionID)
 	edge.repositories.failWith(http.StatusServiceUnavailable)
 	edge.clock.advance(edgeRepositoryAnswerLife + time.Second)
+	sent := seriesValue(t, met, outcomeSeries(outcomeSent))
 	edge.storeGithubEvent(t, "acme/two", "pr.1")
 	marker := storePRIVEvent(t, edge.relayRig, sessionID, "done-")
 	frames := standIn.receive(t, 1)
@@ -519,6 +631,133 @@ func TestTheEdgeRepositoryGapIsAGapNotice(t *testing.T) {
 	if reason := frames[0].msg.Header.Get(relayHeaderGapReason); reason != relayGapRepositoryWithheld {
 		t.Fatalf("the marker frame carries Envoy-Gap-Reason %q, want %s", reason, relayGapRepositoryWithheld)
 	}
-	awaitCounts(t, met, outcomeCounts{gapSeries: 1})
-	requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+	awaitCounts(t, met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
+	requireCounts(t, met, outcomeCounts{gapSeries: 1})
+}
+
+// (i) A stale pass. The relay loop's pass that the binding's gain makes reads the session's earlier
+// entry, another machine's, and finds the session not this listener's (relayCancelNotOurs); while
+// it stands between that read and its settle of the gap mark (beforeGapSettle), the session
+// registers here, and its 200 tells a gap: the mark stands answered, on the entry that registration
+// wrote. The stale pass leaves it, so the session's next frame, whose Envoy-Gap tells the same gap,
+// counts nothing: one gap in all.
+func TestAPassThatReadTheEarlierEntryLeavesAnAnswerMadeAfterTheWrite(t *testing.T) {
+	t.Parallel()
+	rig := newOutcomeRig(t)
+	const sessionID = "ses_gap_stale_pass"
+	var armed atomic.Bool
+	reached, resume := make(chan uint64, 1), make(chan struct{})
+	resumePass := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(resumePass)
+	rig.relays.beforeGapSettle = func(id string, why relayCancelReason, revision uint64) {
+		if id == sessionID && why == relayCancelNotOurs && armed.CompareAndSwap(true, false) {
+			reached <- revision
+			<-resume
+		}
+	}
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	stored := deletedSession(t, rig, sessionID)
+	registeredElsewhere(t, rig, sessionID)
+	armed.Store(true)
+	rig.relays.setOwned(true)
+	rejected := testwait.Receive(t, "the gain's pass of "+sessionID+" to read the other machine's entry", reached)
+	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)), true)
+	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
+	rig.relays.gaps.mu.Lock()
+	answer := rig.relays.gaps.marks[sessionID]
+	rig.relays.gaps.mu.Unlock()
+	if answer.mark != gapAnswered || rejected == 0 || answer.revision <= rejected {
+		t.Fatalf("answered mark %+v, rejected revision %d; want an answered mark of a later entry", answer, rejected)
+	}
+	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
+	resumePass()
+	requireFrameGap(t, standIn.receive(t, 1)[0], true)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
+	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
+	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
+		t.Fatalf("after the frame the mark of %s is %d, want none", sessionID, mark)
+	}
+}
+
+// (ii) A pass that rejects the answer's entry. A 200 that told a gap leaves the mark answered while
+// the relay loop is held, so no frame follows it; the session then moves to another machine, and
+// the pass at the release reads that later entry and finds the session not this listener's
+// (relayCancelNotOurs), which retires the mark. Registered here again, the session's next frame
+// tells its gap with Envoy-Gap, a notice of its own: two gaps in all.
+func TestAPassThatRejectsTheAnswersEntryRetiresItsMark(t *testing.T) {
+	t.Parallel()
+	rig := newOutcomeRig(t)
+	gate := newLoopGate(t, rig.relays)
+	rig.relays.setOwned(true)
+	const sessionID = "ses_gap_rejected_answer"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	gate.holdLoop(t, rig.relays)
+	stored := deletedSession(t, rig, sessionID)
+	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)), true)
+	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
+	if mark := gapMarkOf(rig, sessionID); mark != gapAnswered {
+		t.Fatalf("after the answer the mark of %s is %d, want answered", sessionID, mark)
+	}
+	registeredElsewhere(t, rig, sessionID)
+	gate.release()
+	testwait.Until(t, "the pass that read "+sessionID+"'s entry on "+elsewhereMachine+" to retire its answered mark", func() (gapMark, bool) {
+		mark := gapMarkOf(rig, sessionID)
+		return mark, mark == gapNone
+	})
+	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
+	rig.register(t, sessionID)
+	requireFrameGap(t, standIn.receive(t, 1)[0], true)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
+	requireCounts(t, rig.met, outcomeCounts{gapSeries: 2})
+}
+
+// (iii) A gain that read another holder. A 200 that told a gap while the listener did not hold the
+// binding leaves the mark answered, and the bind that then gains the binding read another process
+// holding it, which moves the bind epoch: that process may have sent the session the answer's pair.
+// The gain's relay's first frame tells the gap with Envoy-Gap, which counts as a notice of its own:
+// two gaps in all, where TestAnAnswerGapAndTheNextFrameGapAreOneNotice, whose gain read no holder,
+// counts one.
+func TestAGainThatReadAnotherHolderEndsAnEarlierAnswersPairing(t *testing.T) {
+	t.Parallel()
+	rig := newOutcomeRig(t)
+	holder := rig.relays.bindings
+	const sessionID = "ses_gap_answer_holder"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	stored := deletedSession(t, rig, sessionID)
+	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)), true)
+	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
+	if mark := gapMarkOf(rig, sessionID); mark != gapAnswered {
+		t.Fatalf("after the answer the mark of %s is %d, want answered", sessionID, mark)
+	}
+	acquisition := holder.acquire()
+	acquisition.read(&natsgo.ConsumerInfo{PushBound: true, Config: natsgo.ConsumerConfig{DeliverSubject: "another-process"}}, time.Now(), "")
+	acquisition.bound("this-process")
+	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
+	rig.relays.setOwned(true)
+	requireFrameGap(t, standIn.receive(t, 1)[0], true)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
+	requireCounts(t, rig.met, outcomeCounts{gapSeries: 2})
+	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
+		t.Fatalf("after the frame the mark of %s is %d, want none", sessionID, mark)
+	}
+}
+
+// A holder read before the answer cannot invalidate that answer when the acquisition eventually
+// binds. With no further holder read, the first frame and the answer still count as one notice.
+func TestAHolderReadBeforeAnAnswerDoesNotEndItsPairingAtBind(t *testing.T) {
+	t.Parallel()
+	rig := newOutcomeRig(t)
+	holder := rig.relays.bindings
+	acquisition := holder.acquire()
+	acquisition.read(&natsgo.ConsumerInfo{PushBound: true, Config: natsgo.ConsumerConfig{DeliverSubject: "another-process"}}, time.Now(), "")
+	const sessionID = "ses_gap_answer_after_holder_read"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	stored := deletedSession(t, rig, sessionID)
+	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)), true)
+	acquisition.bound("this-process")
+	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
+	rig.relays.setOwned(true)
+	requireFrameGap(t, standIn.receive(t, 1)[0], true)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
+	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 }

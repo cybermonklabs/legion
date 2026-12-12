@@ -9,10 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverSearchState holds search and related-item state shared by the server's handlers.
+// serverSearchState holds search, related-item and reference-read state shared by the server's
+// handlers.
 type serverSearchState struct {
 	// searchLogKey is the key a search's request line hashes its request under
 	// (searchRequestKey): 32 bytes from crypto/rand that register makes once, kept here and never
@@ -90,24 +92,45 @@ type serverSearchState struct {
 	// place under the id a create will write, as a refusal whose insert landed but whose answer the
 	// server never read.
 	nearCopyRowID func() string
+	// referencesBound overrides the bound an issue's references read runs under
+	// (referencesClosureAllowance); zero, which every server the deployment builds leaves it,
+	// means referencesClosureBound. Only a test sets it: a test server that sets
+	// none runs under testReferencesClosureBound (testServerOptions' referencesBound), so a read a
+	// loaded machine slows is not refused, and a test of the bound itself passes
+	// referencesClosureBound.
+	referencesBound time.Duration
 	// searchFallbackBudget overrides the keyword fallback's allowance for a search of the present.
 	// Zero, which every server the deployment builds leaves it, keeps searchTimeoutFallbackBudget
 	// after a meaning timeout with no hedge (searchFallbackAllowance), or the remaining time until
 	// the hedged search's original statement deadline (runHedgedMeaningSearch). A nonzero value
 	// sets that hedged deadline relative to the search's start, without changing the meaning bound.
-	// A search at a cut keeps its own share of the bound (searchBoundsAtACut). Only a test sets it,
-	// so a row that needs the fallback to finish need not race the wall clock.
+	// Only a test sets it, so a row that needs the fallback to finish need not race the wall clock.
+	// A search at a cut keeps its own share of the bound instead (searchBoundsAtACut), which
+	// searchCutKeywordBudget overrides.
 	searchFallbackBudget time.Duration
+	// slotWait overrides how long an interactive search waits in line for a meaning slot
+	// (meaningSlotWaitBound); zero, which every server the deployment builds leaves it, means
+	// meaningSlotWait. Only a test sets it: a row that must see a search take a slot that comes
+	// free, or leave the line when its client leaves, gives it pastTheRun, and a row of a busy
+	// search gives it a short wait it holds every slot through (search_busy_test.go), so none is a
+	// race against 2 s of wall clock.
+	slotWait time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
 	// statement and keyword fallback (searchBoundsAtACut); zero keeps searchStatementBound.
 	// Only a test sets it.
 	cutStatementBound time.Duration
+	// searchCutKeywordBudget overrides the part of that bound a search at a cut keeps for the
+	// keyword statement its meaning timeout falls back to (searchBoundsAtACut); zero, which every
+	// server the deployment builds leaves it, keeps searchKeywordBudgetAtACut. Only a test sets it,
+	// so a row that needs the fallback to finish need not race the wall clock. A test that wrote
+	// searchKeywordBudgetAtACut instead would change the budget under every test beside it.
+	searchCutKeywordBudget time.Duration
 	// termStats is the per-project term-statistics refreshes a related-item check started
 	// (ensureSearchTermStats), keyed by project, so a project's many checks start one.
 	termStats singleflight.Group
 	// readWorkers is an optional test barrier for read stages that can outlive their request.
 	// A nil barrier leaves their scheduling and the production path unchanged.
-	readWorkers *backgroundWork
+	readWorkers *duty.Work
 	// relatedRecordRetrying is how many records being retried in the background (retryRecord:
 	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
 	// connection right now, at most relatedRecordRetryLimit.

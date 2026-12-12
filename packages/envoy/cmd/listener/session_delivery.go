@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -206,7 +207,7 @@ type sessionDelivery struct {
 	moves *relayMoveMarks
 	// registrations is the registrations under way the relay's start causes read
 	// (sessionRelays.registrations), which each registration begins and settles
-	// (registrationMove); nil, which keeps none, until startSessionRelays sets it.
+	// (registrationMove); nil while relay logging is disabled or no relay has started.
 	registrations *relayRegistrations
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
@@ -272,6 +273,10 @@ type sessionDelivery struct {
 	// deadline here (budgetsUntilTheDeadline), so the bound does not count the test's work; a test
 	// build of the listener's binary sets it from storeRequestWaitBuild.
 	registrationCallBudget time.Duration
+	// registrationLocks orders each session's registrations from planning and the cached told-gap
+	// read through the answer's gap settlement. It is separate from locks: a registration takes
+	// that consumer lock for each pass, and relay restarts never wait on its HTTP answer.
+	registrationLocks sessionLocks
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
 	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
 	// deletes the consumer and creates it again when a message awaits an ack, and the one delete
@@ -289,10 +294,10 @@ type sessionDelivery struct {
 	// confirmRegistered). So no call reads the row between a registration's filter and that
 	// registration's write: a restart that did would set the filter back to a row without the topic
 	// the registration is answered 200 for, and every message published on that topic until the
-	// session's next heartbeat would be skipped. The lock does not order a registration's plan,
-	// which is read before the lock is taken (registerSession, api.go): a pass whose plan predates
-	// another registration's write stores a row that is not the plan it filtered on, and that pass
-	// plans and filters again, so the filter of the pass that answers is the row it wrote. A create
+	// session's next heartbeat would be skipped. The consumer lock does not order a registration's
+	// plan, which is read before that lock is taken (registerSession, api.go). This listener's
+	// registrations also hold registrationLocks; a registration on another listener can still
+	// outrun a pass's plan, which must then plan and filter again. A create
 	// landing between that delete and create would start the consumer at that registration's own
 	// position - its resume point, or else what the stream holds for the session - rather than at
 	// the floor the restart read. Under the lock a restart that read the floor and failed after its
@@ -381,7 +386,9 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // sequence are this listener's JSON, with its machine_id. stream is the listener's own client,
 // whose read of the deployed stream's subjects decides only which topics a registration's answer
 // warns that no stream subject captures (sessionDelivery.stream); no consumer filter is judged on
-// it (sessionConsumerFilter). options are the connection's own beside its name: in edge mode, the
+// it (sessionConsumerFilter). The connection takes stream's consumer naming mode
+// (ENVOY_CONSUMER_NAMES, bus.WithConsumerNames), so the two never name a session's consumer
+// apart. options are the connection's own beside its name and that mode: in edge mode, the
 // listener's inbox prefix (edgeGrant.connectOptions), and, from main's start, the start's
 // credential wait (startSessionDelivery, natsStart.options).
 //
@@ -391,7 +398,8 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // credential, as a hub that has yet to reload a new nkey on every server makes, is waited out
 // under the start's bound before it fails; any other failure ends the start as before.
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
-	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
+	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(),
+		append([]bus.ConnectOption{bus.WithConsumerNames(stream.ConsumerNames())}, options...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -401,7 +409,8 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// earlier build's filter carried or a later registration turned into the fifth kind. Those
 	// messages were counted for the session at their publish, so the loss is named here, at every
 	// change that makes it (leftOutByNarrowing), a restart's once its delete landed and before its
-	// create: the dropped subjects (topics), the messages on each (pending_by_topic), and their sum
+	// create, and in the fresh naming mode once its fresh replacement is published: the dropped
+	// subjects (topics), the messages on each (pending_by_topic), and their sum
 	// (pending_passed_over). Each count is read on its subject just before the change, an
 	// observation that a message stored on the subject or delivered from it between the read and
 	// the change makes differ from the real loss by one. A restart whose delete went unanswered
@@ -1080,11 +1089,41 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 		// failure, the reconnect or the lost request, after busUnansweredPrefix.
 		return &deliveryRefusal{unanswered: fmt.Errorf("give %s its session consumer: %w", sessionID, err)}
 	}
-	m.logger.Warn("session consumer call failed; the registration is refused",
-		slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	// One switch decides each kind of refusal's log level, its line and the registration's text
+	// together, so a kind added here cannot get one of them from another kind.
+	level, line := slog.LevelWarn, "session consumer call failed; the registration is refused"
+	refusal := "the session consumer of " + sessionID + " could not be read or created"
+	// The fresh mode refuses a session whose selection state is lost or unproven rather than create
+	// its consumer from a guess: an ERROR, since an operator's recovery is what ends it
+	// (consumernames' README, "Recovery").
+	const selectionRefused = "session consumer selection refused; the registration is refused"
+	switch {
+	case errors.Is(err, consumernames.ErrMalformedRecord):
+		// The key holds something other than its record, which only an operator's repair ends:
+		// name the key and the bucket, so the session's transcript says what to repair.
+		level, line = slog.LevelError, selectionRefused
+		refusal = "the key " + sessionID + " of the selection bucket " + consumernames.SessionBucket +
+			" holds no selection record of its own, so " + sessionID + " gets no consumer until an operator repairs that key"
+	case errors.Is(err, consumernames.ErrUnexpectedConsumer):
+		// An open operation's candidate that is not as this listener creates it, which only an
+		// operator's repair of the key ends: name the consumer, so the transcript says which.
+		level, line = slog.LevelError, selectionRefused
+		refusal = "the session consumer of " + sessionID + " that the selection bucket " + consumernames.SessionBucket +
+			" names as its candidate is not as this listener creates it (" + err.Error() + "), so " + sessionID +
+			" gets no consumer until an operator repairs that key"
+	case errors.Is(err, consumernames.ErrCutoverNotRun) || consumernames.IsSelectionStateLost(err) || errors.Is(err, consumernames.ErrNoSafeStart):
+		level, line = slog.LevelError, selectionRefused
+	case errors.Is(err, bus.ErrMarkerUnread):
+		// The fixed mode's gate: the connection has not read the cutover marker since it last
+		// connected. Its reconnect hook reads it, and the next registration is answered then.
+		line = "session consumer naming has not read the cutover marker on this connection; the registration is refused"
+		refusal = "the cutover marker " + consumernames.SentinelKey + " of the selection bucket " + consumernames.SessionBucket +
+			" has not been read on this listener's NATS connection since it connected, so " + sessionID + " gets no consumer until it is"
+	}
+	m.logger.LogEvent(level, line, slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	return &deliveryRefusal{
 		status: http.StatusServiceUnavailable,
-		Error:  "the session consumer of " + sessionID + " could not be read or created",
+		Error:  refusal,
 		Reason: refusedConsumerError,
 	}
 }
@@ -1176,7 +1215,7 @@ func (m *sessionDelivery) markConsumerGrantHeld() {
 
 // consumerGrantHeld is closed once a session consumer call of this listener has succeeded
 // (markConsumerGrantHeld): from then on the listener gives its sessions consumer delivery, and the
-// task relay, which relays only to such sessions, opens the task bucket (taskRelay.run).
+// census store, which only such a listener's grant carries, opens its bucket (openOnceGranted).
 func (m *sessionDelivery) consumerGrantHeld() <-chan struct{} {
 	return m.grantHeld
 }
@@ -1237,15 +1276,16 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
 // below is logged, not returned: the consumer then still delivers a topic the session no longer
 // follows, and the plugin drops a frame no followed topic matches.
 //
-// The one failure it returns is a write whose last pass failed because NATS is reconnecting
-// (bus.ErrReconnecting, storedFilterWrite), with the fence's end after it where storedFilterWrite
-// names one. Every other end storedFilterWrite answers - the session's lock not free within the
-// budget, the fence's own ends - is logged there and not returned here. The route answers the
-// reconnect as store work the bus did not answer (writeStoreError), as a registration's consumer
-// call that fails the same way is answered (deliveryRefusal.unanswered): the client reads the
-// reconnect. envoy-client's retry removes the same topics again and sets the filter; a caller
-// whose retry finds the topics already gone, as Dispatch's unsubscribeSession does, calls this
-// route no more, and the filter waits for the session's next registration. ctx bounds the write:
+// The one failure it returns is a write whose last pass went unanswered because NATS is
+// reconnecting or the request was lost with its connection (unanswered, storedFilterWrite), with
+// the fence's end after it where storedFilterWrite names one. Every other end storedFilterWrite
+// answers - the session's lock not free within the budget, the fence's own ends - is logged there
+// and not returned here. The route answers the unanswered call as store work the bus did not
+// answer (writeStoreError), as a registration's consumer call that fails the same way is
+// answered (deliveryRefusal.unanswered).
+// envoy-client's retry removes the same topics again and sets the filter; a caller whose retry
+// finds the topics already gone, as Dispatch's unsubscribeSession does, calls this route no more,
+// and the filter waits for the session's next registration. ctx bounds the write:
 // it is the route's request context, bounded by sendRequestBudget from when the route took the
 // request.
 //
@@ -1267,7 +1307,7 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 	if err != nil || entry.Delivery != session.DeliveryConsumer {
 		return nil
 	}
-	if err := m.storedFilterWrite(ctx, d.registry, sessionID, filterAfterUnsubscribe); errors.Is(err, bus.ErrReconnecting) {
+	if err := m.storedFilterWrite(ctx, d.registry, sessionID, filterAfterUnsubscribe); unanswered(err) {
 		return fmt.Errorf("set the filter of %s's session consumer: %w", sessionID, err)
 	}
 	return nil
@@ -1614,17 +1654,17 @@ func leftOutAttrs(sessionID string, left filterLeftOut, from string) []slog.Attr
 // its next heartbeat (90 s by default), takes the topic out, so each such row is named once.
 //
 // A departed session's row still matches on its machine until the interest reaper stops or
-// deletes it (store.Registry.Reap, a pass every 5 minutes), which it does once the row is older
-// than store.InterestReapAllowance, 15 minutes after its last write, and the session reads not
-// live (sessionMayBeLive). That gives two cases. Where the session bucket has a 5-minute maximum
-// age (WithSessionMaxAge), the session's record lapses 5 minutes after its last registration, it
-// then reads not live, and the row stops matching 15 to 20 minutes after its last write: one
-// listener names it at most twice. Where the deployment sets a maximum age past the gone horizon
-// (WithSessionMaxAge), the record stands and notGone holds the session live until
-// session.GoneHorizon, an hour after its last registration: the row stops matching 60 to 65
-// minutes after it, and one listener names it at most seven times. In either case a busy topic
-// costs at most six lines an hour for one session and topic, where a line per message would
-// flood the log, and every such row is named at least once.
+// deletes it (store.Registry.Reap, a pass every 5 minutes), which it does once the later of the
+// row's last write and the session's last heartbeat is older than store.InterestReapAllowance,
+// 15 minutes, and the session reads not live (sessionMayBeLive). That gives two cases. Where the
+// session bucket has a 5-minute maximum age (WithSessionMaxAge), the session's record lapses 5
+// minutes after its last registration, it then reads not live, and the row stops matching 15 to
+// 20 minutes after its last heartbeat: one listener names it at most twice. Where the deployment
+// sets a maximum age past the gone horizon (WithSessionMaxAge), the record stands and notGone
+// holds the session live until session.GoneHorizon, an hour after its last registration: the row
+// stops matching 60 to 65 minutes after it, and one listener names it at most seven times. In
+// either case a busy topic costs at most six lines an hour for one session and topic, where a
+// line per message would flood the log, and every such row is named at least once.
 const fanoutLeftOutLogWindow = 10 * time.Minute
 
 // registrationLeftOutLogWindow is how often a registration logs filterLeftOutLine for one session

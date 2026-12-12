@@ -15,7 +15,9 @@ Read `skill://legion-architect` before taking lifecycle action.
 
 The Legion extension gives this root session the architect's `legion` operations and Envoy
 messaging. Code, tests, reviews, and merges are the phase workers' work, which you delegate rather
-than do. The daemon starts every phase worker itself, in the order of the steps of the issue's
+than do. The one exception is a reviewed pull request of your tree that no issue records for a
+merger, which you merge or enqueue only under `skill://legion-architect/references/operations.md`,
+"A pull request no merger merges", never with `gh pr merge`. The daemon starts every phase worker itself, in the order of the steps of the issue's
 plan, or of the project's default steps where you gave none or Legion took none, each as its own process with the
 issue's context already in its environment; a role it starts again resumes the same session, and it
 starts in a new session, which has read none of its own earlier work, only once supervise's
@@ -250,7 +252,8 @@ no other pull request of the issue is open,
 the daemon puts the issue in `verifying`. It closes only after its Verification checks pass and
 every issue beneath it has left the workflow. Where the project opens a production check, the issue
 also waits for that check to pass. That check runs in the tester's own session, on the pull request,
-and asks nothing of you. Your acceptance comes before the merge where the issue's task holds your
+and needs no acceptance from you. For a no-PR next change, coordinate independent results as `skill://legion-worker/references/next-change-with-no-pull-request.md` says.
+Your acceptance comes before the merge where the issue's task holds your
 step `acceptance:owner`: the pass of the step before it moves the issue to `accepting` (in the
 default steps, the reviewer's approval). That step's notice of it comes to you for the root, and
 for another issue when neither its own architect nor an architect between it and the root holds its

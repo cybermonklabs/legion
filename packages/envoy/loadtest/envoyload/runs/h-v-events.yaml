@@ -1,7 +1,8 @@
-# h-v-events at the head, side A's clauses: 30 minutes after a 2-minute ramp at the one-times
-# profile, with each event of R3 once. The rolling restart and the replica kill each store a stated
-# number of messages to the moved sessions after the move. README "The checks of side A".
-checks: [h-v-events]
+# h-v-event-faults at the head: 30 minutes after a 2-minute ramp at the one-times profile, with
+# each event of R3 once and the core observer alone. The rolling restart and the replica kill each
+# store a stated number of messages to the moved sessions after the move. README "The checks of
+# side A".
+checks: [h-v-event-faults]
 driver: listener
 executor: load
 seed: 20261201

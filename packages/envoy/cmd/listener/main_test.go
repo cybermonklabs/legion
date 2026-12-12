@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -82,7 +82,7 @@ func TestStartingGate_Open_PassesThrough(t *testing.T) {
 // open gate serves logs nothing.
 func TestStartingGateLogsEachRefusedRequest(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
+	var buf markedLog
 	gate := newStartingGate("v1", logging.NewWithWriter("test", &buf))
 
 	rr := httptest.NewRecorder()
@@ -127,7 +127,7 @@ func TestStartingGateLogsEachRefusedRequest(t *testing.T) {
 func TestHealthz_Starting_Returns200WithJSON(t *testing.T) {
 	t.Parallel()
 	var state atomic.Pointer[listenerDeps]
-	handler := healthzHandler(&state, nil)
+	handler := healthzHandler(&state, nil, nil)
 
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, httptest.NewRequest("GET", "/healthz", nil))
@@ -177,7 +177,7 @@ func TestFullMux_StartingState(t *testing.T) {
 	var state atomic.Pointer[listenerDeps]
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", healthzHandler(&state, nil))
+	mux.HandleFunc("/healthz", healthzHandler(&state, nil, nil))
 
 	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
 
@@ -4109,9 +4109,9 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 		roleKeptSweepWalked:   met.NewCounter("test_role_kept_sweep_walked", "test"),
 		roleKeptSweepPasses:   met.NewCounter("test_role_kept_sweep_passes", "test"),
 		roleKeptSweepHoldAge:  met.NewGauge("test_role_kept_sweep_hold_age", "test"),
-		publishDeadLetter:     client.PublishStoredAs,
-		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAckKeptFor,
+		publishDeadLetter:     client.PublishStoredAsBy,
+		publishExpiryNotice:   client.PublishKeptCopyExpiryBy,
+		keepPublish:           client.PublishStoredAckKeptForBy,
 		// The handler refuses a config without its set of held-back agent messages, its kept-lane
 		// drain guards or its followed-topic wake memo, as main.go's always has all three; the
 		// harness's two handlers share these as main.go's do. The harness sets no agent wait, so
@@ -4233,7 +4233,7 @@ func (h listenerDeliveryHarness) registerConsumerTarget(t *testing.T, sessionID,
 // inlineForward is a role forward seam (listenerDeliveryHandlerConfig.forwardRole) whose publish
 // always succeeds and whose wait is forward: a test that stands in for the stream's answer.
 func inlineForward(forward func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) error) roleForwardStart {
-	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, _ bus.Keep) (func() (bus.StoredAck, error), error) {
+	return func(_ bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, _ bus.Keep, _ bus.PublishObserver) (func() (bus.StoredAck, error), error) {
 		return func() (bus.StoredAck, error) { return bus.StoredAck{}, forward(subject, item, msgID, timeout) }, nil
 	}
 }
@@ -4389,7 +4389,7 @@ func TestHealthzConsumerLag(t *testing.T) {
 	var state atomic.Pointer[listenerDeps]
 	state.Store(deps)
 	// Reuse one handler so a closure-local cached answer cannot hide behind a new handler.
-	handler := healthzHandler(&state, nil)
+	handler := healthzHandler(&state, nil, nil)
 
 	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
 	defer cancel()
@@ -5075,7 +5075,7 @@ func TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault(t *testing.
 			testwait.Bubble(t, func(t testing.TB) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				var logs bytes.Buffer
+				var logs logtest.Buffer
 				var mu sync.Mutex
 				rebuilt := false
 				probe := func() error {
@@ -5154,7 +5154,7 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 		stuck := errors.New("durable consumer not found")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		rebuild := func() error {
 			cancel()
 			return fmt.Errorf("rebind durable consumer: %w", context.Canceled)
@@ -5345,12 +5345,6 @@ func setupTestNATS(t *testing.T) *bus.Client {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const listenerTestParallelism = 8
 
-// listenerTestAccounts is how many accounts the package's shared NATS server declares when it
-// starts (TestMain, testmain_test.go). A run asks for about 600, one for each test and subtest that
-// calls testnats.URL; a server that starts with fewer declares more by a reload, which holds every
-// client of the server for up to 1.7 s while parallel tests run beside it (testnats.Accounts).
-const listenerTestAccounts = 1024
-
 // openInterestRegistryAlone opens the interest registry, as the listener opens it, on a connection
 // of its own to client's server, and waits for its cache. Its KV watchers read through that
 // connection alone, so closing it ends them while client stays connected
@@ -5529,7 +5523,7 @@ func TestHealthzAnswersUnhealthyWhileTheInterestWatcherIsDead(t *testing.T) {
 	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, consumer: "listener-healthz-interest"})
 	get := func() (int, map[string]any) {
 		recorder := httptest.NewRecorder()
-		healthzHandler(&state, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		healthzHandler(&state, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var body map[string]any
 		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
 		return recorder.Code, body
@@ -5713,13 +5707,15 @@ func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGon
 
 // The listener keeps no last-seen memory of its own: it opens the session registry on
 // session.LastSeenMemory, the package's own value, which must outlast both deadlines the
-// listener reads a departed session's last heartbeat for. The interest reaper can hold a dead
-// session's row unchanged until store.InterestReapAllowance after its last write, and
-// /v1/interests/ gives that row's session its real last heartbeat; and a refusal for a session
-// past the gone horizon says when it last registered. A retention shorter than either leaves
-// an unstopped row listed with no heartbeat to give and a gone session's refusal unable to say
-// when it was last seen. A row the reaper has stopped can outlast this memory and keeps its
-// own last write as updated_at.
+// listener reads a departed session's last heartbeat for. The interest reaper holds a dead
+// session's row unchanged until store.InterestReapAllowance after the later of its last write and
+// that heartbeat, which it reads for the grace (sessionLastHeartbeat), and /v1/interests/ gives
+// that row's session its real last heartbeat; and a refusal for a session past the gone horizon
+// says when it last registered. A retention shorter than either leaves an unstopped row listed
+// with no heartbeat to give, its grace counted from its last write alone, and a gone session's
+// refusal unable to say when it was last seen. A row the reaper has stopped can outlast this
+// memory: its updated_at is the time the stop wrote, the later of its last write and that
+// heartbeat, or the stop's own time where the listener knew no heartbeat.
 func TestTheRegistrysLastSeenMemoryOutlastsWhatTheListenerReadsItFor(t *testing.T) {
 	t.Parallel()
 	if allowance := store.InterestReapAllowance(store.InterestReapGrace); session.LastSeenMemory <= allowance {

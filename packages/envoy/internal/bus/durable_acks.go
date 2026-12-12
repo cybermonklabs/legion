@@ -5,6 +5,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/servicedurables"
 )
@@ -76,7 +77,43 @@ func (a *DurableAcks) count(durable, outcome string) {
 // IsServiceDurable reports whether info, a consumer of the stream, is a service durable
 // (docs/architecture.md, "Service durables"): it has a durable name, which a passed-over counter
 // (pendingOn makes one with Name alone) and an operator's ephemeral consumer lack, and it is
-// neither a session's consumer (SessionConsumerName) nor the census's own (CensusDurable).
+// neither a session's consumer, of the fixed naming (SessionConsumerName) or of the fresh one as
+// SessionConsumerSets takes it (freshSessionOf), nor the census's own (CensusDurable).
 func IsServiceDurable(info *jetstream.ConsumerInfo) bool {
-	return info.Config.Durable != "" && !strings.HasPrefix(info.Name, sessionConsumerPrefix) && info.Name != CensusDurable
+	return info.Config.Durable != "" && !strings.HasPrefix(info.Name, sessionConsumerPrefix) && freshSessionOf(info) == "" && info.Name != CensusDurable
+}
+
+// ServiceDurable is a service durable as the census and the floor counting take it from a read of
+// the stream's consumer list (ServiceDurableOf): the logical durable a physical consumer is one
+// incarnation of.
+type ServiceDurable struct {
+	// Logical is the durable's logical name, which its value of the durable label comes from
+	// (servicedurables.Label) and which every incarnation of it shares: the consumer's own name,
+	// but for a fresh name of a durable whose selection record the session consumers' selection
+	// bucket keeps, which is the name before its '~' (consumernames.LogicalOf).
+	Logical string
+	// SelectionKey is the key of that record (consumernames.DurableKey of Logical), which selects
+	// the one incarnation that is the durable, and "" for a durable no such record selects: one of
+	// a fixed name, the only incarnation of its logical name.
+	SelectionKey string
+}
+
+// ServiceDurableOf is info's identity as a service durable, and false where info is no service
+// durable (IsServiceDurable). A fresh name (<durable>~<random>, consumernames.FreshName) is an
+// incarnation of its durable where the session store's family owns it under the durable's key, as
+// the creator's owner check judges it (consumernames.OwnsFamily of consumernames.SessionFamily):
+// the key is a listener's own durable's (consumernames.DurableNaming), and the consumer's metadata
+// names that durable. The listener's own durable is the one service durable the fresh naming
+// reaches; any other name, one that only looks fresh among them, is its own logical name.
+func ServiceDurableOf(info *jetstream.ConsumerInfo) (ServiceDurable, bool) {
+	if !IsServiceDurable(info) {
+		return ServiceDurable{}, false
+	}
+	if logical := consumernames.LogicalOf(info.Name); logical != info.Name {
+		key := consumernames.DurableKey(logical)
+		if consumernames.OwnsFamily(consumernames.SessionFamily, key, info) == nil {
+			return ServiceDurable{Logical: logical, SelectionKey: key}, true
+		}
+	}
+	return ServiceDurable{Logical: info.Name}, true
 }

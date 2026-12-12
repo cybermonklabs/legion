@@ -301,14 +301,15 @@ func sweptRoleWakeID(role string, now time.Time) string {
 // (raiseKeptRoleWake, keptLaneWakesItsRole). A report the bus refuses before it sends anything,
 // because the deployed stream does not capture bus.LegionWakeTopic, as a read of its subjects made
 // for the publish confirms (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck), is such a
-// report.
+// report. The report is the kept-role sweep's own publish, so its operation counts under
+// bus.CallerKeptLane.
 func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, role string, now time.Time) {
 	if client == nil {
 		return
 	}
 	key := sweptRoleWakeID(role, now)
 	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli()}
-	if err := storeKeyedWake(lifetime, clk, client, logger, report, key); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
+	if err := storeKeyedWake(lifetime, clk, client, logger, bus.CallerKeptLane, report, key); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
 		logger.Warn("legion wake report not published", slog.String("kind", report.Kind),
 			slog.String("role", role), slog.String("session", report.Session), slog.String("topic", report.Topic),
 			slog.Int("attempts", 1), slog.String("dedupe_key", key), slog.String("error", err.Error()))
@@ -318,16 +319,17 @@ func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus
 var errWakeReportNotBuilt = errors.New("the wake report could not be built")
 
 // storeKeyedWake attempts one stored publish, bounded by wakeReportAttemptBound on clk and by
-// lifetime. It uses key as both the message ID and envelope dedupe key. The two success lines
-// distinguish a new report from one JetStream already holds.
-func storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string) error {
+// lifetime, as a publish of caller: the sweep's role report passes bus.CallerKeptLane, and a
+// followed topic's report bus.CallerStoredPublish. It uses key as both the message ID and envelope
+// dedupe key. The two success lines distinguish a new report from one JetStream already holds.
+func storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, caller bus.JetStreamCaller, report wakeReport, key string) error {
 	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
 	if !ok {
 		return errWakeReportNotBuilt
 	}
 	ctx, cancel := clk.WithTimeout(lifetime, wakeReportAttemptBound())
 	defer cancel()
-	ack, err := client.PublishStoredAck(ctx, bus.LegionWakeTopic, item, key)
+	ack, err := client.PublishStoredAckBy(ctx, caller, bus.LegionWakeTopic, item, key)
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -56,7 +57,7 @@ func kindOf(corpus searchCorpus) map[string]string {
 }
 
 // resultKinds is the kind of each hit, in the order the page lists them.
-func resultKinds(results []model.SearchResult) []string {
+func resultKinds(results []displaymodel.SearchResult) []string {
 	kinds := make([]string, 0, len(results))
 	for _, result := range results {
 		kinds = append(kinds, result.Kind)
@@ -67,7 +68,7 @@ func resultKinds(results []model.SearchResult) []string {
 // kindsPresent is the kinds a page holds, sorted. A test about which kinds a search ranks says
 // nothing about the order they come back in: every match is ranked on one list by one score
 // (searchFusedSQL), so what leads is the best match and not the first kind.
-func kindsPresent(results []model.SearchResult) []string {
+func kindsPresent(results []displaymodel.SearchResult) []string {
 	return slices.Sorted(slices.Values(resultKinds(results)))
 }
 
@@ -149,7 +150,7 @@ func TestSearchByKindKeepsTheProjectLimitAndOffsetRules(t *testing.T) {
 		t.Fatalf("scoped hit owner = %#v, want %s", scoped.Results[0].Owner, first.issueKey)
 	}
 
-	page := func(offset int) model.SearchResponse {
+	page := func(offset int) displaymodel.SearchResponse {
 		t.Helper()
 		body := searchResponse(t, handler, fmt.Sprintf("q=astrolabe&kind=issue&limit=1&offset=%d", offset))
 		if len(body.Results) != 1 || body.Total != 2 || body.Reachable != 2 || body.Limit != 1 || body.Offset != offset {
@@ -287,17 +288,21 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 
 	kinds, _ := parseSearchKinds([]string{"ask"})
 	statements := kinds.statements()
+	every := searchKinds(0).statements()
 	// Binding nothing is read as binding what the unfiltered statement binds: the filter adds no
 	// parameter of its own, whatever numbers the statement already carries.
-	if got, want := highestParameter(statements.keyword), highestParameter(searchQuery); got != want {
-		t.Fatalf("the keyword statement over one kind binds up to $%d, searchQuery up to $%d", got, want)
+	if got, want := highestParameter(statements.keyword), highestParameter(every.keyword); got != want {
+		t.Fatalf("the keyword statement over one kind binds up to $%d, every kind's up to $%d", got, want)
+	}
+	if got, want := highestParameter(statements.bm25Read), highestParameter(every.bm25Read); got != want {
+		t.Fatalf("the bm25 read over one kind binds up to $%d, every kind's up to $%d", got, want)
 	}
 	// The three meaning statements are the three project scopes, each over this set's kinds, so
 	// each is compared with the unfiltered text of its own scope.
 	meanings := [...][2]string{
-		{statements.meaningEvery, searchQueryMeaning},
-		{statements.meaningScoped, searchQueryMeaningScoped},
-		{statements.meaningJoined, searchQueryMeaningJoined},
+		{statements.meaningEvery, every.meaningEvery},
+		{statements.meaningScoped, every.meaningScoped},
+		{statements.meaningJoined, every.meaningJoined},
 	}
 	for _, pair := range meanings {
 		if got, want := highestParameter(pair[0]), highestParameter(pair[1]); got != want {
@@ -310,14 +315,18 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 	if !strings.Contains(statements.keyword, "kind in ('issue', 'document', 'comment', 'message')") {
 		t.Fatal("the keyword statement does not carry the kinds it leaves out as literal SQL")
 	}
-	// The set that leaves nothing out runs the statements as they stand: statements() builds
-	// every set the same way, and an empty exclusion makes those bytes, so a search naming no
-	// kind runs the text the pool has always prepared, in each of the three scopes.
-	every := searchKinds(0).statements()
-	if every.keyword != searchQuery || every.meaningEvery != searchQueryMeaning ||
-		every.meaningScoped != searchQueryMeaningScoped ||
-		every.meaningJoined != searchQueryMeaningJoined {
-		t.Fatal("every kind runs other text than the statements the pool prepares")
+	// The bm25 read keeps the kinds the search asks for, so its depth is theirs alone.
+	if !strings.Contains(statements.bm25Read, "s.kind in ('ask')") {
+		t.Fatal("the bm25 read does not carry the kind it asks for as literal SQL")
+	}
+	// The set that leaves nothing out runs the statements with no kind filter at all: statements()
+	// builds every set the same way, and an empty exclusion writes none, so a search naming no kind
+	// runs text that filters no kind, in each of the three scopes and its bm25 read.
+	fields := every.fields()
+	for _, text := range append(fields[:], searchStatementField{"bm25Read", every.bm25Read}) {
+		if strings.Contains(text.text, "kind in (") {
+			t.Fatalf("every kind's %s carries a kind filter", text.name)
+		}
 	}
 }
 

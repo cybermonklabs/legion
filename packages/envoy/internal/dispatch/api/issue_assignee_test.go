@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type assigneeIssue struct {
@@ -423,7 +424,7 @@ func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
 func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), Deps{
+	testcleanup.Add(t, Register(mux, t.Context(), Deps{
 		Store:    storetest.Open(t),
 		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
 	}).Wait)
@@ -509,7 +510,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 				return dispatchRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "alice")
 			},
 			kind:   "user",
-			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0},
+			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate},
 		},
 		{
 			name: "a personal token holding both scopes",
@@ -537,6 +538,15 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			},
 			kind:   "agent",
 			scopes: []string{model.ScopeP0},
+		},
+		{
+			name: "a personal token holding issue-create alone",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopeIssueCreate)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopeIssueCreate},
 		},
 		{
 			name: "a personal token holding person, approve and p0",

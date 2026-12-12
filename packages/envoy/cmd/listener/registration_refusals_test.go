@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // architectureDoc is packages/envoy/docs/architecture.md, from this package's directory.
@@ -133,4 +136,55 @@ func TestARepairedConsumerIsCountedARepairRestart(t *testing.T) {
 	if got := seriesOf(t, text, consumerRestartsMetric)[`reason="`+consumerRestartRepair+`"`]; got != 1 {
 		t.Fatalf("%s serves no repair restart of 1:\n%s", consumerRestartsMetric, text)
 	}
+}
+
+// errReadContext holds the first Err after it has read the run's state. Cancellation can then
+// happen before restartFailed uses that reading, without relying on a scheduler window.
+type errReadContext struct {
+	context.Context
+	once      sync.Once
+	afterRead func()
+}
+
+func (c *errReadContext) Err() error {
+	err := c.Context.Err()
+	c.once.Do(c.afterRead)
+	return err
+}
+
+func TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	counts := newSessionConsumerCounts(met)
+	const stopped, genuine = "ses_missing_stopped", "ses_missing_genuine"
+	counts.foundNone(context.Background(), stopped)
+	counts.foundNone(context.Background(), genuine)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	read, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	unhold := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unhold)
+	held := &errReadContext{Context: ctx, afterRead: func() {
+		close(read)
+		testwait.Receive(t, "the missing discovery's context read to continue", release)
+	}}
+	relays := &sessionRelays{delivery: &sessionDelivery{consumerCounts: counts}, logger: logging.NewWithWriter("test", &strings.Builder{})}
+	done := make(chan relayOutcome, 1)
+	go func() {
+		_, _, outcome := relays.restartFailed(held, stopped, bus.ErrSessionConsumerNotFound)
+		done <- outcome
+	}()
+	testwait.Receive(t, "restartFailed to read an uncanceled run", read)
+	cancel()
+	counts.left(stopped)
+	unhold()
+	if outcome := testwait.Receive(t, "the stopped missing discovery to return", done); outcome != relayEnded {
+		t.Fatalf("the stopped restart answered %v, want relayEnded", outcome)
+	}
+	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerMissingMetric: 2})
+	counts.registered(stopped, true)
+	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerRestartsMetric + `{reason="lost"}`: 0})
+	counts.registered(genuine, true)
+	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerRestartsMetric + `{reason="lost"}`: 1})
 }

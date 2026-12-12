@@ -170,8 +170,6 @@ func TestTheFixtureCorpusIsTheCommittedFixturesByteForByte(t *testing.T) {
 		for _, value := range document["deliveries"].([]any) {
 			delete(value.(map[string]any), "body_bytes")
 		}
-		document["source"] = "generator"
-		document["generator"] = map[string]string{"command": "test-generator", "commit": strings.Repeat("a", 40)}
 		document["future_metadata"] = "kept in the staged manifest"
 		raw, err = json.Marshal(document)
 		if err != nil {
@@ -184,7 +182,7 @@ func TestTheFixtureCorpusIsTheCommittedFixturesByteForByte(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Source != "generator" || len(got.Deliveries) != 35 || !bytes.Equal(files["manifest.json"], raw) {
+		if got.Source != "fixtures" || len(got.Deliveries) != 35 || !bytes.Equal(files["manifest.json"], raw) {
 			t.Fatal("optional byte counts or unknown metadata changed the corpus")
 		}
 		file := manifest.Deliveries[0].BodyFile

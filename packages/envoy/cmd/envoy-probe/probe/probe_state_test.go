@@ -43,16 +43,31 @@ const (
 // stubListener is the listener a row's probe calls: it records the text of each message sent on
 // each path, and each role release, and answers a send or a publish with the status the row set
 // (200 until it sets one), or a redirect to the URL the row set, after calling during with the
-// message, when set, while the probe waits for the answer.
+// message, when set, while the probe waits for the answer. It records each registration and each
+// claim, and answers the registrations the row has it refuse (refuseRegistrations) and the claims
+// it has it refuse (refuseClaims) 503. It answers the role's lookup (GET /v1/roles/<role>), which
+// it counts, from its own state: 200 naming the session and client instance of the newest claim it
+// granted while that claim stands, and 404 before any, after a release it answered 200, and after
+// the row drops the claim (dropClaim).
 type stubListener struct {
 	server *httptest.Server
 
-	mu       sync.Mutex
-	status   [len(paths)]int
-	redirect [len(paths)]string
-	texts    [len(paths)][]string
-	released []listenerwire.UnsubscribeRequest
-	during   func(path int, text string)
+	mu            sync.Mutex
+	status        [len(paths)]int
+	redirect      [len(paths)]string
+	texts         [len(paths)][]string
+	released      []listenerwire.UnsubscribeRequest
+	releaseStatus int
+	registrations []listenerwire.SubscribeRequest
+	refusals      int
+	claims        []listenerwire.RoleSetRequest
+	claimRefusals int
+	standing      *listenerwire.RoleSetRequest
+	lookups       int
+	during        func(path int, text string)
+	// These hooks hold a request before it changes the standing claim, with mu released.
+	beforeClaim   func()
+	beforeRelease func()
 }
 
 func newStubListener(t *testing.T) *stubListener {
@@ -61,6 +76,75 @@ func newStubListener(t *testing.T) *stubListener {
 	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, text := -1, ""
 		switch r.URL.Path {
+		case subscribeRoute:
+			var body listenerwire.SubscribeRequest
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				http.Error(w, "unreadable registration", http.StatusBadRequest)
+				return
+			}
+			stub.mu.Lock()
+			stub.registrations = append(stub.registrations, body)
+			refuse := stub.refusals > 0
+			if refuse {
+				stub.refusals--
+			}
+			stub.mu.Unlock()
+			if refuse {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"service starting"}`))
+				return
+			}
+			_, _ = w.Write([]byte("{}"))
+			return
+		case roleSetRoute:
+			var body listenerwire.RoleSetRequest
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				http.Error(w, "unreadable role claim", http.StatusBadRequest)
+				return
+			}
+			stub.mu.Lock()
+			before := stub.beforeClaim
+			stub.mu.Unlock()
+			if before != nil {
+				before()
+			}
+			stub.mu.Lock()
+			stub.claims = append(stub.claims, body)
+			refuse := stub.claimRefusals > 0
+			if refuse {
+				stub.claimRefusals--
+			} else {
+				stub.standing = &body
+			}
+			stub.mu.Unlock()
+			if refuse {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"service starting"}`))
+				return
+			}
+			_, _ = w.Write([]byte("{}"))
+			return
+		case roleRoute + stateRole:
+			if r.Method != http.MethodGet {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			stub.mu.Lock()
+			stub.lookups++
+			standing := stub.standing
+			stub.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if standing == nil {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(listenerwire.RoleRefusal{Error: "role " + stateRole + " has no holder", Reason: "unclaimed"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(listenerwire.RoleHolder{
+				Capabilities: []string{}, ClientInstanceID: standing.ClientInstanceID, Holder: standing.SessionID, HolderState: "live", Role: stateRole,
+			})
+			return
 		case sendRoute:
 			var body listenerwire.SendRequest
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body.TargetSession != stateSession || body.SourceSession != stateSender {
@@ -82,8 +166,21 @@ func newStubListener(t *testing.T) *stubListener {
 				return
 			}
 			stub.mu.Lock()
-			stub.released = append(stub.released, body)
+			before := stub.beforeRelease
 			stub.mu.Unlock()
+			if before != nil {
+				before()
+			}
+			stub.mu.Lock()
+			stub.released = append(stub.released, body)
+			status := stub.releaseStatus
+			if status == 0 {
+				stub.standing = nil
+			}
+			stub.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+			}
 			_, _ = w.Write([]byte(`{"removed":[]}`))
 			return
 		default:
@@ -113,6 +210,29 @@ func (s *stubListener) answer(path, status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.status[path] = status
+}
+
+// refuseRegistrations makes the stub answer the next n registrations 503 service starting, as a
+// listener whose /v1 gate is still closed answers them.
+func (s *stubListener) refuseRegistrations(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refusals = n
+}
+
+// refuseClaims makes the stub answer the next n role claims 503 service starting.
+func (s *stubListener) refuseClaims(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.claimRefusals = n
+}
+
+// dropClaim makes the stub lose its standing claim, as a listener that reaped the holder's record
+// or whose claim another release freed: the role's lookup answers 404 until the next claim.
+func (s *stubListener) dropClaim() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.standing = nil
 }
 
 // sent is the text of each message the probe sent on path, in order.
@@ -158,6 +278,11 @@ func newStateRig(t *testing.T) *stateRig {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	presenting := p.holderHTTP.Transport.(bearer)
+	presenting.base = transport
+	p.holderHTTP.Transport = presenting
 	p.startSending()
 	t.Cleanup(p.stop)
 	return &stateRig{clock: fake, listener: stub, probe: p, out: out}
@@ -522,6 +647,211 @@ func TestAReceiptBeforeItsSendIsAnsweredCompletesTheMessage(t *testing.T) {
 	r.expect(t, map[string]float64{on(OverdueTotalMetric, PathDirect): 0, on(OverdueMetric, PathDirect): 0})
 	if lines := r.out.Lines(`"event":"receipt"`); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, r.probe.messageID(directPath, 1)) {
 		t.Fatalf("the probe wrote receipt lines %q, want one, of its first direct message", lines)
+	}
+}
+
+// ReleaseRole is also called after a successful release. If that second HTTP call fails,
+// the heartbeat must keep registering both sessions without reclaiming the released role.
+func TestAFailedSecondRoleReleaseDoesNotMakeTheHeartbeatClaim(t *testing.T) {
+	t.Parallel()
+	r := newStateRig(t)
+	r.probe.registerAll(testwait.Context(t))
+	if err := r.probe.ReleaseRole(); err != nil {
+		t.Fatal(err)
+	}
+	r.listener.mu.Lock()
+	r.listener.releaseStatus = http.StatusServiceUnavailable
+	r.listener.mu.Unlock()
+	if err := r.probe.ReleaseRole(); err == nil {
+		t.Fatal("the second release succeeded despite the listener's 503")
+	}
+	r.probe.registerAll(testwait.Context(t))
+	r.listener.mu.Lock()
+	registrations, claims, releases := len(r.listener.registrations), len(r.listener.claims), len(r.listener.released)
+	r.listener.mu.Unlock()
+	if registrations != 4 || claims != 1 || releases != 2 {
+		t.Fatalf("two heartbeats and two releases sent %d registrations, %d claims and %d releases; want 4, 1 and 2", registrations, claims, releases)
+	}
+	if err := r.probe.ClaimRole(); err != nil {
+		t.Fatal(err)
+	}
+	r.listener.mu.Lock()
+	defer r.listener.mu.Unlock()
+	if len(r.listener.claims) != 2 {
+		t.Fatalf("ClaimRole sent %d claims in total, want the initial and the explicit claim", len(r.listener.claims))
+	}
+}
+
+// A session whose registration the listener refuses registers again at a retry of its own, 20 to
+// 40 s later, and again after each retry refused; a registration of it that lands, from whichever
+// pass, drops its pending retry. The listener refuses both sessions at the start, as one whose /v1
+// gate is still closed does, then the holder's first retry, then the holder alone at a later
+// heartbeat. Each retry is captured as the probe arms it, and fired here.
+func TestARefusedRegistrationRegistersAgainAtARetryOfItsSession(t *testing.T) {
+	t.Parallel()
+	r := newStateRig(t)
+	type retry struct {
+		delay time.Duration
+		fire  func()
+	}
+	var armed []retry
+	r.probe.afterRetry = func(delay time.Duration, fire func()) { armed = append(armed, retry{delay, fire}) }
+	ctx := testwait.Context(t)
+	expect := func(step string, holder, sender, claims, retries, ready int) {
+		t.Helper()
+		registered := map[string]int{}
+		r.listener.mu.Lock()
+		for _, request := range r.listener.registrations {
+			registered[request.SessionID]++
+		}
+		claimed := len(r.listener.claims)
+		r.listener.mu.Unlock()
+		readied := strings.Count(r.out.Lines(`"event":"ready"`), "\n")
+		if registered[stateSession] != holder || registered[stateSender] != sender || len(registered) > 2 || claimed != claims || len(armed) != retries || readied != ready {
+			t.Fatalf("%s: the probe registered %v, claimed %d times, armed %d retries and wrote %d ready lines; want %s %d, %s %d, %d, %d and %d",
+				step, registered, claimed, len(armed), readied, stateSession, holder, stateSender, sender, claims, retries, ready)
+		}
+		for i, each := range armed {
+			if each.delay < retryMin || each.delay > retryMax {
+				t.Fatalf("%s: retry %d was armed for %s, want between %s and %s", step, i, each.delay, retryMin, retryMax)
+			}
+		}
+	}
+
+	r.listener.refuseRegistrations(2)
+	r.probe.registerAll(ctx)
+	expect("the start pass refused for both sessions", 1, 1, 0, 2, 0)
+	holderRetry, senderRetry := armed[0], armed[1]
+
+	r.listener.refuseRegistrations(1)
+	holderRetry.fire()
+	expect("the holder's retry refused", 2, 1, 0, 3, 0)
+
+	senderRetry.fire()
+	expect("the sender's retry", 2, 2, 0, 3, 0)
+
+	armed[2].fire()
+	expect("the holder's second retry", 3, 2, 1, 3, 1)
+
+	r.listener.refuseRegistrations(1)
+	r.probe.registerAll(ctx)
+	expect("a heartbeat that refused the holder", 4, 3, 1, 4, 1)
+	r.probe.registerAll(ctx)
+	expect("the next heartbeat", 5, 4, 1, 4, 1)
+	armed[3].fire()
+	expect("the holder's retry after the heartbeat that registered it", 5, 4, 1, 4, 1)
+}
+
+// A role claim the listener refuses after the holder's registration landed is made again at the
+// holder's retry, 20 to 40 s later, the retry a registration that did not land arms, and again
+// after each retry whose claim is refused, until one lands, which leaves no retry pending. A claim
+// the listener then loses is read back at the next heartbeat, found missing (404) and claimed
+// again in that pass, and a heartbeat while the claim stands reads it back and claims nothing.
+// Each retry is captured as the probe arms it, and fired here.
+func TestARefusedOrLostRoleClaimIsClaimedAgain(t *testing.T) {
+	t.Parallel()
+	r := newStateRig(t)
+	type retry struct {
+		delay time.Duration
+		fire  func()
+	}
+	var armed []retry
+	r.probe.afterRetry = func(delay time.Duration, fire func()) { armed = append(armed, retry{delay, fire}) }
+	ctx := testwait.Context(t)
+	expect := func(step string, claims, lookups, retries, ready int, holderPending bool) {
+		t.Helper()
+		r.listener.mu.Lock()
+		claimed, looked := len(r.listener.claims), r.listener.lookups
+		r.listener.mu.Unlock()
+		r.probe.mu.Lock()
+		holderRetry, senderRetry := r.probe.holderRegistration.retry, r.probe.senderRegistration.retry
+		r.probe.mu.Unlock()
+		readied := strings.Count(r.out.Lines(`"event":"ready"`), "\n")
+		if claimed != claims || looked != lookups || len(armed) != retries || readied != ready || (holderRetry != 0) != holderPending || senderRetry != 0 {
+			t.Fatalf("%s: the probe claimed %d times, read the claim back %d times, armed %d retries, wrote %d ready lines and holds the holder's retry %d and the sender's %d; want %d, %d, %d, %d, a holder's retry pending %t and no sender's",
+				step, claimed, looked, len(armed), readied, holderRetry, senderRetry, claims, lookups, retries, ready, holderPending)
+		}
+		for i, each := range armed {
+			if each.delay < retryMin || each.delay > retryMax {
+				t.Fatalf("%s: retry %d was armed for %s, want between %s and %s", step, i, each.delay, retryMin, retryMax)
+			}
+		}
+	}
+
+	r.listener.refuseClaims(1)
+	r.probe.registerAll(ctx)
+	expect("the start pass whose claim was refused", 1, 0, 1, 0, true)
+
+	r.listener.refuseClaims(1)
+	armed[0].fire()
+	expect("the holder's retry whose claim was refused", 2, 0, 2, 0, true)
+
+	armed[1].fire()
+	expect("the holder's retry whose claim landed", 3, 0, 2, 1, false)
+
+	r.listener.dropClaim()
+	r.probe.registerAll(ctx)
+	expect("a heartbeat after the listener lost the claim", 4, 1, 2, 1, false)
+
+	r.probe.registerAll(ctx)
+	expect("a heartbeat while the claim stands", 4, 2, 2, 1, false)
+}
+
+type receiptMetricWriter func([]byte) (int, error)
+
+func (w receiptMetricWriter) Write(raw []byte) (int, error) { return w(raw) }
+
+// A receipt line is the consumer's barrier for scraping the final path metrics. Read them
+// inside the stdout write, while complete still holds the probe lock, so a publication after
+// the write cannot accidentally pass. Cover both sides of the bound and a pending send answer.
+func TestAReceiptLineFollowsItsFinalMetricPublication(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		age     time.Duration
+		early   bool
+		overdue float64
+	}{
+		{"received at 58 seconds", 58 * time.Second, false, 0},
+		{"received at 62 seconds", 62 * time.Second, false, 1},
+		{"received before the send answer", 58 * time.Second, true, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStateRig(t)
+			r.probe.PauseSends(true)
+			message, text := r.probe.issue(directPath)
+			snapshots := make(chan string, 1)
+			r.probe.out.w = receiptMetricWriter(func(raw []byte) (int, error) {
+				if strings.Contains(string(raw), `"event":"receipt"`) {
+					snapshots <- string(r.probe.registry.Text(OldestUnreceivedMetric, OverdueMetric, OverdueTotalMetric, SendToReceiptMetric))
+				}
+				return r.out.Write(raw)
+			})
+			if !row.early {
+				r.probe.answered(message, ResultAccepted, http.StatusOK, "")
+			}
+			r.clock.Set(message.sentAt.Add(row.age))
+			r.deliver(t, text)
+			if row.early {
+				select {
+				case <-snapshots:
+					t.Fatal("a receipt line was written before its send was accepted")
+				default:
+				}
+				r.probe.answered(message, ResultAccepted, http.StatusOK, "")
+			}
+			body := testwait.Receive(t, "the receipt line's metric snapshot", snapshots)
+			for series, want := range map[string]float64{
+				on(OldestUnreceivedMetric, PathDirect): 0, on(OverdueMetric, PathDirect): 0,
+				on(OverdueTotalMetric, PathDirect):         row.overdue,
+				on(SendToReceiptMetric+"_sum", PathDirect): row.age.Seconds(), on(SendToReceiptMetric+"_count", PathDirect): 1,
+			} {
+				if got, ok := bodySeriesValue(body, series); !ok || got != want {
+					t.Errorf("at the receipt line %s reads %g (%t), want %g:\n%s", series, got, ok, want, body)
+				}
+			}
+		})
 	}
 }
 

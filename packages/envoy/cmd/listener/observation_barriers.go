@@ -78,6 +78,11 @@ const (
 	// barrierFloorAfterPublish: the listener serves the totals of the commit that landed. It waits
 	// on the census's own context. Reached with no hold, it records a passed event.
 	barrierFloorAfterPublish = "floor-after-publish"
+	// barrierRegistrationAfterMarkBeforeEntryWrite: in each pass of a registration (registerPass),
+	// after the pass set the session's machine mark where its previous entry named another machine
+	// id, and before its entry write, holding the session's registration and consumer locks. A
+	// hold selects it by session. It waits on the registration's own context.
+	barrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
 )
 
 // observationBarrierNames is every barrier, in the order the docs above list them; processBarrier
@@ -99,6 +104,18 @@ var observationBarrierNames = []string{
 	barrierFloorBeforeCommit,
 	barrierFloorAfterCommitBeforePublish,
 	barrierFloorAfterPublish,
+	barrierRegistrationAfterMarkBeforeEntryWrite,
+	barrierAPIAttemptRecorded,
+	barrierAPIAnswerBeforeAccounting,
+	barrierAPIRawRefusalBeforeAccounting,
+	barrierAPICutCopied,
+	barrierAPIStartupComplete,
+	barrierAPIPeriodicBeforeWork,
+	barrierAPIOperationSettled,
+	barrierAPIResetRequestParked,
+	barrierAPIResetBeforeAccounting,
+	barrierConsumerNamesBeforePage,
+	barrierConsumerNamesAfterFailure,
 }
 
 // processBarrier reports whether barrier is one of the listener's process barriers, which
@@ -107,6 +124,8 @@ var observationBarrierNames = []string{
 func processBarrier(barrier string) bool {
 	switch barrier {
 	case barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain, barrierCensusBeforeFetch:
+		return true
+	case barrierAPIStartupComplete, barrierAPIPeriodicBeforeWork, barrierConsumerNamesBeforePage, barrierConsumerNamesAfterFailure:
 		return true
 	}
 	return false
@@ -147,6 +166,11 @@ const (
 	observationCensusBatchSettled = "census-batch-settled"
 	// observationRunExit: a run finished its relay accounting and exit bookkeeping.
 	observationRunExit = "run-exit"
+	// observationBindHolderRead: an acquisition read found another process holding the binding,
+	// after advancing the marks' epoch and before releasing the lock a mark snapshots it under.
+	observationBindHolderRead       = "bind-holder-read"
+	observationBindingReadSettled   = "binding-read-settled"
+	observationBindingProbeReturned = "binding-probe-returned"
 )
 
 // The ends of a batch the census fetched, as a census-batch-settled event names them.
@@ -179,6 +203,10 @@ type observationPoint struct {
 	RunID       string `json:"run_id,omitempty"`
 	BindID      string `json:"bind_id,omitempty"`
 	Acquisition uint64 `json:"acquisition,omitempty"`
+	Family      string `json:"family,omitempty"`
+	Origin      string `json:"origin,omitempty"`
+	Caller      string `json:"caller,omitempty"`
+	Offset      string `json:"offset,omitempty"`
 }
 
 // selects reports whether a hold whose selector is s catches a reach for point: each field s sets
@@ -188,7 +216,11 @@ func (s observationPoint) selects(point observationPoint) bool {
 		(s.RelayID == "" || s.RelayID == point.RelayID) &&
 		(s.RunID == "" || s.RunID == point.RunID) &&
 		(s.BindID == "" || s.BindID == point.BindID) &&
-		(s.Acquisition == 0 || s.Acquisition == point.Acquisition)
+		(s.Acquisition == 0 || s.Acquisition == point.Acquisition) &&
+		(s.Family == "" || s.Family == point.Family) &&
+		(s.Origin == "" || s.Origin == point.Origin) &&
+		(s.Caller == "" || s.Caller == point.Caller) &&
+		(s.Offset == "" || s.Offset == point.Offset)
 }
 
 // observedBoundary is what a relay's consumer start read, as relay-after-restart-before-pull's
@@ -247,15 +279,17 @@ type observedFloor struct {
 // reports each one, each relay loop pass, each stopAll, each gain's start, each pull request and
 // each batch the census settled.
 type observationEvent struct {
-	Seq     uint64 `json:"seq"`
-	Kind    string `json:"kind"`
-	Barrier string `json:"barrier,omitempty"`
-	Hold    string `json:"hold,omitempty"`
+	Seq     uint64                   `json:"seq"`
+	Kind    string                   `json:"kind"`
+	Barrier string                   `json:"barrier,omitempty"`
+	Hold    string                   `json:"hold,omitempty"`
+	Binding *observedBindingEvidence `json:"binding,omitempty"`
 	observationPoint
 	Boundary *observedBoundary    `json:"boundary,omitempty"`
 	Request  *observedPullRequest `json:"request,omitempty"`
 	Census   *observedCensus      `json:"census,omitempty"`
 	Floor    *observedFloor       `json:"floor,omitempty"`
+	API      *observedAPI         `json:"api,omitempty"`
 	// Owned is the relay loop's ownership at a loop-pass event.
 	Owned *bool `json:"owned,omitempty"`
 	// Reason is a stop-all event's cause (relayCancelReason).

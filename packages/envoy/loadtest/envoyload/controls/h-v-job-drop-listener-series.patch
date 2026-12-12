@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/cmd/listener/session_relay.go b/packages/envoy/cmd/listener/session_relay.go
+--- a/packages/envoy/cmd/listener/session_relay.go
++++ b/packages/envoy/cmd/listener/session_relay.go
+@@ -1638,8 +1638,6 @@
+ // newSessionConsumerCounts registers the three series on met, each written at 0 from the start.
+ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
+ 	return &sessionConsumerCounts{
+-		without: met.NewFixedGauge(sessionsWithoutConsumerMetric,
+-			"Sessions whose relay on this listener found no consumer and that have not had one since: no registration, repair or relay start has given them one, and their relay has not left this listener"),
+ 		missing: met.NewFixedCounter(consumerMissingMetric,
+ 			"Restarts of a session's relay on this listener that found no consumer for the session"),
+ 		restarts: met.NewFixedCounter(consumerRestartsMetric,

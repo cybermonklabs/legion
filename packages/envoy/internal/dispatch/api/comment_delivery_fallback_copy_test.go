@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -295,6 +296,8 @@ func (p *recordingOutboxPublisher) Request(_ string, item contracts.Envelope, _ 
 
 func (p *recordingOutboxPublisher) Probe(time.Duration) error { return nil }
 
+func (*recordingOutboxPublisher) ObservePublishes(bus.PublishObserver) {}
+
 // PublishStoredAsync records the copy the outbox keeps on a role's kept lane as a published one:
 // the envelope's topic is the role's there too, so a keep shows as that role's topic. These
 // tests' roles are all held (claimedRole), so no copy of theirs is kept.
@@ -530,7 +533,7 @@ func aMentionQueuedOn(t *testing.T, route string, options testServerOptions) que
 		}
 	}
 	reached, release := state.stall("s1")
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	sending := postMentionOfS1(t, handler, issue.Key, "first")
 	<-reached
 	queued := postMentionOfS1(t, handler, issue.Key, "second")

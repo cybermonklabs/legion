@@ -259,7 +259,7 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 // nothing" is Retree's own set (supervise.RunsNothingStates), retired already excluded. One that
 // still runs is waited on, since it still runs in this tree's resources.
 func pendingTreeClaims(ctx context.Context, tx pgx.Tx, project, tree string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and c.state <> 'retired'
+	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and not c.retired
 		and not (c.state = any($3) and exists (select 1 from issues i where i.key = c.issue and i.tree <> $2))
 		order by c.token`, project, tree, runsNothingStates())
 	if err != nil {

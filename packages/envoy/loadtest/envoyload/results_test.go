@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -243,7 +246,7 @@ func TestTheRunRecordStates(t *testing.T) {
 		t.Error("A1: a second started.json did not fail")
 	}
 
-	// A2: one event part each minute, from events-0.jsonl.
+	// A2: event parts in order, from events-0.jsonl.
 	a2 := startedRecorder(t, attempt("a2", "pod-1"), "a2", "pod-1", now, ExecutorLoad)
 	if _, err := a2.WriteEventPart(ctx, 1, []json.RawMessage{line("consumers")}); err == nil {
 		t.Error("A2: events-1.jsonl before events-0.jsonl did not fail")
@@ -359,7 +362,7 @@ func TestExternalTestExecutionRetainsItsRealExitAndArtifacts(t *testing.T) {
 			Mode:              mode,
 		}
 	}
-	const writeArtifact = `mkdir -p "$(dirname "$OUT")" && printf 'artifact %s\n' "$DSN" > "$OUT" && printf 'KEEP=%s\n' "$KEEP"`
+	const writeArtifact = `[ "$LEGION_TEST_PG_DSN" = "$DSN" ] || exit 17; mkdir -p "$(dirname "$OUT")" && printf 'artifact %s\n' "$DSN" > "$OUT" && printf 'KEEP=%s\n' "$KEEP"`
 	type run struct {
 		end    EndRecord
 		store  memoryStore
@@ -380,13 +383,19 @@ func TestExternalTestExecutionRetainsItsRealExitAndArtifacts(t *testing.T) {
 			Dir:         runDir,
 			RunDir:      runDir,
 			PostgresDSN: "postgres://test-dsn",
-			BaseEnv:     []string{"PATH=" + os.Getenv("PATH"), "HOME=/nowhere"},
+			BaseEnv:     []string{"PATH=" + os.Getenv("PATH"), "HOME=/nowhere", "LEGION_TEST_PG_DSN=postgres://inherited.invalid/shared"},
 			Binaries:    []string{binary},
 			Bound:       20 * time.Second,
 		}})
 		if err != nil {
 			t.Fatal(err)
 		}
+		requireStoredRecordSchema(t, store, startedObject)
+		object := resultsObject
+		if end.Status == StatusFailed {
+			object = failedObject
+		}
+		requireStoredRecordSchema(t, store, object)
 		if _, _, err := rec.FinalizeAndPublish(ctx, FinalizeConfig{}); err == nil {
 			t.Error("a second end after the external test did not fail")
 		}
@@ -515,4 +524,294 @@ func TestExternalTestExecutionRetainsItsRealExitAndArtifacts(t *testing.T) {
 			t.Errorf("an artifact outside $RUN: %v, want a refusal", err)
 		}
 	})
+}
+
+// requireStoredRecordSchema validates the bytes a consumer reads, not a struct's field names.
+func requireStoredRecordSchema(t *testing.T, store ObjectReader, object string) {
+	t.Helper()
+	if err := storedRecordSchemaError(t, store, object); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// resultsSchema is results-v1.schema.json compiled at fragment, the whole schema where fragment
+// is empty.
+func resultsSchema(t *testing.T, fragment string) *jsonschema.Schema {
+	t.Helper()
+	schemaBytes, err := os.ReadFile("testdata/results-v1.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const location = "urn:envoyload:results-v1"
+	compiler := jsonschema.NewCompiler()
+	compiler.DefaultDraft(jsonschema.Draft2020)
+	if err := compiler.AddResource(location, document); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := compiler.Compile(location + fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return schema
+}
+
+// storedRecordSchemaError is the schema's refusal of the stored object, nil where it takes it.
+func storedRecordSchemaError(t *testing.T, store ObjectReader, object string) error {
+	t.Helper()
+	fragment := ""
+	if object == startedObject {
+		fragment = "#/$defs/started"
+	}
+	schema := resultsSchema(t, fragment)
+	data, err := store.ReadObject(context.Background(), object, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(value); err != nil {
+		return fmt.Errorf("%s violates its serialized record schema:\n%v\n%s", object, err, data)
+	}
+	return nil
+}
+
+// loadTestSections are load sections with an observed cluster and no other work.
+func loadTestSections(t *testing.T) LoadSections {
+	t.Helper()
+	return LoadSections{
+		Cluster: runTestJSON(t, map[string]any{
+			"nats_server_version": "2.15.3", "chart_archive": map[string]string{"path": "nats/chart.tgz", "sha256": sha256Hex(nil)},
+			"config_sha256": sha256Hex(nil), "servers": []any{}, "accounts": []any{}, "streams": []any{},
+		}),
+		Programs: json.RawMessage("[]"), ProgramsNotRun: json.RawMessage("[]"), Routes: json.RawMessage("[]"),
+		NotRun: json.RawMessage("[]"), Phases: json.RawMessage("[]"), Steps: json.RawMessage("[]"), Processes: json.RawMessage("[]"),
+		ConsumerReads: runTestJSON(t, R3ConsumerReads{IntervalS: 10, MaxGapS: new(float64(0))}),
+		Events:        json.RawMessage("{}"), Faults: json.RawMessage("{}"), Drives: json.RawMessage("{}"),
+	}
+}
+
+func TestSerializedLoadRecordsIncludeAbsentSections(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{StatusComplete, StatusIncomplete, StatusCutShort} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			store := newMemoryStore()
+			rec := startedRecorder(t, store, "nullable-"+status, "pod-1", time.Now().UTC(), ExecutorLoad)
+			sections := loadTestSections(t)
+			cfg := FinalizeConfig{Load: &sections, CutShort: status == StatusCutShort}
+			if status == StatusIncomplete {
+				cfg.Failures = []FailureRecord{{Kind: "workload", Detail: "the workload stopped before completion"}}
+			}
+			end, _, err := rec.FinalizeAndPublish(context.Background(), cfg)
+			if err != nil || end.Status != status {
+				t.Fatalf("status=%s error=%v, want %s", end.Status, err, status)
+			}
+			requireStoredRecordSchema(t, store, startedObject)
+			requireStoredRecordSchema(t, store, resultsObject)
+		})
+	}
+}
+
+// A load record's cluster is null only where its attempt observed no cluster. The schema takes a
+// null cluster in a cut_short or incomplete record that offered no load, and refuses it in a
+// complete record and in one that offered load. Each row's record with its observed cluster is
+// taken, so the null cluster alone decides a refusal. A record without its cluster is refused.
+func TestTheSchemaTakesANullClusterOnlyFromARecordThatObservedNone(t *testing.T) {
+	t.Parallel()
+	record := func(t *testing.T, run, status string, offered bool, cluster json.RawMessage) memoryStore {
+		t.Helper()
+		store := newMemoryStore()
+		rec := startedRecorder(t, store, run, "pod-1", time.Now().UTC(), ExecutorLoad)
+		sections := loadTestSections(t)
+		sections.Cluster = cluster
+		cfg := FinalizeConfig{Load: &sections, LoadOffered: offered, CutShort: status == StatusCutShort}
+		if status == StatusIncomplete {
+			cfg.Failures = []FailureRecord{{Kind: "workload", Detail: "the workload stopped before completion"}}
+		}
+		end, _, err := rec.FinalizeAndPublish(context.Background(), cfg)
+		if err != nil || end.Status != status || end.LoadOffered != offered {
+			t.Fatalf("status=%s load_offered=%t error=%v, want %s with load_offered %t", end.Status, end.LoadOffered, err, status, offered)
+		}
+		return store
+	}
+	for _, row := range []struct {
+		run     string
+		status  string
+		offered bool
+		takes   bool // whether the schema takes the record with a null cluster
+	}{
+		{"cut-short-without-load", StatusCutShort, false, true},
+		{"incomplete-without-load", StatusIncomplete, false, true},
+		{"complete-without-load", StatusComplete, false, false},
+		{"complete-with-load", StatusComplete, true, false},
+		{"cut-short-with-load", StatusCutShort, true, false},
+		{"incomplete-with-load", StatusIncomplete, true, false},
+	} {
+		t.Run(row.run, func(t *testing.T) {
+			t.Parallel()
+			observed := record(t, row.run+"-observed", row.status, row.offered, loadTestSections(t).Cluster)
+			if err := storedRecordSchemaError(t, observed, resultsObject); err != nil {
+				t.Fatalf("the record with its observed cluster is refused: %v", err)
+			}
+			null := record(t, row.run+"-null", row.status, row.offered, json.RawMessage("null"))
+			switch err := storedRecordSchemaError(t, null, resultsObject); {
+			case row.takes && err != nil:
+				t.Fatalf("a %s record with load_offered %t and a null cluster is refused: %v", row.status, row.offered, err)
+			case !row.takes && err == nil:
+				t.Fatalf("a %s record with load_offered %t and a null cluster is taken", row.status, row.offered)
+			}
+		})
+	}
+	t.Run("cut-short-without-cluster", func(t *testing.T) {
+		t.Parallel()
+		store := record(t, "cut-short-without-cluster", StatusCutShort, false, nil)
+		if err := storedRecordSchemaError(t, store, resultsObject); err == nil {
+			t.Fatal("a cut_short load record without its cluster is taken")
+		}
+	})
+}
+
+type finalizationStoreFunc func(context.Context, string, string, []byte) (ObjectRef, error)
+
+func (f finalizationStoreFunc) InsertOnce(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
+	return f(ctx, object, contentType, data)
+}
+
+// finalizationTestDeadline expires at the test's next channel handshake, not on a wall-clock
+// race. It has DeadlineExceeded semantics, including for context.Cause in derived contexts.
+type finalizationTestDeadline struct {
+	context.Context
+	done chan struct{}
+	at   time.Time
+}
+
+func (c *finalizationTestDeadline) Deadline() (time.Time, bool) { return c.at, true }
+func (c *finalizationTestDeadline) Done() <-chan struct{}       { return c.done }
+func (c *finalizationTestDeadline) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func TestFinalizationBoundsShutdownEvidenceAndPublication(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []string{"shutdown", "artifact", "publication"} {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+			ctx := &finalizationTestDeadline{Context: context.Background(), done: make(chan struct{}), at: time.Now().Add(time.Hour)}
+			defer func() {
+				select {
+				case <-ctx.done:
+				default:
+					close(ctx.done)
+				}
+			}()
+			memory := newMemoryStore()
+			rec := startedRecorder(t, memory, "bounded-"+phase, "pod-1", time.Now().UTC(), ExecutorExternalTest)
+			entered := make(chan context.Context, 1)
+			writes := 0
+			rec.Store = finalizationStoreFunc(func(writeCtx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
+				writes++
+				if phase == "publication" || object == "artifacts/stalled" {
+					entered <- writeCtx
+					<-writeCtx.Done()
+					return ObjectRef{}, writeCtx.Err()
+				}
+				deadline, ok := writeCtx.Deadline()
+				if !ok || deadline.After(rec.DeadlineAt) || deadline.After(time.Now().Add(DeadlineReserve)) || writeCtx.Err() != nil {
+					return ObjectRef{}, errors.New("failure publication has no live deadline inside the reserve")
+				}
+				return memory.InsertOnce(writeCtx, object, contentType, data)
+			})
+			finalizers := 0
+			rec.Finalizers = []Finalizer{{Name: "must-not-run", Observer: "core", Run: func(context.Context, *FinalizationInput) (FinalizerResult, error) {
+				finalizers++
+				return FinalizerResult{Verdict: VerdictPass}, nil
+			}}}
+			runDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(runDir, "stalled"), []byte("artifact"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := FinalizeConfig{ShutdownEvidence: func(evidenceCtx context.Context, _ []ProcessOutput, _ *ExecutionRecord) []FailureRecord {
+				if phase == "shutdown" {
+					entered <- evidenceCtx
+					<-evidenceCtx.Done()
+				} else if phase == "artifact" {
+					_, _, failures := rec.storeArtifacts(evidenceCtx, runDir, []string{"stalled"})
+					return failures
+				}
+				return nil
+			}}
+			type result struct {
+				end EndRecord
+				err error
+			}
+			finished := make(chan result, 1)
+			go func() {
+				end, _, err := rec.FinalizeAndPublish(ctx, cfg)
+				finished <- result{end, err}
+			}()
+			blocked := testwait.Receive(t, "the finalization to reach its held I/O", entered)
+			deadline, ok := blocked.Deadline()
+			if !ok || deadline.After(time.Now().Add(DefaultFinalizationBound)) {
+				t.Errorf("%s has no deadline inside the successful finalization bound", phase)
+			}
+			close(ctx.done)
+			got := testwait.Receive(t, "the held finalization to return after its deadline", finished)
+			if !got.end.Finalization.TimedOut || got.end.Status != StatusIncomplete || !slices.Contains(failureKinds(got.end.Failures), "finalization_timeout") {
+				t.Errorf("timeout returned status=%s finalization=%+v failures=%+v", got.end.Status, got.end.Finalization, got.end.Failures)
+			}
+			if phase == "publication" {
+				if !errors.Is(got.err, context.DeadlineExceeded) || writes != 1 {
+					t.Errorf("ambiguous publication: error=%v writes=%d; want deadline error and no retry", got.err, writes)
+				}
+				if _, err := memory.ReadObject(context.Background(), resultsObject, ""); !errors.Is(err, ErrNotFound) {
+					t.Errorf("a stalled publication unexpectedly stored an end: %v", err)
+				}
+			} else {
+				if got.err != nil || finalizers != 0 || storedEnd(t, memory, resultsObject).Status != StatusIncomplete {
+					t.Errorf("failure publication: error=%v finalizers=%d", got.err, finalizers)
+				}
+			}
+		})
+	}
+}
+
+func TestAFailedEndPublicationIsNotRetried(t *testing.T) {
+	t.Parallel()
+	rec := startedRecorder(t, newMemoryStore(), "publication-error", "pod-1", time.Now().UTC(), ExecutorExternalTest)
+	want := errors.New("ambiguous storage error")
+	writes := 0
+	rec.Store = finalizationStoreFunc(func(context.Context, string, string, []byte) (ObjectRef, error) {
+		writes++
+		return ObjectRef{}, want
+	})
+	if _, _, err := rec.FinalizeAndPublish(context.Background(), FinalizeConfig{}); !errors.Is(err, want) || writes != 1 {
+		t.Errorf("publication error=%v writes=%d, want the original error and one write", err, writes)
+	}
+}
+
+func TestExpiredReserveBoundsFailurePublication(t *testing.T) {
+	t.Parallel()
+	rec := startedRecorder(t, newMemoryStore(), "expired-reserve", "pod-1", time.Now().UTC(), ExecutorExternalTest)
+	rec.DeadlineAt = time.Now().Add(-time.Second)
+	writes := 0
+	rec.Store = finalizationStoreFunc(func(ctx context.Context, _, _ string, _ []byte) (ObjectRef, error) {
+		writes++
+		<-ctx.Done()
+		return ObjectRef{}, ctx.Err()
+	})
+	end, _, err := rec.FinalizeAndPublish(context.Background(), FinalizeConfig{Bound: -time.Second})
+	if !errors.Is(err, context.DeadlineExceeded) || writes != 1 || !end.Finalization.TimedOut || end.Status != StatusIncomplete {
+		t.Errorf("expired failure publication: error=%v writes=%d status=%s finalization=%+v", err, writes, end.Status, end.Finalization)
+	}
 }

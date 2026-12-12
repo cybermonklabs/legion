@@ -93,11 +93,10 @@ func hasCapability(capabilities []string, value string) bool {
 
 // frameDeliveryMode reads the canonical delivery mode from a targeted Dispatch frame's
 // payload the same way the receiving client reads it: an exact, case-sensitive "delivery" key
-// at the top level and an exact, case-sensitive "mode" key inside it. The receiving client
-// (packages/envoy-client/src/delivery.ts's parseDispatchFrame) gets there via JSON.parse plus
-// plain object property access, which is exact and case-sensitive in JavaScript; the wire key
-// is fixed lower-case ("delivery") in packages/contracts/src/dispatch-api.ts. Decoding straight
-// into a Go struct would be a *second, more lenient* reader of the same bytes:
+// at the top level and an exact, case-sensitive "mode" key inside it. The client parser
+// parseDispatchFrame (packages/envoy-client/src/delivery.ts) calls readDispatchPayload.
+// That reader and DispatchTargetedFrameSchema in packages/contracts/src/dispatch-api-targeted.ts
+// use the lowercase "delivery" key. Direct decoding into a Go struct would be more lenient:
 // encoding/json matches JSON object keys case-insensitively when no exact match exists, so a
 // payload carrying both the receiver's exact "delivery" key and a same-key-different-case
 // sibling like "Delivery" could make that lenient decode read the sibling's mode while the
@@ -173,10 +172,10 @@ func payloadDeliveryMode(payload string) (mode string, err error) {
 	return frameDeliveryMode(framed)
 }
 
-// isDeliveryMode reports whether value is one of the three targeted-delivery modes. The list is
-// DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api.ts, spelled here as the Dispatch
-// server spells it in its own `validDelivery`: the two sides talk over HTTP, not a shared Go
-// import.
+// isDeliveryMode reports whether value is one of the targeted delivery modes.
+// packages/contracts/src/dispatch-api-constants.ts defines DELIVERY_CAPABILITIES.
+// The Dispatch server checks the same modes in validDelivery. The two packages use HTTP,
+// not a shared Go import.
 func isDeliveryMode(value string) bool {
 	return value == "aside" || value == "btw" || value == "steer"
 }
@@ -1016,6 +1015,10 @@ const senderStampReadTimeout = 1 * time.Second
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
+		publication := d.publishes.BeginReadBack(bus.ProducerListenerSend)
+		record.publication = publication
+		defer record.finishPublication()
+		r = r.WithContext(bus.WithPublishObserver(r.Context(), publication.Observer()))
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1097,6 +1100,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		defer charge.settle()
 		sender := senderOf(r, item)
+		observePublicationContext(ctx, body.IdempotencyKey)
 		keep := bus.KeepFor(keepFor, item.DedupeKey)
 		if item.Role != "" {
 			holder, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
@@ -1105,6 +1109,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			if holder != targetSession {
+				d.census.roleRequest(logger, r, d.dispatchPrincipal, "send_mark", item.SourceSession)
 				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
 				return
 			}
@@ -1224,7 +1229,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		probed := hasEntry && target.Delivery == session.DeliveryConsumer
 		connected := make(chan bool, 1)
 		if probed {
-			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, targetSession, logger) }()
+			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, d.delivery, targetSession, logger) }()
 		} else {
 			connected <- hasEntry
 		}
@@ -1391,6 +1396,8 @@ func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) b
 // this answer.
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		answer := &deregistrationWriter{ResponseWriter: w, request: r, series: d.census, caller: "session", result: "deleted"}
+		w = answer
 		if r.Method != http.MethodDelete {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
@@ -1404,7 +1411,9 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		// makes, so the stop it admits writes no line calling it another session's act. The moment
 		// is read once, so the check and the delete act on the same one.
 		moment, named, valid := notRegisteredAfter(r)
-		if !daemonCleanStop(r, moment, valid, time.Now()) {
+		if daemonCleanStop(r, moment, valid, time.Now()) {
+			answer.caller = "daemon_clean_stop"
+		} else {
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 				return
@@ -1466,17 +1475,21 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
 		}
+		answer.result = "kept_lost_race"
 		switch outcome {
 		case session.EntryDeleted:
+			answer.result = "deleted"
 			recordStop()
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{Deleted: new(true)})
 			d.consumers.deleteAfterAnswer(deleting, d, sessionID)
 		case session.EntryKeptForAnotherInstance:
+			answer.result = "kept_another_instance"
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{
 				Deleted: new(false),
 				Reason:  "the registration belongs to another client instance",
 			})
 		case session.EntryKeptForALaterRegistration:
+			answer.result = "kept_later_registration"
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{
 				Deleted: new(false),
 				Reason:  "the registration was written after the moment the delete belongs to",
@@ -1638,6 +1651,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// the real clock in production.
 		arrived := d.clk().Now()
 		record, w := beginMessageRoute(w, r, logger, publishRoute)
+		publication := d.publishes.BeginReadBack(bus.ProducerListenerPublish)
+		record.publication = publication
+		defer record.finishPublication()
+		r = r.WithContext(bus.WithPublishObserver(r.Context(), publication.Observer()))
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1802,6 +1819,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
+		observePublicationContext(ctx, request.IdempotencyKey)
 		if d.client.ReachesNoSession(request.Topic) && d.client.AskDeployedSubjects().Uncaptured(ctx, request.Topic) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
 				"no stream subject captures "+request.Topic+", so no session would receive it; publish to a notifications.team.<name> topic instead", "topic")
@@ -1849,6 +1867,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// publisher that sets none is unchanged. The keep time travels on the frames and the
 			// kept copy the send stores, in headers, never on the envelope.
 			keep := bus.KeepFor(keepFor, item.DedupeKey)
+			d.census.roleRequest(logger, r, d.dispatchPrincipal, "publish", item.SourceSession)
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}
@@ -2394,11 +2413,8 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 // session that died before it reads as unknown.
 func interestRowFor(sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
 	row := listenerwire.InterestRow{Interest: item.Wire()}
-	if entry, err := sessions.Get(item.SessionID); err == nil {
-		row.LastSeen = entry.UpdatedAt
-	} else {
-		row.LastSeen = sessions.LastSeen(item.SessionID)
-	}
+	entry, _ := sessions.Get(item.SessionID)
+	row.LastSeen = lastSeenOf(sessions, item.SessionID, entry)
 	return row
 }
 
@@ -2416,8 +2432,9 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 // writeBusUnavailable gives it). DELETE removes within the same budget, and answers store work that
 // did not answer with that 503 too (writeStoreError). removed, when not nil, is called after a
 // DELETE removed a session's interests, on the same context, since it makes a consumer call the
-// client waits for. An error it returns, which says that call failed because NATS is reconnecting
-// (refollow), is that 503 too.
+// client waits for. An error it returns says that call failed because NATS is reconnecting or the
+// request was lost with its connection (bus.ErrRequestLostWithConnection);
+// either is that 503 too (refollow).
 //
 // A DELETE presenting a broker access token may remove only the interests of the session that
 // token names, and is refused 403 for any other (sessionNotBound). The GET and the list are not
@@ -3278,6 +3295,11 @@ type githubRepositoryTopic struct {
 	rest []string
 }
 
+// repositoryKey is the per-repository key shared by the subscribe route and repositoryWarningCache.
+func (g githubRepositoryTopic) repositoryKey() string {
+	return g.owner + "\x00" + g.repo
+}
+
 func parseGithubRepositoryTopic(topic string) (githubRepositoryTopic, bool) {
 	const githubTopicPrefix = "notifications.github."
 	remainder, ok := strings.CutPrefix(topic, githubTopicPrefix)
@@ -3365,6 +3387,11 @@ func (g githubRepositoryTopic) warning(topic string) string {
 	}
 }
 
+// unwiredRepositoryWarning is the warning a registration naming topic is given when the stream
+// holds no GitHub event of the topic's repository, or when that could not be read, and nothing
+// for a topic that names no GitHub repository or names one with a wildcard. The answer comes
+// through d.repositoryWarnings, which keeps each repository's answer and gives the registrations
+// that ask at the same time one lookup.
 func unwiredRepositoryWarning(ctx context.Context, d *listenerDeps, topic string, logger *logging.Logger) string {
 	parsed, ok := parseGithubRepositoryTopic(topic)
 	if !ok {
@@ -3375,24 +3402,29 @@ func unwiredRepositoryWarning(ctx context.Context, d *listenerDeps, topic string
 		logger.Warn("listener ignored GitHub repository topic with wildcard segment", slog.String("topic", topic))
 		return ""
 	}
-	inspector := d.streamInspector()
-	streamName := d.streamName
-	if streamName == "" {
-		streamName = bus.Stream
-	}
-	subjectsFilter := "notifications.github." + owner + "." + repo + ".>"
-	info, err := streamInfoWithin(ctx, inspector, streamName, subjectsFilter)
+	warning, err := d.repositoryWarnings.warning(ctx, d.clk(), parsed.repositoryKey(), func(lookupCtx context.Context) (string, error) {
+		streamName := d.streamName
+		if streamName == "" {
+			streamName = bus.Stream
+		}
+		subjectsFilter := "notifications.github." + owner + "." + repo + ".>"
+		info, err := streamInfoWithin(lookupCtx, d.streamInspector(), streamName, subjectsFilter)
+		if err != nil {
+			logger.Warn("listener stream info failed",
+				slog.String("stream", streamName),
+				slog.String("subjects_filter", subjectsFilter),
+				slog.String("error", err.Error()))
+			return "", err
+		}
+		if info == nil || len(info.State.Subjects) == 0 {
+			return fmt.Sprintf("no GitHub event for %s/%s in the stream's retention window; is the App installed there?", owner, repo), nil
+		}
+		return "", nil
+	})
 	if err != nil {
-		logger.Warn("listener stream info failed",
-			slog.String("stream", streamName),
-			slog.String("subjects_filter", subjectsFilter),
-			slog.String("error", err.Error()))
 		return fmt.Sprintf("could not verify GitHub wiring for %s/%s: %v", owner, repo, err)
 	}
-	if info == nil || len(info.State.Subjects) == 0 {
-		return fmt.Sprintf("no GitHub event for %s/%s in the stream's retention window; is the App installed there?", owner, repo)
-	}
-	return ""
+	return warning
 }
 
 // uncapturedTopics is the set of a registration's requested topics it warns about: each
@@ -3782,8 +3814,10 @@ func withoutCancel(ctx context.Context, clk clock.Clock, budgetEnds time.Time) (
 // names consumer delivery on another machine id sets the session's machine mark through move
 // before that write (registrationMove.marked), for the same reason: the write can start the
 // session's relay through the cache's watch before the handler tells the relay, and that relay's
-// first start takes the mark and counts the move (judgeMove). A copy that trails the bucket can
-// read an older entry and miss the move.
+// first start takes the mark and counts the move (judgeMove). The mark is pending until the write
+// has taken effect, and the pass then stamps it with the relay set's bind epoch
+// (registrationMove.recorded, relayMoveMarks). A copy that trails the bucket can read an older
+// entry and miss the move.
 func (d *listenerDeps) registerPass(
 	ctx context.Context,
 	budgetEnds time.Time,
@@ -3841,19 +3875,24 @@ func (d *listenerDeps) registerPass(
 			move.marked()
 		}
 	}
+	// The observation build's registration-after-mark-before-entry-write holds the pass here, by
+	// its session, on the registration's context; every other build passes at once.
+	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	// The gap mark the session is owed (session.SessionEntry.RepositoryGap) is the write's own to
 	// carry over from the entry it replaces, read at the revision it writes over
 	// (session.SessionRegistry.PutWithin), so a registration never clears a mark no frame has
 	// carried, also one another listener set after this listener's copy last read the entry.
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects)
-	if err := d.sessions.PutWithin(ctx, body.SessionID, entry); err != nil {
+	revision, err := d.sessions.PutWithin(ctx, body.SessionID, entry)
+	if err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
 		// registration travels as this error alone and no caller is handed it. The pass
 		// answers nothing: the error is the registration's, and the caller's switch over it
 		// returns it rather than planning again.
 		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
 	}
-	notice.recorded(outcome.toldResume)
+	notice.recorded(outcome.toldResume, revision)
+	move.recorded()
 	if outcome.relayed() {
 		// The write stands whatever the client does with the answer, so the consumer this
 		// entry promises is confirmed on a context the client's own cannot cancel, as the
@@ -3995,6 +4034,17 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			topicRefusal.writeRegistration(w, r, refusals, cause)
 			return
+		}
+		// Keep one session's gap lifecycle whole, including a refused answer's settlement.
+		// Other sessions and the relay's consumer calls take no registration lock.
+		if d.consumers != nil {
+			unlock, err := d.consumers.registrationLocks.lockWithin(ctx, body.SessionID)
+			if err != nil {
+				d.registry.RecordRenewalFailures(body.SessionID, err)
+				refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, err, http.StatusServiceUnavailable)
+				return
+			}
+			defer unlock()
 		}
 		// A registration as another principal than the session's known-session record names is
 		// admitted only once that record names no principal, before anything of the session
@@ -4303,7 +4353,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if warning := lifecycleOnlyWarning(parsed, topic, body.Topics); warning != "" {
 				warnings = append(warnings, warning)
 			}
-			key := parsed.owner + "\x00" + parsed.repo
+			key := parsed.repositoryKey()
 			if _, seen := warnedRepositories[key]; seen {
 				continue
 			}
@@ -4315,7 +4365,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// The answer goes through answerRegistration, which writes the session's known-session
 		// record first, fenced on the admission above; its comment states the rule every answer
 		// of this route keeps, and why every 200 is answered there and no refusal is.
-		answerRegistration(w, r, d, admission, session.KnownSession{
+		answerRegistration(w, r, d, &body, admission, session.KnownSession{
 			SessionID:    body.SessionID,
 			Title:        body.Title,
 			Capabilities: body.Capabilities,
@@ -4423,7 +4473,7 @@ func knownRecordWriteBound() time.Duration {
 // settle it (registrationGap.refused). move is its part in the session's machine mark, which the
 // 200 leaves for the relay's first start (registrationMove.answeredOK) and every other answer
 // leaves the handler to clear (registrationMove.refused).
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, notice *registrationGap, move *registrationMove, logger *logging.Logger) {
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, body *listenerwire.SubscribeRequest, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, notice *registrationGap, move *registrationMove, logger *logging.Logger) {
 	if d.consumers != nil && d.consumers.beforeAnswer != nil {
 		d.consumers.beforeAnswer()
 	}
@@ -4452,6 +4502,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	notice.answeredOK()
 	move.answeredOK()
+	d.census.registered(body, len(record.Topics))
 	writeJSON(w, http.StatusOK, answer)
 	d.records.panicAt(censusHookPanicAfterCommit)
 }
@@ -4504,14 +4555,15 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// consumer, when the relay serves it one, stops filtering on them. The record is written
 		// before the consumer call, so the record a publish counts its recipients by never waits
 		// on a consumer; the call then gets what is left of the budget. A filter update that
-		// failed because NATS is reconnecting is answered as store work the bus did not answer,
-		// as a registration's consumer call is (refollow); the topics are out of the record
-		// already. envoy-client's retry removes them again and sets the filter; a caller whose
+		// failed because NATS is reconnecting or the request was lost with its connection
+		// (bus.ErrRequestLostWithConnection) is answered as store work the bus
+		// did not answer (refollow); the topics are out of the record already.
+		// envoy-client's retry removes them again and sets the filter; a caller whose
 		// retry finds them gone (Dispatch's unsubscribeSession) leaves the filter to the
 		// session's next registration. A first attempt that took the record's last topic
 		// deleted the record, and the retry finds none: the store answers that as nothing
 		// removed and no error (store.Registry.Remove), so the retry answers 200 once its own
-		// filter update is answered; one that meets the reconnect again is the same 503.
+		// filter update is answered; one that goes unanswered again is the same 503.
 		recordFollowedTopics(ctx, d, body.SessionID, logger)
 		if err := d.consumers.refollow(ctx, d, body.SessionID); err != nil {
 			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
@@ -4544,8 +4596,9 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	// A DELETE here removes every interest of a session, so its record is left naming none and a
 	// publish counts it for nothing, and its consumer is refollowed on what is left, as the
 	// unsubscribe route's are. Both run on the context adminInterestsHandler bounds by
-	// sendRequestBudget, and a refollow that failed because NATS is reconnecting is that route's
-	// 503.
+	// sendRequestBudget, and a refollow that failed because NATS is reconnecting or the request
+	// was lost with its connection (bus.ErrRequestLostWithConnection) is that
+	// route's 503.
 	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, logger)
 		return d.consumers.refollow(ctx, d, sessionID)

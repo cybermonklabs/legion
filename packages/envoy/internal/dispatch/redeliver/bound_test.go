@@ -690,16 +690,11 @@ var (
 // the client follows (githubapp's nextLinkMaxBytes, 2048 bytes): its cursor is 64 KiB.
 var longNextLink = "/app/hook/deliveries?per_page=100&cursor=" + strings.Repeat("v", 1<<16)
 
-// inFrontOfGitHub points h's client at a server of the test's own in front of a webhook fake that
-// h holds from then on, and answers the server's origin: front answers every request the client
-// sends, itself or by handing it to the fake, so a test overrides only the answers it is about.
-// The fake newHarness made is left idle, since a request handed on must carry an App JWT the fake
-// verifies, and the key newHarness signs with is newHarness's own.
+// inFrontOfGitHub points h's client at a server of the test's own in front of h.webhook and
+// answers the server's origin: front answers every request the client sends, itself or by
+// handing it to the fake, so a test overrides only the answers it is about.
 func (h *harness) inFrontOfGitHub(front func(w http.ResponseWriter, r *http.Request, fake http.Handler)) string {
 	h.t.Helper()
-	key, pemText := githubapptest.Key(h.t)
-	h.webhook = githubapptest.NewWebhook(h.t, &key.PublicKey, clientID, nil)
-	h.webhook.SetClock(h.clock.Now)
 	origin, err := url.Parse(h.webhook.URL())
 	if err != nil {
 		h.t.Fatalf("parse the fake's origin: %v", err)
@@ -709,7 +704,7 @@ func (h *harness) inFrontOfGitHub(front func(w http.ResponseWriter, r *http.Requ
 	h.t.Cleanup(func() {
 		testwait.Returns(h.t, "the server in front of GitHub to close", server.Close)
 	})
-	h.client, err = githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: pemText}, server.URL, githubapp.WithLimits(h.limits))
+	h.client, err = githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, server.URL, githubapp.WithLimits(h.limits))
 	if err != nil {
 		h.t.Fatalf("App client: %v", err)
 	}
@@ -939,7 +934,8 @@ func TestTheSweepShowsGitHubsErrorBodyAndNextLinkToABound(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
+			t.Parallel()
+			h := newHarnessWithoutClient(t)
 			shown, whole := tc.run(t, h)
 			for _, s := range shown {
 				tc.require(t, s)

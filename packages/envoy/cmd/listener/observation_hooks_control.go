@@ -44,6 +44,9 @@ import (
 //	GET  /test/clock               {"now", "armed"}: the controlled clock's present and pending deadlines
 //	POST /test/clock               {"advance": D} or {"set": time}: move the controlled clock, then answer as GET does
 //	GET  /test/census              the census record the listener serves now: {"served", "epoch", "bucket", "record"}
+//	GET  /test/metric-clock        {"now"}: the independent metric-freshness clock
+//	POST /test/metric-clock        {"advance": D}: advance metric freshness only
+//	POST /test/binding-probe       run the production durable probe; events report raw reads and its health return
 
 // observationListeningLine is the message of the log line that names the control server's bound
 // address, as its addr field, which internal/listenertest reads.
@@ -61,16 +64,17 @@ var listenerObservation = newObservation()
 // clock.
 var observationClock = clocktest.New(time.Now())
 
-// observedRuns is each session's latest relay run, by the run id its context carries
-// (observeRunStart) and that context, which relay-before-move-heard waits on.
+// observedRuns is each session's latest relay run: its id, context and returned boundary,
+// which relay-before-move-heard waits on.
 var observedRuns struct {
 	sync.Mutex
 	bySession map[string]observedRun
 }
 
 type observedRun struct {
-	id  string
-	ctx context.Context
+	id   string
+	ctx  context.Context
+	done <-chan struct{}
 }
 
 // heldMoves is the records of each session the session cache set aside at relay-before-move-heard,
@@ -85,16 +89,45 @@ var heldMoves struct {
 // /test/census reports; nil on a listener that runs none.
 var observedCensusStore atomic.Pointer[censusstate.Store]
 
+// init installs this build's relay-before-move-heard in the session cache and replaces every
+// observation hook's default (observation_hooks.go) with this build's own: a hook left at its
+// default would pass its barrier at once and observe nothing.
 func init() {
 	session.BeforeMoveHeard = beforeMoveHeard
+	startObservation = startObservationControl
+	observationStopsWith = observationStopsWithControl
+	observeSessionConsumers = observeSessionConsumersControl
+	observeRunStart = observeRunStartControl
+	observeRunExit = observeRunExitControl
+	observeRelayBeforeRestart = observeRelayBeforeRestartControl
+	observeRelayAfterRestart = observeRelayAfterRestartControl
+	observeRelayStartBeforeRecord = observeRelayStartBeforeRecordControl
+	observeRegistrationBeforeEntryWrite = observeRegistrationBeforeEntryWriteControl
+	observeBindHolderRead = observeBindHolderReadControl
+	observeBeforeBind = observeBeforeBindControl
+	observeBeforeHealthCheck = observeBeforeHealthCheckControl
+	observeBeforeOwnershipDrain = observeBeforeOwnershipDrainControl
+	observeLoopPass = observeLoopPassControl
+	observeStopAll = observeStopAllControl
+	observeGainStart = observeGainStartControl
+	presenceClock = presenceClockControl
+	observeCensus = observeCensusControl
+	observeFloor = observeFloorControl
+	observeCensusStore = observeCensusStoreControl
+	censusListClock = censusListClockControl
+	bindingMetricClock = bindingMetricClockControl
+	observeBindingReadSettled = observeBindingReadSettledControl
+	observeBindingProbe = observeBindingProbeControl
+	observePublicationFixtures = observePublicationFixturesControl
+	observePublicationContext = observePublicationContextControl
 }
 
-// startObservation reads ENVOY_OBSERVATION_HOLD and ENVOY_OBSERVATION_ADDR, arms the holds the first
-// names, process-wide, and serves the control server on the loopback address the second names,
-// logging the address it bound. Both are read here, before the start reaches any process barrier,
-// so a test holds the start without racing it. It refuses an address that is not loopback, a hold
-// that names no process barrier, and holds with no address to release them through.
-func startObservation(lookup func(string) (string, bool), logger *logging.Logger) error {
+// startObservationControl reads ENVOY_OBSERVATION_HOLD and ENVOY_OBSERVATION_ADDR, arms the holds
+// the first names, process-wide, and serves the control server on the loopback address the second
+// names, logging the address it bound. Both are read here, before the start reaches any process
+// barrier, so a test holds the start without racing it. It refuses an address that is not loopback,
+// a hold that names no process barrier, and holds with no address to release them through.
+func startObservationControl(lookup func(string) (string, bool), logger *logging.Logger) error {
 	value, _ := lookup(observationHoldSetting)
 	var holds []string
 	for _, barrier := range strings.Split(value, ",") {
@@ -130,22 +163,23 @@ func startObservation(lookup func(string) (string, bool), logger *logging.Logger
 			return err
 		}
 	}
+	startAPIObservation()
 	server := &http.Server{Handler: observationRoutes(listenerObservation), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	logger.Info(observationListeningLine, slog.String("addr", listener.Addr().String()))
 	return nil
 }
 
-// observationStopsWith releases every hold once stopping ends: the listener's stop waits on no
-// barrier. The control server keeps serving until the process exits, so a test reads the stop's
-// events.
-func observationStopsWith(stopping context.Context) {
+// observationStopsWithControl releases every hold once stopping ends: the listener's stop waits
+// on no barrier. The control server keeps serving until the process exits, so a test reads the
+// stop's events.
+func observationStopsWithControl(stopping context.Context) {
 	context.AfterFunc(stopping, listenerObservation.stop)
 }
 
-// observeSessionConsumers has every pull of consumers hold at relay-before-pull and report each
-// request it sends.
-func observeSessionConsumers(consumers *bus.SessionConsumers) {
+// observeSessionConsumersControl has every pull of consumers hold at relay-before-pull and report
+// each request it sends.
+func observeSessionConsumersControl(consumers *bus.SessionConsumers) {
 	consumers.SetPullObserver(observedPulls{})
 }
 
@@ -174,21 +208,21 @@ func observedRequestOf(request bus.PullRequest, err error) *observedPullRequest 
 	return observed
 }
 
-// observeRunStart records the run whose context is ctx as sessionID's latest, by the run id ctx
-// carries (bus.WithPullOrigin, set by sessionRelays.start beside its relay's id), which the run's
-// barriers and pull requests name.
-func observeRunStart(ctx context.Context, sessionID string) {
+// observeRunStartControl records the run whose context is ctx as sessionID's latest, with its
+// returned boundary done and the run id ctx carries (bus.WithPullOrigin, set by sessionRelays.start
+// beside its relay's id), which the run's barriers and pull requests name.
+func observeRunStartControl(ctx context.Context, sessionID string, done <-chan struct{}) {
 	origin, _ := bus.PullOriginOf(ctx)
 	observedRuns.Lock()
 	defer observedRuns.Unlock()
 	if observedRuns.bySession == nil {
 		observedRuns.bySession = map[string]observedRun{}
 	}
-	observedRuns.bySession[sessionID] = observedRun{id: origin.RunID, ctx: ctx}
+	observedRuns.bySession[sessionID] = observedRun{id: origin.RunID, ctx: ctx, done: done}
 }
 
-// observeRunExit records that the run finished its relay accounting and exit bookkeeping.
-func observeRunExit(ctx context.Context, cause relayCancelReason) {
+// observeRunExitControl records that the run finished its relay accounting and exit bookkeeping.
+func observeRunExitControl(ctx context.Context, cause relayCancelReason) {
 	origin, _ := bus.PullOriginOf(ctx)
 	listenerObservation.record(observationEvent{Kind: observationRunExit, observationPoint: originPoint(origin), Reason: cause.String()})
 }
@@ -210,51 +244,66 @@ func relayPoint(ctx context.Context, sessionID string) observationPoint {
 	return point
 }
 
-func observeRelayBeforeRestart(ctx context.Context, sessionID string) bool {
+func observeRelayBeforeRestartControl(ctx context.Context, sessionID string) bool {
 	return listenerObservation.wait(ctx, barrierRelayBeforeRestart, relayPoint(ctx, sessionID), nil)
 }
 
-func observeRelayAfterRestart(ctx context.Context, sessionID string, boundary observedBoundary) bool {
+func observeRelayAfterRestartControl(ctx context.Context, sessionID string, boundary observedBoundary) bool {
 	return listenerObservation.wait(ctx, barrierRelayAfterRestartBeforePull, relayPoint(ctx, sessionID), func(event *observationEvent) {
 		event.Boundary = &boundary
 	})
 }
 
-// observeRelayStartBeforeRecord holds a gain's relay start at
+// observeRelayStartBeforeRecordControl holds a gain's relay start at
 // relay-start-after-judgment-before-record, for point, on ctx, the relays' own context, which the
 // listener's stop ends: never the run's, so a record held here outlives its run's cancellation.
-func observeRelayStartBeforeRecord(ctx context.Context, point observationPoint) {
+func observeRelayStartBeforeRecordControl(ctx context.Context, point observationPoint) {
 	listenerObservation.wait(ctx, barrierRelayStartAfterJudgmentBeforeRecord, point, nil)
 }
 
-func observeBeforeBind(ctx context.Context) {
+// observeRegistrationBeforeEntryWriteControl holds a pass of sessionID's registration at
+// registration-after-mark-before-entry-write, on ctx, the registration's own context.
+func observeRegistrationBeforeEntryWriteControl(ctx context.Context, sessionID string) {
+	listenerObservation.wait(ctx, barrierRegistrationAfterMarkBeforeEntryWrite, observationPoint{SessionID: sessionID}, nil)
+}
+
+// observeBindHolderReadControl records a holder read while its epoch's lock is held, before a
+// mark can snapshot the new epoch. A test that reads the stream after a registration's answer can
+// therefore wait for a holder read after that answer rather than reuse an earlier read of the
+// acquisition.
+func observeBindHolderReadControl(acquisition uint64) {
+	listenerObservation.record(observationEvent{Kind: observationBindHolderRead, observationPoint: observationPoint{Acquisition: acquisition}})
+}
+
+func observeBeforeBindControl(ctx context.Context) {
+	observeAPIEvent(bus.APIObservation{Boundary: barrierAPIStartupComplete})
 	listenerObservation.wait(ctx, barrierListenerBeforeBind, observationPoint{}, nil)
 }
 
-func observeBeforeHealthCheck(ctx context.Context) {
+func observeBeforeHealthCheckControl(ctx context.Context) {
 	listenerObservation.wait(ctx, barrierListenerBeforeHealthCheck, observationPoint{}, nil)
 }
 
-func observeBeforeOwnershipDrain(ctx context.Context) {
+func observeBeforeOwnershipDrainControl(ctx context.Context) {
 	listenerObservation.wait(ctx, barrierListenerBeforeOwnershipDrain, observationPoint{}, nil)
 }
 
-func observeLoopPass(owned bool) {
+func observeLoopPassControl(owned bool) {
 	listenerObservation.record(observationEvent{Kind: observationLoopPass, Owned: &owned})
 }
 
-func observeStopAll(reason relayCancelReason) {
+func observeStopAllControl(reason relayCancelReason) {
 	listenerObservation.record(observationEvent{Kind: observationStopAll, Reason: reason.String()})
 }
 
-func observeGainStart(sessions int) {
+func observeGainStartControl(sessions int) {
 	listenerObservation.record(observationEvent{Kind: observationGainStart, Sessions: &sessions})
 }
 
-// observeCensus is the census at boundary, reporting census: census-batch-settled is recorded and
+// observeCensusControl is the census at boundary, reporting census: census-batch-settled is recorded and
 // never held; each of the census's barriers waits on ctx while a hold catches it, and
 // census-before-fetch and census-after-start, reached with no hold, record a passed event.
-func observeCensus(ctx context.Context, boundary string, census observedCensus) {
+func observeCensusControl(ctx context.Context, boundary string, census observedCensus) {
 	describe := func(event *observationEvent) { event.Census = &census }
 	switch boundary {
 	case observationCensusBatchSettled:
@@ -268,18 +317,18 @@ func observeCensus(ctx context.Context, boundary string, census observedCensus) 
 	}
 }
 
-// observeFloor is the floor counting at one of its commit's boundaries, reporting floor: each waits
+// observeFloorControl is the floor counting at one of its commit's boundaries, reporting floor: each waits
 // on ctx while a hold catches it, and records a passed event when none does, so a test sees every
 // commit of the floor checkpoint the listener made and published.
-func observeFloor(ctx context.Context, boundary string, floor observedFloor) {
+func observeFloorControl(ctx context.Context, boundary string, floor observedFloor) {
 	describe := func(event *observationEvent) { event.Floor = &floor }
 	if !listenerObservation.wait(ctx, boundary, observationPoint{}, describe) {
 		listenerObservation.record(observationEvent{Kind: observationPassed, Barrier: boundary, Floor: &floor})
 	}
 }
 
-// observeCensusStore names store as the census store whose record GET /test/census reports.
-func observeCensusStore(store *censusstate.Store) {
+// observeCensusStoreControl names store as the census store whose record GET /test/census reports.
+func observeCensusStoreControl(store *censusstate.Store) {
 	observedCensusStore.Store(store)
 }
 
@@ -326,13 +375,13 @@ func servedCensusRecord() observedCensusRecord {
 	return served
 }
 
-// presenceClock is the clock the presence observer's cycles run on: the controlled clock, which a
-// test moves through POST /test/clock to step a cycle.
-func presenceClock() clock.Clock { return observationClock }
+// presenceClockControl is the clock the presence observer's cycles run on: the controlled clock,
+// which a test moves through POST /test/clock to step a cycle.
+func presenceClockControl() clock.Clock { return observationClock }
 
-// censusListClock is the clock the census's schedule of consumer-list reads runs on: the
+// censusListClockControl is the clock the census's schedule of consumer-list reads runs on: the
 // controlled clock, which a test moves through POST /test/clock to bring the next read due.
-func censusListClock() clock.Clock { return observationClock }
+func censusListClockControl() clock.Clock { return observationClock }
 
 // beforeMoveHeard is the session cache's relay-before-move-heard (session.BeforeMoveHeard): a
 // record of a session a hold catches, and every later record of that session, wait unapplied; a
@@ -384,17 +433,18 @@ func beforeMoveHeard(sessionID string, apply func()) bool {
 func awaitMoveRelease(reach *observationReach, sessionID string) bool {
 	for {
 		run, ok := latestRun(sessionID)
-		var ended <-chan struct{}
+		var canceled, returned <-chan struct{}
 		if ok {
-			ended = run.ctx.Done()
+			canceled, returned = run.ctx.Done(), run.done
 		}
 		select {
 		case <-reach.released():
 			return true
-		case <-ended:
-			if later, _ := latestRun(sessionID); later.id == run.id {
-				return false
-			}
+		case <-canceled:
+		case <-returned:
+		}
+		if later, _ := latestRun(sessionID); later.id == run.id {
+			return false
 		}
 	}
 }
@@ -402,6 +452,9 @@ func awaitMoveRelease(reach *observationReach, sessionID string) bool {
 // observationRoutes is the control server's handler over o.
 func observationRoutes(o *observation) http.Handler {
 	mux := http.NewServeMux()
+	apiObservationRoutes(mux)
+	bindingObservationRoutes(mux)
+	publicationObservationRoutes(mux)
 	mux.HandleFunc("POST /test/holds", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Barrier string `json:"barrier"`
@@ -516,4 +569,56 @@ func writeObservationJSON(w http.ResponseWriter, status int, body any) {
 
 func writeObservationError(w http.ResponseWriter, status int, err error) {
 	writeObservationJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// This clock is independent of the presence/list clock and every delivery/probe deadline.
+var observationMetricClock = clocktest.New(time.Now())
+var observationBindingProbe atomic.Pointer[func() error]
+
+func bindingMetricClockControl() clock.Clock { return observationMetricClock }
+
+func observeBindingReadSettledControl(report observedBindingEvidence, err error) {
+	if err != nil {
+		report.Error = err.Error()
+	}
+	listenerObservation.record(observationEvent{Kind: observationBindingReadSettled, Binding: &report})
+}
+
+func observeBindingProbeControl(probe func() error) { observationBindingProbe.Store(&probe) }
+
+func bindingObservationRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /test/metric-clock", func(w http.ResponseWriter, _ *http.Request) {
+		writeObservationJSON(w, http.StatusOK, map[string]any{"now": observationMetricClock.Now()})
+	})
+	mux.HandleFunc("POST /test/metric-clock", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Advance string `json:"advance"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeObservationError(w, http.StatusBadRequest, err)
+			return
+		}
+		d, err := time.ParseDuration(body.Advance)
+		if err != nil || d < 0 {
+			writeObservationError(w, http.StatusBadRequest, errors.New("advance must be a nonnegative duration"))
+			return
+		}
+		observationMetricClock.Advance(d)
+		writeObservationJSON(w, http.StatusOK, map[string]any{"now": observationMetricClock.Now()})
+	})
+	mux.HandleFunc("POST /test/binding-probe", func(w http.ResponseWriter, _ *http.Request) {
+		probe := observationBindingProbe.Load()
+		if probe == nil {
+			writeObservationError(w, http.StatusServiceUnavailable, errors.New("the binding probe is not installed yet"))
+			return
+		}
+		go func() {
+			report := observedBindingEvidence{}
+			if err := (*probe)(); err != nil {
+				report.Error = err.Error()
+			}
+			listenerObservation.record(observationEvent{Kind: observationBindingProbeReturned, Binding: &report})
+		}()
+		w.WriteHeader(http.StatusAccepted)
+	})
 }

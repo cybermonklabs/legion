@@ -26,6 +26,7 @@ go_binary(
 go_test(
     name = "envoy-probe_test",
     srcs = [
+        "jsapi_exemption_test.go",
         "parallel_rule_test.go",
         "probe_live_test.go",
         "probe_process_test.go",
@@ -67,4 +68,15 @@ go_test(
 go_srcs(
     name = "probe_go_srcs",
     deps = [":envoy-probe"],
+)
+
+# The rules harness checks its selectors against the actual probe series inventory, and the load
+# harness's evaluator test reads it to tell the probe's rules from the listener's.
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = [
+        "//packages/envoy/alerts:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
+    ],
 )

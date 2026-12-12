@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -12,7 +13,7 @@ import (
 
 // The eligible recipients of each stored message, from the harness's own record of its sessions,
 // their topics, the roles they hold and the stream's service durables, and never from a metric or
-// a predicate copied from the listener (the plan's H9 and H10B). A session record lives as long as
+// a predicate copied from the listener. A session record lives as long as
 // the listener keeps it: a stopped session whose record and interest are retained is still a
 // recipient, while a record past its lifetime, an unknown id and a row the harness declared
 // excluded receive nothing. Each recipient counts once by its kind, and the sender of a message is
@@ -61,7 +62,7 @@ type SessionRecord struct {
 	// after it has no recipient in this record.
 	ExpiredAt time.Time
 	// ValidRow is false for a row the harness declared excluded: a corrupt row, or an older stored
-	// row whose full judgment excludes it (H10B). Such a row receives nothing, whatever its topics.
+	// row whose full judgment excludes it. Such a row receives nothing, whatever its topics.
 	ValidRow bool
 	// InvalidReason is why a row is not valid, the reason its exclusion is recorded under.
 	InvalidReason string
@@ -224,7 +225,7 @@ func (l *RecipientLedger) sessionRecipients(msg StoredMessage, result *EligibleR
 		}
 	}
 	own, direct := agentSubjectSession(msg.Subject)
-	for _, id := range sortedProfileKeys(l.sessions) {
+	for _, id := range slices.Sorted(maps.Keys(l.sessions)) {
 		r := l.sessions[id]
 		if !(direct && own == id) && !slices.ContainsFunc(r.Topics, func(topic string) bool { return subjectMatches(topic, msg.Subject) }) {
 			continue
@@ -288,7 +289,7 @@ func (l *RecipientLedger) holdsRole(session string) bool {
 
 // durableRecipients adds msg's service-durable recipients and exclusions to result. Under mu.
 func (l *RecipientLedger) durableRecipients(msg StoredMessage, result *EligibleResult) {
-	for _, name := range sortedProfileKeys(l.durables) {
+	for _, name := range slices.Sorted(maps.Keys(l.durables)) {
 		d := l.durables[name]
 		if len(d.FilterSubjects) > 0 && !slices.ContainsFunc(d.FilterSubjects, func(filter string) bool { return subjectMatches(filter, msg.Subject) }) {
 			continue

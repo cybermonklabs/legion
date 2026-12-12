@@ -143,8 +143,8 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 	ctx, cancel := hangGuard(ctx, guard)
 	defer cancel()
 	// One run of reads for every read of this open, so a delay one step measured holds for the
-	// next (withReadLimit).
-	ctx = withReadLimit(ctx)
+	// next (WithReadLimit).
+	ctx = WithReadLimit(ctx)
 	stream := "KV_" + config.Bucket
 	lookup := stream + " STREAM.INFO"
 	create := stream + " create"
@@ -302,7 +302,7 @@ func awaitBucketApplied[T any](ctx context.Context, logger *slog.Logger, bucket 
 // BucketMissing reports whether err is an answer that the bucket's stream is not there, however
 // the legacy or the jetstream package names it: the answer a member that has not applied a create
 // of it gives (bucketAppliedInterval), and the answer to the lookup of a bucket nobody has created
-// yet (the listener's task relay, which never creates the bucket it opens).
+// yet.
 func BucketMissing(err error) bool {
 	return errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, jetstream.ErrBucketNotFound) || streamNotFound(err)
 }
@@ -441,7 +441,7 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	owner := clientOwning(conn)
 	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())
 	defer cancel()
-	ctx = withReadLimit(ctx)
+	ctx = WithReadLimit(ctx)
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	logger := owner.log()
 	stream := "KV_" + bucket

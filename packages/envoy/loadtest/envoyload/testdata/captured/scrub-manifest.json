@@ -354,7 +354,7 @@
       "path": "node/proc-net-tcp",
       "mode": "text",
       "bytes": 21000,
-      "sha256": "83c349ac518ac9ce8ec1ce056c194c860b75c59ab9fbbcef9f28926cdf010afc"
+      "sha256": "b90e8c0a1ea7bb0290c65d729e50f240142474b70c288995460ea7518888d3eb"
     },
     {
       "path": "node/proc-stat",

@@ -378,9 +378,9 @@ func (p *Probe) complete(m *message, at time.Time) {
 	state.received.add(m.n)
 	name := paths[m.path]
 	p.series.sendToReceipt.Observe(age.Seconds(), name)
+	p.publish(m.path)
 	p.out.write(line{Event: "receipt", Path: name, ID: m.id, SentAt: new(m.sentAt), At: new(at), Seconds: new(age.Seconds()),
 		Overdue: m.overdue, SourceSession: m.source})
-	p.publish(m.path)
 }
 
 // countOverdue counts m overdue at at, once.

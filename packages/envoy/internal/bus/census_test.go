@@ -104,7 +104,7 @@ func TestOnlyTheCensusCarriesTheListenersOwnLanes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the legacy-filter consumer: %v", err)
 	}
-	if err := migrateLegacyConsumerFilters(owner.JS(), StreamCarriedSubjects()); err != nil {
+	if err := migrateLegacyConsumerFilters(ctx, owner.JS(), consumerNamesOn(owner, owner.Connection()), StreamCarriedSubjects()); err != nil {
 		t.Fatalf("migrate the legacy filters: %v", err)
 	}
 
@@ -227,7 +227,7 @@ func TestACensusFetchReportsEachMessagesStoredSizeWithoutThePinHeader(t *testing
 	}
 	pin := fetched[0].PinID
 	for i, message := range fetched {
-		stored, err := requestStoredMessage[storedMessage](ctx, owner, struct {
+		stored, err := requestStoredMessage[storedMessage](ctx, owner, CallerStoredRead, struct {
 			Seq uint64 `json:"seq"`
 		}{message.Sequence})
 		if err != nil {

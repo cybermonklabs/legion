@@ -212,7 +212,7 @@ func (c *Client) WriteTakeoverRecord(ctx context.Context, subject string, record
 	if err != nil {
 		return err
 	}
-	_, err = c.publishStoredRaw(ctx, subject, data, nats.ExpectLastSequencePerSubject(0))
+	_, err = c.publishStoredRaw(ctx, CallerStoredPublish, subject, data, nats.ExpectLastSequencePerSubject(0))
 	if err == nil {
 		return nil
 	}
@@ -250,7 +250,7 @@ func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record
 	if err != nil {
 		return err
 	}
-	if _, err := c.publishStoredRaw(ctx, subject, data, nats.ExpectLastSequencePerSubject(0)); err != nil {
+	if _, err := c.publishStoredRaw(ctx, CallerStoredPublish, subject, data, nats.ExpectLastSequencePerSubject(0)); err != nil {
 		if IsCASConflict(err) {
 			return nil
 		}
@@ -285,7 +285,7 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 	if err != nil {
 		return 0, err
 	}
-	ack, err := c.publishStoredRaw(ctx, stored.Subject, data, nats.ExpectLastSequencePerSubject(stored.Sequence))
+	ack, err := c.publishStoredRaw(ctx, CallerStoredPublish, stored.Subject, data, nats.ExpectLastSequencePerSubject(stored.Sequence))
 	if err != nil {
 		if preconditionLost(err) {
 			return 0, fmt.Errorf("%w: %s after %d: %w", ErrTakeoverRecordMoved, stored.Subject, stored.Sequence, err)
@@ -434,16 +434,13 @@ func (c *Client) ProbeConsumerCalls(ctx context.Context) error {
 // (CONSUMER.INFO, read by ackFloor's rules, which every restart of a session consumer reads its
 // floor by) while the consumer exists, else the floor the listener recorded when it deleted the
 // consumer (the session resume lane), read with the stream identity check the resume lane's own
-// readers make. A consumer that does not exist and no record that counts is no floor known, which
-// is no error. Every other failure of a read is its error, ErrConsumerNotGranted for a consumer
-// read the connection's user may not make among them.
+// readers make. The consumer is s-<session id> in the fixed mode and the session's current in the
+// fresh mode (SessionConsumers.Info). A consumer that does not exist and no record that counts is
+// no floor known, which is no error. Every other failure of a read is its error,
+// ErrConsumerNotGranted for a consumer read the connection's user may not make among them.
 func (c *Client) SessionReadFloor(ctx context.Context, sessionID string) (uint64, bool, error) {
-	name, err := sessionConsumerNameOf(sessionID)
-	if err != nil {
-		return 0, false, err
-	}
 	consumers := sessionConsumersOn(c, 0, nil)
-	info, err := consumers.info(ctx, name)
+	info, err := consumers.Info(ctx, sessionID)
 	if err == nil {
 		return ackFloor(info), true, nil
 	}
@@ -463,7 +460,7 @@ func (c *Client) SessionReadFloor(ctx context.Context, sessionID string) (uint64
 // here uses. Its errors are NextStoredMessage's, nats.ErrMsgNotFound for a subject holding no
 // such message.
 func (c *Client) FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
+	return c.storedMessage(ctx, CallerStoredRead, struct {
 		StartTime time.Time `json:"start_time"`
 		NextFor   string    `json:"next_by_subj"`
 	}{StartTime: since.UTC(), NextFor: subject})

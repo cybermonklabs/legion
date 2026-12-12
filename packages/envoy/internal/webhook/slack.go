@@ -2,9 +2,11 @@ package webhook
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -89,11 +91,23 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts .
 		}
 		if typeName(payload["type"]) == "event_callback" && stringValue(payload["event_id"]) != "" {
 			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
+			if len(items) > 0 {
+				publication := options.publishes.Begin(bus.ProducerWebhook)
+				defer func() {
+					if result != resultIgnored {
+						publication.Finish()
+					}
+				}()
+				ctx = bus.WithPublishObserver(ctx, publication.Observer())
+			}
 			for _, item := range items {
 				if err := item.Validate(); err != nil {
 					continue
 				}
-				if err := publisher.PublishEachWithin(ctx, item, nil); err != nil {
+				if err := publisher.PublishEachWithin(ctx, item, func(topic string, duplicate, resent bool) {
+					log.Printf("slack published event_id=%q topic=%s key=%q result=%s resent=%t",
+						stringValue(payload["event_id"]), topic, item.DedupeKey, publishResult(duplicate, resent), resent)
+				}); err != nil {
 					result = failedResult(err)
 					deliveryFailed(w, "slack publish", err)
 					return

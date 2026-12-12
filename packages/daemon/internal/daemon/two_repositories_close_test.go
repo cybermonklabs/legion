@@ -49,8 +49,8 @@ func newLinkedWalk(t *testing.T) *linkedWalk {
 
 // behindTheWebhookCheck is scratch as the daemon reaches it through a proxy that answers the check
 // of Dispatch's webhook App (checkWebhookApp) as installed on every repository, which the scratch
-// Dispatch, holding no GitHub App, cannot answer: a repository only a link names is otherwise held
-// unserved (linkUnserved). Every other request reaches scratch as it was sent.
+// Dispatch, holding no GitHub App, cannot answer: otherwise the webhook lookup fails and the link
+// is not read. Every other request reaches scratch as it was sent.
 func behindTheWebhookCheck(t *testing.T, scratch *scratchDispatch) *scratchDispatch {
 	t.Helper()
 	target, err := url.Parse(scratch.base)

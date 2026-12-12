@@ -1,7 +1,7 @@
-# h-v-events' planted faults at the head: one 10-minute phase, after a 1-minute ramp, for
+# h-v-event-faults' planted faults at the head: one 10-minute phase, after a 1-minute ramp, for
 # drop_after_storage and for each of the four store faults. drop_after_storage breaks events.drop;
 # each store fault breaks events.drive-faults. README "The checks of side A".
-checks: [h-v-events]
+checks: [h-v-event-faults]
 driver: listener
 executor: load
 seed: 20261201

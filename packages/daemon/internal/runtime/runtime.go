@@ -60,8 +60,10 @@ type Runtime interface {
 	// Resume by the id alone that the runtime could not send, because the pod's launcher has not
 	// said it can look a session up by its id, is ErrSessionLookupUnavailable, having started
 	// nothing; only the sandbox runtime answers it, and the caller's next Resume has the agent's own
-	// command resolve the id (ResumeByAgent). On an error the caller owns stopping prev (Suspend),
-	// and Resume has stopped any process it started itself.
+	// command resolve the id (ResumeByAgent). An Oh My Pi Resume into a kept pod that cannot show
+	// its Oh My Pi takes --resume-in-cwd is ErrResumeDirectoryUnknown, having started nothing; only
+	// the sandbox runtime answers it, and the caller starts a fresh agent instead. On an error the
+	// caller owns stopping prev (Suspend), and Resume has stopped any process it started itself.
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
 	// Suspend stops the process gracefully, within the runtime's stop grace, and keeps everything
 	// a later Resume needs: the agent's session, and whatever the runtime holds for the claim. The
@@ -252,6 +254,21 @@ func (e *AwaitingPodRound) Is(target error) bool { return target == ErrAwaitingP
 // the id instead (supervise's start). The sandbox runtime wraps it in an error that names the
 // claim, the Sandbox and the pod uid.
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
+
+// ErrResumeDirectoryUnknown is an Oh My Pi Resume the runtime refused because the place it would
+// start the agent cannot show that its Oh My Pi takes --resume-in-cwd: the Sandbox runtime keeps a
+// live issue pod on another image than the configured one whose record of its maker is below the
+// task-branch adoption entry (sandbox.Contracts.BelowResumeInCWD). That entry's image already pins
+// an Oh My Pi with the flag, and its probe requires the plugin to declare the maker's contract;
+// later pins take it too, so pods alive at rollout at or above that entry resume with the flag.
+// Every Oh My Pi resume carries it, since a resumed session otherwise runs in the directory it
+// was saved in while that directory exists, and an Oh My Pi without it stops at the flag; a resume
+// without the flag could run the agent in a stale directory. So the runtime sends neither, and nothing was
+// started. The session is still in its store: the caller starts a fresh agent in the pod's launch
+// directory in its place, charged nothing and reported in true words (supervise's start,
+// SessionLossResumeDirectoryUnknown), and that Spawn carries SpawnSpec.InPlaceOfResume. The
+// Sandbox runtime wraps it in an error that names the claim, the pod, its image and its record.
+var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My Pi takes --resume-in-cwd")
 
 // BreakingDrift is the mark a round's recorded reasons put at the start of each reason of a kind
 // that breaks the pod (DriftKind.Drains false: no role can keep working in it, R7 of #5285 and
@@ -455,6 +472,17 @@ var ErrPodGone = errors.New("the pod the locator records is not there")
 // answers no drift and so opens no pod round.
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
+}
+
+// CallerPod is the pod of the project a request came from, as a runtime that runs pods reads it
+// (the Sandbox runtime's PodAt): its uid, and whose claims can name it. An issue pod names its
+// issue's exact key, read from the pod's own provisioning command, not from its issue label,
+// which past 63 characters is shortened and hashed; the controller's pod is the controller's; a
+// pod of neither kind, such as a repository cache, names no claim.
+type CallerPod struct {
+	UID        string
+	Issue      string
+	Controller bool
 }
 
 // ErrAwaitsPodUpdate is a launch of a claim into its issue's live pod that was built without the
@@ -696,10 +724,12 @@ type IssueVolumeReader interface {
 // when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The claim
 // is named by its token, since two claims of one issue can hold one role (record.WorkerClaim),
 // and its process must run in the issue's pod:
-// its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
-// clone of its own, which holds none of that workspace's work, so a read through a reviewer's
-// claim is made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The
-// read keeps nothing of the work; the one thing it writes is jj's snapshot of the working copy
+// its shim reads the workspace with the jj it already works with. This includes a current reviewer,
+// whose local edits must be counted before the pod is taken; for a legacy or unrecorded-contract
+// reviewer whose shim answers clean, the Sandbox runtime also reads the ordinary issue workspace
+// through another reader of the pod its process runs in, so an earlier own-clone generation cannot
+// hide issue-workspace work. The read keeps nothing of the work; the one thing it writes is jj's
+// snapshot of the working copy
 // (Conn.WorkspaceWork). mergedHeads are the final heads of the issue's merged pull requests that
 // the issue's record names (internal/store's MergedHeads), which the read leaves out with their
 // ancestors (shimwire.WorkspaceWork.MergedHeads): a squash merge leaves such a head on no branch of
@@ -707,6 +737,15 @@ type IssueVolumeReader interface {
 // left on it would otherwise read as work. More heads than shimwire.MaxWorkspaceWorkMergedHeads, or
 // a head that is not a commit id, is the read's error, never an answer of no work. A runtime whose
 // processes share no workspace implements nothing here.
+//
+// A role's shim that cannot read the workspace (ErrShimCannotReadWorkspace) does not end the read:
+// the runtime reads through the pod's launcher where its hello said it reads a workspace, with the
+// same mergedHeads. All roles of a pod run one image, so after that refusal no shim of another role
+// is asked. A read after a legacy reviewer's clean answer also asks the shim of another role whose
+// process runs in that pod, with the same mergedHeads. The answer names the pod
+// it was read in (WorkspaceWork.PodUID). Where the runtime knows that no reader of the pod can read
+// it, the error is a *NoWorkspaceReaderError. Every other error is a read that could not be made,
+// and the caller asks again later.
 type WorkspaceWorkReader interface {
 	WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (WorkspaceWork, error)
 }
@@ -722,13 +761,66 @@ type WorkspaceWorkReader interface {
 // through. A launch's own replacement reads through a launcher of the pod it names
 // (internal/runtime/sandbox's launchTaken), with the heads its spec carries
 // (SpawnSpec.MergedHeads). The pod read
-// is the one the runtime holds for the issue now; a pod with no launcher
-// that says it reads a workspace, a pod the runtime cannot name, and a launcher that refuses are
-// each an error, never an answer of no work. A runtime whose processes run in no pod implements
-// nothing here.
+// is the one the runtime holds for the issue now. A pod whose connected launchers all said nothing
+// of reading a workspace has no reader: that is a *NoWorkspaceReaderError. A pod with no
+// connected, ready launcher, a pod the runtime cannot name, and a launcher that refuses are each
+// an ordinary error. None of them is an answer of no work. A runtime whose processes run in no pod
+// implements nothing here.
 type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
 }
+
+// ErrShimCannotReadWorkspace is a role's shim that cannot read the issue workspace. The shim was
+// built before the read, so it sent the `workspace-work` frame on to Oh My Pi, and Oh My Pi
+// refused the frame in a `response` frame with `success: false`. The type of that frame is the
+// answer, never the words in it (internal/stream's Conn.WorkspaceWork). The connection keeps that
+// answer: each later read on the same connection fails at once with this error, and sends no
+// frame. A new connection of the same claim is asked again once.
+//
+// A shim that knows the frame and refuses in a `workspace-work-result` frame (its jj read failed)
+// is not this. Neither is a malformed answer, a timeout, a closed connection or a cancelled
+// context. Each of those is a read that could not be made, and the caller asks again later.
+var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
+
+// ErrNoWorkspaceReader is a read of the issue workspace that no reader of the issue's pod can
+// make: no launcher of the pod said in its hello that it reads a workspace, and no role's shim in
+// the pod can read it. All roles of a pod run one image, so a shim of the pod that refused the
+// read by its frame (ErrShimCannotReadWorkspace) speaks for every shim of the pod. Where none did
+// (a read through the reviewer, whose shim reads its own clone), the pod has no shim that reads
+// only when no other role's claim records a process in it. Each NoWorkspaceReaderError is this
+// (errors.Is).
+var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")
+
+// NoWorkspaceReaderError is ErrNoWorkspaceReader for the pod it is about. Issue is the issue whose
+// workspace was to be read, and PodUID the pod in which no reader can read it. Evidence has one
+// sentence for each reader that the runtime could not use: each role's shim that refused the
+// read by its frame (its claim and Oh My Pi's words), and each connected, ready launcher of the
+// pod whose hello said nothing of reading a workspace (its token). A connected launcher of the
+// pod is what tells the runtime that the pod has no reader: where none is connected and ready, the
+// runtime cannot tell yet, and the read is an ordinary error. So is a read in which no shim
+// refused by its frame while a role's process in the pod has a shim the runtime cannot ask, for
+// example one with no connection yet.
+//
+// ShimRefused is whether a role's shim of the pod refused the read by its frame, so that Evidence
+// holds that shim's refusal: the shims of the pod are older than the read. Where it is false, no
+// shim was asked: no role process runs in the pod, or the read went through the reviewer and no
+// other role's process runs in the pod. A start of a role of the issue in that pod then reads the
+// workspace through that role's shim, where that shim knows the read.
+type NoWorkspaceReaderError struct {
+	Issue       string
+	PodUID      string
+	Evidence    []string
+	ShimRefused bool
+}
+
+// Error names the issue, the pod and each sentence of the evidence.
+func (e *NoWorkspaceReaderError) Error() string {
+	return fmt.Sprintf("read %s's workspace: %v: pod %s: %s", e.Issue, ErrNoWorkspaceReader, e.PodUID, strings.Join(e.Evidence, "; "))
+}
+
+// Is makes every NoWorkspaceReaderError an ErrNoWorkspaceReader: errors.Is(err,
+// ErrNoWorkspaceReader) holds for an err that is or wraps one.
+func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,
 // PodWorkspaceReader). Work is a commit under a workspace's working copy or a local bookmark that
@@ -746,10 +838,11 @@ type WorkspaceWork struct {
 	Commits []string
 	// Count is how many work commits there are in all, those Commits lists included.
 	Count int
-	// PodUID is the pod whose workspace the read was made in, which a read through the pod's
-	// launcher names (PodWorkspaceReader), with its error too once it has chosen the pod; "" where
-	// the runtime cannot say. A read is evidence of that pod alone: a pod that took its place since
-	// holds another disk (R6 of #5285, Sol's point 2).
+	// PodUID is the pod whose workspace the read was made in. A read through the pod's launcher
+	// names it (PodWorkspaceReader), with its error too once it has chosen the pod, and so does a
+	// read through a role (WorkspaceWorkReader), the role's recorded pod; "" where the runtime
+	// cannot say. A read is evidence of that pod alone: a pod that took its place since holds
+	// another disk.
 	PodUID string
 	// MergedHeads are the merged heads the read was sent (shimwire.WorkspaceWork.MergedHeads), nil
 	// for a read sent none; a shim or launcher built before the field ignores them. The daemon sets
@@ -984,26 +1077,35 @@ func (k Known) Validate() error {
 // image's own copies; nil for every launch that installs nothing — every tmux launch, and every
 // Kubernetes launch that is not replacing a process on another plugin contract. The tmux runtime
 // ignores it: a pane always resumes on the plugin installed on the daemon's host, which the boot
-// gate already holds to the daemon's contract. Variants are the arms of the project's declared
-// experiments this launch's unit was drawn into, in the order the project's file declares the
-// experiments (internal/daemon's specs reads them): such a launch names each variant's overlays
-// last in PI_CONFIG_FILES, in that order, and ends its system prompt with each variant's
-// instructions in that same order; empty for a launch in no experiment and for the controller,
-// which runs in no tree. IssueTrailer is the issue key this pane stamps into its
+// gate already holds to the daemon's contract. A Spawn installs no pair, so a fresh agent loads
+// the image's copies, save one that carries InPlaceOfResume: supervise's Machine sets it on the
+// Spawn of a fresh agent in place of a Resume the runtime refused with ErrResumeDirectoryUnknown,
+// and on that agent's later launches until it is ready, and the spec builder then sets Plugins to
+// the current pair. Such a Spawn installs the pair into the kept pod as a stale-plugin Resume
+// does, so the fresh agent registers on the daemon's contract and no stale-plugin relaunch, which
+// would be another Resume the runtime refuses, follows it. A launch that replaces the pod installs
+// nothing either way, and a Resume reads no InPlaceOfResume. Variants are the arms of the
+// project's declared experiments this launch's unit was drawn into, in the order the project's
+// file declares the experiments (internal/daemon's specs reads them): such a launch names each
+// variant's overlays last in PI_CONFIG_FILES, in that order, and ends its system prompt with each
+// variant's instructions in that same order; empty for a launch in no experiment and for the
+// controller, which runs in no tree. IssueTrailer is the issue key this pane stamps into its
 // commits, as the `Dispatch: <KEY>` trailer the agent's jj overlay writes (LEGION_ISSUE_TRAILER,
 // which each runtime sets itself): the claim's own issue when the project names its repository in
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
 // neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of). ReviewHead is the commit a reviewer's launch is given to review,
-// the head of the issue's pull request the daemon records (internal/daemon's specs reads it): a
-// pod's reviewer is told it as workspace.ReviewHeadEnv, and its role-init refuses to start it
-// where its own clone cannot stand there (workspace.ProvisionReviewClone); "" for every other
-// role and for a reviewer whose issue the daemon records no head for. The tmux runtime ignores
-// it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch. It is the
-// head of this launch alone: a reviewer whose record's head has moved since is started again, on
-// its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
-// model the harness runs, the `model` the settings give a role of the deployment
+// Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the commits a reviewer's launch
+// is given: the head of the issue's pull request the daemon records and the pull request's base
+// tip read from the forge (internal/daemon's specs reads them, reviewCommits); "" for every other
+// role and for a launch with no repository. The Sandbox runtime tells a pod's reviewer them as
+// workspace.ReviewHeadEnv and workspace.ReviewBaseEnv, and its role-init fills any of them the
+// shared object store lacks before its shim starts (internal/launcher's prepareReviewObjects).
+// The tmux runtime ignores them: the daemon fills them itself and puts the variables in Env before
+// the launch (internal/daemon's reviewerEnvironment). Neither moves the issue workspace's
+// checkout. They are the commits of this launch alone: a reviewer whose record's head has moved
+// since is started again, on its session, at the new head (supervise's ReviewHeadMoved). Model
+// is the model the harness runs, the `model` the settings give a role of the deployment
 // (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
 // no model named to Claude Code. MergedHeads are the final heads of the issue's merged pull
 // requests that the issue's record names at the launch (internal/daemon's specs reads them from
@@ -1030,10 +1132,12 @@ type SpawnSpec struct {
 	ResumeSession     string
 	ResumeByAgent     bool
 	Plugins           *PluginInstall
+	InPlaceOfResume   bool
 	Variants          []Variant
 	IssueTrailer      string
 	Backend           Backend
 	ReviewHead        string
+	ReviewBase        string
 	Model             string
 	MergedHeads       []string
 }

@@ -75,6 +75,8 @@ func (censusStream) Request(string, contracts.Envelope, bus.RequestOptions) <-ch
 
 func (censusStream) Probe(time.Duration) error { return nil }
 
+func (censusStream) ObservePublishes(bus.PublishObserver) {}
+
 func acknowledged() <-chan error {
 	answer := make(chan error, 1)
 	answer <- nil

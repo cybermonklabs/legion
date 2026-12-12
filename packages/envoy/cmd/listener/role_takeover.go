@@ -425,14 +425,14 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 // (passRecords, runTakeoverPasses) and always hands its kept lanes over (handOverKeptRole). An edge
 // listener does neither (cfg.edge): a pass writes the kept role lane and the takeover lane, which
 // its grant publishes neither of (natsgrant.Edge).
-func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
+func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 	if cfg.edge != nil {
 		return
 	}
 	if skip := cfg.takeoverFaults.faults().skipClaimHandover; skip != nil && skip(role) {
 		return
 	}
-	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepHandoverWindow)
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
 	release, taken := cfg.roleKeepDrains.hold(ctx, role)
 	if !taken {
@@ -744,7 +744,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return nil
 	}
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
-		message, err := nextStoredThrough(ctx, cfg.client, agent, next, last)
+		message, err := nextStoredThrough(ctx, cfg.client, bus.CallerStoredRead, agent, next, last)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
@@ -968,7 +968,9 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	msgID := takenFrameMsgID(key, role, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, subject, kept, msgID, keep)
+		// Internal takeover copy: drop any inherited request publication observer while keeping
+		// ctx's deadline, cancellation and every other value.
+		return cfg.keepPublish(bus.WithoutPublishObserver(ctx), bus.CallerKeptLane, subject, kept, msgID, keep)
 	})
 	if err != nil {
 		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
@@ -1074,7 +1076,9 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 					return bus.StoredAck{}, err
 				}
 			}
-			return cfg.keepPublish(publishCtx, subject, mark, msgID, keep)
+			// Internal withdrawal mark: drop any inherited request publication observer while
+			// keeping publishCtx's deadline, cancellation and every other value.
+			return cfg.keepPublish(bus.WithoutPublishObserver(publishCtx), bus.CallerKeptLane, subject, mark, msgID, keep)
 		})
 		if err != nil {
 			cancel()

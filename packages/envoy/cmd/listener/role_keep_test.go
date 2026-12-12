@@ -383,13 +383,13 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-in-process-stored")
 		var ids []string
 		refused := make(chan int, 2)
-		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
+		publish := func(ctx context.Context, caller bus.JetStreamCaller, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
 			ids = append(ids, msgID)
 			if len(ids) <= 2 {
 				refused <- len(ids)
 				return bus.StoredAck{}, inProcess
 			}
-			return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
+			return harness.client.PublishStoredAckBy(ctx, caller, subject, envelope, msgID)
 		}
 		clk := clocktest.New(time.Now())
 		cfg := harness.config
@@ -444,7 +444,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-in-process-refused")
 		publishes := 0
 		refused := make(chan int, 8)
-		publish := func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+		publish := func(context.Context, bus.JetStreamCaller, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 			publishes++
 			refused <- publishes
 			return bus.StoredAck{}, inProcess
@@ -511,9 +511,9 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		const ownRole = role + "-own-send"
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+ownRole, "kept-in-process-own-send")
 		sends := 0
-		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
+		publish := func(ctx context.Context, caller bus.JetStreamCaller, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
 			sends++
-			ack, err := harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
+			ack, err := harness.client.PublishStoredAckBy(ctx, caller, subject, envelope, msgID)
 			if sends == 1 && err == nil {
 				return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, inProcess)
 			}
@@ -713,7 +713,7 @@ func TestAKeptRoleMessageOlderThanTheKeepWindowIsDroppedAndTheCursorMovesPastIt(
 		forwards.Add(1)
 		return nil
 	})
-	cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+	cfg.publishDeadLetter = func(context.Context, bus.JetStreamCaller, string, contracts.Envelope, string) error {
 		deadLetters.Add(1)
 		return nil
 	}

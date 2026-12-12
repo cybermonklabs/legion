@@ -125,11 +125,17 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 	if cfg.ForeignSecretCount > 0 && (cfg.ForeignSecret == "" || cfg.ForeignSecret == cfg.GitHubSecret || cfg.ForeignSecret == cfg.SlackSecret) {
 		return ReplayResult{}, errors.New("replay: ForeignSecret must be nonempty and different from this run's secrets")
 	}
+	// Keep only the selected deliveries' verified body buffers during replay.
+	bodies := make([][]byte, len(manifest.Deliveries))
+	for i, delivery := range manifest.Deliveries {
+		bodies[i] = files[delivery.BodyFile]
+	}
+	files = nil
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
 	if cfg.Sleep == nil {
-		cfg.Sleep = sleepReplay
+		cfg.Sleep = sleepContext
 	}
 	client := *httpClientOr(cfg.Client)
 	// A webhook redirect must not send this run's signature to another address.
@@ -170,7 +176,8 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 		if err := ctx.Err(); err != nil {
 			return finish(err)
 		}
-		delivery := manifest.Deliveries[order[i%len(order)]]
+		deliveryIndex := order[i%len(order)]
+		delivery := manifest.Deliveries[deliveryIndex]
 		foreign := rng.IntN(count-i) < foreignLeft
 		if foreign {
 			foreignLeft--
@@ -179,7 +186,7 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 			Route: delivery.Route, Event: delivery.Event, Action: delivery.Action,
 			DeliveryID: rand.Text(), ForeignSecret: foreign,
 		}
-		body := files[delivery.BodyFile]
+		body := bodies[deliveryIndex]
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(cfg.BaseURL, "/")+delivery.Route, bytes.NewReader(body))
 		if err != nil {
 			return finish(err)
@@ -233,7 +240,9 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 	return finish(nil)
 }
 
-func sleepReplay(ctx context.Context, wait time.Duration) error {
+// sleepContext waits wait, or until ctx ends, when it answers ctx's error; a wait of 0 or less, on a
+// ctx not yet ended, answers at once.
+func sleepContext(ctx context.Context, wait time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

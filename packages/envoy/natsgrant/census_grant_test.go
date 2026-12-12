@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,7 +22,7 @@ import (
 )
 
 // listenerCensusCalls are the census bucket's calls that Listener and the sets built on it list
-// after the task bucket's reads, written out literally: the calls nats.go's KV makes on the bucket
+// after the read of the stream's consumer names, written out literally: the calls nats.go makes on the bucket
 // with the create and the keeper's raise of its stream, and the purge of its stream that the census
 // store's marker pass sends. Host, Dispatch, the session's set, Edge and Measure hold none of them.
 var listenerCensusCalls = []string{
@@ -60,7 +61,8 @@ var censusSubjects = []string{
 // writes nothing.
 var measureCensusReads = []string{"$JS.API.STREAM.INFO.KV_envoy_census"}
 
-// Census is what Listener lists after the task bucket's reads, and nothing else lists it: no other
+// Census is what Listener lists after the read of the stream's consumer names, followed only by the selection
+// bucket's calls (KVRecordStore of consumernames.SessionBucket), and nothing else lists it: no other
 // set's publish list collides, by nats-server's own rule for two subjects one literal subject could
 // match (SubjectsCollide), with a call on the bucket, but Measure's account-wide stream info
 // (measureCensusReads), which reads no record and writes nothing.
@@ -68,7 +70,9 @@ func TestOnlyTheListenersSetsHoldTheCensusBucket(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, listenerCensusCalls, natsgrant.Census())
 	listener := natsgrant.Listener("example-host-a").Publish
-	require.Equal(t, listenerCensusCalls, listener[len(listener)-len(listenerCensusCalls):], "Listener's publish list ends with the census bucket's calls")
+	selection := natsgrant.KVRecordStore(consumernames.SessionBucket)
+	require.Equal(t, selection, listener[len(listener)-len(selection):], "Listener's publish list ends with the selection bucket's calls")
+	require.Equal(t, listenerCensusCalls, listener[len(listener)-len(selection)-len(listenerCensusCalls):len(listener)-len(selection)], "Listener's publish list holds the census bucket's calls just before the selection bucket's")
 	session, err := natsgrant.Session("ses_census")
 	require.NoError(t, err)
 	for name, grant := range map[string]natsgrant.Permissions{
@@ -91,9 +95,9 @@ func TestOnlyTheListenersSetsHoldTheCensusBucket(t *testing.T) {
 	}
 }
 
-// grantedConnection connects to uri as the nkey user whose seed is seed, and returns the
+// censusGrantedConnection connects to uri as the nkey user whose seed is seed, and returns the
 // connection and the asynchronous errors the server sends it, a permissions violation among them.
-func grantedConnection(t *testing.T, uri, seed string) (*natsgo.Conn, <-chan error) {
+func censusGrantedConnection(t *testing.T, uri, seed string) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 256)
 	conn, err := testnats.ConnectSeed(t, uri, seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
@@ -177,7 +181,7 @@ func TestTheCensusCheckpointGrantAllowsItsStoreButNoSessionWrite(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	for i, u := range allowed {
-		conn, errs := grantedConnection(t, uri, u.seed)
+		conn, errs := censusGrantedConnection(t, uri, u.seed)
 		store, err := censusstate.New(conn, censusstate.WithLogger(quiet), censusstate.WithOpenWait(10*time.Second))
 		require.NoError(t, err)
 		t.Cleanup(store.StopWatch)
@@ -215,7 +219,7 @@ func TestTheCensusCheckpointGrantAllowsItsStoreButNoSessionWrite(t *testing.T) {
 	}
 
 	for _, u := range refused {
-		conn, errs := grantedConnection(t, uri, u.seed)
+		conn, errs := censusGrantedConnection(t, uri, u.seed)
 		for _, subject := range censusSubjects {
 			if u.name == "Measure" && slices.Contains(measureCensusReads, subject) {
 				continue
@@ -224,7 +228,7 @@ func TestTheCensusCheckpointGrantAllowsItsStoreButNoSessionWrite(t *testing.T) {
 			require.NoError(t, conn.Flush())
 			requirePublishRefused(t, errs, subject)
 		}
-		opening, _ := grantedConnection(t, uri, u.seed)
+		opening, _ := censusGrantedConnection(t, uri, u.seed)
 		store, err := censusstate.New(opening, censusstate.WithLogger(quiet), censusstate.WithOpenWait(500*time.Millisecond), censusstate.WithServeWait(500*time.Millisecond))
 		require.NoError(t, err)
 		store.Open(testwait.Context(t))

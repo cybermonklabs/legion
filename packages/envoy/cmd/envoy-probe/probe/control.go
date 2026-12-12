@@ -79,12 +79,15 @@ func (p *Probe) HoldNextReceipt(name string, age time.Duration) error {
 // the claim names, and claims it again at no heartbeat until ClaimRole: the role's messages then
 // reach no session of the probe's.
 func (p *Probe) ReleaseRole() error {
+	p.passes.Lock()
+	defer p.passes.Unlock()
 	p.mu.Lock()
+	wantRole := p.wantRole
 	p.wantRole = false
 	p.mu.Unlock()
 	if err := p.releaseRole(p.ctx); err != nil {
 		p.mu.Lock()
-		p.wantRole = true
+		p.wantRole = wantRole
 		p.mu.Unlock()
 		return err
 	}
@@ -96,6 +99,8 @@ func (p *Probe) ReleaseRole() error {
 
 // ClaimRole claims the role for the session again through the listener.
 func (p *Probe) ClaimRole() error {
+	p.passes.Lock()
+	defer p.passes.Unlock()
 	p.mu.Lock()
 	p.wantRole = true
 	p.mu.Unlock()

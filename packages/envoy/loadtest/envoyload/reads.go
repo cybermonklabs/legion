@@ -42,6 +42,17 @@ type TimedRead struct {
 	Path       string    `json:"-"`
 }
 
+// finish ends the read at at: with err, its error and no object; without, its completion at at.
+func (r *TimedRead) finish(at time.Time, err error) {
+	r.FinishedAt = at
+	if err != nil {
+		text := err.Error()
+		r.Error, r.Object = &text, nil
+		return
+	}
+	r.CompletedAt = &at
+}
+
 type AdvisorySubscriberRead struct {
 	Account       string    `json:"account"`
 	Subscriptions *int      `json:"subscriptions"`
@@ -126,11 +137,16 @@ func (c *StepCollector) fetch(ctx context.Context, server StepServer, path strin
 		}
 		return os.ReadFile(filepath.Join(server.CgroupDir, path))
 	}
-	client := c.Client
+	return monitorGet(ctx, c.Client, server.URL, path)
+}
+
+// monitorGet reads path from the monitor at base with client, or with a client of a 5-second
+// timeout where client is nil. An answer other than 2xx is an error.
+func monitorGet(ctx context.Context, client *http.Client, base, path string) ([]byte, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(server.URL, "/")+path, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -173,15 +189,7 @@ func (c *StepCollector) read(ctx context.Context, server StepServer, path string
 			err = parse(raw)
 		}
 	}
-	r.FinishedAt = c.now()
-	if err != nil {
-		text := err.Error()
-		r.Error = &text
-		r.Object = nil
-	} else {
-		at := r.FinishedAt
-		r.CompletedAt = &at
-	}
+	r.finish(c.now(), err)
 	return r
 }
 
@@ -366,11 +374,24 @@ func durationSummary(samples []time.Duration) LatencySummary {
 	return latencySummary(ms)
 }
 
-// ConsumerReadRecord is emitted every ten seconds, including a failed read.
+// ConsumerReadRecord is emitted every ten seconds, including a failed read. DurationMS covers
+// the whole sample, not just its last request.
 type ConsumerReadRecord struct {
-	At     time.Time `json:"at"`
-	Values any       `json:"values"`
-	Error  string    `json:"error,omitempty"`
+	At         time.Time             `json:"at"`
+	Values     any                   `json:"values"`
+	Error      string                `json:"error,omitempty"`
+	StartedAt  time.Time             `json:"started_at,omitzero"`
+	DurationMS *float64              `json:"duration_ms,omitempty"`
+	Requests   []ConsumerReadRequest `json:"requests,omitempty"`
+}
+
+// ConsumerReadRequest is one request of a consumer sample, including its unanswered sends.
+// AnsweredAt is null when no send answered within the sample's bound.
+type ConsumerReadRequest struct {
+	Name       string     `json:"name"`
+	StartedAt  time.Time  `json:"started_at"`
+	Sends      int        `json:"sends"`
+	AnsweredAt *time.Time `json:"answered_at"`
 }
 
 func CollectConsumerReads(ctx context.Context, now func() time.Time, sleep func(context.Context, time.Duration) error, read func(context.Context) (any, error), emit func(ConsumerReadRecord) error) error {

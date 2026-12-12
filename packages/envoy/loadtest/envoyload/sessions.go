@@ -248,15 +248,29 @@ type StorageToReceiptSummary struct {
 }
 
 // DeliveryAccounting counts a phase's deliveries. Registrations are the sessions' registration
-// answers, whose gap the client reads beside each frame's Envoy-Gap.
+// answers, whose gap the client reads beside each frame's Envoy-Gap. OnLost, nil for none, takes
+// each delivery the count finds lost, as it counts it: drop_after_storage sets it to keep the lost
+// identities beside the frames its filter rejected, and every other count leaves it nil.
 type DeliveryAccounting struct {
 	Registrations []RegistrationTranscript
+	OnLost        func(LostDelivery)
+}
+
+// LostDelivery is one delivery CountStorageToReceipt counted lost: the recipient's session, and the
+// stored message's stream sequence, subject and storage time from the harness's own record of what
+// the stream stored (StoredMessage). That record holds no stream id, so neither does this.
+type LostDelivery struct {
+	SessionID string    `json:"session_id"`
+	StreamSeq uint64    `json:"stream_seq"`
+	Subject   string    `json:"subject"`
+	StoredAt  time.Time `json:"stored_at"`
 }
 
 // CountStorageToReceipt counts each stored message's deliveries, by the eligible recipients ledger
 // gives it, against the frames of the transcripts. A delivery with no frame is lost, never left
-// out, unless its recipient is in absentSessions, when it counts as absent; a second frame of the
-// same message to the same recipient makes the delivery delivered twice and adds no delivery.
+// out, and goes to OnLost where it is set, unless its recipient is in absentSessions, when it
+// counts as absent; a second frame of the same message to the same recipient makes the delivery
+// delivered twice and adds no delivery.
 func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger *RecipientLedger, frames []FrameTranscript, absentSessions map[string]bool) StorageToReceiptSummary {
 	type delivery struct {
 		session string
@@ -292,6 +306,9 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 			r, received := receipts[delivery{session, m.StreamSeq}]
 			if !received {
 				s.Lost++
+				if a.OnLost != nil {
+					a.OnLost(LostDelivery{SessionID: session, StreamSeq: m.StreamSeq, Subject: m.Subject, StoredAt: m.StoredAt})
+				}
 				continue
 			}
 			s.Delivered++

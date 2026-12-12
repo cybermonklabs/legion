@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -161,6 +162,10 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 	defer database.Pool.Close()
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the corpus's template: %w", err)
+	}
+	// As a boot does after its migrations on a table this small (store.BuildSearchIndexes).
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		return fmt.Errorf("build the search indexes on the corpus's template: %w", err)
 	}
 	at := time.Now().UTC().Add(-62 * 24 * time.Hour).Truncate(time.Second)
 	projectRows := make([][]any, 0, len(readCorpusProjects)+len(readCorpusEmptyProjects))
@@ -485,7 +490,7 @@ func readCorpusLargestProjects(t *testing.T, database *store.Store, n int) []str
 // readCorpusAnswerFaults is every way body, the full read's answer or the summary's with no
 // project named, differs from what the corpus was built to answer: a timing or a comparison of a
 // wrong answer shows nothing.
-func readCorpusAnswerFaults(body model.Priorities, summary bool) []string {
+func readCorpusAnswerFaults(body displaymodel.Priorities, summary bool) []string {
 	faults := []string{}
 	if body.WorkUnderNoPriority.Count != readCorpusUnplaced {
 		faults = append(faults, fmt.Sprintf("%d issues in flight under no priority, want %d", body.WorkUnderNoPriority.Count, readCorpusUnplaced))
@@ -544,7 +549,7 @@ func readCorpusAnswerFaults(body model.Priorities, summary bool) []string {
 
 // holdReadCorpusAnswer fails the test where body, form's answer with no project named, is not
 // what the corpus was built to answer (readCorpusAnswerFaults); who names the read that answered.
-func holdReadCorpusAnswer(t *testing.T, body model.Priorities, form prioritiesReadForm, who string) {
+func holdReadCorpusAnswer(t *testing.T, body displaymodel.Priorities, form prioritiesReadForm, who string) {
 	t.Helper()
 	if faults := readCorpusAnswerFaults(body, form.summary); len(faults) > 0 {
 		t.Errorf("%s answers %s with no project named: %s", who, form.called, strings.Join(faults, "; "))

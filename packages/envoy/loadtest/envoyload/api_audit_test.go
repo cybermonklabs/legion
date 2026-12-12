@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -28,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// auditCaptured is the directory of t-spike's captured audit fixtures.
+// auditCaptured is the directory of the audit fixtures that spike.sh captured.
 var auditCaptured = filepath.Join("testdata", "captured", "audit")
 
 func TestTheAuditTallyParsesEachCapturedAdvisory(t *testing.T) {
@@ -112,7 +113,7 @@ func TestTheAuditTallyParsesEachCapturedAdvisory(t *testing.T) {
 	if counts.advisories != 3066 || tally.ByAccount[AccountENVOY] != 3066 || len(tally.ByAccount) != 1 {
 		t.Errorf("the tally counts %d advisories by account %v, want ENVOY's 3,066 and no marker", counts.advisories, tally.ByAccount)
 	}
-	if !auditCountsEqual(tally.NoJetStreamAccounts, map[string]int64{AccountNOJS: 3}) {
+	if !maps.Equal(tally.NoJetStreamAccounts, map[string]int64{AccountNOJS: 3}) {
 		t.Errorf("the tally holds %v apart, want NOJS's 3", tally.NoJetStreamAccounts)
 	}
 	if tally.NoClient != 1 {
@@ -159,16 +160,25 @@ func TestTheAuditTallyParsesEachCapturedAdvisory(t *testing.T) {
 	}
 }
 
-func auditCountsEqual(a, b map[string]int64) bool {
-	if len(a) != len(b) {
-		return false
+// A malformed frame after payloads of several lines names its own line of the capture: each line
+// break of a payload counts, the three of an HMSG's headers among them, not only the protocol
+// lines.
+func TestTheAuditWireNamesTheTrueLineOfAMalformedFrame(t *testing.T) {
+	t.Parallel()
+	adv := auditAdv{id: "line-1", at: time.Date(2026, 12, 9, 23, 0, 0, 0, time.UTC), server: "nats-0", account: AccountENVOY,
+		subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", client: "envoy-listener"}
+	payload, headers := string(adv.payload()), "NATS/1.0\r\nNats-Line: 3\r\n\r\n"
+	var wire strings.Builder
+	wire.WriteString("INFO {}\r\n")
+	// Lines 2 to 6: the HMSG line, its headers' three lines and its payload's.
+	fmt.Fprintf(&wire, "HMSG %s 1 %d %d\r\n%s%s\r\n", adv.wireSubject(), len(headers), len(headers)+len(payload), headers, payload)
+	// Lines 7 and 8: the MSG line and its payload's.
+	fmt.Fprintf(&wire, "MSG %s 2 %d\r\n%s\r\n", adv.wireSubject(), len(payload), payload)
+	wire.WriteString("BOGUS\r\n")
+	_, err := readAuditWire(strings.NewReader(wire.String()), "spike-", map[string]bool{AccountSYS: true, AccountNOJS: true})
+	if want := `line 9: "BOGUS" is no NATS protocol line`; err == nil || err.Error() != want {
+		t.Errorf("the capture reads with %v, want %s", err, want)
 	}
-	for k, v := range a {
-		if b[k] != v {
-			return false
-		}
-	}
-	return true
 }
 
 func TestEveryAPISubjectFormHasItsOperationKey(t *testing.T) {
@@ -404,7 +414,7 @@ func TestTheAuditTallyCountsEachStepBetweenTwoVarzReads(t *testing.T) {
 		t.Errorf("step 0 by client: %v, no-client %d", tally.ByClient, tally.NoClient)
 	case tally.ByServer["nats-0"] != 2002 || tally.ByServer["nats-1"] != 0:
 		t.Errorf("step 0 by server: %v; another server's advisory on nats-0's connection must count for neither", tally.ByServer)
-	case !auditCountsEqual(tally.ByAccount, map[string]int64{AccountENVOY: 2002}) || !auditCountsEqual(tally.NoJetStreamAccounts, map[string]int64{AccountNOJS: 1}):
+	case !maps.Equal(tally.ByAccount, map[string]int64{AccountENVOY: 2002}) || !maps.Equal(tally.NoJetStreamAccounts, map[string]int64{AccountNOJS: 1}):
 		t.Errorf("step 0 by account %v, apart %v", tally.ByAccount, tally.NoJetStreamAccounts)
 	case tally.NextPulls != 1 || !slices.Equal(tally.UnknownClients, []string{"mystery"}):
 		t.Errorf("step 0 pulls %d, unknown clients %v", tally.NextPulls, tally.UnknownClients)

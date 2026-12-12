@@ -102,7 +102,7 @@ func (rig *bodyLimitRig) next(prefix string) string {
 // register writes a live session entry for id, as a registration would.
 func (rig *bodyLimitRig) register(t *testing.T, id string) {
 	t.Helper()
-	if err := rig.sessions.PutWithin(testwait.Context(t), id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id, Title: id}); err != nil {
+	if _, err := rig.sessions.PutWithin(testwait.Context(t), id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id, Title: id}); err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
 }

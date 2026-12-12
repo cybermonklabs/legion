@@ -73,14 +73,16 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// intake hands each push of a branch to the architecture importer the ticker and the routes
 		// share, which imports the enabled sources on that repository and branch at once; a push it
 		// hands over once the importer's Close has begun starts nothing
-		// (architecture.Importer.Pushed). Each intake's client writes with the deadline
-		// delivery.IntakeWriteDeadline, which says how long a write to a frozen link holds the
-		// client's Close and why no fixed time bounds that Close. No other client of the server
-		// takes that deadline, since the publisher and the agent stream relay publish payloads a
-		// slow link can take longer than that to accept.
+		// (architecture.Importer.Pushed). Each intake's client takes the process's one JetStream API
+		// bank and its inbox prefix (state.apiBank, natsInboxPrefix), so its durable's requests count
+		// beside the publisher's, from the first one its background connect sends. Each intake's
+		// client writes with the deadline delivery.IntakeWriteDeadline, which says how long a write
+		// to a frozen link holds the client's Close and why no fixed time bounds that Close. No other
+		// client of the server takes that deadline, since the publisher and the agent stream relay
+		// publish payloads a slow link can take longer than that to accept.
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
-				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
+				bus.WithWriteDeadline(delivery.IntakeWriteDeadline), natsInboxPrefix(env), bus.WithJetStreamAPIBank(state.apiBank))...)
 		}
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the

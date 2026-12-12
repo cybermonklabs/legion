@@ -54,7 +54,10 @@ const readyLine = `"msg":"envoy-listener ready (NATS connected)"`
 // other, its reached event names the bind id of the reach, it waits on the context it is given
 // (the listener's stopping one), and a hold armed by bind id selects the same reach directly. Its
 // call site, a gain's relay start (sessionRelays.startRecordHold), is held in a listener process
-// by TestTheRelayLogRecordsSplitByListenerRelayAndRun.
+// by TestTheRelayLogRecordsSplitByListenerRelayAndRun. registration-after-mark-before-entry-write,
+// armed by session, holds a registration's entry write in a listener process in
+// TestAnEntryWriteHeldAcrossALossAndAGainCountsAMachineMove and
+// TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove.
 func TestEachObservationBarrierHoldsItsSessionUntilReleased(t *testing.T) {
 	t.Parallel()
 	if !slices.Equal(observationBarrierNames, listenertest.Barriers) {
@@ -210,6 +213,8 @@ func observedListenerBarriers(t *testing.T) {
 	if first.SessionID != s1 || first.RunID == "" {
 		t.Fatalf("relay-before-restart held %+v, want a run of %s named by its id", first.Point, s1)
 	}
+	const heldMarker = "for s1 while its restart is held"
+	publish(t, publisher, newEnvelope("agent", contracts.LegacyAgentSubject(s1), heldMarker))
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2, "epoch-1"))
 	requireFrameOf(t, two, publisher, s2, "for s2 while s1's restart is held")
 	if frames := one.Frames(); frames != 0 {
@@ -273,6 +278,9 @@ func observedListenerBarriers(t *testing.T) {
 	}
 	if msg := tap.next(t, "the first request of run "+second.RunID); msg.Reply != sent.Request.Inbox {
 		t.Fatalf("the server was sent a request answered on %s, want the published one's %s", msg.Reply, sent.Request.Inbox)
+	}
+	if frame := one.Next(t); !strings.Contains(string(frame.Msg.Data), heldMarker) {
+		t.Fatalf("after its restart's release s1 received %s, want its held marker %q", frame.Msg.Data, heldMarker)
 	}
 	renewHold := control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: s1, RunID: second.RunID})
 
@@ -484,6 +492,10 @@ func TestTheNormalListenerHasNoObservationRoute(t *testing.T) {
 			{http.MethodGet, "/test/holds"}, {http.MethodPost, "/test/holds"}, {http.MethodPost, "/test/holds/h1/release"},
 			{http.MethodGet, "/test/events"}, {http.MethodGet, "/test/clock"}, {http.MethodPost, "/test/clock"},
 			{http.MethodGet, "/test/census"},
+			{http.MethodGet, "/test/metric-clock"}, {http.MethodPost, "/test/metric-clock"},
+			{http.MethodPost, "/test/binding-probe"},
+			{http.MethodPost, "/test/jsapi"},
+			{http.MethodPost, "/test/publications"},
 		} {
 			if status, body := callListener(t, started.Port, route.method, route.path, "{}"); status != http.StatusNotFound {
 				t.Errorf("%s %s on the ordinary build answered %d, want 404: %s", route.method, route.path, status, body)

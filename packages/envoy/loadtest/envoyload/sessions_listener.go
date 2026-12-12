@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -52,6 +53,32 @@ type ListenerSessions struct {
 	// gapBaseline is the gap notices each running session had read when the record period began,
 	// by id: GapNotices counts a running session's notices from it.
 	gapBaseline map[string]int
+	// admit is the frame admission filter (SetFrameAdmission), nil for none, and rejected is the
+	// frames it rejected since it was set (RejectedFrames).
+	admit    atomic.Pointer[func(FrameIdentity) bool]
+	rejected []RejectedFrame
+}
+
+// FrameIdentity is the stored identity of one relay frame as the driver reads it
+// (listenerclient.ReadRelayFrame): the session it reached, its stored message's stream and stream
+// sequence, how many times the consumer has delivered it, and its reply subject.
+type FrameIdentity struct {
+	SessionID string `json:"session_id"`
+	StreamID  string `json:"stream_id"`
+	StreamSeq uint64 `json:"stream_seq"`
+	Delivered int    `json:"delivered"`
+	Reply     string `json:"reply_subject"`
+}
+
+// RejectedFrame is one relay frame the admission filter rejected: its identity, the subject and
+// storage time its Envoy-Subject and Envoy-Stored-At headers carry (listenerclient.ReadRelayFrame),
+// and when the driver rejected it. A frame that lacks either header, or carries it in a form it
+// cannot be read in, keeps no value for it: an empty subject and no stored_at.
+type RejectedFrame struct {
+	FrameIdentity
+	Subject  string    `json:"subject"`
+	StoredAt time.Time `json:"stored_at,omitzero"`
+	At       time.Time `json:"at"`
 }
 
 // ListenerSessionsConfig is what ListenerSessions needs: how a session connects to NATS, with its
@@ -286,15 +313,9 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 	}
 	sess.mu.Lock()
 	rec.At = s.now()
-	var refusal *listenerclient.Refusal
+	rec.Status, rec.Err = listenerAnswer(err)
 	switch {
-	case errors.As(err, &refusal):
-		rec.Status, rec.Err = refusal.Status, err.Error()
-		sess.lastRegistered = time.Now()
-	case err != nil:
-		rec.Err = err.Error()
-	default:
-		rec.Status = http.StatusOK
+	case err == nil:
 		if answer != nil && answer.Delivery != nil {
 			d := answer.Delivery
 			rec.GapAnswer = d.Gap != nil && *d.Gap
@@ -308,6 +329,9 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 		}
 		sess.gaps.RecordRegistrationGap(rec.GapAnswer)
 		sess.lastRegistered = time.Now()
+	case rec.Status != 0:
+		// A refusal, the one error with a status, is an answer as well.
+		sess.lastRegistered = time.Now()
 	}
 	sess.mu.Unlock()
 	s.mu.Lock()
@@ -317,9 +341,11 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 }
 
 // frameHandler takes sess's relay messages one at a time. A connection probe is answered done and
-// is no frame. An absent session reads nothing. Every other frame is recorded with its headers and
-// its gap notice, and answered with the word the session's policy draws, a slow session's no
-// sooner than its interval after its last answer; a silent session answers nothing.
+// is no frame. An absent session reads nothing. A stored message's frame the admission filter
+// rejects (SetFrameAdmission) gets no answer and no transcript, and goes to RejectedFrames. Every
+// other frame is recorded with its headers and its gap notice, and answered with the word the
+// session's policy draws, a slow session's no sooner than its interval after its last answer; a
+// silent session answers nothing.
 func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 	return func(m *nats.Msg) {
 		if listenerclient.IsConnectionProbe(m) {
@@ -327,6 +353,7 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 			return
 		}
 		frame := listenerclient.ReadRelayFrame(m)
+		admit := s.admit.Load()
 		sess.mu.Lock()
 		if sess.disconnected {
 			sess.mu.Unlock()
@@ -338,6 +365,18 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 		if policy.Absent {
 			sess.mu.Unlock()
 			return
+		}
+		// A frame with no stream sequence is no stored message's, and the filter does not see it.
+		if admit != nil && frame.StreamSeq != 0 {
+			identity := FrameIdentity{SessionID: sess.id, StreamID: frame.StreamID, StreamSeq: frame.StreamSeq, Delivered: frame.Delivered, Reply: frame.Reply}
+			if !(*admit)(identity) {
+				sess.mu.Unlock()
+				rejected := RejectedFrame{FrameIdentity: identity, Subject: frame.Subject, StoredAt: frame.StoredAt, At: s.now()}
+				s.mu.Lock()
+				s.rejected = append(s.rejected, rejected)
+				s.mu.Unlock()
+				return
+			}
 		}
 		rec := FrameTranscript{
 			SessionID:        sess.id,
@@ -443,6 +482,19 @@ func (s *ListenerSessions) DisconnectSession(ctx context.Context, sessionID stri
 	sess.conn.Close()
 	sess.frameReads.Wait()
 	return nil
+}
+
+// Disconnected reports whether running session sessionID's connection is closed by
+// DisconnectSession and not yet replaced: the driver's own state of the session, which a planted
+// fault records at its act.
+func (s *ListenerSessions) Disconnected(sessionID string) (bool, error) {
+	sess, err := s.running(sessionID)
+	if err != nil {
+		return false, err
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.disconnected, nil
 }
 
 func (s *ListenerSessions) ReconnectSession(ctx context.Context, sessionID string) error {
@@ -603,16 +655,22 @@ func (s *ListenerSessions) stop(ctx context.Context, sess *listenerSession) erro
 // stopAnswer is the answer of a stop's call that began at began and ended with err.
 func (s *ListenerSessions) stopAnswer(began time.Time, err error) StopAnswer {
 	answer := StopAnswer{AnsweredAt: s.now(), TookMS: float64(time.Since(began)) / float64(time.Millisecond)}
+	answer.Status, answer.Err = listenerAnswer(err)
+	return answer
+}
+
+// listenerAnswer is the status and the error text of a listener call that ended with err: a
+// refusal's status and its text, no status and the text of any other error, and 200 for none.
+func listenerAnswer(err error) (status int, text string) {
 	var refusal *listenerclient.Refusal
 	switch {
 	case errors.As(err, &refusal):
-		answer.Status, answer.Err = refusal.Status, err.Error()
+		return refusal.Status, err.Error()
 	case err != nil:
-		answer.Err = err.Error()
+		return 0, err.Error()
 	default:
-		answer.Status = http.StatusOK
+		return http.StatusOK, ""
 	}
-	return answer
 }
 
 // keepNotices adds the gap notices sess read in the record period to those of the stopped
@@ -724,6 +782,30 @@ func (s *ListenerSessions) Transcripts() []FrameTranscript {
 	return slices.Clone(s.frames)
 }
 
+// SetFrameAdmission sets the filter every session's relay frames pass before the session records
+// or answers them, nil to clear it: a stored message's frame for which admit answers false gets no
+// answer and no transcript, and is kept in RejectedFrames. It is the driver's, so it holds for the
+// sessions started, restarted or moved after it was set as well. Setting a filter starts a new
+// RejectedFrames; clearing it keeps the frames rejected so far.
+func (s *ListenerSessions) SetFrameAdmission(admit func(FrameIdentity) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if admit != nil {
+		s.rejected = nil
+		s.admit.Store(&admit)
+	} else {
+		s.admit.Store(nil)
+	}
+}
+
+// RejectedFrames is every frame the admission filter rejected since it was set, in the order the
+// driver rejected them, each retry of a message again.
+func (s *ListenerSessions) RejectedFrames() []RejectedFrame {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.rejected)
+}
+
 // Registrations is every registration the sessions sent in the record period, in the order they
 // took the answers.
 func (s *ListenerSessions) Registrations() []RegistrationTranscript {
@@ -776,13 +858,8 @@ func (s *ListenerSessions) ResetRecords() {
 
 // Close stops every running session as StopSession does and refuses any later start.
 func (s *ListenerSessions) Close() error {
-	s.mu.Lock()
-	s.closed = true
-	running := slices.Collect(maps.Values(s.sessions))
-	clear(s.sessions)
-	s.mu.Unlock()
 	var errs []error
-	for _, sess := range running {
+	for _, sess := range s.closeRunning() {
 		errs = append(errs, s.stop(context.Background(), sess))
 	}
 	s.cancel()
@@ -795,12 +872,7 @@ func (s *ListenerSessions) Close() error {
 // no session. A run's end uses it: the cluster ends with the run's Job, so a stop would serve
 // nothing, and each one costs the listener a write to its session bucket and a consumer's delete.
 func (s *ListenerSessions) Abandon() {
-	s.mu.Lock()
-	s.closed = true
-	running := slices.Collect(maps.Values(s.sessions))
-	clear(s.sessions)
-	s.mu.Unlock()
-	for _, sess := range running {
+	for _, sess := range s.closeRunning() {
 		sess.cancel()
 		<-sess.done
 		// A frame that comes after this reads nothing, so the wait below has no read left to add.
@@ -812,4 +884,15 @@ func (s *ListenerSessions) Abandon() {
 		s.keepNotices(sess)
 	}
 	s.cancel()
+}
+
+// closeRunning refuses any later start, and takes every running session out of the driver and
+// answers them.
+func (s *ListenerSessions) closeRunning() []*listenerSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	running := slices.Collect(maps.Values(s.sessions))
+	clear(s.sessions)
+	return running
 }

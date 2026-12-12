@@ -35,6 +35,10 @@ func parseMaxWindow(value string) time.Duration {
 // largest observation in the last two minutes (maxWindowBuild), exact over a sliding window, and 0
 // while the window holds none. The window runs on clk, which stamps each observation and places
 // each read, so a test that moves its clock moves the window; a nil clk is the real clock.
+// Clock readings across observations and reads must be nondecreasing for the gauge's lifetime:
+// reads discard expired samples too. Set a test's initial epoch before its first observation or
+// read, then only advance it. The real clock retains time.Now's monotonic component. A rewind
+// neither resets the maximum nor recovers discarded history; a new scenario needs a fresh gauge.
 func (r *Registry) NewFixedHistogramWithMax(name, help string, buckets []float64, clk clock.Clock, labels ...Label) *FixedHistogram {
 	if clk == nil {
 		clk = clock.Real()
@@ -83,6 +87,8 @@ func (m *maxGauge) write(w *bytes.Buffer) {
 // window's maximum; an observation leaves kept when it leaves the window, or when one at least as
 // large is made after it, which stays in the window longer. The maximum is exact at every moment,
 // and kept holds no more than the falling run of observations the window holds.
+// This requires nondecreasing clock readings across both observe and read: insertion order is
+// expiry order, and neither operation can recover samples an earlier observation or read dropped.
 type slidingMax struct {
 	mu   sync.Mutex
 	kept []maxSample
@@ -94,8 +100,8 @@ type maxSample struct {
 	value float64
 }
 
-// observe records value at clk's present. It reads the clock under the lock, so the moments in
-// kept stand in the order of the observations.
+// observe records value at clk's present. Both observe and read take the clock under the same
+// lock; with nondecreasing readings, kept's observation order is also its expiry order.
 func (s *slidingMax) observe(clk clock.Clock, window time.Duration, value float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -109,7 +115,8 @@ func (s *slidingMax) observe(clk clock.Clock, window time.Duration, value float6
 }
 
 // read is the largest observation of the window that ends at clk's present, or 0 when the window
-// holds none.
+// holds none. It discards expired samples, so its clock reading must not precede any earlier read
+// or observation, and a later rewind cannot recover that history.
 func (s *slidingMax) read(clk clock.Clock, window time.Duration) float64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()

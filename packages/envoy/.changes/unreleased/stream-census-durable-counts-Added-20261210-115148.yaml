@@ -19,8 +19,42 @@ body: |-
   within its process lifetime, and serves `envoy_census_record_sequence_issued` beside that
   lifetime (`envoy_jetstream_api_lifetime_id`, `envoy_jetstream_api_lifetime_start_seconds`).
   Only listener grants hold the bucket (`natsgrant.Census`): a deployment carries the grant in the
-  hub's static listener authorization and in the NATS auth service, and a listener without it runs
-  no census and serves no census series, with its delivery unchanged.
+  hub's static listener authorization and in the NATS auth service. Without the bucket grant,
+  the census counts nothing and delivery is unchanged. A listener without the session-consumer
+  grant runs no census and serves no `envoy_stream_` series or `envoy_service_durable_` series
+  except `envoy_service_durable_acknowledgements_total`. Its process lifetime and census-record
+  sequence metrics remain served.
+
+  The listener serves registration (`envoy_registrations_total`), deregistration-result
+  (`envoy_session_deregistrations_total`), session-start/end (`envoy_session_starts_total`,
+  `envoy_session_ends_total`), topics-per-registration (`envoy_session_topics`,
+  `envoy_session_topics_max`) and role-send (`envoy_role_sends_total`) metrics, with whole
+  plugin/version labels and fixed result, path and caller lists. Live-session
+  (`envoy_live_sessions`) and held-role (`envoy_roles_held`) gauges contribute only while the
+  process owns its machine's durable binding, has positive binding evidence less than 90 seconds
+  old and has not begun stopping.
+  Native lifecycle counts include successful calls whose callers stopped waiting; renewals, refused
+  calls, repeated absent stops and local expiry do not create lifecycle events. Bucket MaxAge expiry
+  is uncounted, so starts minus ends is not a live-session count. Each role send logs its caller
+  class and principal or session. The observation-only build can move metric freshness and run the
+  production durable probe without changing delivery ownership or native deadlines.
+
+  The listener counts verified webhook deliveries (`envoy_webhook_deliveries_total`), header and
+  signature refusals (`envoy_webhook_refused_total`), body sizes (`envoy_webhook_body_bytes`)
+  and their 2-minute maximum (`envoy_webhook_body_bytes_max`), and the CI record's check
+  observations (`envoy_ci_observations_total`). Relay replies count by word in
+  `envoy_relay_replies_total`.
+
+  The listener and Dispatch serve `envoy_logical_publishes_total`,
+  `envoy_logical_publish_records_total` and `envoy_logical_publish_retries_total` for logical
+  publications, stored records and retries.
+
+  The listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp and natstail serve a
+  per-process-lifetime JetStream request bank: `envoy_jetstream_api_attempts_total`,
+  `envoy_jetstream_api_answers_total`, `envoy_jetstream_api_raw_refusals_total`,
+  `envoy_jetstream_operation_outcomes_total`, `envoy_jetstream_api_unresolved_balance`,
+  `envoy_jetstream_api_cut_timestamp_seconds` and `envoy_jetstream_api_cut_valid`.
+  The balance is unresolved observation evidence, not requests in flight.
 time: 2026-12-10T11:51:48Z
 custom:
     Issue: stream-census-durable-counts

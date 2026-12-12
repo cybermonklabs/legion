@@ -214,7 +214,7 @@ func TestProcessLogSpoolsCoverTheWholeChildOutput(t *testing.T) {
 		store.failInsert("output/write/stdout-1", errors.New("injected write failure"))
 		out := awaitSpool(t, startSpool(t, store, "write", spoolScript))
 		st := out.Streams[0]
-		if st.Flushed || len(st.Parts) != 1 || len(st.Errors) != 1 || st.Errors[0].Op != "write" {
+		if st.Flushed || len(st.Parts) != 1 || len(st.Errors) != 2 || st.Errors[0].Op != "write" || st.Errors[1].Op != "discard" {
 			t.Fatalf("stdout after a failed write: flushed %t, %d parts, errors %+v", st.Flushed, len(st.Parts), st.Errors)
 		}
 		if st.Bytes != int64(len(spoolStdout)) || !out.WaitResult.Succeeded() {
@@ -306,4 +306,52 @@ func TestProcessLogSpoolsCoverTheWholeChildOutput(t *testing.T) {
 			t.Errorf("a signal after Wait: %v, want os.ErrProcessDone", err)
 		}
 	})
+}
+
+func TestAFailedSpoolDrainsBothPipesWithBoundedRetention(t *testing.T) {
+	t.Parallel()
+	store := newMemoryStore()
+	for _, stream := range []string{"stdout", "stderr"} {
+		store.failInsert("output/verbose/"+stream+"-0", errors.New("original storage failure"))
+	}
+	rec := startedRecorder(t, store, "verbose", "pod-1", time.Now().UTC(), ExecutorLoad)
+	rec.PartSize = spoolPartSize
+	const count = 20000
+	script := fmt.Sprintf(`i=0
+while [ "$i" -lt %d ]; do
+	printf '0123456789abcdef'
+	printf 'fedcba9876543210' >&2
+	i=$((i + 1))
+done`, count)
+	child := startHelperChild(t, rec, "verbose", script)
+	testwait.Receive(t, "the verbose child to exit despite both failed spools", child.Done())
+	output := child.Output()
+	if !output.WaitResult.Succeeded() {
+		t.Fatalf("the drained child did not exit 0: %+v", output.WaitResult)
+	}
+	for i, stream := range output.Streams {
+		if stream.Bytes != count*16 || !stream.EOF || stream.Flushed || len(stream.Parts) != 0 {
+			t.Errorf("%s: bytes=%d eof=%t flushed=%t parts=%d", stream.Stream, stream.Bytes, stream.EOF, stream.Flushed, len(stream.Parts))
+		}
+		if len(stream.Errors) != 2 || !strings.Contains(stream.Errors[0].Detail, "original storage failure") ||
+			stream.Errors[1].Op != "discard" || !strings.Contains(stream.Errors[1].Detail, strconv.Itoa(count*16-spoolPartSize)) {
+			t.Errorf("%s lost its write error or discarded byte count: %+v", stream.Stream, stream.Errors)
+		}
+		child.mu.Lock()
+		retained, capacity := len(child.pending[i]), cap(child.pending[i])
+		child.mu.Unlock()
+		if retained != spoolPartSize || capacity > 2*spoolPartSize {
+			t.Errorf("%s retained %d bytes with capacity %d after %d bytes", stream.Stream, retained, capacity, stream.Bytes)
+		}
+	}
+	if data, err := child.Snapshot(context.Background(), store); err == nil || len(data) != 2*spoolPartSize {
+		t.Errorf("snapshot returned %d bytes, error %v; want the retained prefixes and an error", len(data), err)
+	}
+	if !hasProblem(output.Problems(), "discard") {
+		t.Errorf("the manifest hides discarded output: %v", output.Problems())
+	}
+	end, _, err := rec.FinalizeAndPublish(context.Background(), FinalizeConfig{})
+	if err != nil || end.Status != StatusIncomplete || !slices.Contains(failureKinds(end.Failures), "process_output") {
+		t.Errorf("failed output finalized as %s, failures=%+v, error=%v", end.Status, end.Failures, err)
+	}
 }

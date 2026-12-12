@@ -204,6 +204,9 @@ func TestTheProxyPortServesNoProfile(t *testing.T) {
 // nothing is not one that cannot see a second socket.
 func TestAnUnsetProfilePortStartsNoListener(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("socket inventory reads Linux's /proc")
+	}
 	uri := testnats.URL(t)
 	unset := listenertest.Start(t, listenertest.Options{NATSURL: uri, MachineID: "profile-port-unset", Token: listenerTestToken})
 	control := listenertest.Start(t, listenertest.Options{

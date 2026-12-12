@@ -85,8 +85,8 @@ func cellTokens(cell string) []string {
 }
 
 // runEntry is what README's checks tables say of one run file: its check, the other tokens of its
-// entry (its harness patches, knobs, events, faults, commits and settings), and its expected
-// failure.
+// entry (its harness and build patches, knobs, events, faults, commits and settings), and its
+// expected failure.
 type runEntry struct {
 	check      string
 	tokens     []string
@@ -138,7 +138,9 @@ func runHasParam(rf *RunFile, name, value string) bool {
 }
 
 // checkRunEntry checks a run file against its entry of the checks tables: its check, harness
-// patches, knobs, variant, events and faults, commits, steps, expected failure and must_pass.
+// patches, build patches, knobs, variant, events and faults, commits, steps, expected failure and
+// must_pass. A patch token is a build's control where a build of the run file names it, and a
+// harness control otherwise.
 func checkRunEntry(t *testing.T, rf *RunFile, e *runEntry) {
 	t.Helper()
 	if !slices.Contains(rf.Checks, e.check) {
@@ -146,7 +148,7 @@ func checkRunEntry(t *testing.T, rf *RunFile, e *runEntry) {
 	}
 	const anyValue = "\x00"
 	makers := RegisteredEventMakers()
-	var patches []string
+	var patches, buildPatches []string
 	knobs := map[string]string{}
 	for _, tok := range e.tokens {
 		if name, value, ok := strings.Cut(tok, ": "); ok {
@@ -174,7 +176,11 @@ func checkRunEntry(t *testing.T, rf *RunFile, e *runEntry) {
 		_, maker := makers[tok]
 		switch {
 		case strings.HasPrefix(tok, "controls/"):
-			patches = append(patches, tok)
+			if slices.ContainsFunc(rf.Builds, func(b RunBuild) bool { return slices.Contains(b.Controls, tok) }) {
+				buildPatches = append(buildPatches, tok)
+			} else {
+				patches = append(patches, tok)
+			}
 		case knob:
 			knobs[tok] = anyValue
 		case maker:
@@ -199,6 +205,13 @@ func checkRunEntry(t *testing.T, rf *RunFile, e *runEntry) {
 	}
 	if !slices.Equal(rf.Harness.Controls, patches) {
 		t.Errorf("harness.controls %v, want %v", rf.Harness.Controls, patches)
+	}
+	var built []string
+	for _, b := range rf.Builds {
+		built = append(built, b.Controls...)
+	}
+	if got, want := slices.Sorted(slices.Values(built)), slices.Sorted(slices.Values(buildPatches)); !slices.Equal(got, want) {
+		t.Errorf("the builds' controls %v, want %v", got, want)
 	}
 	if got, want := slices.Sorted(maps.Keys(rf.Knobs)), slices.Sorted(maps.Keys(knobs)); !slices.Equal(got, want) {
 		t.Errorf("knobs %v, want %v", got, want)
@@ -239,7 +252,7 @@ func checkRunEntry(t *testing.T, rf *RunFile, e *runEntry) {
 	}
 }
 
-// sameScheduleIssues names each way the audit run's schedule differs from the memory run's (H17):
+// sameScheduleIssues names each way the audit run's schedule differs from the memory run's:
 // the seed, builds, programs, sessions, and each phase's profile version, steps, ramp and step
 // duration.
 func sameScheduleIssues(memory, audit *RunFile) []string {
@@ -475,8 +488,8 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 		for _, file := range []string{"runs/h-v-profiles-axes.yaml", "runs/controls/h-v-profiles-coupled.yaml"} {
 			var doubled []string
 			for _, p := range readCommittedRun(t, file).Phases {
-				if len(p.Axes) != 1 || p.Duration != "5m" {
-					t.Errorf("%s: phase %s multiplies %v for %s, want one axis for 5m", file, p.Name, p.Axes, p.Duration)
+				if len(p.Axes) != 1 || p.Duration != "20m" {
+					t.Errorf("%s: phase %s multiplies %v for %s, want one axis for 20m", file, p.Name, p.Axes, p.Duration)
 				}
 				for axis, m := range p.Axes {
 					if m != 2 {
@@ -543,7 +556,7 @@ func newBaselineRepo(t *testing.T) *baselineRepo {
 func (r *baselineRepo) git(args ...string) string {
 	r.t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", r.dir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+	cmd.Env = append(gitFixtureEnv(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=harness", "GIT_AUTHOR_EMAIL=harness@example.com",
 		"GIT_COMMITTER_NAME=harness", "GIT_COMMITTER_EMAIL=harness@example.com")
 	var stderr bytes.Buffer

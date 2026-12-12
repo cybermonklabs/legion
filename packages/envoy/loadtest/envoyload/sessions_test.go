@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -211,6 +212,204 @@ func TestASimulatedSessionAnswersEachWordAtItsShare(t *testing.T) {
 	defer listenerMu.Unlock()
 	if len(registered) != 2 || !registered[0].Delivery.Consumer || registered[0].Delivery.Epoch == "" || registered[0].SessionID != id {
 		t.Errorf("the listener got registrations %+v, want two asking %s's consumer delivery with its epoch", registered, id)
+	}
+}
+
+// The driver's admission filter sees each stored message's relay frame before the session records
+// or answers it. Under a filter that drops each second distinct stored message and recipient pair,
+// a dropped frame gets no reply on its reply subject and no transcript, its redelivery (the same
+// stream id and sequence, delivered 2) is dropped again, and the same sequence on another stream
+// id is a pair of its own. A connection probe is still answered; an absent session's frames, and a
+// frame that carries no stream sequence, take no decision; RejectedFrames lists exactly the dropped
+// attempts; and once the filter is cleared the next frame is admitted.
+func TestTheAdmissionFilterRejectsEachSelectedFrameOnEveryRetry(t *testing.T) {
+	t.Parallel()
+	const (
+		seed    = 11
+		kept    = "ses_kept"
+		absent  = "ses_absent"
+		subject = "notifications.team.squad"
+	)
+	srv := sessionsTestServer(t)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body listenerwire.SubscribeRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+			Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
+		}})
+	}))
+	t.Cleanup(listener.Close)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+		Listeners: map[string]*listenerclient.Client{"listener-a": {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      seed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Close() })
+	ctx := testwait.Context(t)
+	for _, spec := range []SessionSpec{
+		{ID: kept, Listener: "listener-a", Topics: []string{subject}, Policy: AnswerPolicy{ReceivedShare: 1}, RegistrationInterval: time.Hour},
+		{ID: absent, Listener: "listener-a", Topics: []string{subject}, Policy: AnswerPolicy{Absent: true}, RegistrationInterval: time.Hour},
+	} {
+		if err := driver.StartSession(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relay, err := nats.Connect(srv.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(relay.Close)
+	var answersMu sync.Mutex
+	answers := map[string]string{}
+	if _, err := relay.Subscribe("inbox-a.relay.*", func(m *nats.Msg) {
+		answersMu.Lock()
+		answers[m.Subject] = string(m.Data)
+		answersMu.Unlock()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	answered := func(reply string) (string, bool) {
+		answersMu.Lock()
+		defer answersMu.Unlock()
+		word, ok := answers[reply]
+		return word, ok
+	}
+	publish := func(session, stream string, seq uint64, delivered int, reply string) FrameIdentity {
+		t.Helper()
+		m := nats.NewMsg(bus.DeliverSubject(session))
+		m.Reply = reply
+		m.Data = []byte(`{}`)
+		m.Header.Set(listenerclient.HeaderSubject, subject)
+		if seq != 0 {
+			m.Header.Set(listenerclient.HeaderStreamSeq, strconv.FormatUint(seq, 10))
+			m.Header.Set(listenerclient.HeaderStreamID, stream)
+		}
+		m.Header.Set(listenerclient.HeaderDelivered, strconv.Itoa(delivered))
+		if err := relay.PublishMsg(m); err != nil {
+			t.Fatal(err)
+		}
+		return FrameIdentity{SessionID: session, StreamID: stream, StreamSeq: seq, Delivered: delivered, Reply: reply}
+	}
+	sessionFrames := func(session string) []FrameTranscript {
+		var out []FrameTranscript
+		for _, f := range driver.Transcripts() {
+			if f.SessionID == session {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+
+	// The filter drops each second distinct pair it sees, and keeps each pair's first decision.
+	type pair struct {
+		session, stream string
+		seq             uint64
+	}
+	var filterMu sync.Mutex
+	decisions := map[pair]bool{}
+	consulted := 0
+	driver.SetFrameAdmission(func(f FrameIdentity) bool {
+		filterMu.Lock()
+		defer filterMu.Unlock()
+		consulted++
+		key := pair{f.SessionID, f.StreamID, f.StreamSeq}
+		drop, seen := decisions[key]
+		if !seen {
+			drop = (len(decisions)+1)%2 == 0
+			decisions[key] = drop
+		}
+		return !drop
+	})
+	filterCalls := func() (int, int) {
+		filterMu.Lock()
+		defer filterMu.Unlock()
+		return consulted, len(decisions)
+	}
+
+	// The absent session's two stored frames take no decision. A subscription takes its messages
+	// in order, so once its connection probe is answered it has read both.
+	publish(absent, "stream-a", 7, 1, "inbox-a.relay.absent-7")
+	publish(absent, "stream-a", 8, 1, "inbox-a.relay.absent-8")
+	probe := func(session, reply string) {
+		t.Helper()
+		m := nats.NewMsg(bus.DeliverSubject(session))
+		m.Reply = reply
+		m.Header.Set(bus.ConnectionProbeHeader, "1")
+		if err := relay.PublishMsg(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe(absent, "inbox-a.relay.absent-probe")
+	testwait.Until(t, "the absent session's probe answered", func() (string, bool) {
+		return answered("inbox-a.relay.absent-probe")
+	})
+	if calls, pairs := filterCalls(); calls != 0 || pairs != 0 || len(sessionFrames(absent)) != 0 {
+		t.Fatalf("the absent session's frames took %d decisions about %d pairs and %d transcripts, want none", calls, pairs, len(sessionFrames(absent)))
+	}
+
+	// A probe is answered and a frame with no stream sequence passes, neither asking the filter.
+	probe(kept, "inbox-a.relay.probe")
+	publish(kept, "", 0, 1, "inbox-a.relay.unsequenced")
+	publish(kept, "stream-a", 1, 1, "inbox-a.relay.a1")
+	dropped := []FrameIdentity{publish(kept, "stream-a", 2, 1, "inbox-a.relay.a2")}
+	dropped = append(dropped, publish(kept, "stream-a", 2, 2, "inbox-a.relay.a2-again"))
+	publish(kept, "stream-b", 2, 1, "inbox-a.relay.b2")
+	dropped = append(dropped, publish(kept, "stream-a", 3, 1, "inbox-a.relay.a3"))
+	testwait.Until(t, "the admitted frames recorded and the dropped ones rejected", func() (int, bool) {
+		n := len(sessionFrames(kept))
+		return n, n == 3 && len(driver.RejectedFrames()) == len(dropped)
+	})
+	if calls, pairs := filterCalls(); calls != 5 || pairs != 4 {
+		t.Errorf("the filter was asked %d times about %d pairs, want 5 times about 4", calls, pairs)
+	}
+
+	// Cleared, the filter admits the next frame: the redelivery of a pair it dropped.
+	driver.SetFrameAdmission(nil)
+	publish(kept, "stream-a", 3, 2, "inbox-a.relay.a3-cleared")
+	// The session answers on one connection in order, so its reply to this last frame comes after
+	// any reply it sent before.
+	testwait.Until(t, "the frame after the clear answered", func() (string, bool) {
+		return answered("inbox-a.relay.a3-cleared")
+	})
+	if calls, _ := filterCalls(); calls != 5 {
+		t.Errorf("the cleared filter was asked again: %d calls", calls)
+	}
+
+	answersMu.Lock()
+	got := maps.Clone(answers)
+	answersMu.Unlock()
+	want := map[string]string{
+		"inbox-a.relay.absent-probe": bus.RelayReplyDone,
+		"inbox-a.relay.probe":        bus.RelayReplyDone,
+		"inbox-a.relay.unsequenced":  bus.RelayReplyReceived,
+		"inbox-a.relay.a1":           bus.RelayReplyReceived,
+		"inbox-a.relay.b2":           bus.RelayReplyReceived,
+		"inbox-a.relay.a3-cleared":   bus.RelayReplyReceived,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the reply subjects got %v, want %v: no reply for a dropped frame or an absent session's", got, want)
+	}
+	var recorded []string
+	for _, f := range sessionFrames(kept) {
+		recorded = append(recorded, f.ReplySubject)
+	}
+	if wantRecorded := []string{"inbox-a.relay.unsequenced", "inbox-a.relay.a1", "inbox-a.relay.b2", "inbox-a.relay.a3-cleared"}; !slices.Equal(recorded, wantRecorded) {
+		t.Errorf("the kept session's transcript holds %v, want %v: no dropped frame", recorded, wantRecorded)
+	}
+	rejected := driver.RejectedFrames()
+	if len(rejected) != len(dropped) {
+		t.Fatalf("RejectedFrames holds %d frames, want the %d dropped attempts: %+v", len(rejected), len(dropped), rejected)
+	}
+	for i, r := range rejected {
+		if r.FrameIdentity != dropped[i] || r.At.IsZero() {
+			t.Errorf("rejected frame %d is %+v, want %+v with its time", i, r, dropped[i])
+		}
 	}
 }
 
@@ -407,7 +606,9 @@ func TestTheHarnessCountsAnAnswerGapAndTheNextFrameGapAsOneNotice(t *testing.T) 
 // the same recipient makes it delivered twice and adds no delivery; the deliveries to an
 // intentionally absent recipient count apart, its frames or not; a role-marked forward counts its
 // holder's receipt; a kept copy and a message no one follows add stored and no delivery; and the
-// times from storage to each first receipt give p50, p99 and max by nearest rank.
+// times from storage to each first receipt give p50, p99 and max by nearest rank. The count hands
+// OnLost exactly the deliveries it counts lost, each with its stored message's sequence, subject
+// and storage time, and no absent recipient's.
 func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 	t.Parallel()
 	const squad = "notifications.team.squad"
@@ -445,6 +646,8 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 		{SessionID: "ses_a", At: at(-time.Second), GapAnswer: true, Status: http.StatusOK},
 		{SessionID: "ses_b", At: at(-time.Second), Status: http.StatusOK},
 	}}
+	var lost []LostDelivery
+	accounting.OnLost = func(d LostDelivery) { lost = append(lost, d) }
 	got := accounting.CountStorageToReceipt(stored, ledger, frames, map[string]bool{"ses_absent": true})
 
 	want := StorageToReceiptSummary{Stored: 6, Eligible: 10, Delivered: 5, DeliveredTwice: 1, Lost: 2, Absent: 3, Gaps: 2}
@@ -459,6 +662,15 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 	// The first receipts: 10 and 20 ms for 1, 40 and 50 ms for 2, 5 ms for 4.
 	if latency.Count != 5 || latency.P50MS == nil || *latency.P50MS != 20 || latency.P99MS == nil || *latency.P99MS != 50 || latency.MaxMS == nil || *latency.MaxMS != 50 {
 		t.Errorf("storage to receipt is %s, want 5 samples with p50 20, p99 50 and max 50", latencyText(latency))
+	}
+	// Message 3 reached neither ses_a nor ses_b; ses_absent's delivery of it is absent, not lost.
+	slices.SortFunc(lost, func(x, y LostDelivery) int { return strings.Compare(x.SessionID, y.SessionID) })
+	wantLost := []LostDelivery{
+		{SessionID: "ses_a", StreamSeq: 3, Subject: squad, StoredAt: at(2 * time.Second)},
+		{SessionID: "ses_b", StreamSeq: 3, Subject: squad, StoredAt: at(2 * time.Second)},
+	}
+	if !slices.Equal(lost, wantLost) || len(lost) != got.Lost {
+		t.Errorf("the count handed OnLost %+v, want its %d lost deliveries %+v", lost, got.Lost, wantLost)
 	}
 
 	empty := DeliveryAccounting{}.CountStorageToReceipt(nil, NewRecipientLedger(), nil, nil).StorageToReceipt
@@ -478,11 +690,11 @@ func latencyText(s LatencySummary) string {
 	return "count " + strconv.Itoa(s.Count) + ", p50 " + text(s.P50MS) + ", p99 " + text(s.P99MS) + ", max " + text(s.MaxMS)
 }
 
-// sessionsTestServer is a NATS server in this process on a free loopback port, shut down when the
-// test ends.
+// sessionsTestServer is a NATS server in this process on a port it picks at a loopback address of
+// its own (testport.LoopbackIP), shut down when the test ends.
 func sessionsTestServer(t *testing.T) *natsserver.Server {
 	t.Helper()
-	srv, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoSigs: true, NoLog: true})
+	srv, err := natsserver.NewServer(&natsserver.Options{Host: testport.LoopbackIP().String(), Port: natsserver.RANDOM_PORT, NoSigs: true, NoLog: true})
 	if err != nil {
 		t.Fatal(err)
 	}

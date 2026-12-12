@@ -1,6 +1,6 @@
 package envoyload
 
-// api_audit.go is the API audit tally of R10 (H17).
+// api_audit.go is the JetStream API audit tally of R10.
 //
 // One connection to each server, as harness-audit, pinned to that server's own URL (no random
 // order, no discovered servers, no reconnect), records the server's id at connect and makes one
@@ -10,13 +10,12 @@ package envoyload
 // subscribers on every server, so the tally takes from each connection only the advisories that
 // name that connection's server.
 //
-// The run (state table "Audit run"): readiness (Q1, Q2), the quiet point (Q3), each step between
-// two /varz reads of each server (Q4, Q5), drops and disconnects failing the steps they touch
-// (Q6), then the common finalization order (D1): stop the producers and listeners, collect each
-// listener's Wait, EOFs and flush, stop the other observers that send JetStream API requests,
-// and only then the drain (D2, D3), the system account's VARZ answer and the marker, whose arrival
-// alone closes each server's tally (D4 to D6). The whole run's advisories must equal the change of
-// api.total within 1%.
+// The run checks readiness, then the quiet point, then each step between two /varz reads of
+// each server. Drops and disconnects fail the steps they touch. Common finalization stops the
+// producers and listeners, collects each listener's Wait, EOFs and flush, and stops the other
+// observers that send JetStream API requests. Only then does the run drain, read the system
+// account's VARZ answer and send the marker, whose arrival alone closes each server's tally.
+// The whole run's advisories must equal the change of api.total within 1%.
 
 import (
 	"bufio"
@@ -27,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -266,16 +267,19 @@ func ReadAuditWireGzip(path, markerToken string, noJSAccounts map[string]bool) (
 	return advs, nil
 }
 
+// readAuditWire reads the advisories of a NATS protocol capture. An error names the line of the
+// capture it is on: a MSG or HMSG payload spans lines of its own, so each of its line breaks
+// counts.
 func readAuditWire(r io.Reader, markerToken string, noJSAccounts map[string]bool) ([]AuditAdvisory, error) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	var advs []AuditAdvisory
-	for frame := 1; ; frame++ {
+	for lineNo := 1; ; lineNo++ {
 		line, err := br.ReadString('\n')
 		if errors.Is(err, io.EOF) && line == "" {
 			return advs, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", frame, err)
+			return nil, fmt.Errorf("line %d: %w", lineNo, err)
 		}
 		line = strings.TrimRight(line, "\r\n")
 		fields := strings.Fields(line)
@@ -288,44 +292,46 @@ func readAuditWire(r io.Reader, markerToken string, noJSAccounts map[string]bool
 		case "INFO", "+OK", "PING", "PONG":
 			continue
 		case "-ERR":
-			return nil, fmt.Errorf("line %d: the server answered %s", frame, line)
+			return nil, fmt.Errorf("line %d: the server answered %s", lineNo, line)
 		case "MSG":
 			if len(fields) != 4 && len(fields) != 5 {
-				return nil, fmt.Errorf("line %d: %q is no MSG frame", frame, line)
+				return nil, fmt.Errorf("line %d: %q is no MSG frame", lineNo, line)
 			}
 			subject = fields[1]
 			if total, err = strconv.Atoi(fields[len(fields)-1]); err != nil {
-				return nil, fmt.Errorf("line %d: %q: %w", frame, line, err)
+				return nil, fmt.Errorf("line %d: %q: %w", lineNo, line, err)
 			}
 		case "HMSG":
 			if len(fields) != 5 && len(fields) != 6 {
-				return nil, fmt.Errorf("line %d: %q is no HMSG frame", frame, line)
+				return nil, fmt.Errorf("line %d: %q is no HMSG frame", lineNo, line)
 			}
 			subject = fields[1]
 			if hdrLen, err = strconv.Atoi(fields[len(fields)-2]); err != nil {
-				return nil, fmt.Errorf("line %d: %q: %w", frame, line, err)
+				return nil, fmt.Errorf("line %d: %q: %w", lineNo, line, err)
 			}
 			if total, err = strconv.Atoi(fields[len(fields)-1]); err != nil {
-				return nil, fmt.Errorf("line %d: %q: %w", frame, line, err)
+				return nil, fmt.Errorf("line %d: %q: %w", lineNo, line, err)
 			}
 		default:
-			return nil, fmt.Errorf("line %d: %q is no NATS protocol line", frame, line)
+			return nil, fmt.Errorf("line %d: %q is no NATS protocol line", lineNo, line)
 		}
 		if total < 0 || hdrLen < 0 || hdrLen > total {
-			return nil, fmt.Errorf("line %d: %q has sizes that do not hold", frame, line)
+			return nil, fmt.Errorf("line %d: %q has sizes that do not hold", lineNo, line)
 		}
 		body := make([]byte, total+2)
 		if _, err := io.ReadFull(br, body); err != nil {
-			return nil, fmt.Errorf("line %d: the payload of %q: %w", frame, line, err)
+			return nil, fmt.Errorf("line %d: the payload of %q: %w", lineNo, line, err)
 		}
 		if !bytes.Equal(body[total:], []byte("\r\n")) {
-			return nil, fmt.Errorf("line %d: the payload of %q does not end its frame", frame, line)
+			return nil, fmt.Errorf("line %d: the payload of %q does not end its frame", lineNo, line)
 		}
 		adv, err := ParseAuditAdvisory(subject, body[hdrLen:total], markerToken, noJSAccounts)
 		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", frame, err)
+			return nil, fmt.Errorf("line %d: %w", lineNo, err)
 		}
 		advs = append(advs, adv)
+		// The next protocol line follows the payload's last line break.
+		lineNo += bytes.Count(body, []byte("\n"))
 	}
 }
 
@@ -486,7 +492,7 @@ func ConnectPinnedAuditServer(cfg AuditConnectionConfig, sink AuditSink) (*Pinne
 	p := &PinnedAuditConn{cfg: cfg, sink: sink}
 	nc, err := nats.Connect(cfg.URL,
 		nats.UserInfo(cfg.User, cfg.Password),
-		nats.Name(HarnessAuditUser+"-"+cfg.Server),
+		nats.Name(auditConnectionName(cfg.Server)),
 		nats.DontRandomize(),
 		nats.IgnoreDiscoveredServers(),
 		nats.NoReconnect(),
@@ -664,23 +670,7 @@ func (r AuditMonitorReads) get(ctx context.Context, server, path string) ([]byte
 	if !ok {
 		return nil, fmt.Errorf("no monitor for server %s", server)
 	}
-	client := r.Client
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("%s answered HTTP %d", path, response.StatusCode)
-	}
-	return io.ReadAll(response.Body)
+	return monitorGet(ctx, r.Client, base, path)
 }
 
 // AuditClock is the engine's clock: its time and its waits.
@@ -694,8 +684,8 @@ type auditWallClock struct{}
 func (auditWallClock) Now() time.Time                         { return time.Now() }
 func (auditWallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// AuditShutdown is the common finalization order the audit run shares with every run (D1, U13 to
-// U15), before its drain: StopProducers stops the measured programs and the workload's producers,
+// AuditShutdown is the common finalization order the audit run shares with every run before
+// its drain: StopProducers stops the measured programs and the workload's producers,
 // every listener among them, keeping the NATS servers, the audit connections and the shutdown
 // capture; AwaitListeners collects each listener's Wait result, both EOFs and its spool flush;
 // StopObservers stops each other observer that still sends JetStream API requests. The API calls
@@ -767,8 +757,8 @@ type auditQueued struct {
 	held      bool
 }
 
-// auditServerState is one server's part of the tally. qmu guards the receive pipeline; the
-// engine's mu guards the rest.
+// auditServerState is one server's part of the tally. qmu guards the receive pipeline and foreign
+// is atomic; the engine's mu guards the rest.
 type auditServerState struct {
 	name string
 
@@ -777,9 +767,12 @@ type auditServerState struct {
 	queue       []auditQueued
 	dispatching bool
 
-	conn                                                  AuditConn
-	taken, foreign, late, leftOut, unparsed, otherMarkers int64
-	unparsedDetail                                        string
+	// foreign counts the advisories that name another server; Receive adds to it without a lock.
+	foreign atomic.Int64
+
+	conn                                         AuditConn
+	taken, late, leftOut, unparsed, otherMarkers int64
+	unparsedDetail                               string
 	// bounds are the server's reads by now: the quiet point, each step's read, the system
 	// answer; tallies[k-1] holds the advisories with a timestamp in (bounds[k-1], bounds[k]].
 	bounds         []time.Time
@@ -908,9 +901,7 @@ func (e *AuditEngine) Receive(server, subject string, data []byte) {
 		return
 	}
 	if adv.Server != server {
-		e.mu.Lock()
-		s.foreign++
-		e.mu.Unlock()
+		s.foreign.Add(1)
 		return
 	}
 	s.qmu.Lock()
@@ -1052,14 +1043,7 @@ func (e *AuditEngine) timedRead(ctx context.Context, server, name string, fetch 
 	if err == nil {
 		err = parse(raw)
 	}
-	r.FinishedAt = e.clock.Now()
-	if err != nil {
-		text := err.Error()
-		r.Error, r.Object = &text, nil
-	} else {
-		at := r.FinishedAt
-		r.CompletedAt = &at
-	}
+	r.finish(e.clock.Now(), err)
 	return r
 }
 
@@ -1099,7 +1083,7 @@ func auditSubszLists(snap SubszSnapshot, clientID uint64) bool {
 }
 
 // CheckReadiness reads each server's /subsz of each account until every answer lists that
-// server's audit connection (Q1), polling within the readiness bound. The last read of each
+// server's audit connection, polling within the readiness bound. The last read of each
 // server and account is the record's readiness.
 func (e *AuditEngine) CheckReadiness(ctx context.Context) error {
 	states := map[string]AuditConnState{}
@@ -1157,8 +1141,8 @@ func (e *AuditEngine) CheckReadiness(ctx context.Context) error {
 }
 
 // RecordQuietPoint takes each server's first /varz read, before any program that makes JetStream
-// API calls starts (Q3): it polls within the quiet bound until api.inflight is absent or 0. A
-// first read before readiness fails the tally (Q2).
+// API calls starts: it polls within the quiet bound until api.inflight is absent or 0. A
+// first read before readiness fails the tally.
 func (e *AuditEngine) RecordQuietPoint(ctx context.Context) error {
 	e.mu.Lock()
 	if e.quietDone {
@@ -1207,7 +1191,7 @@ func (e *AuditEngine) RecordQuietPoint(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// CloseStep ends a step (Q4): each server's /varz read is the step's second read, and the first
+// CloseStep ends a step: each server's /varz read is the step's second read, and the first
 // read of the next. The step's tally is the advisories between each server's two reads by now.
 func (e *AuditEngine) CloseStep(ctx context.Context, phase string, index int) error {
 	e.mu.Lock()
@@ -1246,12 +1230,11 @@ func (e *AuditEngine) CloseStep(ctx context.Context, phase string, index int) er
 	return errors.Join(errs...)
 }
 
-// DrainAndClose ends the audit run: the common finalization order of shutdown (D1), then for each
-// server the drain until api.inflight is absent or 0 and api.total is equal at two reads 10
-// seconds apart, within the drain bound (D2, D3), the system account's VARZ answer, its last read,
-// the marker through its audit connection (D4), and the wait for that marker alone, which closes
-// its tally (D5, D6). ctx bounds the whole of it. It closes the connections and stores the tally
-// by whole subject.
+// DrainAndClose ends the audit run in the common finalization order of shutdown. It then drains
+// each server until api.inflight is absent or 0 and api.total is equal at two reads 10 seconds
+// apart, within the drain bound. The system account's VARZ answer is its last read. The marker
+// sent through its audit connection, and no other event, closes its tally. ctx bounds the whole
+// operation. It closes the connections and stores the tally by whole subject.
 func (e *AuditEngine) DrainAndClose(ctx context.Context, shutdown AuditShutdown) error {
 	e.mu.Lock()
 	if e.drainStarted || !e.quietDone {
@@ -1417,7 +1400,7 @@ func (e *AuditEngine) systemRead(ctx context.Context, name string) error {
 	return nil
 }
 
-// publishMarker publishes server's marker through its audit connection (D4).
+// publishMarker publishes server's marker through its audit connection.
 func (e *AuditEngine) publishMarker(name string) error {
 	conn := e.connOf(name)
 	if conn == nil {
@@ -1444,7 +1427,7 @@ func (e *AuditEngine) publishMarker(name string) error {
 	return nil
 }
 
-// awaitMarker waits for server's marker alone (D5, D6): silence does not close the tally, unless
+// awaitMarker waits for server's marker alone: silence does not close the tally, unless
 // auditCloseOnSilenceTimeout says so, and then the marker's arrival is still recorded.
 func (e *AuditEngine) awaitMarker(ctx context.Context, name string) error {
 	e.mu.Lock()
@@ -1502,6 +1485,22 @@ type AuditVarzPoint struct {
 	APITotal    int64      `json:"api_total"`
 	APIInflight *int64     `json:"api_inflight"`
 	Read        *TimedRead `json:"read,omitempty"`
+}
+
+// startedAt is when the point's read began, or the server's now where it keeps no read.
+func (p AuditVarzPoint) startedAt() time.Time {
+	if p.Read != nil {
+		return p.Read.StartedAt
+	}
+	return p.Now
+}
+
+// readAt is when the point's read completed, or the server's now where it keeps no read.
+func (p AuditVarzPoint) readAt() time.Time {
+	if p.Read != nil && p.Read.CompletedAt != nil {
+		return *p.Read.CompletedAt
+	}
+	return p.Now
 }
 
 // AuditPendingLimitsRecord is a subscription's pending limits.
@@ -1631,13 +1630,9 @@ func (e *AuditEngine) Record() AuditRecord {
 		s := e.servers[name]
 		if s.conn != nil {
 			st := s.conn.State()
-			subscriptions := st.Subscriptions
-			if subscriptions == nil {
-				subscriptions = []string{}
-			}
 			rec.Connections = append(rec.Connections, AuditConnectionRecord{
 				Server: name, ServerID: st.ServerID, ConnectedAt: st.ConnectedAt, DisconnectedAt: st.DisconnectedAt,
-				Subscriptions: subscriptions, PendingLimits: AuditPendingLimitsRecord{Msgs: st.PendingMsgs, Bytes: st.PendingBytes},
+				Subscriptions: nonNilSlice(st.Subscriptions), PendingLimits: AuditPendingLimitsRecord{Msgs: st.PendingMsgs, Bytes: st.PendingBytes},
 				Dropped: st.Dropped, SlowConsumerEvents: st.SlowConsumerEvents,
 			})
 		}
@@ -1647,9 +1642,7 @@ func (e *AuditEngine) Record() AuditRecord {
 		if e.drainStarted {
 			d := s.drain
 			d.Server = name
-			if d.EqualReads == nil {
-				d.EqualReads = []AuditVarzPoint{}
-			}
+			d.EqualReads = nonNilSlice(d.EqualReads)
 			d.Marker.ReceivedAt = s.markerAt
 			rec.Drain = append(rec.Drain, d)
 		}
@@ -1712,17 +1705,9 @@ func (e *AuditEngine) stepRecordLocked(i int) AuditStepRecord {
 		byServer[r.name] = r.counts.advisories
 	}
 	rec.Tally = merged.tally(byServer, e.cfg.KnownClients)
-	rec.DifferenceRatio = auditRatio(rec.Advisories, rec.APITotalDelta)
-	rec.MinimumMet = rec.Advisories >= auditMinimumAdvisories
-	rec.WithinTolerance = rec.DifferenceRatio != nil && *rec.DifferenceRatio <= auditStepTolerance
+	rec.checkTotals()
 	fail := func(kind, format string, args ...any) {
 		rec.Failures = append(rec.Failures, FailureRecord{Kind: kind, Detail: fmt.Sprintf(format, args...)})
-	}
-	if !rec.MinimumMet {
-		fail(auditFailVolume, "%d advisories, fewer than %d", rec.Advisories, auditMinimumAdvisories)
-	}
-	if !rec.WithinTolerance {
-		fail(auditFailTotal, "%d advisories against %d calls of api.total, beyond 5%%", rec.Advisories, rec.APITotalDelta)
 	}
 	if rec.Tally.NextPulls > 0 {
 		fail(auditFailNextPull, "%d $JS.API.CONSUMER.MSG.NEXT. pulls in the tally", rec.Tally.NextPulls)
@@ -1731,7 +1716,7 @@ func (e *AuditEngine) stepRecordLocked(i int) AuditStepRecord {
 		fail(auditFailUnknownClient, "client names no program uses: %v", rec.Tally.UnknownClients)
 	}
 	if len(rec.Tally.UnknownSubjects) > 0 {
-		fail(auditFailUnknownSubject, "subjects no committed form matches: %v", auditSortedKeys(rec.Tally.UnknownSubjects))
+		fail(auditFailUnknownSubject, "subjects no committed form matches: %v", slices.Sorted(maps.Keys(rec.Tally.UnknownSubjects)))
 	}
 	for _, name := range e.order {
 		s := e.servers[name]
@@ -1749,6 +1734,21 @@ func (e *AuditEngine) stepRecordLocked(i int) AuditStepRecord {
 		}
 	}
 	return rec
+}
+
+// checkTotals sets the step's difference ratio, whether it holds the minimum of advisories and
+// whether its advisories equal its change of api.total within the step's tolerance, and records
+// a failure for the minimum and for the tolerance where the step misses either.
+func (r *AuditStepRecord) checkTotals() {
+	r.DifferenceRatio = auditRatio(r.Advisories, r.APITotalDelta)
+	r.MinimumMet = r.Advisories >= auditMinimumAdvisories
+	r.WithinTolerance = r.DifferenceRatio != nil && *r.DifferenceRatio <= auditStepTolerance
+	if !r.MinimumMet {
+		r.Failures = append(r.Failures, FailureRecord{Kind: auditFailVolume, Detail: fmt.Sprintf("%d advisories, fewer than %d", r.Advisories, auditMinimumAdvisories)})
+	}
+	if !r.WithinTolerance {
+		r.Failures = append(r.Failures, FailureRecord{Kind: auditFailTotal, Detail: fmt.Sprintf("%d advisories against %d calls of api.total, beyond 5%%", r.Advisories, r.APITotalDelta)})
+	}
 }
 
 // wholeLocked is the whole run's tally, from each server's quiet point to its system-account
@@ -1847,7 +1847,7 @@ func (e *AuditEngine) connectionCounts(server string) auditConnCounts {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.servers[server]
-	return auditConnCounts{Taken: s.taken, Foreign: s.foreign, Late: s.late, LeftOut: s.leftOut, Unparsed: s.unparsed, OtherMarkers: s.otherMarkers, Before: s.before, After: s.after}
+	return auditConnCounts{Taken: s.taken, Foreign: s.foreign.Load(), Late: s.late, LeftOut: s.leftOut, Unparsed: s.unparsed, OtherMarkers: s.otherMarkers, Before: s.before, After: s.after}
 }
 
 // auditEntry is one advisory the tally took, as it counts it.
@@ -1966,17 +1966,10 @@ func auditUnnamedClient(kind string) string {
 }
 
 func (c *auditCounts) tally(byServer map[string]int64, known map[string]string) AuditTally {
-	clone := func(m map[string]int64) map[string]int64 {
-		out := make(map[string]int64, len(m))
-		for k, v := range m {
-			out[k] = v
-		}
-		return out
-	}
 	t := AuditTally{
-		ByOperation: clone(c.byOperation), ByClient: clone(c.byClient), ByServer: clone(byServer), ByAccount: clone(c.byAccount),
-		NoClient: c.noClient, NoJetStreamAccounts: clone(c.noJS), NextPulls: c.nextPulls, UnknownClients: []string{},
-		UnnamedOtherKinds: clone(c.unnamed), UnknownSubjects: clone(c.unknownSubjects),
+		ByOperation: maps.Clone(c.byOperation), ByClient: maps.Clone(c.byClient), ByServer: maps.Clone(byServer), ByAccount: maps.Clone(c.byAccount),
+		NoClient: c.noClient, NoJetStreamAccounts: maps.Clone(c.noJS), NextPulls: c.nextPulls, UnknownClients: []string{},
+		UnnamedOtherKinds: maps.Clone(c.unnamed), UnknownSubjects: maps.Clone(c.unknownSubjects),
 	}
 	for name := range c.byClient {
 		if _, ok := known[name]; !ok {
@@ -1988,16 +1981,6 @@ func (c *auditCounts) tally(byServer map[string]int64, known map[string]string) 
 	}
 	slices.Sort(t.UnknownClients)
 	return t
-}
-
-// auditSortedKeys is m's keys, sorted.
-func auditSortedKeys(m map[string]int64) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // auditOverlaps is whether (from, to] meets (start, end]; a zero end is a step still running.

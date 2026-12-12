@@ -397,3 +397,17 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 		requireFindingAt(t, refused, "taps/server-0/api-copies.wire", 2)
 	})
 }
+
+// TestCaptureReturnsABadFlagsError: a flag the scrub does not know is an error Capture returns to
+// its caller, never an exit of the process from inside the call, and it writes nothing to stdout.
+func TestCaptureReturnsABadFlagsError(t *testing.T) {
+	t.Parallel()
+	var stdout bytes.Buffer
+	err := Capture([]string{"scrub", "-no-such-flag"}, &stdout)
+	if err == nil || !strings.Contains(err.Error(), "no-such-flag") {
+		t.Fatalf("Capture with an unknown flag = %v, want the flag's error", err)
+	}
+	if stdout.Len() > 0 {
+		t.Errorf("Capture with an unknown flag wrote to stdout:\n%s", stdout.String())
+	}
+}

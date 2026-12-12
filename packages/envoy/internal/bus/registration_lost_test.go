@@ -33,11 +33,12 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheReconnect(t *testing.T
 
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
 	bus.RequireLostWithTheConnection(t, relay, client.Connection(), "a registration's write", func(ctx context.Context) error {
-		return sessions.PutWithin(ctx, sessionID, entry)
+		_, err := sessions.PutWithin(ctx, sessionID, entry)
+		return err
 	})
 
 	// The registration made again on the connection that came back is stored.
-	if err := sessions.PutWithin(context.Background(), sessionID, entry); err != nil {
+	if _, err := sessions.PutWithin(context.Background(), sessionID, entry); err != nil {
 		t.Fatalf("the registration again after the reconnect: %v", err)
 	}
 }
@@ -65,7 +66,7 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheReconnect(t
 	}
 	t.Cleanup(sessions.StopWatch)
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
-	if err := sessions.PutWithin(t.Context(), sessionID, entry); err != nil {
+	if _, err := sessions.PutWithin(t.Context(), sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	sessions.StopWatch()
@@ -78,11 +79,12 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheReconnect(t
 	}
 
 	bus.RequireLostWithTheConnection(t, relay, client.Connection(), "a registration's leader read after a lost write", func(ctx context.Context) error {
-		return sessions.PutWithin(ctx, sessionID, entry)
+		_, err := sessions.PutWithin(ctx, sessionID, entry)
+		return err
 	})
 
 	// The registration made again on the connection that came back is stored.
-	if err := sessions.PutWithin(context.Background(), sessionID, entry); err != nil {
+	if _, err := sessions.PutWithin(context.Background(), sessionID, entry); err != nil {
 		t.Fatalf("the registration again after the reconnect: %v", err)
 	}
 }
@@ -109,7 +111,7 @@ func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheReconnect(t 
 	}
 	t.Cleanup(sessions.StopWatch)
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
-	if err := sessions.PutWithin(t.Context(), sessionID, entry); err != nil {
+	if _, err := sessions.PutWithin(t.Context(), sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 

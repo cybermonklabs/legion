@@ -43,6 +43,9 @@
         "scripts/e2e/lib/dispatch-session-settings.ts",
         // packages/envoy/scripts/e2e-api.sh.
         "scripts/e2e/lib/dispatch-live-events.ts",
+        // packages/envoy/scripts/e2e-local.sh imports it, and scripts/e2e/envoy-session-delivery.sh
+        // runs it.
+        "scripts/e2e/lib/nats-stream.ts",
         // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
         // dispatch-thread-pages.test.ts and h2-settings.test.ts.
         "scripts/e2e/lib/dispatch-keyed-comment.ts",
@@ -128,8 +131,14 @@
         "read-token-live.ts",
         // served-addresses.e2e.ts runs it as a process.
         "served-hosts-proxy.ts",
+        // README.md gives its command.
+        "tools/check-table-controls-coverage.ts",
         // .github/scripts/dispatch-browser-reading-rows.sh.
         "tools/leg-rows.ts",
+        // Preloaded by the browser entry commands.
+        "tools/module-timing-preload.cjs",
+        // README.md gives its command.
+        "tools/module-timing-records.ts",
         // __tests__/row-map.test.ts runs it as a process.
         "tools/row-map.ts"
       ],

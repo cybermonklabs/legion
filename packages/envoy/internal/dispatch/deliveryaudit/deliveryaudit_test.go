@@ -38,7 +38,10 @@ import (
 	envoystore "github.com/sjawhar/envoy/internal/store"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+func TestMain(m *testing.M) {
+	api.PanicOnMisnamedAbsentForTest()
+	os.Exit(storetest.MainEager(m))
+}
 
 // commentColumns is comments.sql's output contract, in order.
 var commentColumns = []string{
@@ -84,6 +87,8 @@ func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ strin
 }
 
 func (r *recorder) Probe(time.Duration) error { return nil }
+
+func (*recorder) ObservePublishes(bus.PublishObserver) {}
 
 func (r *recorder) sent(eventID string) []string {
 	r.mu.Lock()

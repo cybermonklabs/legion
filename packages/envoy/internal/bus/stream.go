@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const Stream = "ENVOY_NOTIFICATIONS"
@@ -30,8 +32,10 @@ const Stream = "ENVOY_NOTIFICATIONS"
 // a clustered restore the servers can report different Created times (per nats-server's clustered
 // restore code), so it can change again at a later leader election. Every relay frame carries the
 // key's value in its Envoy-Stream-Id header (cmd/listener/session_relay.go), so a session can tell
-// a cursor of its own apart from one belonging to a stream that was restored.
-const StreamIDMetadataKey = "envoy_stream_id"
+// a cursor of its own apart from one belonging to a stream that was restored. It is the library's
+// key (consumernames.StreamIdentityMetadataKey), so a last floor every family records is read
+// against the one identity.
+const StreamIDMetadataKey = consumernames.StreamIdentityMetadataKey
 
 // The JetStream KV buckets Envoy's stores keep, each named for what it holds.
 const (
@@ -79,7 +83,7 @@ const (
 	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
 	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
 	// narrower than KVWrite (natsgrant.ListenerState).
-	ListenerStateBucket = "envoy_listener"
+	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
 	// that every listener pod of the fleet gives one last_seen for a lapsed session. It is a bucket
@@ -226,12 +230,14 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
-// every GitHub notification (internal/dispatch/delivery).
-const DispatchDeliveryDurable = "delivery-events"
+// every GitHub notification (internal/dispatch/delivery): the family table's
+// (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
+const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
 // DispatchJobDurable is the stream's durable consumer Dispatch's job intake binds, over a deploy
-// run's job events (internal/dispatch/delivery).
-const DispatchJobDurable = "delivery-jobs"
+// run's job events (internal/dispatch/delivery): the family table's
+// (consumernames.DispatchJobDurable), the other key of Dispatch's selection store.
+const DispatchJobDurable = consumernames.DispatchJobDurable
 
 // DispatchLegionStateDurable is the stream's durable consumer Dispatch's Legion state intake binds,
 // over every Legion daemon's state lane, notifications.legion.*.state
@@ -239,18 +245,16 @@ const DispatchJobDurable = "delivery-jobs"
 const DispatchLegionStateDurable = "legion-state-events"
 
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
-// binds: listener-<machineID> in the listener's spelling (listenerName).
+// binds: the family table's prefix (consumernames.ListenerDurablePrefix, listener-), the one the
+// session store's key rule takes a durable's key by, then machineID in the listener's spelling
+// (listenerName).
 func ListenerDurable(machineID string) string {
-	return listenerName("listener-", machineID)
+	return listenerName(consumernames.ListenerDurablePrefix, machineID)
 }
 
 // ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
 // so NATS hands each role message to one of the machine's listeners while a rolling deploy runs two:
 // envoy-listener-<machineID> in the listener's spelling (listenerName).
-//
-// A claim's task value (legiontasks.Bucket) is no role message and travels on no role lane: it is
-// the delivered copy of the daemon's record of the claim's task, which the listener relays to the
-// session that holds the claim's role, and the record stays its one keeper.
 func ListenerQueue(machineID string) string {
 	return listenerName("envoy-listener-", machineID)
 }
@@ -310,17 +314,54 @@ func listenerName(prefix, machineID string) string {
 }
 
 // CheckListenerMachineID refuses a machine id whose listener names (ListenerDurable,
-// ListenerQueue) can be the names of another id, or that NATS refuses. An id that holds
+// ListenerQueue) can be the names of another id, or that NATS refuses, for a listener in the fixed
+// naming mode (consumernames.ModeFixed: ENVOY_CONSUMER_NAMES unset or fixed). An id that holds
 // machineIDEscape can spell the escape of a dot in another id, and then the two ids share one
-// durable and one queue group. An id whose durable is over NATS's 255-byte limit for a consumer
-// name names no durable. The error does not name the setting: the caller adds the name of the
-// setting it read the id from.
+// durable and one queue group. An id whose durable, listener-<id>, is over NATS's 255-byte limit
+// for a consumer name names no durable: a plain id fits up to 246 bytes, each escape counting
+// three. CheckFreshListenerMachineID is the fresh naming mode's rule. The error does not name the
+// setting: the caller adds the name of the setting it read the id from.
 func CheckListenerMachineID(machineID string) error {
-	if strings.ContainsRune(machineID, machineIDEscape) {
-		return fmt.Errorf("holds %q, which starts an escape in the listener's NATS names, so another machine id can give the same names", machineIDEscape)
+	if err := checkMachineIDEscape(machineID); err != nil {
+		return err
 	}
 	if n := len(ListenerDurable(machineID)); n > maxConsumerNameBytes {
 		return fmt.Errorf("makes the durable name listener-<id> %d bytes long, over NATS's %d-byte limit for a consumer name", n, maxConsumerNameBytes)
+	}
+	return nil
+}
+
+// CheckFreshListenerMachineID is CheckListenerMachineID for a listener in the fresh naming mode
+// (consumernames.ModeFresh), whose durable is a fresh name (consumernames.FreshName): listener-<id>,
+// '~' and consumernames.FreshSuffixLength characters. It refuses an id that holds machineIDEscape
+// as CheckListenerMachineID does, and an id whose fresh durable is over NATS's 255-byte limit for
+// a consumer name, naming the mode: a plain id fits up to 223 bytes, each escape counting three.
+// The error does not name the setting either.
+func CheckFreshListenerMachineID(machineID string) error {
+	if err := checkMachineIDEscape(machineID); err != nil {
+		return err
+	}
+	if n := len(ListenerDurable(machineID)) + len("~") + consumernames.FreshSuffixLength; n > maxConsumerNameBytes {
+		return fmt.Errorf("makes the fresh durable name listener-<id>~<%d characters> %d bytes long in the fresh naming mode (%s=%s), over NATS's %d-byte limit for a consumer name",
+			consumernames.FreshSuffixLength, n, consumernames.ModeEnvVar, consumernames.ModeFresh, maxConsumerNameBytes)
+	}
+	return nil
+}
+
+// CheckListenerMachineIDInMode is the rule for a listener's machine id in naming mode mode:
+// CheckFreshListenerMachineID's for consumernames.ModeFresh, CheckListenerMachineID's otherwise.
+func CheckListenerMachineIDInMode(machineID string, mode consumernames.Mode) error {
+	if mode == consumernames.ModeFresh {
+		return CheckFreshListenerMachineID(machineID)
+	}
+	return CheckListenerMachineID(machineID)
+}
+
+// checkMachineIDEscape refuses a machine id that holds machineIDEscape, in either naming mode
+// (CheckListenerMachineID, CheckFreshListenerMachineID).
+func checkMachineIDEscape(machineID string) error {
+	if strings.ContainsRune(machineID, machineIDEscape) {
+		return fmt.Errorf("holds %q, which starts an escape in the listener's NATS names, so another machine id can give the same names", machineIDEscape)
 	}
 	return nil
 }
@@ -340,10 +381,7 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // session publishes each message of its consumer (SessionConsumerName) on, and the session
 // subscribes to. Every message a session on NATS gets travels on it: no session takes a message
 // from a plain NATS subscription of its own (packages/envoy/docs/architecture.md, "Session
-// consumers" under "Runtime shape"). The same listener publishes a Legion claim's task frame on
-// it too (cmd/listener's taskRelay): that frame is the delivered copy of the Legion daemon's
-// record of the claim's task, not a message of the consumer and not a second keeper of one, so it
-// is no second delivery design beside it.
+// consumers" under "Runtime shape").
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
@@ -1062,8 +1100,20 @@ func consumerFilterSubjects(subjects []string) []string {
 	})
 }
 
-func migrateLegacyConsumerFilters(js nats.JetStreamContext, subjects []string) error {
-	for name := range js.ConsumerNames(Stream) {
+// migrateLegacyConsumerFilters rewrites the filter of each consumer of the stream whose one filter
+// is notifications.>, which took the role lanes, to subjects without the listener's own lanes
+// (consumerFilterSubjects). It lists the stream's consumers first, every page through pages within
+// ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
+// any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
+// legacy one, updated through js, and the first read or update that fails, a refusal of a consumer
+// the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
+// fails the migration with its error.
+func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
+	names, err := listConsumerNames(ctx, pages)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
 		info, err := js.ConsumerInfo(Stream, name)
 		if err != nil {
 			return err
@@ -1081,11 +1131,14 @@ func migrateLegacyConsumerFilters(js nats.JetStreamContext, subjects []string) e
 	return nil
 }
 
-func migrateRoleLanesOffStream(js nats.JetStreamContext, oldConfig, newConfig *nats.StreamConfig) error {
+// migrateRoleLanesOffStream moves the role lanes off a stream whose old subjects capture them and
+// whose new ones do not: the legacy filters of its consumers first (migrateLegacyConsumerFilters,
+// which lists them through pages within ctx), then the purge of the role lanes' messages.
+func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, oldConfig, newConfig *nats.StreamConfig) error {
 	if !streamCapturesRoleLanes(oldConfig.Subjects) || streamCapturesRoleLanes(newConfig.Subjects) {
 		return nil
 	}
-	if err := migrateLegacyConsumerFilters(js, newConfig.Subjects); err != nil {
+	if err := migrateLegacyConsumerFilters(ctx, js, pages, newConfig.Subjects); err != nil {
 		return err
 	}
 	return purgeLegacyRoleMessages(js)
@@ -1223,7 +1276,10 @@ const (
 // cfg's Replicas is the deployment's replica count and its MaxBytes the deployment's byte limit, 0
 // when it sets none. defaultsAnUnsetCap is what the connected server is, read from the version it
 // answers (serverDefaultsAnUnsetCap): whether a deployed stream with no consumer cap is one the
-// server caps at a default of its own.
+// server caps at a default of its own. pages is the page sender of the stream's consumer names on
+// the connection js sends on (consumerNamesOn), through which the move of the role lanes off a
+// deployed stream that still carries them lists the stream's consumers within ctx
+// (migrateRoleLanesOffStream); a page that fails fails the ensure with its error.
 //
 // A deployed stream stamped with a generation higher than streamConfigGeneration was set by a
 // newer build, which owns its settings: it is left exactly as it is, so while two builds run the
@@ -1306,10 +1362,10 @@ const (
 // as leader (leaderNotServing). Its lines, the reconciliation's and those of its waits, go to
 // logger. The start's hang guard is startHangGuard unless ctx carries another, the client's own
 // (WithStartHangGuard, Client.ensureStream, withStartGuard).
-func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
+func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, pages consumerNamesPages, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
-	ctx = withReadLimit(ctx)
+	ctx = WithReadLimit(ctx)
 	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
 	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
@@ -1377,7 +1433,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		return err
 	}
 	migratingRoleLanes := streamCapturesRoleLanes(info.Config.Subjects) && !streamCapturesRoleLanes(desired.Subjects)
-	if err := written("migrate", func() error { return migrateRoleLanesOffStream(js, &info.Config, &desired) }); err != nil {
+	if err := written("migrate", func() error { return migrateRoleLanesOffStream(ctx, js, pages, &info.Config, &desired) }); err != nil {
 		return nil, err
 	}
 	// An update sent again is reconciled from the stream as its read found it, and none is sent

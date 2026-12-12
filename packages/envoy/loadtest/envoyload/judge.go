@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -593,8 +595,8 @@ func missingVerdictDetail(check string, clause ManifestClause, contributors []ch
 }
 
 // expectedFailures is the run's expect_fail ids of this check, expanded through its aggregates. An
-// id of another check the run serves belongs to that check; an id of no check the run serves is
-// refused.
+// id of another check the run serves belongs to that check, even where a check the run does not
+// serve holds it too; an id of no check the run serves is refused.
 func expectedFailures(m CheckManifest, run RunMeta) ([]string, error) {
 	var leaves []string
 	for _, id := range run.ExpectFail {
@@ -602,7 +604,11 @@ func expectedFailures(m CheckManifest, run RunMeta) ([]string, error) {
 			leaves = append(leaves, id)
 			continue
 		}
-		if other, ok := checkOfClause(id); ok && slices.Contains(run.Checks, other) {
+		if slices.ContainsFunc(run.Checks, func(check string) bool {
+			other, ok := CheckClauseManifest(check)
+			_, holds := other.Clause(id)
+			return ok && holds
+		}) {
 			continue
 		}
 		return nil, fmt.Errorf("expect_fail names %q, which is no clause of the checks %v the run serves", id, run.Checks)
@@ -902,34 +908,18 @@ func printJudgeReport(out io.Writer, report JudgeReport, asJSON bool) error {
 
 // The record's load sections as side A's judges read them, by testdata/results-v1.schema.json.
 
-type jvLatency struct {
-	Count int      `json:"count"`
-	P50   *float64 `json:"p50_ms"`
-	P99   *float64 `json:"p99_ms"`
-	Max   *float64 `json:"max_ms"`
-}
-
-func (l jvLatency) sampled() bool { return l.Count > 0 && l.P50 != nil && l.P99 != nil && l.Max != nil }
-
-type jvAnswerSummary struct {
-	jvLatency
-	ByStatus map[string]int `json:"by_status"`
+// sampled is whether the summary holds a sample: a count, and its p50, p99 and max.
+func (l LatencySummary) sampled() bool {
+	return l.Count > 0 && l.P50MS != nil && l.P99MS != nil && l.MaxMS != nil
 }
 
 type jvCounts struct {
-	Stored           int       `json:"stored"`
-	Eligible         int       `json:"eligible"`
-	Delivered        int       `json:"delivered"`
-	Lost             int       `json:"lost"`
-	Absent           int       `json:"absent"`
-	StorageToReceipt jvLatency `json:"storage_to_receipt"`
-}
-
-type jvAnswers struct {
-	SendDirect jvAnswerSummary `json:"send_direct"`
-	SendRole   jvAnswerSummary `json:"send_role"`
-	Publish    jvAnswerSummary `json:"publish"`
-	Webhook    jvAnswerSummary `json:"webhook"`
+	Stored           int            `json:"stored"`
+	Eligible         int            `json:"eligible"`
+	Delivered        int            `json:"delivered"`
+	Lost             int            `json:"lost"`
+	Absent           int            `json:"absent"`
+	StorageToReceipt LatencySummary `json:"storage_to_receipt"`
 }
 
 type jvProfile struct {
@@ -946,7 +936,15 @@ type jvPhase struct {
 	Profile                 jvProfile          `json:"profile"`
 	Offered                 json.RawMessage    `json:"offered"`
 	Counts                  *jvCounts          `json:"counts"`
-	Answers                 *jvAnswers         `json:"answers"`
+	Answers                 *R3Answers         `json:"answers"`
+	Step                    *int               `json:"step"`
+	StartedAt               time.Time          `json:"started_at"`
+	RampEndAt               time.Time          `json:"ramp_end_at"`
+	EndedAt                 time.Time          `json:"ended_at"`
+	RequestAnswers          *ObservationParts  `json:"request_answers"`
+	Registrations           json.RawMessage    `json:"registration_transcripts"`
+	Frames                  json.RawMessage    `json:"recipient_transcripts"`
+	Stops                   json.RawMessage    `json:"session_stops"`
 	KVWritesPerS            map[string]float64 `json:"kv_writes_per_s"`
 	StreamBytesRead         *uint64            `json:"stream_bytes_read"`
 	StreamBytesPerDelivered *float64           `json:"stream_bytes_per_delivered"`
@@ -992,23 +990,25 @@ type jvProcess struct {
 	EndCPUCores     *float64 `json:"end_cpu_cores"`
 }
 
-type jvConsumerReads struct {
-	IntervalS float64    `json:"interval_s"`
-	Reads     int        `json:"reads"`
-	Missed    int        `json:"missed"`
-	FirstAt   *time.Time `json:"first_at"`
-	LastAt    *time.Time `json:"last_at"`
-}
-
 type jvEvent struct {
-	Outcome              string          `json:"outcome"`
-	Error                *string         `json:"error"`
-	CurrentAgain         *jvLatency      `json:"current_again"`
-	KilledAt             *time.Time      `json:"killed_at"`
-	NextDelivery         *jvLatency      `json:"next_delivery"`
-	RestartedAt          *time.Time      `json:"restarted_at"`
-	StreamAcceptsAgainMS *float64        `json:"stream_accepts_again_ms"`
-	Sessions             json.RawMessage `json:"sessions"`
+	Outcome                 string            `json:"outcome"`
+	Error                   *string           `json:"error"`
+	CurrentAgain            *LatencySummary   `json:"current_again"`
+	KilledAt                *time.Time        `json:"killed_at"`
+	NextDelivery            *LatencySummary   `json:"next_delivery"`
+	RestartedAt             *time.Time        `json:"restarted_at"`
+	StreamAcceptsAgainMS    *float64          `json:"stream_accepts_again_ms"`
+	Sessions                json.RawMessage   `json:"sessions"`
+	Phase                   *string           `json:"phase"`
+	Step                    *int              `json:"step"`
+	StartedAt               time.Time         `json:"started_at"`
+	EndedAt                 *time.Time        `json:"ended_at"`
+	InstanceID              string            `json:"instance_id"`
+	MovedSessions           int               `json:"moved_sessions"`
+	NotCurrent              int               `json:"not_current"`
+	NoDelivery              int               `json:"no_delivery"`
+	TimingObservations      *ObservationParts `json:"timing_observations"`
+	TimingObservedThroughAt *time.Time        `json:"timing_observed_through_at"`
 }
 
 type jvFaultSide struct {
@@ -1053,10 +1053,10 @@ type jvReplay struct {
 		Deliveries               int             `json:"deliveries"`
 		FilesVerified            bool            `json:"files_verified"`
 	} `json:"corpus"`
-	RatePerS      float64         `json:"rate_per_s"`
-	OfferedPerS   *float64        `json:"offered_per_s"`
-	Sent          int             `json:"sent"`
-	Answers       jvAnswerSummary `json:"answers"`
+	RatePerS      float64       `json:"rate_per_s"`
+	OfferedPerS   *float64      `json:"offered_per_s"`
+	Sent          int           `json:"sent"`
+	Answers       AnswerSummary `json:"answers"`
 	ForeignSecret struct {
 		Sent    int `json:"sent"`
 		Refused int `json:"refused"`
@@ -1067,7 +1067,9 @@ type jvEvaluator struct {
 	Rules []struct {
 		Group         string   `json:"group"`
 		Alert         string   `json:"alert"`
+		Series        []string `json:"series"`
 		Status        string   `json:"status"`
+		Program       string   `json:"program"`
 		MissingSeries []string `json:"missing_series"`
 	} `json:"rules"`
 }
@@ -1077,29 +1079,6 @@ type jvNotRun struct {
 	Build          string `json:"build"`
 	Route          string `json:"route"`
 	BeforeCounters bool   `json:"before_counters"`
-}
-
-type jvVarzPoint struct {
-	Now         time.Time  `json:"now"`
-	APITotal    int64      `json:"api_total"`
-	APIInflight *int64     `json:"api_inflight"`
-	Read        *TimedRead `json:"read"`
-}
-
-// startedAt is when the point's read began, or the server's now where it keeps no read.
-func (p jvVarzPoint) startedAt() time.Time {
-	if p.Read != nil {
-		return p.Read.StartedAt
-	}
-	return p.Now
-}
-
-// readAt is when the point's read completed, or the server's now where it keeps no read.
-func (p jvVarzPoint) readAt() time.Time {
-	if p.Read != nil && p.Read.CompletedAt != nil {
-		return *p.Read.CompletedAt
-	}
-	return p.Now
 }
 
 type jvAuditTally struct {
@@ -1114,11 +1093,11 @@ type jvAuditTally struct {
 }
 
 type jvAuditStepServer struct {
-	Server        string      `json:"server"`
-	First         jvVarzPoint `json:"first"`
-	Second        jvVarzPoint `json:"second"`
-	APITotalDelta int64       `json:"api_total_delta"`
-	Advisories    int64       `json:"advisories"`
+	Server        string         `json:"server"`
+	First         AuditVarzPoint `json:"first"`
+	Second        AuditVarzPoint `json:"second"`
+	APITotalDelta int64          `json:"api_total_delta"`
+	Advisories    int64          `json:"advisories"`
 }
 
 type jvAuditStep struct {
@@ -1134,12 +1113,12 @@ type jvAuditStep struct {
 
 type jvAuditQuiet struct {
 	Server string `json:"server"`
-	jvVarzPoint
+	AuditVarzPoint
 }
 
 type jvAuditDrain struct {
-	Server     string        `json:"server"`
-	EqualReads []jvVarzPoint `json:"equal_reads"`
+	Server     string           `json:"server"`
+	EqualReads []AuditVarzPoint `json:"equal_reads"`
 	SystemVarz struct {
 		AnsweredAt *time.Time `json:"answered_at"`
 		APITotal   *int64     `json:"api_total"`
@@ -1151,13 +1130,6 @@ type jvAuditDrain struct {
 	TimedOut bool `json:"timed_out"`
 }
 
-type jvAuditReadiness struct {
-	Server  string    `json:"server"`
-	Account string    `json:"account"`
-	Listed  bool      `json:"listed"`
-	Read    TimedRead `json:"read"`
-}
-
 type jvAudit struct {
 	Connections []struct {
 		Server             string     `json:"server"`
@@ -1167,10 +1139,10 @@ type jvAudit struct {
 		Dropped            int64      `json:"dropped"`
 		SlowConsumerEvents int64      `json:"slow_consumer_events"`
 	} `json:"connections"`
-	Readiness  []jvAuditReadiness `json:"readiness"`
-	QuietPoint []jvAuditQuiet     `json:"quiet_point"`
-	Steps      []jvAuditStep      `json:"steps"`
-	Drain      []jvAuditDrain     `json:"drain"`
+	Readiness  []AuditReadinessRecord `json:"readiness"`
+	QuietPoint []jvAuditQuiet         `json:"quiet_point"`
+	Steps      []jvAuditStep          `json:"steps"`
+	Drain      []jvAuditDrain         `json:"drain"`
 	WholeRun   struct {
 		Advisories      int64 `json:"advisories"`
 		APITotalDelta   int64 `json:"api_total_delta"`
@@ -1186,7 +1158,7 @@ type judgeView struct {
 	programs  []jvProgram
 	phases    []jvPhase
 	steps     []StepRecord
-	consumer  *jvConsumerReads
+	consumer  *R3ConsumerReads
 	processes []jvProcess
 	events    map[string][]jvEvent
 	faults    map[string][]jvFault
@@ -1205,7 +1177,7 @@ func readJudgeView(rec *EndRecord) *judgeView {
 		s = &LoadSections{}
 	}
 	section := func(name string, raw json.RawMessage, out any) {
-		if len(raw) == 0 || string(raw) == "null" {
+		if !presentJSON(raw) {
 			v.absent[name] = "the record holds no " + name
 			return
 		}
@@ -1278,10 +1250,6 @@ func joinIssues(issues []string) string {
 
 func readDone(r TimedRead) bool { return r.Object != nil && r.Error == nil && r.CompletedAt != nil }
 
-func sampledLatency(l LatencySummary) bool {
-	return l.Count > 0 && l.P50MS != nil && l.P99MS != nil && l.MaxMS != nil
-}
-
 // relDiff is |a-b| relative to b; +Inf where b is 0 and a is not.
 func relDiff(a, b float64) float64 {
 	if b == 0 {
@@ -1297,17 +1265,17 @@ func ratioOf(a, b int64) float64 { return relDiff(float64(a), float64(b)) }
 
 func presentJSON(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
 
-// registerSideAJudges registers side A's judges: every clause of its checks, and its clauses of
-// h-v-events beside side B's.
+// registerSideAJudges registers side A's judges: every clause of its checks, and its event and
+// fault clauses of the sibling issue's h-v-events beside side B's.
 func registerSideAJudges(r *judgeRegistry) {
 	r.addCheck("h-v-job", "", judgeJob)
 	r.addCheck("h-v-profiles", "", judgeProfiles)
+	r.addCheck("h-v-event-faults", "", judgeEventsSideA)
 	r.addCheck("h-v-events", SideA, judgeEventsSideA)
 	r.addCheck("h-v-memory", "", judgeMemory)
 	r.addCheck("h-v-api-audit", "", judgeAPIAudit)
 	r.addCheck("h-v-replay", "", judgeReplay)
 	r.addCheck("h-v-drive-events", "", judgeDriveEvents)
-	r.addCheck("h-v-architecture", "", judgeArchitecture)
 	r.addCheck("h-v-production", "", judgeProduction)
 }
 
@@ -1347,7 +1315,7 @@ func invalidBuildVerdict(v *judgeView) ClauseVerdict {
 	rec := v.rec
 	var failed []string
 	for _, b := range rec.Builds {
-		if b.Error != nil && *b.Error != "" && b.BinarySHA256 == nil {
+		if deref(b.Error) != "" && b.BinarySHA256 == nil {
 			failed = append(failed, b.Program+": "+*b.Error)
 		}
 	}
@@ -1442,7 +1410,7 @@ func targetIdentityIssues(rec *EndRecord) []string {
 		default:
 			issues.addf("build %s states no request (%q)", b.Program, b.Requested.Kind)
 		}
-		if b.Error != nil && *b.Error != "" {
+		if deref(b.Error) != "" {
 			issues.addf("build %s failed: %s", b.Program, *b.Error)
 		}
 		switch {
@@ -1457,21 +1425,41 @@ func targetIdentityIssues(rec *EndRecord) []string {
 
 // notServedIssues passes each rule reported not_served only for a build with before_counters:
 // true, where it fails nothing; for any other build such a rule, or a workload not run for a
-// route it lacks, fails the run.
+// route it lacks, fails the run. A not_run rule passes only where the record's run file starts no
+// program of its series (seriesProgram), the programs its program names; a not_run rule whose
+// program the run file starts fails.
 func notServedIssues(v *judgeView) ([]string, string) {
 	var issues issueList
 	before := len(v.rec.Builds) > 0 && !slices.ContainsFunc(v.rec.Builds, func(b BuildResult) bool { return !b.BeforeCounters })
+	started, programsRead := runFilePrograms(v.rec)
 	notServed := 0
+	var notRun []string
 	for _, r := range v.evaluator.Rules {
-		if r.Status != "not_served" {
-			continue
-		}
-		notServed++
-		if !before {
-			issues.addf("rule %s/%s is not served by a build with before_counters: false", r.Group, r.Alert)
-		}
-		if len(r.MissingSeries) == 0 {
-			issues.addf("the not-served rule %s/%s names no series the build lacks", r.Group, r.Alert)
+		switch r.Status {
+		case "not_served":
+			notServed++
+			if !before {
+				issues.addf("rule %s/%s is not served by a build with before_counters: false", r.Group, r.Alert)
+			}
+			if len(r.MissingSeries) == 0 {
+				issues.addf("the not-served rule %s/%s names no series the build lacks", r.Group, r.Alert)
+			}
+		case "not_run":
+			needs := rulePrograms(r.Series)
+			switch {
+			case !programsRead:
+				issues.addf("the not_run rule %s/%s is unchecked: the record's run file names no programs", r.Group, r.Alert)
+			case len(needs) == 0:
+				issues.addf("the not_run rule %s/%s names no series", r.Group, r.Alert)
+			case r.Program != strings.Join(needs, ","):
+				issues.addf("the not_run rule %s/%s names the program %q, but its series %v are served by %s", r.Group, r.Alert, r.Program, r.Series, strings.Join(needs, ","))
+			}
+			for _, p := range needs {
+				if started[p] {
+					issues.addf("rule %s/%s is not_run, but the run file starts %s, which serves its series %v", r.Group, r.Alert, p, r.Series)
+				}
+			}
+			notRun = append(notRun, fmt.Sprintf("%s/%s (%s)", r.Group, r.Alert, r.Program))
 		}
 	}
 	for _, n := range v.notRun {
@@ -1479,7 +1467,31 @@ func notServedIssues(v *judgeView) ([]string, string) {
 			issues.addf("%s was not run for route %s, which build %s with before_counters: false does not serve", n.Name, n.Route, n.Build)
 		}
 	}
-	return issues, fmt.Sprintf("%d of %d rules not served, each by a build with before_counters: true, and none fails the run", notServed, len(v.evaluator.Rules))
+	detail := fmt.Sprintf("%d of %d rules not served, each by a build with before_counters: true, and none fails the run", notServed, len(v.evaluator.Rules))
+	if len(notRun) > 0 {
+		detail += "; not run, each for a program the run file does not start: " + strings.Join(notRun, ", ")
+	}
+	return issues, detail
+}
+
+// runFilePrograms is each program the record's run file starts: each program of its programs,
+// but Dispatch where its dispatch is off. ok is false where the record's run file holds no list
+// of programs.
+func runFilePrograms(rec *EndRecord) (started map[string]bool, ok bool) {
+	programs, ok := rec.Run.Effective["programs"].([]any)
+	if !ok {
+		return nil, false
+	}
+	started = map[string]bool{}
+	for _, p := range programs {
+		entry, _ := p.(map[string]any)
+		name, _ := entry["program"].(string)
+		if name == "" || (name == programDispatch && rec.Run.Effective["dispatch"] == DispatchOff) {
+			continue
+		}
+		started[name] = true
+	}
+	return started, true
 }
 
 // durableIssues is what keeps the attempt's record from being its complete stored evidence: its
@@ -1597,7 +1609,7 @@ func judgeProduction(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error)
 		if b.BinarySHA256 == nil || !sha256Pattern.MatchString(*b.BinarySHA256) {
 			merge.addf("build %s has no binary SHA-256", b.Program)
 		}
-		if b.Error != nil && *b.Error != "" {
+		if deref(b.Error) != "" {
 			merge.addf("build %s failed: %s", b.Program, *b.Error)
 		}
 	}
@@ -1616,39 +1628,17 @@ func judgeProduction(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error)
 	return out, nil
 }
 
-// h-v-events: side A's clauses
+// h-v-event-faults, and side A's clauses of the sibling issue's h-v-events
 
-// sideAEventNames are the events of side A's catalogue, each recorded under events.<name>.
-var sideAEventNames = []string{
-	"register", "clean_stop", "new_delivery_epoch", "reconnect", "reconnect_all", "slow_recipients", "absent_recipients",
-	"kill_delivering_replica", "rolling_restart", "kill_nats_server", "revoke_credential", "nojs_requests", "run_end_stop",
-}
-
-// storeFaultNames are F-envoy-64's four store faults.
-var storeFaultNames = []string{"lost_publish_answer", "paused_former_holder", "role_transfer_unread_mail", "expired_or_restored_stream"}
-
-func judgeEventsSideA(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
+func judgeEventsSideA(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	v := readJudgeView(in.Record)
 	var out verdictList
 	phases := []string{"phases"}
 	out.from(v, "events.counts", phases, func() ([]string, string) {
 		return r3CountIssues(v), "each phase holds its offered load and R3's counts"
 	})
-	out.from(v, "events.timings", phases, func() ([]string, string) { return timingIssues(v) })
-	out.from(v, "events.consumer-reads", []string{"consumer_reads"}, func() ([]string, string) {
-		var issues issueList
-		c := v.consumer
-		if c.IntervalS != 10 {
-			issues.addf("the consumers are read every %vs, not every 10s", c.IntervalS)
-		}
-		if c.Reads == 0 || c.FirstAt == nil || c.LastAt == nil {
-			issues.addf("the record holds no consumer read")
-		}
-		if c.Missed > 0 {
-			issues.addf("%d consumer reads were missed", c.Missed)
-		}
-		return issues, fmt.Sprintf("%d consumer reads every 10 seconds, none missed", c.Reads)
-	})
+	out.from(v, "events.timings", phases, func() ([]string, string) { return timingIssues(ctx, in, v) })
+	out = append(out, consumerReadsVerdict(v))
 	out.from(v, "events.stream-bytes", phases, func() ([]string, string) {
 		var issues issueList
 		for _, p := range v.phases {
@@ -1703,6 +1693,38 @@ func judgeEventsSideA(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error
 	return out, nil
 }
 
+// consumerReadsVerdict judges events.consumer-reads: the consumers are read every 10 seconds, no
+// read is missed, and no two consecutive reads of a step's cadence start more than 1.1 intervals
+// apart, 10% being the time a read takes to start after its tick. A record with no max_gap_s
+// cannot show the reads' cadence: it is incomplete where nothing else fails it.
+func consumerReadsVerdict(v *judgeView) ClauseVerdict {
+	const id = "events.consumer-reads"
+	if why, absent := v.absent["consumer_reads"]; absent {
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
+	}
+	var issues issueList
+	c := v.consumer
+	if c.IntervalS != 10 {
+		issues.addf("the consumers are read every %vs, not every 10s", c.IntervalS)
+	}
+	if c.Reads == 0 || c.FirstAt == nil || c.LastAt == nil {
+		issues.addf("the record holds no consumer read")
+	}
+	if c.Missed > 0 {
+		issues.addf("%d consumer reads were missed", c.Missed)
+	}
+	if c.MaxGapS != nil && *c.MaxGapS > 1.1*c.IntervalS {
+		issues.addf("two consecutive consumer reads started %gs apart, more than 10%% over their %gs interval", *c.MaxGapS, c.IntervalS)
+	}
+	switch {
+	case len(issues) > 0:
+		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(issues)}
+	case c.MaxGapS == nil:
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: "consumer_reads holds no max_gap_s, so the reads' cadence is unknown"}
+	}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("%d consumer reads every 10 seconds, none missed, at most %gs apart", c.Reads, *c.MaxGapS)}
+}
+
 func r3CountIssues(v *judgeView) []string {
 	var issues issueList
 	if len(v.phases) == 0 {
@@ -1726,23 +1748,31 @@ func r3CountIssues(v *judgeView) []string {
 
 // timingIssues checks each time R3 names: each phase's answer times, and each event's own times,
 // for every event of side A's catalogue the phases name.
-func timingIssues(v *judgeView) ([]string, string) {
+func timingIssues(ctx context.Context, in *JudgeInput, v *judgeView) ([]string, string) {
 	var issues issueList
+	if len(v.phases) == 0 {
+		issues.addf("the record holds no phase with individual timing observations")
+	}
+	requestCount, sessionCount := 0, 0
 	named := map[string]int{}
 	for _, p := range v.phases {
+		if p.RequestAnswers != nil {
+			requestCount += p.RequestAnswers.Count
+		}
 		a := p.Answers
 		if a == nil {
 			issues.addf("phase %s holds no answer times", p.Name)
 		} else {
 			for _, s := range []struct {
 				name string
-				a    jvAnswerSummary
+				a    AnswerSummary
 			}{{"send_direct", a.SendDirect}, {"send_role", a.SendRole}, {"publish", a.Publish}, {"webhook", a.Webhook}} {
 				if !s.a.sampled() {
 					issues.addf("phase %s has no %s answer times", p.Name, s.name)
 				}
 			}
 		}
+		issues = append(issues, requestTimingIssues(ctx, in, p)...)
 		for _, e := range p.Events {
 			if slices.Contains(sideAEventNames, e) {
 				named[e]++
@@ -1765,14 +1795,24 @@ func timingIssues(v *judgeView) ([]string, string) {
 			}
 		}
 	}
+	history, historyIssues := readTimingHistory(v)
+	issues = append(issues, historyIssues...)
 	for i, e := range v.events["reconnect_all"] {
 		if e.CurrentAgain == nil || !e.CurrentAgain.sampled() {
 			issues.addf("reconnect_all[%d] holds no time until each session is current again", i)
+		}
+		issues = append(issues, sessionTimingIssues(ctx, in, history, "current_again", e)...)
+		if e.TimingObservations != nil {
+			sessionCount += e.TimingObservations.Count
 		}
 	}
 	for i, e := range v.events["kill_delivering_replica"] {
 		if e.KilledAt == nil || e.NextDelivery == nil || !e.NextDelivery.sampled() {
 			issues.addf("kill_delivering_replica[%d] holds no time from the kill to each next delivery", i)
+		}
+		issues = append(issues, sessionTimingIssues(ctx, in, history, "next_delivery", e)...)
+		if e.TimingObservations != nil {
+			sessionCount += e.TimingObservations.Count
 		}
 	}
 	for i, e := range v.events["kill_nats_server"] {
@@ -1791,7 +1831,369 @@ func timingIssues(v *judgeView) ([]string, string) {
 			}
 		}
 	}
-	return issues, fmt.Sprintf("each phase's answer times and the times of each of %d named event(s)", len(named))
+	return issues, fmt.Sprintf("checked %d referenced request observations across %d phase(s) and %d referenced session observations across %d reconnect(s) and %d replica kill(s), with their aggregates",
+		requestCount, len(v.phases), sessionCount, len(v.events["reconnect_all"]), len(v.events["kill_delivering_replica"]))
+}
+
+// visitTimingParts reads the exact stored generations the end record cites. A reference or a
+// summary without readable individual rows cannot establish timing coverage.
+func visitTimingParts(ctx context.Context, in *JudgeInput, refs *ObservationParts, visit func(string, time.Time, json.RawMessage)) []string {
+	var issues issueList
+	if refs == nil || refs.Count < 0 || len(refs.Parts) == 0 {
+		return []string{"no individual timing observation parts"}
+	}
+	if in.Attempt == nil {
+		return []string{"no attempt reader for individual timing observation parts"}
+	}
+	cited := make(map[string]ObjectRef, len(in.Record.EventParts))
+	for _, ref := range in.Record.EventParts {
+		cited[ref.Object] = ref
+	}
+	seen := map[string]bool{}
+	for _, object := range refs.Parts {
+		ref, ok := cited[object]
+		if !ok || seen[object] {
+			issues.addf("timing part %q is uncited or repeated", object)
+			continue
+		}
+		seen[object] = true
+		data, err := in.Attempt.ReadObject(ctx, object, ref.ObjectGeneration)
+		if err != nil {
+			issues.addf("timing part %s: %v", object, err)
+			continue
+		}
+		if uint64(len(data)) != ref.Bytes || sha256Hex(data) != ref.SHA256 {
+			issues.addf("timing part %s differs from its cited size or SHA-256", object)
+			continue
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		for {
+			var line struct {
+				At    time.Time       `json:"at"`
+				Kind  string          `json:"kind"`
+				Value json.RawMessage `json:"value"`
+			}
+			if err := decoder.Decode(&line); errors.Is(err, io.EOF) {
+				break
+			} else if err != nil || line.At.IsZero() || line.Kind == "" || !presentJSON(line.Value) {
+				issues.addf("timing part %s has an invalid event envelope: %v", object, err)
+				break
+			}
+			visit(line.Kind, line.At, line.Value)
+		}
+	}
+	return issues
+}
+
+func sameLatency(a, b LatencySummary) bool {
+	equal := func(a, b *float64) bool {
+		return a == nil && b == nil || a != nil && b != nil && math.Abs(*a-*b) <= 0.000001
+	}
+	return a.Count == b.Count && equal(a.P50MS, b.P50MS) && equal(a.P99MS, b.P99MS) && equal(a.MaxMS, b.MaxMS)
+}
+
+func requestTimingIssues(ctx context.Context, in *JudgeInput, phase jvPhase) []string {
+	var issues issueList
+	seen, count := map[uint64]bool{}, 0
+	samples := map[string][]float64{}
+	statuses := map[string]map[string]int{}
+	for _, kind := range []string{"send_direct", "send_role", "publish", "webhook"} {
+		statuses[kind] = map[string]int{}
+	}
+	if phase.Step == nil || phase.StartedAt.IsZero() || phase.RampEndAt.IsZero() || phase.RampEndAt.Before(phase.StartedAt) || phase.EndedAt.Before(phase.RampEndAt) {
+		issues.addf("phase %s has no complete request observation boundaries", phase.Name)
+	}
+	partIssues := visitTimingParts(ctx, in, phase.RequestAnswers, func(kind string, writtenAt time.Time, raw json.RawMessage) {
+		var answer workloadAnswer
+		switch kind {
+		case "request_answer":
+			if err := json.Unmarshal(raw, &answer); err != nil {
+				issues.addf("phase %s has an unreadable request answer", phase.Name)
+				return
+			}
+		case "webhook_delivery":
+			var replay struct {
+				workloadAnswer
+				HTTPStatus *int `json:"status"`
+			}
+			if err := json.Unmarshal(raw, &replay); err != nil {
+				issues.addf("phase %s has an unreadable replay answer", phase.Name)
+				return
+			}
+			answer = replay.workloadAnswer
+			answer.Status = "transport_error"
+			if replay.HTTPStatus != nil {
+				answer.Status = strconv.Itoa(*replay.HTTPStatus)
+			}
+		default:
+			return
+		}
+		if answer.Phase == nil || answer.Step == nil || phase.Step == nil || *answer.Phase != phase.Name || *answer.Step != *phase.Step {
+			return // Preparation probes and another step's answers are not this phase's load.
+		}
+		count++
+		at := answer.At
+		if kind == "webhook_delivery" {
+			at = answer.StartedAt
+		}
+		if !writtenAt.Equal(at) {
+			issues.addf("phase %s request %d has another observation's envelope time", phase.Name, answer.RequestID)
+		}
+		if answer.RequestID == 0 || seen[answer.RequestID] || answer.StartedAt.IsZero() || answer.At.Before(answer.StartedAt) ||
+			math.Abs(float64(answer.At.Sub(answer.StartedAt))/float64(time.Millisecond)-answer.MS) > 0.001 || statuses[answer.Kind] == nil {
+			issues.addf("phase %s has a duplicate or inconsistent request answer %d", phase.Name, answer.RequestID)
+			return
+		}
+		seen[answer.RequestID] = true
+		if answer.MS < 0 || !answerOutcomeValid(answer) {
+			issues.addf("phase %s request %d has an invalid answer time or status: %s %q on %s",
+				phase.Name, answer.RequestID, answer.Kind, answer.Status, cmp.Or(answer.Transport, answerHTTP))
+		}
+		window := (&answerWindow{answerScope{phase.Name, *phase.Step}, phase.StartedAt, phase.RampEndAt, phase.EndedAt}).label(answer)
+		if answer.Window != window {
+			issues.addf("phase %s request %d labels %s as %s", phase.Name, answer.RequestID, window, answer.Window)
+		}
+		if window == "steady" {
+			samples[answer.Kind] = append(samples[answer.Kind], answer.MS)
+			statuses[answer.Kind][answer.Status]++
+		}
+	})
+	issues = append(issues, partIssues...)
+	if phase.RequestAnswers != nil && count != phase.RequestAnswers.Count {
+		issues.addf("phase %s has %d individual request answers, cites %d", phase.Name, count, phase.RequestAnswers.Count)
+	}
+	if phase.Answers != nil {
+		for _, entry := range []struct {
+			kind string
+			want AnswerSummary
+		}{{"send_direct", phase.Answers.SendDirect}, {"send_role", phase.Answers.SendRole}, {"publish", phase.Answers.Publish}, {"webhook", phase.Answers.Webhook}} {
+			if !sameLatency(latencySummary(samples[entry.kind]), entry.want.LatencySummary) || !maps.Equal(statuses[entry.kind], entry.want.ByStatus) {
+				issues.addf("phase %s %s aggregate differs from its individual observations", phase.Name, entry.kind)
+			}
+		}
+	}
+	return issues
+}
+
+// Timing checks alone decode these transcripts. Other judges retain their raw JSON and do not
+// allocate full registration topics, reply subjects or frame bodies they never use.
+type timingRegistration struct {
+	SessionID        string
+	ListenerInstance string
+	At               time.Time
+	Status           int
+	Err              string
+}
+
+type timingFrame struct {
+	SessionID        string
+	ListenerInstance string
+	StreamSeq        uint64
+	StoredAt         time.Time
+	ReceivedAt       time.Time
+}
+
+type timingStop struct {
+	SessionID string `json:"session_id"`
+	Delete    struct {
+		Status     int       `json:"status"`
+		AnsweredAt time.Time `json:"answered_at"`
+		Err        string    `json:"error"`
+	} `json:"delete"`
+}
+
+type timingPhaseHistory struct {
+	phase         *jvPhase
+	registrations []timingRegistration
+	frames        []timingFrame
+	stops         []timingStop
+}
+
+// readTimingHistory decodes each relevant scope once, including earlier steps whose live
+// sessions can carry into a recovery before their next heartbeat.
+func readTimingHistory(v *judgeView) ([]timingPhaseHistory, []string) {
+	last := -1
+	frameScopes := map[answerScope]bool{}
+	for _, name := range []string{"reconnect_all", "kill_delivering_replica"} {
+		for _, event := range v.events[name] {
+			for i := range v.phases {
+				p := &v.phases[i]
+				if event.Phase != nil && event.Step != nil && p.Step != nil && p.Name == *event.Phase && *p.Step == *event.Step {
+					last = max(last, i)
+					if name == "kill_delivering_replica" {
+						frameScopes[answerScope{p.Name, *p.Step}] = true
+					}
+				}
+			}
+		}
+	}
+	var issues issueList
+	history := make([]timingPhaseHistory, last+1)
+	for i := range history {
+		p, h := &v.phases[i], &history[i]
+		h.phase = p
+		decode := func(name string, raw json.RawMessage, out any) {
+			if !presentJSON(raw) {
+				issues.addf("phase %s has no readable %s timing evidence", p.Name, name)
+			} else if err := json.Unmarshal(raw, out); err != nil {
+				issues.addf("phase %s has unreadable %s timing evidence: %v", p.Name, name, err)
+			}
+		}
+		decode("registration_transcripts", p.Registrations, &h.registrations)
+		decode("session_stops", p.Stops, &h.stops)
+		if p.Step != nil && frameScopes[answerScope{p.Name, *p.Step}] {
+			decode("recipient_transcripts", p.Frames, &h.frames)
+		}
+	}
+	return history, issues
+}
+
+func sessionTimingIssues(ctx context.Context, in *JudgeInput, history []timingPhaseHistory, kind string, event jvEvent) []string {
+	var issues issueList
+	var phase *jvPhase
+	var current *timingPhaseHistory
+	latest := map[string]*timingRegistration{}
+	stopped := map[string]time.Time{}
+	for i := range history {
+		h := &history[i]
+		for j := range h.registrations {
+			answer := &h.registrations[j]
+			if answer.At.After(event.StartedAt) || answer.Status/100 != 2 || answer.Err != "" {
+				continue
+			}
+			if prior := latest[answer.SessionID]; prior == nil || !answer.At.Before(prior.At) {
+				latest[answer.SessionID] = answer
+			}
+		}
+		for _, stop := range h.stops {
+			if stop.Delete.Status/100 == 2 && stop.Delete.Err == "" && !stop.Delete.AnsweredAt.After(event.StartedAt) &&
+				stop.Delete.AnsweredAt.After(stopped[stop.SessionID]) {
+				stopped[stop.SessionID] = stop.Delete.AnsweredAt
+			}
+		}
+		p := h.phase
+		if event.Phase != nil && event.Step != nil && p.Step != nil && p.Name == *event.Phase && *p.Step == *event.Step {
+			phase, current = p, h
+			break
+		}
+	}
+	expected := map[string]bool{}
+	for id, registration := range latest {
+		if !stopped[id].Before(registration.At) || kind == "next_delivery" && registration.ListenerInstance != event.InstanceID {
+			continue
+		}
+		expected[id] = true
+	}
+	if phase == nil || kind == "next_delivery" && event.InstanceID == "" {
+		issues.addf("%s has no matching phase or killed instance", kind)
+	}
+	firstFrames := map[string]*timingFrame{}
+	firstAnswers := map[[2]string]time.Time{}
+	if current != nil {
+		for i := range current.frames {
+			frame := &current.frames[i]
+			if kind == "next_delivery" && event.KilledAt != nil && !frame.ReceivedAt.Before(*event.KilledAt) && !frame.ReceivedAt.After(phase.EndedAt) {
+				first := firstFrames[frame.SessionID]
+				if first == nil || frame.ReceivedAt.Before(first.ReceivedAt) {
+					firstFrames[frame.SessionID] = frame
+				}
+			}
+		}
+		for _, answer := range current.registrations {
+			key := [2]string{answer.SessionID, answer.ListenerInstance}
+			first, found := firstAnswers[key]
+			if answer.Status/100 == 2 && answer.Err == "" && !answer.At.Before(event.StartedAt) &&
+				event.EndedAt != nil && !answer.At.After(*event.EndedAt) && (!found || answer.At.Before(first)) {
+				firstAnswers[key] = answer.At
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var samples []float64
+	missing := 0
+	partIssues := visitTimingParts(ctx, in, event.TimingObservations, func(lineKind string, writtenAt time.Time, raw json.RawMessage) {
+		if lineKind != kind {
+			return
+		}
+		var observation SessionTiming
+		if err := json.Unmarshal(raw, &observation); err != nil {
+			issues.addf("%s has an unreadable session observation", kind)
+			return
+		}
+		if !writtenAt.Equal(observation.ThroughAt) {
+			issues.addf("%s session %s has another observation's envelope time", kind, observation.SessionID)
+		}
+		if !observation.EventStartedAt.Equal(event.StartedAt) || observation.Phase == nil || event.Phase == nil ||
+			*observation.Phase != *event.Phase || observation.Step == nil || event.Step == nil || *observation.Step != *event.Step {
+			issues.addf("%s has an observation of another event or step", kind)
+			return
+		}
+		if observation.SessionID == "" || seen[observation.SessionID] || phase == nil || !expected[observation.SessionID] {
+			issues.addf("%s has a duplicate or unexpected session %q, or no matching phase", kind, observation.SessionID)
+			return
+		}
+		seen[observation.SessionID] = true
+		origin := new(event.StartedAt)
+		var at *time.Time
+		var firstFrame *timingFrame
+		if kind == "next_delivery" {
+			origin = event.KilledAt
+			if event.TimingObservedThroughAt == nil || !event.TimingObservedThroughAt.Equal(phase.EndedAt) || !observation.ThroughAt.Equal(phase.EndedAt) {
+				issues.addf("%s session %s does not observe through step end", kind, observation.SessionID)
+			}
+			firstFrame = firstFrames[observation.SessionID]
+			if firstFrame != nil {
+				at = new(firstFrame.ReceivedAt)
+			}
+		} else {
+			if first, found := firstAnswers[[2]string{observation.SessionID, observation.ListenerInstance}]; found && !first.After(observation.ThroughAt) {
+				at = new(first)
+			}
+			if event.EndedAt == nil || observation.ThroughAt.After(*event.EndedAt) {
+				issues.addf("%s session %s has no valid observation boundary", kind, observation.SessionID)
+			}
+		}
+		if origin == nil || observation.OriginAt == nil || !observation.OriginAt.Equal(*origin) || observation.ThroughAt.Before(*origin) {
+			issues.addf("%s session %s uses a different origin", kind, observation.SessionID)
+		}
+		if at == nil {
+			missing++
+			if observation.ObservedAt != nil || observation.MS != nil {
+				issues.addf("%s session %s invents a missing observation", kind, observation.SessionID)
+			}
+		} else if observation.ObservedAt == nil || observation.MS == nil || !observation.ObservedAt.Equal(*at) || origin == nil ||
+			math.Abs(*observation.MS-float64(at.Sub(*origin))/float64(time.Millisecond)) > 0.001 {
+			issues.addf("%s session %s does not time its first matching observation", kind, observation.SessionID)
+		} else {
+			samples = append(samples, *observation.MS)
+		}
+		if firstFrame != nil && (observation.StreamSeq == nil || *observation.StreamSeq != firstFrame.StreamSeq ||
+			observation.StoredAt == nil || !observation.StoredAt.Equal(firstFrame.StoredAt) || observation.ListenerInstance != firstFrame.ListenerInstance) {
+			issues.addf("%s session %s cites a different frame", kind, observation.SessionID)
+		}
+	})
+	issues = append(issues, partIssues...)
+	for id := range expected {
+		if !seen[id] {
+			issues.addf("%s has no individual sessions record for expected recipient %s", kind, id)
+		}
+	}
+	wantCount, wantMissing, summary := event.MovedSessions, event.NoDelivery, event.NextDelivery
+	if kind == "current_again" {
+		wantMissing, summary = event.NotCurrent, event.CurrentAgain
+		_ = json.Unmarshal(event.Sessions, &wantCount)
+	}
+	if wantCount != len(expected) {
+		issues.addf("%s reports %d sessions, registration and successful-stop history requires %d", kind, wantCount, len(expected))
+	}
+	wantCount = len(expected)
+	if event.TimingObservations == nil || len(seen) != wantCount || len(seen) != event.TimingObservations.Count {
+		issues.addf("%s has %d individual sessions, want %d", kind, len(seen), wantCount)
+	}
+	if summary == nil || !sameLatency(latencySummary(samples), *summary) || missing != wantMissing || len(samples)+missing != wantCount {
+		issues.addf("%s aggregate or missing count differs from its individual sessions", kind)
+	}
+	return issues
 }
 
 // phasesWithFault is each phase that plants fault.
@@ -2073,7 +2475,7 @@ func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	out.from(v, "memory.latencies", steps, func() ([]string, string) {
 		var issues issueList
 		for _, s := range v.steps {
-			if !sampledLatency(s.PublishAck) || !sampledLatency(s.Fetch) {
+			if !s.PublishAck.sampled() || !s.Fetch.sampled() {
 				issues.addf("%s holds no publish-acknowledgement or fetch latency", stepName(s))
 			}
 		}
@@ -2146,7 +2548,7 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		var issues issueList
 		for _, s := range v.cluster.Servers {
 			for _, acc := range v.cluster.Accounts {
-				i := slices.IndexFunc(v.audit.Readiness, func(r jvAuditReadiness) bool { return r.Server == s.Name && r.Account == acc.Name })
+				i := slices.IndexFunc(v.audit.Readiness, func(r AuditReadinessRecord) bool { return r.Server == s.Name && r.Account == acc.Name })
 				if i < 0 {
 					issues.addf("no /subsz readiness read of server %s in account %s", s.Name, acc.Name)
 					continue
@@ -2285,15 +2687,29 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		}
 		return issues, "each server's tally closes at its marker, after its system-account answer"
 	})
+	// Each step's tally, decoded once for every clause that reads it, with its error where it does
+	// not read.
+	type stepTally struct {
+		t    jvAuditTally
+		keys map[string]json.RawMessage
+		err  error
+	}
+	var tallies []stepTally
+	if v.audit != nil {
+		tallies = make([]stepTally, len(v.audit.Steps))
+		for i, s := range v.audit.Steps {
+			tallies[i].t, tallies[i].keys, tallies[i].err = auditTally(s)
+		}
+	}
 	eachStep := func(f func(s jvAuditStep, t jvAuditTally, keys map[string]json.RawMessage, issues *issueList)) []string {
 		var issues issueList
-		for _, s := range v.audit.Steps {
-			t, keys, err := auditTally(s)
-			if err != nil {
-				issues.addf("step %s/%d: its tally does not read: %v", s.Phase, s.Index, err)
+		for i, s := range v.audit.Steps {
+			st := tallies[i]
+			if st.err != nil {
+				issues.addf("step %s/%d: its tally does not read: %v", s.Phase, s.Index, st.err)
 				continue
 			}
-			f(s, t, keys, &issues)
+			f(s, st.t, st.keys, &issues)
 		}
 		return issues
 	}
@@ -2387,9 +2803,9 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	return out, nil
 }
 
-// The record made for h-v-api-audit's control (H17): a passing record of the stepped schedule,
-// made from the advisories it states, and two copies that must pass as well. In each copy the
-// tally takes changed advisories; the servers' reads of api.total stay the record's.
+// The record that envoy-judge -make-control-record makes for h-v-api-audit's control passes the
+// stepped schedule, as do its two copies. Each copy changes the advisories the tally takes;
+// the servers' reads of api.total stay the record's.
 
 // APIAuditControlRecordDir is where `loadgen envoy-judge -make-control-record` writes the record
 // and its copies, relative to packages/envoy.
@@ -2614,15 +3030,7 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord,
 			reads = append(reads, map[string]any{"server": name})
 		}
 		step.Tally = merged.tally(byServer, known)
-		step.DifferenceRatio = auditRatio(step.Advisories, step.APITotalDelta)
-		step.MinimumMet = step.Advisories >= auditMinimumAdvisories
-		step.WithinTolerance = step.DifferenceRatio != nil && *step.DifferenceRatio <= auditStepTolerance
-		if !step.MinimumMet {
-			step.Failures = append(step.Failures, FailureRecord{Kind: auditFailVolume, Detail: fmt.Sprintf("%d advisories, fewer than %d", step.Advisories, auditMinimumAdvisories)})
-		}
-		if !step.WithinTolerance {
-			step.Failures = append(step.Failures, FailureRecord{Kind: auditFailTotal, Detail: fmt.Sprintf("%d advisories against %d calls of api.total, beyond 5%%", step.Advisories, step.APITotalDelta)})
-		}
+		step.checkTotals()
 		audit.Steps = append(audit.Steps, step)
 		from := 3*time.Minute + time.Duration(i)*10*time.Minute
 		steps = append(steps, map[string]any{"phase": "stepped", "index": i, "load_factor": float64(factor), "started_at": at(from),
@@ -2675,7 +3083,7 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord,
 		Attempt: AttemptRecord{PodUID: runID, StartedAt: at(0), EndedAt: at(70 * time.Minute), DeadlineAt: at(4 * time.Hour)},
 		Job:     JobRecord{Namespace: "builds", Name: "envoy-harness-" + runID, UID: runID, PodName: "envoy-harness-" + runID + "-0"},
 		Run: RunMeta{File: "runs/h-v-api-audit.yaml", FileSHA256: strings.Repeat("0", 64), Checks: []string{"h-v-api-audit"},
-			Variant: VariantNormal, Effective: map[string]any{}, Observers: []string{"core"}, ExpectFail: []string{}, MustPass: true, Knobs: map[string]any{}},
+			Variant: VariantNormal, Effective: map[string]any{}, Observers: []string{ObserverCore}, ExpectFail: []string{}, MustPass: true, Knobs: map[string]any{}},
 		Harness:     HarnessMeta{Commit: strings.Repeat("0", 40), Controls: []PatchRef{}, LoadgenSHA256: strings.Repeat("0", 64)},
 		Builds:      []BuildResult{},
 		Execution:   ExecutionRecord{Executor: ExecutorLoad},
@@ -2972,63 +3380,6 @@ func deref(s *string) string {
 	return *s
 }
 
-// h-v-architecture
-
-// judgeArchitecture reads the architecture check's external_test record: its child runs
-// cmd/architecture-check on .dispatch/architecture, and its execution.extension lists each added
-// or moved file under no note's paths (unowned_files) and each import no depends_on names
-// (missing_depends_on).
-func judgeArchitecture(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
-	x := in.Record.Execution
-	var out verdictList
-	if x.Executor == ExecutorLoad {
-		out.putAll(ClauseIncomplete, "the architecture check is read from its external test's record, not a load run's", "architecture.paths", "architecture.dependencies", "architecture.check")
-		return out, nil
-	}
-	list := func(id, key, what string) {
-		var items []string
-		switch value := x.Extension[key].(type) {
-		case []any:
-			for _, item := range value {
-				items = append(items, fmt.Sprint(item))
-			}
-		case []string:
-			items = value
-		default:
-			out.put(id, ClauseIncomplete, "the record's execution.extension holds no "+key+" list")
-			return
-		}
-		if len(items) > 0 {
-			out.put(id, ClauseFail, what+": "+strings.Join(items, ", "))
-			return
-		}
-		out.put(id, ClausePass, "no "+what)
-	}
-	list("architecture.paths", "unowned_files", "file added or moved under no note's paths")
-	list("architecture.dependencies", "missing_depends_on", "import of another component that depends_on does not name")
-	switch {
-	case in.Record.Succeeded():
-		out.put("architecture.check", ClausePass, "architecture-check reports the set valid: exit 0, every artifact stored")
-	case x.Exit == nil:
-		out.put("architecture.check", ClauseIncomplete, "architecture-check did not run to an exit")
-	default:
-		out.put("architecture.check", ClauseFail, fmt.Sprintf("architecture-check did not succeed: exit %s, missing artifacts %v", exitText(x.Exit), x.MissingArtifacts))
-	}
-	return out, nil
-}
-
-func exitText(e *ChildExit) string {
-	switch {
-	case e == nil:
-		return "none"
-	case e.Signal != nil:
-		return "signal " + *e.Signal
-	case e.Code != nil:
-		return fmt.Sprint(*e.Code)
-	}
-	return "unknown"
-}
-
 // h-v-profiles
 
 // profileComponents is each axis of a profile as the record measures it: a scalar under "", each
@@ -3047,9 +3398,7 @@ func profileComponents(a ProfileAxes) map[string]map[string]float64 {
 		"burst":                           {"": a.Burst.Value},
 		"question_map_per_s":              {"": a.QuestionMapPerS.Value},
 	}
-	for family, rate := range a.StoredPerSByFamily.Value {
-		out["stored_per_s_by_family"][family] = rate
-	}
+	maps.Copy(out["stored_per_s_by_family"], a.StoredPerSByFamily.Value)
 	for kind, buckets := range a.RecipientsPerMessageByKind.Value {
 		for _, b := range buckets {
 			out["recipients_per_message_by_kind"][kind] += b.Recipients * b.Share
@@ -3081,12 +3430,8 @@ func offeredComponents(m OfferedMeasures) map[string]map[string]float64 {
 		"burst":                           {"": m.Burst},
 		"question_map_per_s":              {"": m.QuestionMapPerS},
 	}
-	for family, rate := range m.StoredPerSByFamily {
-		out["stored_per_s_by_family"][family] = rate
-	}
-	for kind, mean := range m.RecipientsPerMessageByKind {
-		out["recipients_per_message_by_kind"][kind] = mean
-	}
+	maps.Copy(out["stored_per_s_by_family"], m.StoredPerSByFamily)
+	maps.Copy(out["recipients_per_message_by_kind"], m.RecipientsPerMessageByKind)
 	for route, events := range m.WebhookDeliveriesPerS {
 		for event, rate := range events {
 			out["webhook_deliveries_per_s"][route+" "+event] = rate
@@ -3115,13 +3460,6 @@ func axisDiffers(a, b map[string]map[string]float64, axis string, scale, toleran
 		}
 	}
 	return out
-}
-
-func phaseScale(p jvPhase) string {
-	if p.Profile.Scale != nil && *p.Profile.Scale != "" {
-		return *p.Profile.Scale
-	}
-	return "1"
 }
 
 // doubledAxis is the one axis a phase multiplies, with its multiplier.
@@ -3170,15 +3508,19 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		return out, nil
 	}
 
+	// Each phase's offered load, decoded once for every clause that reads it.
+	offered := make([]phaseOffered, len(v.phases))
+	for i, p := range v.phases {
+		offered[i] = offeredOf(p)
+	}
 	var axes issueList
-	for _, p := range v.phases {
-		var keys map[string]json.RawMessage
-		if err := json.Unmarshal(p.Offered, &keys); err != nil {
+	for i, p := range v.phases {
+		if err := offered[i].keysErr; err != nil {
 			axes.addf("phase %s holds no offered load: %v", p.Name, err)
 			continue
 		}
 		for _, axis := range profileAxisNames {
-			if !presentJSON(keys[axis]) {
+			if !presentJSON(offered[i].keys[axis]) {
 				axes.addf("phase %s's offered load holds no %s", p.Name, axis)
 			}
 		}
@@ -3265,15 +3607,15 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			}
 		}
 	}
-	for _, p := range v.phases {
-		offered, keys, err := offeredOf(p)
-		if err != nil {
+	for i, p := range v.phases {
+		o := offered[i]
+		if o.err != nil {
 			continue
 		}
-		if presentJSON(keys["burst"]) && offered.Burst <= 0 {
+		if presentJSON(o.keys["burst"]) && o.measures.Burst <= 0 {
 			burst.addf("phase %s offered no burst", p.Name)
 		}
-		if presentJSON(keys["question_map_per_s"]) && offered.QuestionMapPerS <= 0 {
+		if presentJSON(o.keys["question_map_per_s"]) && o.measures.QuestionMapPerS <= 0 {
 			question.addf("phase %s offered no question-map requests", p.Name)
 		}
 	}
@@ -3288,25 +3630,25 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	out.rule("profiles.stress-topics", topicStress, "the topics stress profile changes the topic axis alone")
 
 	var independent issueList
-	for _, p := range v.phases {
+	for i, p := range v.phases {
 		axis, mult, one := doubledAxis(p)
 		if !one {
 			independent.addf("phase %s multiplies %d axes, not one", p.Name, len(p.Profile.Axes))
 			continue
 		}
-		base, _, err := resolve(p.Profile.Version, phaseScale(p), nil)
+		base, _, err := resolve(p.Profile.Version, cmp.Or(deref(p.Profile.Scale), "1"), nil)
 		if err != nil {
 			independent.addf("phase %s: %v", p.Name, err)
 			continue
 		}
-		offered, keys, err := offeredOf(p)
-		if err != nil {
-			independent.addf("phase %s holds no offered load: %v", p.Name, err)
+		o := offered[i]
+		if o.err != nil {
+			independent.addf("phase %s holds no offered load: %v", p.Name, o.err)
 			continue
 		}
-		measured := offeredComponents(offered)
+		measured := offeredComponents(o.measures)
 		for _, other := range profileAxisNames {
-			if !presentJSON(keys[other]) {
+			if !presentJSON(o.keys[other]) {
 				continue // profiles.axes names an axis the offered load lacks.
 			}
 			scale := 1.0
@@ -3326,15 +3668,22 @@ func recipientsEqual(a, b map[string][]RecipientBucket) bool {
 	return maps.EqualFunc(a, b, func(x, y []RecipientBucket) bool { return slices.Equal(x, y) })
 }
 
-// offeredOf is a phase's offered load and the axes its record holds.
-func offeredOf(p jvPhase) (OfferedMeasures, map[string]json.RawMessage, error) {
-	var offered OfferedMeasures
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(p.Offered, &keys); err != nil {
-		return offered, nil, err
+// phaseOffered is a phase's offered load, decoded once: the axes its record holds, with keysErr
+// where it does not read as an object, and its measures, with err where either decode fails.
+type phaseOffered struct {
+	keys     map[string]json.RawMessage
+	keysErr  error
+	measures OfferedMeasures
+	err      error
+}
+
+// offeredOf decodes a phase's offered load: the axes its record holds, then its measures.
+func offeredOf(p jvPhase) phaseOffered {
+	var o phaseOffered
+	if o.keysErr = json.Unmarshal(p.Offered, &o.keys); o.keysErr != nil {
+		o.err = o.keysErr
+		return o
 	}
-	if err := json.Unmarshal(p.Offered, &offered); err != nil {
-		return offered, nil, err
-	}
-	return offered, keys, nil
+	o.err = json.Unmarshal(p.Offered, &o.measures)
+	return o
 }

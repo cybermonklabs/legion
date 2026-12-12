@@ -147,7 +147,7 @@ It refuses:
   listener's own `machineId`: the set names that machine's durable consumer and queue group.
 - `listenerMachineId`: the user of one listener alone, which no session shares, granted
   `ListenerHostPermissions(listenerMachineId)`: the listener's own set, the session consumers'
-  calls and the task bucket's reads included, with a plain `notifications.>` subscribe nothing
+  calls included, with a plain `notifications.>` subscribe nothing
   uses any more. Give it that
   listener's `machineId`. Use it where the listener's process is the only one holding the seed,
   so it keeps its sessions' consumers; a host whose sessions connect as the same user takes
@@ -175,14 +175,22 @@ It refuses:
   starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
   entries and that delete, for its project.
 
-  The set holds nothing of the task bucket `legion_tasks`, whose one writer is the daemon: the
-  daemon code that writes the bucket brings the daemon's grant.
+  The set holds nothing of the task bucket `legion_tasks`.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 
 `daemon: false` and `githubWebhook: false` select no permission set. `nats:Rules` is the one
 rules type every NATS component takes, whatever its cloud, and `nkey` is named as
 `aws:NatsService`'s users name it, so the two components spell a user's key and rules alike.
+
+The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the
+stores of the public `topology` table, is no kind of `users`. On a hub with `authCallout` it is a
+service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user
+for it. On a hub with no auth callout it is a `permissions` user whose rules are a copy of
+`natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates
+the declared streams and their declared consumers by name, and a create or update carries a
+configuration of its holder's choosing ([Permission sets](../README.md#permission-sets) says what
+that reaches).
 
 `ListenerPermissions`, and through it `ListenerHostPermissions`, `HostPermissions` and
 `DispatchPermissions`, holds the notification stream's stored-message get,
@@ -226,20 +234,27 @@ other listeners' and Dispatch's included, which is why a user any session shares
 a `machineId` or a `dispatchMachineId` user therefore keeps its own durable alone and refuses
 every registration that asks for consumer delivery `503 no_grant`, so a session registering
 through it is not registered at all and receives nothing until its listener's grant carries the
-session consumers. Every set above subscribes to the role lanes in the queue group every listener
-shares, `envoy-roles`, beside the machine's own, since each user runs a listener.
+session consumers. The same two sets end with the session consumers' selection bucket
+`envoy_session_consumers`'s leader read and key writes, and none of its stream's create or update
+(`natsgrant.KVRecordStore`), so a listener keeps each session's current consumer name there in
+the fresh consumer naming mode and never makes the bucket itself
+([Permission sets](../README.md#permission-sets)). Every set above subscribes to the role lanes in
+the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
+runs a listener.
 
-`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no
-other set, also hold the reads of the task bucket `legion_tasks`, the delivered copy of each
-Legion daemon's record of each claim's current task: its stream's info, its direct and
-stored-message gets, its watch's consumer create and delete and their flow-control replies, with
-which a listener that gives consumer delivery relays each claim's value to the session holding the
-claim's role. They hold no create, update or write of the bucket, whose one writer is the daemon.
-The bucket is not one of the listener's buckets, so a `machineId`, `dispatchMachineId` or
-`sessionUser` user holds nothing of it. A `daemon: true` user holds nothing of it either: the
-daemon code that writes the bucket brings the daemon's grant.
+The same sets that hold the session consumers' calls, and `DispatchPermissions` beside them, hold
+the read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
+(`bus.StreamConsumerNamesSubject`), the one stream's alone, with which the start of a listener or
+of `envoy-dispatch` that moves the role lanes off a stream an older listener created with them
+lists the stream's consumers.
+A `machineId` or `sessionUser` user holds none of it, and an edge listener's grant takes it out.
 
-The same three sets, and no other, also hold the calls of the census bucket `envoy_census`
+The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
+subject of the task bucket `legion_tasks`.
+The topology service keeps its declared store's provisioning calls
+([Permission sets](../README.md#permission-sets)).
+
+`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no other set, also hold the calls of the census bucket `envoy_census`
 (`natsgrant.Census`), which holds the stream census's committed record and the floor counting's
 checkpoint: the bucket's KV calls with its create and the keeper's raise, and
 `$JS.API.STREAM.PURGE.KV_envoy_census`, which the census store sends filtered to one deleted
@@ -351,6 +366,12 @@ broker's `BROKER_NATS_SERVICES` entry
 `TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout`, against a stand-in auth service).
 [The session listener](../README.md#the-session-listener) says what that mode needs: the entry,
 the audience, the broker's issuer, the image and the order of the switch.
+
+The provisioning Job that runs `envoy-infra topology apply` is admitted the same way, by its
+service identity: the broker's entry `topology/-/*=system:serviceaccount:<namespace>:<name>`
+answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
+connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
+subscribe.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -910,22 +931,34 @@ settlements alike, until the input is set. The auth service answers a connection
 sets, deny included, since it and the hub's renderer both read `natsgrant`. It denies GitHub's
 lane to a `listener` entry of `BROKER_NATS_SERVICES`, so list a listener that receives GitHub's
 webhook through it as a `webhook-listener` entry, whose grant publishes that lane.
+The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
+`envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
+and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
+rendered users of every hub with a `listener` or a `listenerMachineId` user: upgrading such a hub
+to it replaces its VM once, with the outage below, and a hub with neither keeps its VM. A
+clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds `listener.senderMessagesPerMinute` and `listener.senderMessageBurst` renders
 neither variable for a hub that sets neither input, so such a hub keeps its VM. Setting, changing
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
 replaces the VM once, with the outage below, and the new VM's listener starts with every sender's
 count full.
-The release that adds the Legion task bucket `legion_tasks` adds the bucket's reads to
-`ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
-while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `DaemonPermissions` gain
-nothing of it; that changes the rendered users of every hub with a `listener` or a
-`listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
-and a hub with neither keeps its VM.
+The release that removes the task bucket's reads from `ListenerPermissions` also removes them
+from `ListenerHostPermissions` and `WebhookListenerHostPermissions`.
+This changes the rendered users of every hub with a `listener` or a `listenerMachineId` user.
+Upgrading such a hub replaces its VM once, with the outage below.
+A hub with neither keeps its VM.
+A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds the census bucket `envoy_census` adds its calls and its purge to
 `ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
 while every other set gains nothing of it; it likewise changes the rendered users of every hub with
 a `listener` or a `listenerMachineId` user and replaces such a hub's VM once, and a hub with
 neither keeps its VM.
+The release that adds the read of the stream's consumer names,
+`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`, adds it to `ListenerPermissions`, and so to
+`ListenerHostPermissions` and `WebhookListenerHostPermissions`, and to `DispatchPermissions`,
+while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothing; it changes the
+rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
+and replaces such a hub's VM once, and a hub with none of them keeps its VM.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1862,8 +1895,10 @@ from its first answer, so there the probe passes at that answer. Readiness and l
 hub, which every pod shares, neither takes the one pod out of the Service nor restarts it. Only
 30 seconds of no answer at all takes the pod out of the Service (readiness, every 10 seconds, 3
 failures allowed), and a minute of it restarts the container (liveness, every 10 seconds, 6
-failures allowed). No probe reads `/healthz`, which the listener answers 200 `starting` from its
-first answer, before its `/v1` opens.
+failures allowed). No probe reads `/healthz`, whose status does not say whether `/v1` serves: the
+listener answers it 200 `starting` from its first answer, before its `/v1` opens, or, with
+`ENVOY_CONSUMER_NAMES=fresh`, `503` `not_ready` while the selection bucket refuses every consumer
+call (`startingSelectionHealth` in `cmd/listener`).
 The PodDisruptionBudget `<n>-listener` allows one unavailable pod, so a node drain or an
 Autopilot upgrade moves the pod rather than stalling on it. The pod-down alert below names this
 pod and its container.

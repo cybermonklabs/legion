@@ -9,6 +9,7 @@ package api
 // lowestPluginContract for the number the state carries.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -122,23 +124,39 @@ func (s *server) contractsFor(r *http.Request, claims []supervise.Claim) placeme
 	// A daemon that does not know its callers' pods serves every caller the body this contract
 	// writes, and scans nothing for it: under runtime tmux that is every request of every pane
 	// and of `legion state`.
-	if s.callerPod == nil {
-		return ownBody()
-	}
-	caller, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil {
-		return ownBody()
-	}
-	pod, inPod := s.callerPod(caller.Addr().Unmap())
+	pod, inPod := s.podOfCaller(r)
 	if !inPod {
 		return ownBody()
 	}
-	lowest, highest, recorded := podContracts(claims, pod)
+	lowest, highest, recorded := podContracts(claims, pod.UID)
 	if lowest == 0 {
 		return ownBody()
 	}
 	restore, strip := s.servedContracts(r, lowest, highest, recorded)
-	return placement{restore: restore, strip: strip, pod: pod, contract: highest}
+	return placement{restore: restore, strip: strip, pod: pod.UID, contract: highest}
+}
+
+// podOfCaller is the runtime's pod at r's address (Options.CallerPod), and false for a daemon that
+// knows no caller's pod and for a caller in no pod of the project.
+func (s *server) podOfCaller(r *http.Request) (runtime.CallerPod, bool) {
+	if s.callerPod == nil {
+		return runtime.CallerPod{}, false
+	}
+	caller, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return runtime.CallerPod{}, false
+	}
+	return s.callerPod(caller.Addr().Unmap())
+}
+
+// podOfUnstatedCaller is the pod of a caller that states no contract (statedContract), which its
+// pod places, and false for a caller that states its contract, whom its header alone places, and
+// wherever podOfCaller answers false.
+func (s *server) podOfUnstatedCaller(r *http.Request) (runtime.CallerPod, bool) {
+	if _, stated := statedContract(r); stated {
+		return runtime.CallerPod{}, false
+	}
+	return s.podOfCaller(r)
 }
 
 // servedContracts is the pair lowest and highest are served at, the four edges of contractsFor
@@ -467,7 +485,8 @@ func movedAt(moved []bool, rows, place int) []bool {
 // row of standIns, applied from that table before the bands, and the log records none.
 //
 // The claims a caller's contract was read from are the state's own snapshot's, because the body
-// is: a claim and the state it was projected into cannot come from two moments (store.ClaimsTx).
+// is: a claim and the state it was projected into cannot come from two moments
+// (store.Store.EveryClaimOfProjectTx).
 // A state whose claims the source could not read is no state at all — its claim views are built
 // from them — so the route refuses it before this runs, and no readable state is left whose
 // caller's contract is unknown.
@@ -672,6 +691,12 @@ type stateNarrowing struct {
 // `{role, token}` object (withoutStartWaitTokens). Each finds the list the source answered whichever
 // runs first, so each reports its move and writes its line, and a caller below both is served no
 // `startWaitsForPod` (MarshalJSON reads the flag).
+//
+// workingHolderTimesContract's band is of the assignments pair's kind: it takes `working.oldest`
+// from inside `admission.slots`, which slotsReadingContract's band drops whole. A caller below both
+// is served no `admission.slots` whichever runs first. Run after it, as this table runs them, the
+// second finds no reading and writes no line, so a caller below slotsReadingContract is told of the
+// reading and not of its working holders' oldest time (narrowingsExpected holds that line back).
 //
 // The value strips are no rows of this table: they follow restore rather than strip, and take a
 // value rather than a key a contract added, which are questions this table's one number cannot
@@ -1329,6 +1354,20 @@ func withoutSlotsReading(state State) (State, bool) {
 	moved := state.Admission.Slots != nil
 	state.Admission.Slots = nil
 	return state, moved
+}
+
+// withoutWorkingOldest is state whose slots reading has no `working.oldest`, the one key
+// workingHolderTimesContract added. The reading is the source's, behind a pointer, so it is copied
+// before the time is cleared, and only where it carries one.
+func withoutWorkingOldest(state State) (State, bool) {
+	reading := state.Admission.Slots
+	if reading == nil || reading.Working.Oldest == nil {
+		return state, false
+	}
+	cleared := *reading
+	cleared.Working.Oldest = nil
+	state.Admission.Slots = &cleared
+	return state, true
 }
 
 // withoutRanksAndSlotStates is the issue with no `rank`, no `rootRank`, and a slot with no
@@ -2714,29 +2753,50 @@ func placedByPod(id AnswerID, body any) bool {
 	}
 }
 
-// placingClaims is the project's claims, read for a writer that answers from no snapshot of its
-// own: writeAnswer's, for an answer placedByPod names, and readsTheStopAsAFailure's. A caller that
-// states no contract is placed by its pod there as on the state.
+// placingClaims is the claims that can place the caller, read for a writer that answers from no
+// snapshot of its own: writeAnswer's, for an answer placedByPod names, and
+// readsTheStopAsAFailure's. A caller that states no contract is placed by its pod there as on the
+// state.
 //
-// It reads the store only where the reading can place the caller. It answers nil, and reads
-// nothing, for a daemon that knows no caller's pod (Options.CallerPod is nil, as under the tmux
-// runtime), for a caller that states its contract (pluginContractHeader), whom its header alone
-// places, and for a server with no supervisor to read from. A read that fails is logged and
-// answers nil too, which serves this daemon's own body, as a caller with no claims is served
-// (contractsFor).
+// It reads the store only where the reading can place the caller, and only the claims that can
+// name the caller's pod (podContracts): the claims of its pod's issue, in any state, for an issue
+// pod, and the controller's claim for the controller's pod. It answers nil, and reads nothing, for
+// a daemon that knows no caller's pod (Options.CallerPod is nil, as under the tmux runtime), for a
+// caller that states its contract (pluginContractHeader), whom its header alone places, for a
+// caller in no pod of the project, for a pod that names no claim (a repository cache), and for a
+// server with no supervisor to read from. A read that fails is logged and answers nil too, which
+// serves this daemon's own body, as a caller with no claims is served (contractsFor).
 func (s *server) placingClaims(r *http.Request) []supervise.Claim {
-	if s.callerPod == nil || s.supervisor == nil {
+	if s.supervisor == nil {
 		return nil
 	}
-	if _, stated := statedContract(r); stated {
+	pod, inPod := s.podOfUnstatedCaller(r)
+	if !inPod {
 		return nil
 	}
-	claims, err := s.supervisor.Claims(r.Context())
+	claims, err := s.claimsOfPod(r.Context(), pod)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the claims that place the caller of an answer")
 		return nil
 	}
 	return claims
+}
+
+// claimsOfPod is the claims that can name pod: its issue's claims in any state for an issue pod
+// (a retired claim can keep the locator of its pod), the controller's claim for the controller's
+// pod, and none for a pod of neither kind.
+func (s *server) claimsOfPod(ctx context.Context, pod runtime.CallerPod) ([]supervise.Claim, error) {
+	switch {
+	case pod.Issue != "":
+		return s.supervisor.IssueClaims(ctx, pod.Issue)
+	case pod.Controller:
+		c, found, err := s.supervisor.ReadClaim(ctx, claim.ControllerToken(s.project))
+		if err != nil || !found {
+			return nil, err
+		}
+		return []supervise.Claim{c}, nil
+	}
+	return nil, nil
 }
 
 // writeAnswerFrom is writeAnswer with the claims that place the caller handed in: the state and

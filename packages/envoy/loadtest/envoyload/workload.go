@@ -4,16 +4,15 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
+	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -35,12 +34,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/natsgrant"
 )
-
-func init() { newLoadWorkload = buildLoadWorkload }
 
 //go:embed testdata/introspection-active.json
 var workloadIdentityTemplate []byte
@@ -59,6 +57,7 @@ type WorkloadServer struct {
 // WorkloadRuntimeOptions replaces process and network boundaries, not the load
 // executor or its recorder. Options belong to a context, so parallel attempts do
 // not change one another's factories. Nil hooks use the external Job runtime.
+// ReloadAuth must wait for every server to finish reloading, not only acknowledge its signal.
 type WorkloadRuntimeOptions struct {
 	Servers        []WorkloadServer
 	Fetch          DigestFetcher
@@ -71,7 +70,6 @@ type WorkloadRuntimeOptions struct {
 	ReadStep       func(context.Context, StepServer, string) ([]byte, error)
 	Schedule       func(ResolvedProfile, int64, time.Duration) (Schedule, error)
 	NATSController NATSClusterController
-	Faults         *FaultContext
 	SampleInterval time.Duration
 	ReadyTimeout   time.Duration
 	// AuditReads, AuditClock and AuditConnect replace the audit run's reads, its clock and its
@@ -87,6 +85,14 @@ type WorkloadRuntimeOptions struct {
 	// the recorder's GCSAttemptStore with its client, where the Job writes its results.
 	CorpusClient *StorageClient
 	CorpusBucket string
+	// HarnessCheckout, PrometheusFetch and PrometheusAddress replace the rule evaluator's
+	// boundaries: the harness checkout's top, whose alert rules it renders and whose `promtool` row
+	// pins its Prometheus; the fetch of that release; and the loopback address Prometheus listens
+	// on. Empty is the top of RepoDir's git checkout, nil is FetchPrometheus's own HTTP client, and
+	// empty is the evaluator's default address.
+	HarnessCheckout   string
+	PrometheusFetch   ArchiveFetch
+	PrometheusAddress string
 }
 
 type workloadRuntimeKey struct{}
@@ -99,39 +105,50 @@ func WithWorkloadRuntimeOptions(ctx context.Context, options WorkloadRuntimeOpti
 }
 
 type loadWorkload struct {
-	oc             *ObserverContext
-	opts           WorkloadRuntimeOptions
-	secret         string
-	apiToken       string
-	webhookSecret  string
-	auth           AuthClusterSpec
-	conn           *nats.Conn
-	js             jetstream.JetStream
-	legacy         nats.JetStreamContext
-	tracker        *OfferedTracker
-	ledger         *RecipientLedger
-	broker         *BrokerStandIn
-	brokerURL      string
-	brokerFile     string
-	clients        map[string]*listenerclient.Client
-	programs       []map[string]any
-	routes         []map[string]any
-	notRun         []map[string]any
-	steps          []StepRecord
-	phases         []map[string]any
-	events         map[string][]EventRecord
-	faults         map[string][]EventRecord
-	drives         map[string][]EventRecord
-	children       map[string]*ProcessSpool
-	resources      map[string]*R3Process
-	consumerReads  R3ConsumerReads
-	answers        []workloadAnswer
+	oc            *ObserverContext
+	opts          WorkloadRuntimeOptions
+	secret        string
+	apiToken      string
+	webhookSecret string
+	auth          AuthClusterSpec
+	conn          *nats.Conn
+	js            jetstream.JetStream
+	legacy        nats.JetStreamContext
+	tracker       *OfferedTracker
+	ledger        *RecipientLedger
+	broker        *BrokerStandIn
+	brokerURL     string
+	brokerFile    string
+	clients       map[string]*listenerclient.Client
+	programs      []map[string]any
+	routes        []map[string]any
+	notRun        []map[string]any
+	steps         []StepRecord
+	phases        []map[string]any
+	events        map[string][]EventRecord
+	faults        map[string][]EventRecord
+	drives        map[string][]EventRecord
+	children      map[string]*ProcessSpool
+	resources     map[string]*R3Process
+	serverSamples map[string]*serverProcessSample
+	consumerReads R3ConsumerReads
+	consumerLimit context.Context
+	answers       []workloadAnswer
+	answerID      atomic.Uint64
+	answerFile    *os.File
+	answerFileMu  sync.Mutex
+	answerSpills  sync.WaitGroup
+	answerErr     error
+	replayParts   []string
+
+	replayAnswerSamples  []float64
+	replayAnswerStatuses map[string]int
+	replayAnswerCount    int
+
 	publishAcks    []time.Duration
 	fetchTimes     []time.Duration
 	lastEvent      *EventContext
 	sessions       *workloadSessions // the run's sessions, which carry from step to step (runStep)
-	mu             sync.Mutex
-	part           int
 	readID         atomic.Uint64
 	nodeID         atomic.Uint64
 	hz             uint64
@@ -141,18 +158,36 @@ type loadWorkload struct {
 	audit          *workloadAudit
 	corpusDir      string
 	replay         *workloadReplay
-}
+	evaluator      *workloadEvaluator
 
-type workloadAnswer struct {
-	at     time.Time
-	kind   string
-	status string
-	ms     float64
+	// mu guards answers. partMu orders the event parts: it guards part and is held for each
+	// WriteEventPart, an upload, so that no upload holds mu while a request waits to record its
+	// answer.
+	mu     sync.Mutex
+	partMu sync.Mutex
+	part   int
+	// sampleMu serializes sampleProcesses, which the step's sampler and the replica controller's
+	// signals call from two goroutines, and guards children and resources, which it reads, against
+	// startProgram's writes on the schedule's goroutine.
+	sampleMu sync.Mutex
+	// authReloadMu keeps consumer API reads outside authorization reloads, which temporarily
+	// remove the account's JetStream API service import.
+	authReloadMu sync.Mutex
 }
 
 // workloadPerson is the person every Dispatch call is made as. Dispatch takes a person's login
 // only as an email address.
 const workloadPerson = "load-person@example.invalid"
+
+// setWorkloadIdentity sets in h who a workload request to path is made as: workloadPerson on
+// Dispatch's API (/api/), else the bearer of token.
+func setWorkloadIdentity(h http.Header, path, token string) {
+	if strings.HasPrefix(path, "/api/") {
+		h.Set("X-Dispatch-User", workloadPerson)
+	} else {
+		h.Set("Authorization", "Bearer "+token)
+	}
+}
 
 type workloadTransport struct {
 	base http.RoundTripper
@@ -162,12 +197,11 @@ type workloadTransport struct {
 func (t workloadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Header.Get("Authorization") == "" && req.Header.Get("X-Dispatch-User") == "" {
 		copy := req.Clone(req.Context())
-		if strings.HasPrefix(req.URL.Path, "/api/") {
-			copy.Header.Set("X-Dispatch-User", workloadPerson)
-		} else {
-			copy.Header.Set("Authorization", "Bearer "+t.work.apiToken)
-		}
+		setWorkloadIdentity(copy.Header, req.URL.Path, t.work.apiToken)
 		req = copy
+	}
+	if skipped, _ := req.Context().Value(replayAnswerKey{}).(bool); skipped {
+		return t.base.RoundTrip(req)
 	}
 	kind := ""
 	switch {
@@ -175,30 +209,28 @@ func (t workloadTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		kind = "send_direct"
 	case strings.HasSuffix(req.URL.Path, "/messages/publish"):
 		kind = "publish"
-		if req.GetBody != nil {
-			body, err := req.GetBody()
-			if err == nil {
-				var message listenerwire.PublishRequest
-				_ = json.NewDecoder(body).Decode(&message)
-				_ = body.Close()
-				if strings.Contains(message.Topic, ".role.") {
-					kind = "send_role"
-				}
-			}
-		}
 	case strings.HasPrefix(req.URL.Path, "/webhook/"):
 		kind = "webhook"
+	}
+	answer := workloadAnswer{Kind: kind, Transport: answerHTTP}
+	if kind != "" {
+		answer.RequestID = t.work.answerID.Add(1)
+		requestAnswerIdentity(req, &answer)
+		if kind == "publish" && answer.Topic != nil && strings.Contains(*answer.Topic, ".role.") {
+			answer.Kind = "send_role"
+		}
 	}
 	start := time.Now()
 	response, err := t.base.RoundTrip(req)
 	if kind != "" {
-		status := "transport_error"
+		// The answer's time is taken before the lock, so a wait for the lock never adds to it.
+		end := time.Now()
+		answer.answered(start, end)
+		answer.Status = "transport_error"
 		if response != nil {
-			status = strconv.Itoa(response.StatusCode)
+			answer.Status = strconv.Itoa(response.StatusCode)
 		}
-		t.work.mu.Lock()
-		t.work.answers = append(t.work.answers, workloadAnswer{time.Now().UTC(), kind, status, float64(time.Since(start)) / float64(time.Millisecond)})
-		t.work.mu.Unlock()
+		t.work.recordAnswer(answer)
 	}
 	return response, err
 }
@@ -220,9 +252,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	if opts.ReadyTimeout == 0 {
 		opts.ReadyTimeout = 90 * time.Second
 	}
-	if opts.SampleInterval == 0 {
-		opts.SampleInterval = 10 * time.Second
-	}
+	opts.SampleInterval = cmp.Or(opts.SampleInterval, defaultSampleInterval)
 	if opts.Command == nil {
 		opts.Command = func(_ context.Context, name string, args ...string) *exec.Cmd { return exec.Command(name, args...) }
 	}
@@ -242,15 +272,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	if opts.Build == nil {
 		opts.Build = GitBuild{Repo: opts.RepoDir, WorkDir: filepath.Join(oc.WorkDir, "builds")}.Build
 	}
-	w := &loadWorkload{
-		oc: oc, opts: opts, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(),
-		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
-		resources: map[string]*R3Process{}, events: map[string][]EventRecord{},
-		faults: map[string][]EventRecord{}, drives: map[string][]EventRecord{},
-		beforeCounters: map[string]bool{}, consumerReads: R3ConsumerReads{IntervalS: opts.SampleInterval.Seconds()},
-		programs: []map[string]any{}, routes: []map[string]any{}, notRun: []map[string]any{},
-		steps: []StepRecord{}, phases: []map[string]any{},
-	}
+	w := newLoadWorkload(oc, opts)
 	for _, target := range []*string{&w.secret, &w.apiToken, &w.webhookSecret} {
 		var raw [32]byte
 		if _, err := rand.Read(raw[:]); err != nil {
@@ -285,7 +307,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 			spec.Controls = slices.Clone(spec.Controls)
 			for i, control := range spec.Controls {
 				if !filepath.IsAbs(control) {
-					spec.Controls[i] = filepath.Join(opts.RepoDir, "loadtest", "envoyload", control)
+					spec.Controls[i] = filepath.Join(controlsRoot(opts.RepoDir), control)
 				}
 			}
 			result, err := BuildProgram(ctx, spec, filepath.Join(oc.WorkDir, "builds", spec.Program), opts.Fetch, opts.Build)
@@ -304,6 +326,35 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	return w, nil
 }
 
+// defaultSampleInterval is the cadence of the consumer reads and the process samples where the
+// runtime options name none.
+const defaultSampleInterval = 10 * time.Second
+
+// newLoadWorkload is a workload of oc under opts that has done no work: it observed no cluster,
+// and each of its collections is empty.
+func newLoadWorkload(oc *ObserverContext, opts WorkloadRuntimeOptions) *loadWorkload {
+	noGap := 0.0
+	return &loadWorkload{
+		oc: oc, opts: opts, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(),
+		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
+		resources: map[string]*R3Process{}, events: map[string][]EventRecord{},
+		faults: map[string][]EventRecord{}, drives: map[string][]EventRecord{},
+		beforeCounters: map[string]bool{}, consumerReads: R3ConsumerReads{IntervalS: opts.SampleInterval.Seconds(), MaxGapS: &noGap},
+		programs: []map[string]any{}, routes: []map[string]any{}, notRun: []map[string]any{},
+		steps: []StepRecord{}, phases: []map[string]any{},
+		answers: make([]workloadAnswer, 0, answerBatchSize),
+	}
+}
+
+// loadSectionsBeforeWork are the load sections of an attempt that ended before its load workload
+// began: those of a workload that has done no work, under ctx's runtime options. cluster is null,
+// since no cluster was observed, and each collection is empty, since no work of its kind began.
+func loadSectionsBeforeWork(ctx context.Context) LoadSections {
+	opts, _ := ctx.Value(workloadRuntimeKey{}).(WorkloadRuntimeOptions)
+	opts.SampleInterval = cmp.Or(opts.SampleInterval, defaultSampleInterval)
+	return newLoadWorkload(nil, opts).sections(nil)
+}
+
 func workloadSleep(ctx context.Context, duration time.Duration) error {
 	if duration <= 0 {
 		return ctx.Err()
@@ -318,22 +369,38 @@ func workloadSleep(ctx context.Context, duration time.Duration) error {
 	}
 }
 
-func (w *loadWorkload) emit(ctx context.Context, kind string, value any) error {
-	line, err := json.Marshal(map[string]any{"at": time.Now().UTC(), "kind": kind, "value": value})
-	if err != nil {
-		return err
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	_, err = w.oc.Recorder.WriteEventPart(ctx, w.part, []json.RawMessage{line})
+type workloadEventLine struct {
+	At    time.Time `json:"at"`
+	Kind  string    `json:"kind"`
+	Value any       `json:"value"`
+}
+
+// writePart advances the shared part sequence only after storage succeeds. The caller holds
+// partMu, including across all chunks of a replay.
+func (w *loadWorkload) writePart(ctx context.Context, lines []json.RawMessage) (ObjectRef, error) {
+	ref, err := w.oc.Recorder.WriteEventPart(ctx, w.part, lines)
 	if err == nil {
 		w.part++
 	}
+	return ref, err
+}
+
+func (w *loadWorkload) emit(ctx context.Context, kind string, value any) error {
+	line, err := json.Marshal(workloadEventLine{time.Now().UTC(), kind, value})
+	if err != nil {
+		return err
+	}
+	w.partMu.Lock()
+	defer w.partMu.Unlock()
+	_, err = w.writePart(ctx, []json.RawMessage{line})
 	return err
 }
 
+// readNameReplacer makes a read's path a part of its object's name.
+var readNameReplacer = strings.NewReplacer("/", "_", "?", "_", "&", "_")
+
 func (w *loadWorkload) storeRead(ctx context.Context, server, path string, raw []byte) (ObjectRef, error) {
-	name := fmt.Sprintf("reads/%06d-%s-%s", w.readID.Add(1), server, strings.NewReplacer("/", "_", "?", "_", "&", "_").Replace(path))
+	name := fmt.Sprintf("reads/%06d-%s-%s", w.readID.Add(1), server, readNameReplacer.Replace(path))
 	return w.oc.Recorder.Store.InsertOnce(ctx, name, octetStream, raw)
 }
 
@@ -350,17 +417,14 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	includeNOJS := w.oc.Run.Run.Audit != nil && w.oc.Run.Run.Audit.NoJS
 	w.auth = AuthClusterSpec{Users: NewHarnessUsers(w.secret, includeNOJS), IncludeNOJS: includeNOJS}
 	for _, program := range w.oc.Run.Run.Programs {
-		machine := program.MachineID
-		if machine == "" {
-			machine = "dispatch"
-		}
+		machine := cmp.Or(program.MachineID, "dispatch")
 		for i, generation := range program.Generations {
 			var user AuthUserSpec
 			var err error
 			switch {
 			case program.Edge:
 				user, err = NewEdgeGenerationUser(generation.InstanceID, fmt.Sprintf("%s-g%d", machine, i), []string{"load"}, w.secret)
-			case program.Program == "dispatch":
+			case program.Program == programDispatch:
 				user, err = NewDispatchGenerationUser(generation.InstanceID, machine, w.secret)
 			default:
 				user, err = NewWebhookListenerGenerationUser(generation.InstanceID, machine, w.secret)
@@ -389,21 +453,20 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			}
 		}
 	}
-	for _, population := range []struct {
-		prefix string
-		count  int
-	}{{"load-session-", maxSessions}, {"load-event-", eventSessions}} {
-		for i := range population.count {
-			number := i
-			if population.prefix == "load-event-" {
-				number++
-			}
-			user, err := NewSessionUser(fmt.Sprintf("%s%08d", population.prefix, number), w.secret)
-			if err != nil {
-				return nil, err
-			}
-			w.auth.Users = append(w.auth.Users, user)
+	// The schedule's sessions number from 0 (scheduleSessionID), and the events' from 1.
+	sessionIDs := make([]string, 0, maxSessions+eventSessions)
+	for i := range maxSessions {
+		sessionIDs = append(sessionIDs, scheduleSessionID(i))
+	}
+	for i := range eventSessions {
+		sessionIDs = append(sessionIDs, fmt.Sprintf("load-event-%08d", i+1))
+	}
+	for _, id := range sessionIDs {
+		user, err := NewSessionUser(id, w.secret)
+		if err != nil {
+			return nil, err
 		}
+		w.auth.Users = append(w.auth.Users, user)
 	}
 	authDir := filepath.Join(w.oc.WorkDir, "nats", "auth")
 	if err := WriteAuthDir(authDir, w.auth); err != nil {
@@ -454,9 +517,16 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	}
 	readyCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
 	defer cancel()
+	accounts := []map[string]any{}
+	for _, name := range w.auth.Accounts() {
+		accounts = append(accounts, map[string]any{"name": name, "jetstream": name == AccountENVOY})
+	}
+	// cluster is what preparation observed: nil until a server answers, then each server that
+	// answered, and the stream once its read is stored. An error from there on answers it as well,
+	// so the record keeps what the cut or the failure left.
+	var cluster map[string]any
 	servers := []map[string]any{}
 	ids := map[string]bool{}
-	version := ""
 	for _, server := range w.opts.Servers {
 		var connection *nats.Conn
 		var err error
@@ -468,18 +538,24 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 				break
 			}
 			if sleepErr := workloadSleep(readyCtx, 100*time.Millisecond); sleepErr != nil {
-				return nil, fmt.Errorf("load cluster: connect %s on port %d: %w (last: %v)", server.Name, server.ClientPort, sleepErr, err)
+				return cluster, fmt.Errorf("load cluster: connect %s on port %d: %w (last: %v)", server.Name, server.ClientPort, sleepErr, err)
 			}
 		}
 		id := connection.ConnectedServerId()
 		if id == "" || ids[id] {
 			connection.Close()
-			return nil, errors.New("load cluster: servers do not have distinct identities")
+			return cluster, errors.New("load cluster: servers do not have distinct identities")
 		}
 		ids[id] = true
-		version = connection.ConnectedServerVersion()
 		servers = append(servers, map[string]any{"name": server.Name, "server_id": id,
 			"client_port": server.ClientPort, "monitor_port": server.MonitorPort, "prof_port": server.ProfPort})
+		if cluster == nil {
+			cluster = map[string]any{
+				"chart_archive": map[string]string{"path": "infra/internal/natschart/nats-2.15.1.tgz", "sha256": "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"},
+				"config_sha256": sha256Hex(configBytes), "accounts": accounts, "streams": []any{},
+			}
+		}
+		cluster["nats_server_version"], cluster["servers"] = connection.ConnectedServerVersion(), servers
 		if server.Name == w.oc.Run.Run.ObserverServer || (w.oc.Run.Run.ObserverServer == "" && w.conn == nil) {
 			w.conn = connection
 		} else {
@@ -487,16 +563,16 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		}
 	}
 	if w.conn == nil {
-		return nil, errors.New("load cluster: observer_server is not a configured server")
+		return cluster, errors.New("load cluster: observer_server is not a configured server")
 	}
 	var err error
 	w.js, err = jetstream.New(w.conn)
 	if err != nil {
-		return nil, err
+		return cluster, err
 	}
 	w.legacy, err = w.conn.JetStream(nats.MaxWait(5 * time.Second))
 	if err != nil {
-		return nil, err
+		return cluster, err
 	}
 	var stream jetstream.Stream
 	readStarted := time.Now().UTC()
@@ -511,35 +587,27 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			break
 		}
 		if sleepErr := workloadSleep(readyCtx, 200*time.Millisecond); sleepErr != nil {
-			return nil, fmt.Errorf("load cluster: create stream %s: %w (last: %v)", bus.Stream, sleepErr, err)
+			return cluster, fmt.Errorf("load cluster: create stream %s: %w (last: %v)", bus.Stream, sleepErr, err)
 		}
 	}
 	info, err := stream.Info(readyCtx)
 	if err != nil {
-		return nil, err
+		return cluster, err
 	}
 	if info.Config.Replicas != len(w.opts.Servers) {
-		return nil, errors.New("load cluster: notification stream has the wrong replica count")
+		return cluster, errors.New("load cluster: notification stream has the wrong replica count")
 	}
 	readEnded := time.Now().UTC()
 	ref, err := w.storeRead(ctx, "cluster", "stream-info.json", workloadRaw(info))
 	if err != nil {
-		return nil, err
+		return cluster, err
 	}
+	cluster["streams"] = []any{map[string]any{"name": bus.Stream, "replicas": info.Config.Replicas,
+		"read": TimedRead{StartedAt: readStarted, CompletedAt: &readEnded, Object: &ref}}}
 	if err := w.tracker.ObserveStream(ctx, w.js, bus.Stream); err != nil {
-		return nil, err
+		return cluster, err
 	}
-	accounts := []map[string]any{}
-	for _, name := range w.auth.Accounts() {
-		accounts = append(accounts, map[string]any{"name": name, "jetstream": name == AccountENVOY})
-	}
-	return map[string]any{
-		"nats_server_version": version,
-		"chart_archive":       map[string]string{"path": "infra/internal/natschart/nats-2.15.1.tgz", "sha256": "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"},
-		"config_sha256":       sha256Hex(configBytes), "servers": servers, "accounts": accounts,
-		"streams": []any{map[string]any{"name": bus.Stream, "replicas": info.Config.Replicas,
-			"read": TimedRead{StartedAt: readStarted, CompletedAt: &readEnded, Object: &ref}}},
-	}, nil
+	return cluster, nil
 }
 
 // natsURL is the client URL of server with user's credentials.
@@ -556,9 +624,11 @@ func (w *loadWorkload) natsURLs(user string) string {
 	return strings.Join(urls, ",")
 }
 
-// applyAuth makes next the cluster's authorization: it writes next's files and reloads every
-// server, which keeps each connection and applies next's grants to it.
+// applyAuth makes next the cluster's authorization: it writes next's files and waits for every
+// server to finish reloading before another consumer sample can use its JetStream API import.
 func (w *loadWorkload) applyAuth(ctx context.Context, next AuthClusterSpec) error {
+	w.authReloadMu.Lock()
+	defer w.authReloadMu.Unlock()
 	if err := WriteAuthDir(filepath.Join(w.oc.WorkDir, "nats", "auth"), next); err != nil {
 		return err
 	}
@@ -567,11 +637,48 @@ func (w *loadWorkload) applyAuth(ctx context.Context, next AuthClusterSpec) erro
 		return w.opts.ReloadAuth(ctx, next)
 	}
 	for _, server := range w.opts.Servers {
+		before, err := w.serverConfigLoadTime(ctx, server)
+		if err != nil {
+			return err
+		}
 		if _, err := w.node(ctx, server.Name, "reload"); err != nil {
 			return err
 		}
+		// envoy-node acknowledges SIGHUP, not completion. NATS advances config_load_time only
+		// after restoring the account's implicit JetStream API import.
+		for {
+			after, err := w.serverConfigLoadTime(ctx, server)
+			if err != nil {
+				return err
+			}
+			if after.After(before) {
+				break
+			}
+			if err := workloadSleep(ctx, 20*time.Millisecond); err != nil {
+				return fmt.Errorf("load cluster: wait for %s authorization reload: %w", server.Name, err)
+			}
+		}
 	}
 	return nil
+}
+
+// serverConfigLoadTime reads the completion time of server's last configuration load from NATS,
+// not from the step's replaceable measurement reads.
+func (w *loadWorkload) serverConfigLoadTime(ctx context.Context, server WorkloadServer) (time.Time, error) {
+	raw, err := w.monitorRead(ctx, server, "/varz")
+	if err != nil {
+		return time.Time{}, fmt.Errorf("load cluster: read %s configuration load time: %w", server.Name, err)
+	}
+	var config struct {
+		LoadedAt time.Time `json:"config_load_time"`
+	}
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return time.Time{}, fmt.Errorf("load cluster: read %s configuration load time: %w", server.Name, err)
+	}
+	if config.LoadedAt.IsZero() {
+		return time.Time{}, fmt.Errorf("load cluster: %s has no configuration load time", server.Name)
+	}
+	return config.LoadedAt, nil
 }
 
 func (w *loadWorkload) startBroker() (*http.Server, net.Listener, error) {
@@ -618,12 +725,7 @@ func workloadEnv(base []string, values map[string]string) []string {
 			result = append(result, entry)
 		}
 	}
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(values)) {
 		result = append(result, key+"="+values[key])
 	}
 	return result
@@ -658,15 +760,9 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		if target.Program != program.Program {
 			continue
 		}
-		for key, value := range target.Settings {
-			env[key] = value
-		}
-		if program.Program == "listener" && !target.BeforeCounters {
-			setting := target.RelayLogSetting
-			if setting == "" {
-				setting = "ENVOY_RELAY_LOG"
-			}
-			env[setting] = "1"
+		maps.Copy(env, target.Settings)
+		if program.Program == programListener && !target.BeforeCounters {
+			env[cmp.Or(target.RelayLogSetting, "ENVOY_RELAY_LOG")] = "1"
 		}
 	}
 	if program.Edge {
@@ -677,7 +773,7 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		env["ENVOY_EDGE_PROJECTS"] = "load"
 	}
 	for _, existing := range w.oc.Run.Run.Programs {
-		if existing.Program == "listener" && !existing.Edge && len(existing.Generations) > 0 {
+		if existing.Program == programListener && !existing.Edge && len(existing.Generations) > 0 {
 			env["ENVOY_URL"] = "http://" + existing.Generations[0].Address
 			break
 		}
@@ -693,7 +789,11 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 	if err != nil {
 		return ReplicaProcess{}, err
 	}
+	// A replacement starts on the schedule's goroutine while the sampler reads these maps.
+	w.sampleMu.Lock()
 	w.children[generation.InstanceID] = child
+	w.resources[generation.InstanceID] = &R3Process{Name: generation.InstanceID, Kind: "program", InstanceID: &generation.InstanceID, MemorySource: "rss"}
+	w.sampleMu.Unlock()
 	name := programConnectionName(program, generation)
 	w.programs = append(w.programs, map[string]any{
 		"program": program.Program, "mode": program.Mode, "measured": true, "instance_id": generation.InstanceID,
@@ -702,13 +802,12 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		"connection_names": []string{name}, "pid": child.PID(), "started_at": started,
 		"ended_at": nil, "build": program.Program, "r7_process_id": nil,
 	})
-	w.resources[generation.InstanceID] = &R3Process{Name: generation.InstanceID, Kind: "program", InstanceID: &generation.InstanceID, MemorySource: "rss"}
 	replica := ReplicaProcess{MachineID: program.MachineID, InstanceID: generation.InstanceID, Address: generation.Address, InboxPrefix: generation.InboxPrefix}
 	w.clients[generation.InstanceID] = &listenerclient.Client{URL: "http://" + generation.Address, Token: w.apiToken, HTTP: w.opts.HTTP}
-	if program.Program == "dispatch" {
+	if program.Program == programDispatch {
 		w.questionURL = "http://" + generation.Address
 	}
-	if err := w.waitProgram(ctx, replica, program.Program == "dispatch"); err != nil {
+	if err := w.waitProgram(ctx, replica, program.Program == programDispatch); err != nil {
 		return replica, err
 	}
 	return replica, w.emit(ctx, "process_start", w.programs[len(w.programs)-1])
@@ -770,76 +869,11 @@ func (w *loadWorkload) waitProgram(ctx context.Context, replica ReplicaProcess, 
 }
 
 func (w *loadWorkload) startPostgres(ctx context.Context) error {
-	bin, err := exec.LookPath("pg_ctl")
-	if err != nil {
-		matches, globErr := filepath.Glob("/usr/lib/postgresql/*/bin/pg_ctl")
-		if globErr != nil || len(matches) == 0 {
-			return errors.New("load workload: pg_ctl is not installed")
-		}
-		slices.Sort(matches)
-		bin = matches[len(matches)-1]
+	dsn, err := startRecordedPostgres(ctx, w.oc.Recorder, w.oc.WorkDir, w.opts.Command, w.opts.ReadyTimeout)
+	if err == nil {
+		w.dsn = dsn
 	}
-	dir := filepath.Join(w.oc.WorkDir, "postgres")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	init := w.opts.Command(ctx, filepath.Join(filepath.Dir(bin), "initdb"), "-D", filepath.Join(dir, "data"), "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--locale=C.UTF-8", "--no-sync")
-	child, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), "initdb", "postgres-init", init)
-	if err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-child.Done():
-	}
-	if !child.Output().WaitResult.Succeeded() {
-		return errors.New("load workload: initdb failed; see postgres-init output")
-	}
-	// The supervisor is a recorded child. Its TERM trap stops the database, so
-	// the recorder owns Postgres's lifetime on every finalization path.
-	script := `"$1" -D "$2/data" -l "$2/server.log" -o "-k $2 -c listen_addresses= -p 55433" -w start || exit
-trap '"$1" -D "$2/data" -m fast -w stop; exit' TERM INT
-: > "$2/ready"
-while :; do sleep 1 & wait $!; done`
-	cmd := w.opts.Command(ctx, "/bin/sh", "-c", script, "postgres-supervisor", bin, dir)
-	supervisor, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), "postgres", "postgres", cmd)
-	if err != nil {
-		return err
-	}
-	w.dsn = (&url.URL{Scheme: "postgres", User: url.User("postgres"), Host: "localhost:55433", Path: "/postgres", RawQuery: url.Values{"host": {dir}, "sslmode": {"disable"}}.Encode()}).String()
-	psql := filepath.Join(filepath.Dir(bin), "psql")
-	readyCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
-	defer cancel()
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
-			break
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		select {
-		case <-supervisor.Done():
-			return errors.New("load workload: Postgres ended before readiness")
-		default:
-		}
-		if err := workloadSleep(readyCtx, 100*time.Millisecond); err != nil {
-			return err
-		}
-	}
-	check := w.opts.Command(readyCtx, psql, "-h", dir, "-p", "55433", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", "CREATE EXTENSION IF NOT EXISTS vector")
-	extension, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), "psql", "postgres-vector", check)
-	if err != nil {
-		return err
-	}
-	select {
-	case <-readyCtx.Done():
-		return readyCtx.Err()
-	case <-extension.Done():
-	}
-	if !extension.Output().WaitResult.Succeeded() {
-		return errors.New("load workload: vector extension failed; see postgres-vector output")
-	}
-	return nil
+	return err
 }
 
 func (w *loadWorkload) node(ctx context.Context, name, command string) (nodeAnswer, error) {
@@ -885,18 +919,32 @@ func (w *loadWorkload) node(ctx context.Context, name, command string) (nodeAnsw
 type workloadNodes struct{ work *loadWorkload }
 
 func (n workloadNodes) KillServer(ctx context.Context, name string) error {
-	_, err := n.work.node(ctx, name, "kill")
-	return err
+	w := n.work
+	w.sampleMu.Lock()
+	defer w.sampleMu.Unlock()
+	if _, err := w.node(ctx, name, "kill"); err != nil {
+		return err
+	}
+	w.serverSample(name).restartExpected = true
+	return nil
 }
 
 func (n workloadNodes) RestartServer(ctx context.Context, name string) error {
-	_, err := n.work.node(ctx, name, "restart")
+	w := n.work
+	w.sampleMu.Lock()
+	defer w.sampleMu.Unlock()
+	if !w.serverSample(name).restartExpected {
+		return fmt.Errorf("load cluster: %s has no planned kill to restart", name)
+	}
+	_, err := w.node(ctx, name, "restart")
 	return err
 }
 
+// WaitStreamAccepts publishes a recovery probe until JetStream acknowledges one. Each probe is a
+// publish of its own, so each is recorded with its own outcome, the refused ones too.
 func (n workloadNodes) WaitStreamAccepts(ctx context.Context) error {
 	for {
-		_, err := n.work.js.Publish(ctx, "notifications.load.recovery", workloadRaw(map[string]any{"kind": "recovery_probe"}))
+		err := n.work.publishStored(ctx, "notifications.load.recovery", workloadRaw(map[string]any{"kind": "recovery_probe"}))
 		if err == nil {
 			return nil
 		}
@@ -906,26 +954,11 @@ func (n workloadNodes) WaitStreamAccepts(ctx context.Context) error {
 	}
 }
 
+// stepRead reads path of server: through ReadStep where it is set, else from the route of the
+// server's monitor, or of its profiler for /debug/pprof/.
 func (w *loadWorkload) stepRead(ctx context.Context, server StepServer, path string) ([]byte, error) {
 	if w.opts.ReadStep != nil {
 		return w.opts.ReadStep(ctx, server, path)
-	}
-	if path == "memory.current" || path == "memory.stat" {
-		answer, err := w.node(ctx, server.Name, "read-cgroup")
-		if err != nil {
-			return nil, err
-		}
-		if answer.Cgroup == nil {
-			return nil, errors.New("load cluster: node returned no cgroup read")
-		}
-		if path == "memory.current" {
-			return []byte(strconv.FormatUint(answer.Cgroup.MemoryCurrent, 10) + "\n"), nil
-		}
-		var text strings.Builder
-		for key, value := range answer.Cgroup.MemoryStat {
-			fmt.Fprintf(&text, "%s %d\n", key, value)
-		}
-		return []byte(text.String()), nil
 	}
 	index := slices.IndexFunc(w.opts.Servers, func(node WorkloadServer) bool { return node.Name == server.Name })
 	if index < 0 {
@@ -951,8 +984,45 @@ func (w *loadWorkload) stepRead(ctx context.Context, server StepServer, path str
 	return raw, err
 }
 
+// stepReads is a step's reader of each server's paths. memory.current and memory.stat are both in
+// one read-cgroup answer of the server's envoy-node, which answers at its next poll: it asks each
+// node once a step and serves both paths from that answer, so the pair costs the step's 5-second
+// window one node round trip, not two. Every other path, and every path where ReadStep is set, is
+// stepRead's.
+func (w *loadWorkload) stepReads() func(context.Context, StepServer, string) ([]byte, error) {
+	var mu sync.Mutex
+	cgroups := map[string]func() (nodeAnswer, error){}
+	return func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+		if w.opts.ReadStep != nil || (path != "memory.current" && path != "memory.stat") {
+			return w.stepRead(ctx, server, path)
+		}
+		mu.Lock()
+		read := cgroups[server.Name]
+		if read == nil {
+			read = sync.OnceValues(func() (nodeAnswer, error) { return w.node(ctx, server.Name, "read-cgroup") })
+			cgroups[server.Name] = read
+		}
+		mu.Unlock()
+		answer, err := read()
+		if err != nil {
+			return nil, err
+		}
+		if answer.Cgroup == nil {
+			return nil, errors.New("load cluster: node returned no cgroup read")
+		}
+		if path == "memory.current" {
+			return []byte(strconv.FormatUint(answer.Cgroup.MemoryCurrent, 10) + "\n"), nil
+		}
+		var text strings.Builder
+		for key, value := range answer.Cgroup.MemoryStat {
+			fmt.Fprintf(&text, "%s %d\n", key, value)
+		}
+		return []byte(text.String()), nil
+	}
+}
+
 func (w *loadWorkload) collectStep(ctx context.Context, phase string, index int, factor float64) error {
-	collector := StepCollector{Client: w.opts.HTTP, Read: w.stepRead, StoreRead: w.storeRead,
+	collector := StepCollector{Client: w.opts.HTTP, Read: w.stepReads(), StoreRead: w.storeRead,
 		PublishAckSamples: w.publishAcks, FetchSamples: w.fetchTimes,
 		CheckNoAuditSubscribers: w.oc.Run.Run.Audit == nil, IncludingAuditAdvisories: w.oc.Run.Run.Audit != nil}
 	for _, server := range w.opts.Servers {
@@ -963,7 +1033,12 @@ func (w *loadWorkload) collectStep(ctx context.Context, phase string, index int,
 	return errors.Join(err, w.emit(ctx, "step", step))
 }
 
+// sampleProcesses observes the memory and CPU of each program generation, the harness and each
+// server, and writes them as a process_sample line. The step's sampler and the replica
+// controller's signals both call it, so it holds sampleMu.
 func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
+	w.sampleMu.Lock()
+	defer w.sampleMu.Unlock()
 	if w.hz == 0 {
 		raw, err := exec.CommandContext(ctx, "getconf", "CLK_TCK").Output()
 		if err != nil {
@@ -979,26 +1054,7 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 		if resource == nil {
 			continue
 		}
-		statusRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", child.PID()))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		status, err := ParseProcStatus(statusRaw)
-		if err != nil {
-			return err
-		}
-		statRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", child.PID()))
-		if err != nil {
-			return err
-		}
-		stat, err := ParseProcStat(statRaw)
-		if err != nil {
-			return err
-		}
-		if err := resource.Observe(time.Now().UTC(), status.VmRSSKB*1024, time.Duration(stat.UTime+stat.STime)*time.Second/time.Duration(w.hz)); err != nil {
+		if err := w.sampleChildProcess(child, resource, os.ReadFile, os.Stat); err != nil {
 			return err
 		}
 	}
@@ -1021,21 +1077,40 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := w.resources["harness"].Observe(time.Now().UTC(), status.VmRSSKB*1024, time.Duration(stat.UTime+stat.STime)*time.Second/time.Duration(w.hz)); err != nil {
+	if err := w.resources["harness"].Observe(time.Now().UTC(), status.VmRSSKB*1024, w.cpuTime(stat)); err != nil {
 		return err
 	}
-	for _, server := range w.opts.Servers {
+	// Each server's node answers at its next poll, so every server is asked at once; the answers
+	// apply in server order, and the first error in that order is the sample's.
+	type serverRead struct {
+		varz   []byte
+		answer nodeAnswer
+		err    error
+	}
+	reads := make([]serverRead, len(w.opts.Servers))
+	var asked sync.WaitGroup
+	for i, server := range w.opts.Servers {
+		asked.Go(func() {
+			if w.opts.StartCluster != nil {
+				reads[i].varz, reads[i].err = w.stepRead(ctx, StepServer{Name: server.Name}, "/varz")
+			} else {
+				reads[i].answer, reads[i].err = w.node(ctx, server.Name, "read-cgroup")
+			}
+		})
+	}
+	asked.Wait()
+	for i, server := range w.opts.Servers {
 		if w.resources[server.Name] == nil {
 			w.resources[server.Name] = &R3Process{Name: server.Name, Kind: "nats_server", MemorySource: "cgroup"}
+		}
+		read := reads[i]
+		if read.err != nil {
+			return read.err
 		}
 		if w.opts.StartCluster != nil {
 			// An in-process server has no separate container. Its own monitor
 			// reports real process RSS and instantaneous CPU, not a fake cgroup.
-			raw, err := w.stepRead(ctx, StepServer{Name: server.Name}, "/varz")
-			if err != nil {
-				return err
-			}
-			varz, err := ParseVarz(raw)
+			varz, err := ParseVarz(read.varz)
 			if err != nil {
 				return err
 			}
@@ -1050,37 +1125,186 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			}
 			resource.EndMemoryBytes, resource.EndCPUCores = &memory, &cpu
 		} else {
-			answer, err := w.node(ctx, server.Name, "read-cgroup")
-			if err != nil {
-				return err
-			}
-			if answer.Cgroup == nil || answer.Proc == nil {
-				return errors.New("load cluster: node returned incomplete resource reads")
-			}
-			stat := answer.Proc.Stat
-			if err := w.resources[server.Name].Observe(answer.At, answer.Cgroup.MemoryCurrent, time.Duration(stat.UTime+stat.STime)*time.Second/time.Duration(w.hz)); err != nil {
+			if err := w.observeServerSample(server.Name, read.answer); err != nil {
 				return err
 			}
 		}
 	}
-	values := make([]R3Process, 0, len(w.resources))
-	for _, value := range w.resources {
-		values = append(values, *value)
-	}
-	slices.SortFunc(values, func(a, b R3Process) int { return strings.Compare(a.Name, b.Name) })
-	return w.emit(ctx, "process_sample", values)
+	return w.emit(ctx, "process_sample", w.processSnapshot())
 }
 
-func (w *loadWorkload) sampleConsumers(ctx context.Context) error {
-	values := []any{}
-	stream, err := w.js.Stream(ctx, bus.Stream)
-	if err == nil {
-		lister := stream.ListConsumers(ctx)
-		for info := range lister.Info() {
-			values = append(values, info)
-		}
-		err = lister.Err()
+// serverProcessSample stitches sampled CPU across a harness-planted restart. The resource's
+// last real CPU sample stays unchanged while only the container's memory is readable.
+type serverProcessSample struct {
+	pid             int
+	start           uint64
+	ticks           uint64
+	retired         uint64
+	lastAt          time.Time
+	restartExpected bool
+}
+
+// serverSample is called with sampleMu held.
+func (w *loadWorkload) serverSample(name string) *serverProcessSample {
+	if w.serverSamples == nil {
+		w.serverSamples = make(map[string]*serverProcessSample)
 	}
+	if w.serverSamples[name] == nil {
+		w.serverSamples[name] = &serverProcessSample{}
+	}
+	return w.serverSamples[name]
+}
+
+func (w *loadWorkload) observeServerSample(name string, answer nodeAnswer) error {
+	sample := w.serverSample(name)
+	if answer.Error != "" {
+		return errors.New(answer.Error)
+	}
+	if answer.Cgroup == nil || answer.At.IsZero() || (!sample.lastAt.IsZero() && !answer.At.After(sample.lastAt)) {
+		return fmt.Errorf("load cluster: %s needs a cgroup read with increasing sample time", name)
+	}
+	resource := w.resources[name]
+	if answer.PlannedDown {
+		if !sample.restartExpected || answer.Running || answer.PID != 0 || answer.Proc != nil {
+			return fmt.Errorf("load cluster: %s returned an unplanned or inconsistent outage", name)
+		}
+		memory := answer.Cgroup.MemoryCurrent
+		if resource.PeakMemoryBytes == nil || memory > *resource.PeakMemoryBytes {
+			resource.PeakMemoryBytes = new(memory)
+		}
+		resource.EndMemoryBytes = new(memory)
+		sample.lastAt = answer.At
+		return nil
+	}
+	if !answer.Running || answer.PID <= 0 || answer.Proc == nil {
+		return fmt.Errorf("load cluster: %s unexpectedly has no running process sample", name)
+	}
+	stat := answer.Proc.Stat
+	if stat.Pid != answer.PID || answer.Proc.Status.Pid != answer.PID {
+		return fmt.Errorf("load cluster: %s proc identities do not name PID %d", name, answer.PID)
+	}
+	ticks, retired := stat.UTime+stat.STime, sample.retired
+	same := sample.pid == answer.PID && sample.start == stat.StartTime
+	if sample.pid != 0 {
+		switch {
+		case same && sample.restartExpected:
+			return fmt.Errorf("load cluster: %s returned the retired process generation", name)
+		case same && ticks < sample.ticks:
+			return fmt.Errorf("load cluster: %s live generation CPU ticks decreased", name)
+		case !same && !sample.restartExpected:
+			return fmt.Errorf("load cluster: %s changed process generation without a planned restart", name)
+		case !same:
+			retired += sample.ticks
+		}
+	}
+	if err := resource.Observe(answer.At, answer.Cgroup.MemoryCurrent, w.cpuTime(ProcStat{UTime: retired + ticks})); err != nil {
+		return err
+	}
+	sample.pid, sample.start, sample.ticks, sample.retired = answer.PID, stat.StartTime, ticks, retired
+	sample.lastAt, sample.restartExpected = answer.At, false
+	return nil
+}
+
+// sampleChildProcess keeps the last real sample when the child ends during its /proc reads.
+// Done also prevents a later process with the same PID from being charged to this generation.
+// A missing proc directory can precede Done, which closes only after Wait records its result.
+func (w *loadWorkload) sampleChildProcess(child *ProcessSpool, resource *R3Process, readFile func(string) ([]byte, error), statFile func(string) (os.FileInfo, error)) error {
+	done := child.Done()
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	pid := child.PID()
+	dir := fmt.Sprintf("/proc/%d", pid)
+	raw, err := readFile(dir + "/status")
+	var status ProcStatus
+	var stat ProcStat
+	if err == nil {
+		status, err = ParseProcStatus(raw)
+	}
+	if err == nil {
+		raw, err = readFile(dir + "/stat")
+	}
+	if err == nil {
+		stat, err = ParseProcStat(raw)
+	}
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err == nil && (status.Pid != pid || stat.Pid != pid) {
+		err = fmt.Errorf("load workload: child %d proc sample names status PID %d and stat PID %d", pid, status.Pid, stat.Pid)
+	}
+	if err != nil {
+		if _, statErr := statFile(dir); errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		}
+		select {
+		case <-done:
+			return nil
+		default:
+		}
+		return err
+	}
+	return resource.Observe(time.Now().UTC(), status.VmRSSKB*1024, w.cpuTime(stat))
+}
+
+// cpuTime is the CPU time, user and system, of the process stat reads, whose clock ticks w.hz
+// times a second.
+func (w *loadWorkload) cpuTime(stat ProcStat) time.Duration {
+	return time.Duration(stat.UTime+stat.STime) * time.Second / time.Duration(w.hz)
+}
+
+// processSnapshot is a copy of each process's resource record, by name.
+func (w *loadWorkload) processSnapshot() []R3Process {
+	processes := make([]R3Process, 0, len(w.resources))
+	for _, resource := range w.resources {
+		processes = append(processes, *resource)
+	}
+	slices.SortFunc(processes, func(a, b R3Process) int { return strings.Compare(a.Name, b.Name) })
+	return processes
+}
+
+// sampleConsumers reads every consumer of the stream and records the read, a failed one as
+// missed. previous is the start of the read before it on the sampler's cadence (runStep), zero
+// for a read off that cadence: the time between the two starts can raise consumer_reads'
+// max_gap_s. It answers the start of its own read.
+//
+// The read is the stream's STREAM.INFO and every page of its CONSUMER.LIST (readConsumers).
+// Each request is read again on its own while unanswered, under one run-long read limit, inside
+// the whole sample's bus.RequestTimeout bound. Only complete, answered pages enter values.
+// A server error or a sample not complete within the bound is missed and fails the step.
+// authReloadMu is held from before the read's start until its requests' contexts have ended.
+func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) (time.Time, error) {
+	w.authReloadMu.Lock()
+	start := time.Now()
+	if !previous.IsZero() {
+		if gap := start.Sub(previous).Seconds(); w.consumerReads.MaxGapS == nil || gap > *w.consumerReads.MaxGapS {
+			w.consumerReads.MaxGapS = &gap
+		}
+	}
+	if w.consumerLimit == nil {
+		w.consumerLimit = bus.WithReadLimit(context.WithoutCancel(ctx))
+	}
+	readCtx, cancel := context.WithTimeout(consumerReadContext{Context: ctx, limits: w.consumerLimit}, bus.RequestTimeout)
+	values, requests, err := w.readConsumers(readCtx)
+	ended := time.Now()
+	duration := ended.Sub(start)
+	if err == nil {
+		err = readCtx.Err()
+		// A ready answer can win a deadline's select; it must not turn a late sample into a hit.
+		if deadline, _ := readCtx.Deadline(); err == nil && (!ended.Before(deadline) || duration >= bus.RequestTimeout) {
+			err = context.DeadlineExceeded
+		}
+	}
+	durationMS := float64(duration) / float64(time.Millisecond)
+	cancel()
+	w.authReloadMu.Unlock()
 	at := time.Now().UTC()
 	w.consumerReads.Reads++
 	if err != nil {
@@ -1090,11 +1314,123 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context) error {
 		w.consumerReads.FirstAt = &at
 	}
 	w.consumerReads.LastAt = &at
-	record := ConsumerReadRecord{At: at, Values: values}
+	record := ConsumerReadRecord{At: at, Values: values, StartedAt: start.UTC(),
+		DurationMS: &durationMS, Requests: requests}
 	if err != nil {
 		record.Error = err.Error()
 	}
-	return errors.Join(err, w.emit(ctx, "consumers", record))
+	return start, errors.Join(err, w.emit(ctx, "consumers", record))
+}
+
+// consumerReadContext keeps each sample's cancellation, deadline and values while sharing the
+// run of reads created at the first sample. A finished step's context cannot end later samples.
+type consumerReadContext struct {
+	context.Context
+	limits context.Context
+}
+
+func (c consumerReadContext) Value(key any) any {
+	if value := c.Context.Value(key); value != nil {
+		return value
+	}
+	return c.limits.Value(key)
+}
+
+// consumerRequestAnswer carries only the accepted send's answer time out of ReadAgain, so a
+// late answer from an abandoned send cannot change the sample's evidence.
+type consumerRequestAnswer[T any] struct {
+	value T
+	at    time.Time
+}
+
+// readConsumerRequest records the sends of one request and the answer ReadAgain accepted.
+// Sends may finish after their limit, so the count is protected and answer times travel with values.
+func readConsumerRequest[T any](ctx context.Context, name string, read func(context.Context) (T, error)) (T, ConsumerReadRequest, error) {
+	var mu sync.Mutex
+	request := ConsumerReadRequest{Name: name}
+	answer, err := bus.ReadAgain(ctx, slog.Default(), bus.Stream+" "+name, func(sendCtx context.Context) (consumerRequestAnswer[T], error) {
+		if err := sendCtx.Err(); err != nil {
+			return consumerRequestAnswer[T]{}, err
+		}
+		mu.Lock()
+		if request.Sends == 0 {
+			request.StartedAt = time.Now().UTC()
+		}
+		request.Sends++
+		mu.Unlock()
+		value, err := read(sendCtx)
+		result := consumerRequestAnswer[T]{value: value}
+		switch {
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout),
+			errors.Is(err, bus.ErrRequestLostWithConnection), errors.Is(err, bus.ErrReconnecting),
+			errors.Is(err, nats.ErrConnectionClosed), errors.Is(err, nats.ErrDisconnected), errors.Is(err, nats.ErrConnectionReconnecting):
+		default:
+			result.at = time.Now().UTC()
+		}
+		return result, err
+	})
+	mu.Lock()
+	record := request
+	mu.Unlock()
+	if !answer.at.IsZero() {
+		record.AnsweredAt = &answer.at
+	}
+	return answer.value, record, err
+}
+
+// readConsumers reads the stream and each consumer-list page independently under ctx's one
+// sample bound. A page that answered is never sent again, even if a later page draws no answer.
+func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, []ConsumerReadRequest, error) {
+	values := []any{}
+	_, request, err := readConsumerRequest(ctx, "STREAM.INFO", func(ctx context.Context) (jetstream.Stream, error) {
+		return w.js.Stream(ctx, bus.Stream)
+	})
+	var requests []ConsumerReadRequest
+	if request.Sends > 0 {
+		requests = append(requests, request)
+	}
+	if err != nil {
+		return values, requests, err
+	}
+	type consumerPage struct {
+		Total     int                       `json:"total"`
+		Offset    int                       `json:"offset"`
+		Limit     int                       `json:"limit"`
+		Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+		Error     *jetstream.APIError       `json:"error"`
+	}
+	for offset := 0; ; {
+		body := fmt.Appendf(nil, `{"offset":%d}`, offset)
+		page, request, err := readConsumerRequest(ctx, fmt.Sprintf("CONSUMER.LIST offset %d", offset), func(ctx context.Context) (consumerPage, error) {
+			var page consumerPage
+			message, err := w.conn.RequestWithContext(ctx, "$JS.API.CONSUMER.LIST."+bus.Stream, body)
+			if err != nil {
+				return page, err
+			}
+			if err := json.Unmarshal(message.Data, &page); err != nil {
+				return page, err
+			}
+			if page.Error != nil {
+				return page, page.Error
+			}
+			return page, nil
+		})
+		if request.Sends > 0 {
+			requests = append(requests, request)
+		}
+		if err != nil {
+			return values, requests, err
+		}
+		for _, info := range page.Consumers {
+			if info != nil {
+				values = append(values, info)
+			}
+		}
+		offset = page.Offset + len(page.Consumers)
+		if offset >= page.Total {
+			return values, requests, nil
+		}
+	}
 }
 
 func (w *loadWorkload) probe(ctx context.Context) error {
@@ -1113,7 +1449,7 @@ func (w *loadWorkload) probe(ctx context.Context) error {
 			{Method: http.MethodPost, Path: "/v1/messages/publish"},
 			{Method: http.MethodPost, Path: "/v1/roles/set"},
 		}
-		if program.Program == "dispatch" {
+		if program.Program == programDispatch {
 			routes = []RouteProbeSpec{{Method: http.MethodGet, Path: "/api/v1/references/questions"}, {Method: http.MethodGet, Path: "/api/v2/references/questions"}}
 		}
 		results, err := ProbeRoutes(ctx, w.opts.HTTP, "http://"+generation.Address, routes)
@@ -1128,7 +1464,7 @@ func (w *loadWorkload) probe(ctx context.Context) error {
 					"route": route.Path, "before_counters": w.beforeCounters[program.Program]})
 			}
 		}
-		if program.Program == "dispatch" {
+		if program.Program == programDispatch {
 			path, err := ResolveQuestionMapRoute(results)
 			if err != nil {
 				if !w.beforeCounters[program.Program] {
@@ -1144,14 +1480,12 @@ func (w *loadWorkload) probe(ctx context.Context) error {
 }
 
 func (w *loadWorkload) sections(cluster map[string]any) LoadSections {
-	processes := make([]R3Process, 0, len(w.resources))
-	for _, resource := range w.resources {
-		processes = append(processes, *resource)
-	}
-	slices.SortFunc(processes, func(a, b R3Process) int { return strings.Compare(a.Name, b.Name) })
+	w.sampleMu.Lock()
+	processes := w.processSnapshot()
+	w.sampleMu.Unlock()
 	sections := LoadSections{
 		Cluster: workloadRaw(cluster), Programs: workloadRaw(w.programs),
-		ProgramsNotRun: workloadRaw([]any{map[string]any{"program": "dispatch", "mode": "redeliver-webhooks",
+		ProgramsNotRun: workloadRaw([]any{map[string]any{"program": programDispatch, "mode": "redeliver-webhooks",
 			"reason": "the workload does not start a GitHub hook-deliveries API stand-in"}}),
 		Routes: workloadRaw(w.routes), NotRun: workloadRaw(w.notRun),
 		Phases: workloadRaw(w.phases), Steps: workloadRaw(w.steps),
@@ -1160,6 +1494,9 @@ func (w *loadWorkload) sections(cluster map[string]any) LoadSections {
 	}
 	if w.audit != nil && w.audit.engine != nil {
 		sections.Audit = workloadRaw(w.audit.engine.Record())
+	}
+	if w.evaluator != nil && w.evaluator.started {
+		sections.Evaluator = workloadRaw(w.evaluator.engine.Record())
 	}
 	if w.replay != nil {
 		sections.Replay = workloadRaw(w.replay)
@@ -1178,12 +1515,16 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	defer func() {
 		out.WorkloadCutAt = time.Now().UTC()
 		out.Sections = w.sections(cluster)
-		if !time.Now().Before(reserve) && ctx.Err() == nil {
+		if !out.WorkloadCutAt.Before(reserve) && ctx.Err() == nil {
 			out.CutShort = true
 			if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, context.Canceled) {
 				runErr = nil
 			}
 		}
+		endCtx, endCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		_, _, answerErr := w.writeAnswers(endCtx, nil)
+		endCancel()
+		runErr = errors.Join(runErr, answerErr)
 		summary, err := SummarizeR3(EndRecord{LoadSections: &out.Sections})
 		if err != nil {
 			runErr = errors.Join(runErr, err)
@@ -1198,6 +1539,15 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		return out, err
 	}
 	var err error
+	if err := w.prepareEvaluator(workCtx); err != nil {
+		return out, err
+	}
+	// A return before the run's end stops the evaluator as the run's end does.
+	defer func() {
+		stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), evaluatorStopBound)
+		defer cancelStop()
+		runErr = errors.Join(runErr, w.evaluator.stop(stopCtx))
+	}()
 	defer func() {
 		if w.conn != nil {
 			w.conn.Close()
@@ -1226,7 +1576,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		}
 	}
 	for _, program := range w.oc.Run.Run.Programs {
-		if program.Program == "dispatch" && !w.oc.Run.Dispatch {
+		if program.Program == programDispatch && !w.oc.Run.Dispatch {
 			continue
 		}
 		if len(program.Generations) == 0 {
@@ -1240,6 +1590,9 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if err := w.probe(workCtx); err != nil {
 		return out, err
 	}
+	if err := w.startEvaluator(workCtx); err != nil {
+		return out, err
+	}
 	if w.oc.Run.Dispatch {
 		if err := w.seedDispatch(workCtx); err != nil {
 			return out, err
@@ -1248,7 +1601,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if err := w.sampleProcesses(workCtx); err != nil {
 		return out, err
 	}
-	profiles, err := CommittedProfiles()
+	profiles, err := committedProfiles()
 	if err != nil {
 		return out, err
 	}
@@ -1293,10 +1646,12 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		return out, err
 	}
 	w.abandonSessions()
+	// The evaluator's last read and its stop come before the end stop ends the programs it scrapes.
+	evaluatorErr := w.evaluator.stop(workCtx)
 	if w.audit != nil {
-		return out, w.finishAudit(workCtx)
+		return out, errors.Join(evaluatorErr, w.finishAudit(workCtx))
 	}
-	return out, w.runEndStop(workCtx)
+	return out, errors.Join(evaluatorErr, w.runEndStop(workCtx))
 }
 
 // abandonSessions ends the run's session driver, once, and stops no session
@@ -1326,7 +1681,7 @@ func dropConcurrency(knobs map[string]any) (int, error) {
 	if !ok {
 		return workloadSessionConcurrency, nil
 	}
-	n, err := eventCount(map[string]any{"value": value}, "value", 0)
+	n, err := knobCount(value)
 	if err != nil || n < 1 || n > maxDropConcurrency {
 		return 0, fmt.Errorf("%v is not an integer from 1 to %d", value, maxDropConcurrency)
 	}
@@ -1380,8 +1735,8 @@ func keepAliveInterval(interval time.Duration) time.Duration {
 // interval of its schedule's interval. A session that runs from an earlier step is not started
 // again but reconciled with spec (carrySession).
 func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) error {
-	if strings.HasPrefix(spec.ID, "load-session-") {
-		number, err := strconv.Atoi(strings.TrimPrefix(spec.ID, "load-session-"))
+	if digits, ok := strings.CutPrefix(spec.ID, scheduleSessionPrefix); ok {
+		number, err := strconv.Atoi(digits)
 		if err != nil {
 			return err
 		}
@@ -1412,18 +1767,8 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	}
 	start := spec
 	start.RegistrationInterval = keepAliveInterval(spec.RegistrationInterval)
-	var startErr error
-	for attempt := range 6 {
-		startErr = s.ListenerSessions.StartSession(ctx, start)
-		if startErr == nil || !isTransientListener503(startErr) {
-			break
-		}
-		if err := workloadSleep(ctx, time.Duration(attempt+1)*300*time.Millisecond); err != nil {
-			return startErr
-		}
-	}
-	if startErr != nil {
-		return startErr
+	if err := retryTransientListener(ctx, func() error { return s.ListenerSessions.StartSession(ctx, start) }); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
@@ -1512,19 +1857,14 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 	}
 	ids := make(map[string]bool, len(schedule.Sessions))
 	for _, session := range schedule.Sessions {
-		ids[fmt.Sprintf("load-session-%08d", session.ID)] = true
+		ids[scheduleSessionID(session.ID)] = true
 	}
 	roles := make(map[string]bool, len(schedule.Roles))
 	for _, role := range schedule.Roles {
-		roles[fmt.Sprintf("load-role-%d", role.ID)] = true
+		roles[scheduleRoleID(role.ID)] = true
 	}
 	s.mu.Lock()
-	held := make([]string, 0, len(s.roles))
-	for role := range s.roles {
-		held = append(held, role)
-	}
-	slices.Sort(held)
-	for _, role := range held {
+	for _, role := range slices.Sorted(maps.Keys(s.roles)) {
 		holder := s.roles[role]
 		_, running := s.specs[holder]
 		switch {
@@ -1592,19 +1932,26 @@ func isTransientListener503(err error) bool {
 	return strings.Contains(msg, ": 503 ") || strings.Contains(msg, "consumer_error") || strings.Contains(msg, "the message bus did not answer")
 }
 
-func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics []string) error {
-	var followErr error
+// retryTransientListener calls fn up to 6 times while it fails as a contended listener does
+// (isTransientListener503), waiting 300 ms longer after each such failure than after the one
+// before; a wait that ctx cuts short answers fn's last error.
+func retryTransientListener(ctx context.Context, fn func() error) error {
+	var err error
 	for attempt := range 6 {
-		followErr = s.ListenerSessions.FollowTopics(ctx, id, topics)
-		if followErr == nil || !isTransientListener503(followErr) {
+		err = fn()
+		if err == nil || !isTransientListener503(err) {
 			break
 		}
-		if err := workloadSleep(ctx, time.Duration(attempt+1)*300*time.Millisecond); err != nil {
-			return followErr
+		if workloadSleep(ctx, time.Duration(attempt+1)*300*time.Millisecond) != nil {
+			return err
 		}
 	}
-	if followErr != nil {
-		return followErr
+	return err
+}
+
+func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics []string) error {
+	if err := retryTransientListener(ctx, func() error { return s.ListenerSessions.FollowTopics(ctx, id, topics) }); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	spec := s.specs[id]
@@ -1644,7 +1991,7 @@ func (s *workloadSessions) SetAnswerPolicy(id string, policy AnswerPolicy) error
 	return nil
 }
 
-func (s *workloadSessions) recordRegistrations() {
+func (s *workloadSessions) recordRegistrations() []RegistrationTranscript {
 	all := s.Registrations()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1652,6 +1999,7 @@ func (s *workloadSessions) recordRegistrations() {
 		s.work.tracker.RecordRegistration(registration.At, len(registration.Topics))
 	}
 	s.registrations = len(all)
+	return all
 }
 
 // spec is the running session id's spec.
@@ -1662,10 +2010,24 @@ func (s *workloadSessions) spec(id string) (SessionSpec, bool) {
 	return spec, ok
 }
 
+// absentSessions is the set of running sessions whose answer policy reads no frame
+// (AnswerPolicy.Absent).
+func (s *workloadSessions) absentSessions() map[string]bool {
+	absent := map[string]bool{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, spec := range s.specs {
+		if spec.Policy.Absent {
+			absent[id] = true
+		}
+	}
+	return absent
+}
+
 func (w *loadWorkload) liveReplicas() []ReplicaProcess {
 	var replicas []ReplicaProcess
 	for _, program := range w.oc.Run.Run.Programs {
-		if program.Program != "listener" || program.Edge {
+		if program.Program != programListener || program.Edge {
 			continue
 		}
 		for _, generation := range program.Generations {
@@ -1778,11 +2140,7 @@ func (w *loadWorkload) call(ctx context.Context, method, address string, body an
 		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if strings.HasPrefix(req.URL.Path, "/api/") {
-		req.Header.Set("X-Dispatch-User", workloadPerson)
-	} else {
-		req.Header.Set("Authorization", "Bearer "+w.apiToken)
-	}
+	setWorkloadIdentity(req.Header, req.URL.Path, w.apiToken)
 	response, err := w.opts.HTTP.Do(req)
 	if err != nil {
 		return nil, 0, err
@@ -1799,11 +2157,10 @@ func (w *loadWorkload) seedDispatch(ctx context.Context) error {
 	if w.questionURL == "" {
 		return nil
 	}
-	u, err := url.Parse(w.questionURL)
+	base, err := w.dispatchBase()
 	if err != nil {
 		return err
 	}
-	base := u.Scheme + "://" + u.Host
 	if _, _, err := w.call(ctx, http.MethodPost, base+"/api/v1/projects", map[string]any{"key": "LOAD", "name": "Load workload"}); err != nil {
 		return err
 	}
@@ -1825,6 +2182,16 @@ func (w *loadWorkload) seedDispatch(ctx context.Context) error {
 	}
 	w.questionURL += "?kind=artifact&id=" + url.QueryEscape(issue.PrimaryArtifactID)
 	return w.emit(ctx, "dispatch_seed", map[string]string{"project": "LOAD", "artifact_id": issue.PrimaryArtifactID})
+}
+
+// dispatchBase is the scheme and host of Dispatch's question-map route (questionURL), which serve
+// its API.
+func (w *loadWorkload) dispatchBase() (string, error) {
+	u, err := url.Parse(w.questionURL)
+	if err != nil {
+		return "", err
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 func (w *loadWorkload) webhook(ctx context.Context, client *listenerclient.Client, hook ProfileWebhook) error {
@@ -1876,23 +2243,19 @@ func webhookPayload(hook ProfileWebhook, id string, seq uint64, at time.Time) ([
 func (w *loadWorkload) webhookHeader(hook ProfileWebhook, id string, raw []byte, at time.Time) http.Header {
 	header := http.Header{}
 	header.Set("Content-Type", "application/json")
-	mac := hmac.New(sha256.New, []byte(w.webhookSecret))
 	if hook.Route == "slack" {
-		timestamp := strconv.FormatInt(at.Unix(), 10)
-		_, _ = mac.Write([]byte("v0:" + timestamp + ":"))
-		_, _ = mac.Write(raw)
+		timestamp, signature := SignSlackDelivery(w.webhookSecret, at, raw)
 		header.Set("X-Slack-Request-Timestamp", timestamp)
-		header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+		header.Set("X-Slack-Signature", signature)
 		return header
 	}
-	_, _ = mac.Write(raw)
 	header.Set("X-GitHub-Delivery", id)
 	header.Set("X-GitHub-Event", hook.Event)
-	header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	header.Set("X-Hub-Signature-256", SignGitHubDelivery(w.webhookSecret, raw))
 	return header
 }
 
-// replayLinesPerPart bounds the webhook_delivery lines of one event part.
+// replayLinesPerPart bounds replay and individual timing lines in an event part.
 const replayLinesPerPart = 1000
 
 // workloadReplay is the record's replay (R7, README "Results"): the corpus the run read back from
@@ -1934,8 +2297,8 @@ func (w *loadWorkload) replayRate(name string) float64 {
 
 // readCorpus reads the run's staged corpus back into the working directory before any program
 // starts, where a phase replays it (README "corpus"): manifest.json from the run's input folder,
-// refused where its SHA-256 is not the run's, then each file it names, refused where one differs
-// from the manifest.
+// refused where its SHA-256 is not the run's, then each file it names in either corpus form
+// (corpusManifestFiles), refused where one differs from the manifest.
 func (w *loadWorkload) readCorpus(ctx context.Context) error {
 	steps, rate := 0, 0.0
 	for _, phase := range w.oc.Run.Phases {
@@ -1972,9 +2335,9 @@ func (w *loadWorkload) readCorpus(ctx context.Context) error {
 	if sum := sha256Hex(raw); sum != corpus.ManifestSHA256 {
 		return fmt.Errorf("load workload: the staged %smanifest.json has SHA-256 %s, and the run names %s", prefix, sum, corpus.ManifestSHA256)
 	}
-	var manifest CorpusManifest
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return fmt.Errorf("load workload: corpus manifest.json: %w", err)
+	names, err := corpusManifestFiles(raw)
+	if err != nil {
+		return fmt.Errorf("load workload: %w", err)
 	}
 	dir := filepath.Join(w.oc.WorkDir, "corpus")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1988,23 +2351,9 @@ func (w *loadWorkload) readCorpus(ctx context.Context) error {
 	if err := root.WriteFile("manifest.json", raw, 0o644); err != nil {
 		return err
 	}
-	names := []string{}
-	seen := map[string]bool{"manifest.json": true}
-	add := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
-	}
-	for _, file := range manifest.Files {
-		add(file.Path)
-	}
-	for _, delivery := range manifest.Deliveries {
-		add(delivery.BodyFile)
-	}
 	for _, name := range names {
-		if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:") {
-			return fmt.Errorf("load workload: corpus: unsafe relative path %q", name)
+		if err := checkCorpusPath(name); err != nil {
+			return fmt.Errorf("load workload: %w", err)
 		}
 		data, _, err := client.GetBytes(ctx, bucket, prefix+name, 0)
 		if err != nil {
@@ -2039,8 +2388,10 @@ func (w *loadWorkload) replayConfig(base string, rate float64, window time.Durat
 	if err != nil {
 		return ReplayConfig{}, fmt.Errorf("load workload: knobs: %w", err)
 	}
+	client := *w.opts.HTTP
+	client.Transport = replayAnswerTransport{base: client.Transport}
 	cfg := ReplayConfig{BaseURL: base, GitHubSecret: w.webhookSecret, SlackSecret: w.webhookSecret,
-		RatePerSec: rate, Duration: window, Seed: w.oc.Run.Run.Seed, Client: w.opts.HTTP}
+		RatePerSec: rate, Duration: window, Seed: w.oc.Run.Run.Seed, Client: &client}
 	if foreign > 0 {
 		// Any secret but the run's: the listener must refuse each such delivery with 401.
 		cfg.ForeignSecret, cfg.ForeignSecretCount = rand.Text(), foreign
@@ -2051,7 +2402,7 @@ func (w *loadWorkload) replayConfig(base string, rate float64, window time.Durat
 // recordReplay keeps the answers of the replayed deliveries: the record's replay, the step's
 // offered webhook deliveries, and a webhook_delivery line of an event part for each (README
 // "Event parts"). A delivery with no HTTP answer is a transport_error.
-func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult) error {
+func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult, window *answerWindow) error {
 	r := w.replay
 	r.Sent = result.Sent
 	r.ForeignSecret.Sent, r.ForeignSecret.Refused = result.ForeignSecretSent, result.ForeignSecret401Count
@@ -2062,35 +2413,57 @@ func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult) er
 	latencies := make([]float64, 0, len(result.Deliveries))
 	lines := make([]json.RawMessage, 0, len(result.Deliveries))
 	for i, delivery := range result.Deliveries {
-		var status any = delivery.Status
+		var status *int
+		if delivery.Status != 0 {
+			status = new(delivery.Status)
+		}
 		key, outcome := strconv.Itoa(delivery.Status), "accepted"
 		switch {
 		case delivery.Status == 0:
-			status, key, outcome = nil, "transport_error", "transport_error"
+			key, outcome = "transport_error", "transport_error"
 		case delivery.Status/100 != 2:
 			outcome = "refused"
 		}
 		r.Answers.ByStatus[key]++
 		latencies = append(latencies, delivery.LatencyMs)
 		at := delivery.SentAt.UTC()
+		observed := workloadAnswer{RequestID: w.answerID.Add(1), StartedAt: at,
+			At: at.Add(time.Duration(delivery.LatencyMs * float64(time.Millisecond))), Kind: "webhook",
+			Status: key, MS: delivery.LatencyMs, Phase: new(window.phase), Step: new(window.step),
+			Route: new(delivery.Route), DeliveryID: new(delivery.DeliveryID)}
+		observed.Window = window.label(observed)
+		w.replayAnswerCount++
+		if observed.Window == "steady" {
+			w.replayAnswerSamples = append(w.replayAnswerSamples, observed.MS)
+			if w.replayAnswerStatuses == nil {
+				w.replayAnswerStatuses = map[string]int{}
+			}
+			w.replayAnswerStatuses[key]++
+		}
 		w.tracker.RecordWebhookDelivery(at, strings.TrimPrefix(delivery.Route, "/webhook/"), delivery.Event)
-		line, err := json.Marshal(map[string]any{"at": at, "kind": "webhook_delivery", "value": map[string]any{
-			"index": i, "route": delivery.Route, "event": delivery.Event, "delivery_id": delivery.DeliveryID,
-			"status": status, "answer_ms": delivery.LatencyMs, "outcome": outcome, "foreign_secret": delivery.ForeignSecret,
-		}})
+		value := struct {
+			workloadAnswer
+			Index         int    `json:"index"`
+			Event         string `json:"event"`
+			HTTPStatus    *int   `json:"status"`
+			Outcome       string `json:"outcome"`
+			ForeignSecret bool   `json:"foreign_secret"`
+		}{observed, i, delivery.Event, status, outcome, delivery.ForeignSecret}
+		line, err := json.Marshal(workloadEventLine{at, "webhook_delivery", value})
 		if err != nil {
 			return err
 		}
 		lines = append(lines, line)
 	}
 	r.Answers.LatencySummary = latencySummary(latencies)
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.partMu.Lock()
+	defer w.partMu.Unlock()
 	for part := range slices.Chunk(lines, replayLinesPerPart) {
-		if _, err := w.oc.Recorder.WriteEventPart(ctx, w.part, part); err != nil {
+		ref, err := w.writePart(ctx, part)
+		if err != nil {
 			return err
 		}
-		w.part++
+		w.replayParts = append(w.replayParts, ref.Object)
 	}
 	return nil
 }
@@ -2108,29 +2481,10 @@ func (w *loadWorkload) kvSequences(ctx context.Context) (map[string]uint64, erro
 	return result, nil
 }
 
-func (w *loadWorkload) answerSummary(start, end time.Time) R3Answers {
-	answers := map[string]*AnswerSummary{}
-	result := R3Answers{}
-	answers["send_direct"], answers["send_role"], answers["publish"], answers["webhook"] = &result.SendDirect, &result.SendRole, &result.Publish, &result.Webhook
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for kind, answer := range answers {
-		samples := []float64{}
-		answer.ByStatus = map[string]int{}
-		for _, observed := range w.answers {
-			if observed.kind != kind || observed.at.Before(start) || !observed.at.Before(end) {
-				continue
-			}
-			samples = append(samples, observed.ms)
-			answer.ByStatus[observed.status]++
-		}
-		answer.LatencySummary = latencySummary(samples)
-	}
-	return result
-}
-
 func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index int, profile ResolvedProfile, schedule Schedule) (stepErr error) {
 	w.publishAcks, w.fetchTimes = w.publishAcks[:0], w.fetchTimes[:0]
+	scope := answerScope{phase: phase.Name, step: index}
+	ctx = context.WithValue(ctx, answerScopeKey{}, scope)
 	replayRate := w.replayRate(phase.Name)
 	if replayRate > 0 {
 		// The corpus replays in place of the profile's webhook axis (README "replay_rate_per_s").
@@ -2150,7 +2504,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				if !ok {
 					return nil, fmt.Errorf("load workload: no authorization for session %s", id)
 				}
-				return nats.Connect(w.natsURLs(user.Name), nats.Name("session "+id), nats.Timeout(5*time.Second))
+				return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
 			}, Listeners: listeners, Seed: schedule.Seed,
 		})
 		if err != nil {
@@ -2161,11 +2515,12 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	sessions := w.sessions
 	eventContext := &EventContext{Sessions: sessions, Replicas: w.liveReplicas(), SettleBound: w.oc.Run.Settle,
 		ObserverServer: w.oc.Run.Run.ObserverServer, ReplicaController: workloadReplicas{work: w, sessions: sessions},
-		NATSController: w.opts.NATSController, Faults: w.opts.Faults}
+		NATSController: w.opts.NATSController}
 	w.lastEvent = eventContext
 	if eventContext.NATSController == nil {
 		eventContext.NATSController = workloadNodes{w}
 	}
+	eventContext.Faults = w.faultContext(sessions, eventContext)
 	// nojs_requests takes its share of the calls the step has made since its schedule began.
 	var noJSFrom uint64
 	var noJSSince time.Time
@@ -2211,8 +2566,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				return result, err
 			}
 			found := false
-			for _, message := range w.tracker.Stored() {
-				if message.StreamSeq > before && strings.HasSuffix(message.Subject, ".agent."+id) {
+			for _, message := range w.tracker.StoredAfter(before) {
+				if strings.HasSuffix(message.Subject, ".agent."+id) {
 					result = append(result, MovedMessage{SessionID: id, Stored: message})
 					found = true
 					break
@@ -2241,88 +2596,132 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		return err
 	}
 	var records []EventRecord
-	lastSample := time.Time{}
-	assignmentsSynced := false
-	sample := func(ctx context.Context) error {
-		if !assignmentsSynced && len(eventContext.SessionSpecs) >= len(schedule.Sessions) {
-			sessions.mu.Lock()
-			for i, spec := range eventContext.SessionSpecs {
-				if current, ok := sessions.specs[spec.ID]; ok {
-					eventContext.SessionSpecs[i] = current
-				}
-			}
-			sessions.mu.Unlock()
-			assignmentsSynced = true
+	// The phase's planted fault runs over its first step (README.md, "The event catalogue"): armed
+	// before the schedule's clock starts, in effect through the load and the settle, and removed
+	// after the comparison cut. Its removal is deferred before the accounting, so it runs after
+	// the accounting's own removal on every path, and does nothing once that one ran.
+	var fault plantedFault
+	if phase.Fault != nil && index == 0 {
+		if fault, err = startPlantedFault(eventContext, *phase.Fault); err != nil {
+			return fmt.Errorf("load workload: %w", err)
 		}
-		if !lastSample.IsZero() && time.Since(lastSample) < w.opts.SampleInterval {
-			return nil
-		}
+		defer func() { stepErr = errors.Join(stepErr, fault.disarm()) }()
+	}
+	// settled is when the deliveries settled after the schedule, zero until they have.
+	var settled time.Time
+	// sample records the registrations so far and a gauge sample, reads the consumers (previous is
+	// sampleConsumers') and samples the processes. It answers the start of its consumer read.
+	sample := func(ctx context.Context, previous time.Time) (time.Time, error) {
 		sessions.recordRegistrations()
 		sessions.mu.Lock()
 		live, held := len(sessions.specs), len(sessions.roles)
 		sessions.mu.Unlock()
 		w.tracker.RecordGaugeSample(time.Now().UTC(), live, held)
-		if err := w.sampleConsumers(ctx); err != nil {
-			return err
+		start, err := w.sampleConsumers(ctx, previous)
+		if err != nil {
+			return start, err
 		}
-		if err := w.sampleProcesses(ctx); err != nil {
-			return err
+		return start, w.sampleProcesses(ctx)
+	}
+	// The sampler samples over the schedule's span on a goroutine of its own, so that no read
+	// delays an action of the schedule: at once when the schedule's clock starts, then at each tick
+	// of SampleInterval. An error of a sample ends the schedule (running), and the step returns it.
+	running, endSchedule := context.WithCancel(ctx)
+	defer endSchedule()
+	stopSampler := make(chan struct{})
+	var sampler sync.WaitGroup
+	var samplerErr error
+	runSampler := func() {
+		ticker := time.NewTicker(w.opts.SampleInterval)
+		defer ticker.Stop()
+		var previous time.Time
+		for {
+			var err error
+			if previous, err = sample(running, previous); err != nil {
+				samplerErr = err
+				endSchedule()
+				return
+			}
+			select {
+			case <-stopSampler:
+				return
+			case <-running.Done():
+				return
+			case <-ticker.C:
+			}
 		}
-		lastSample = time.Now()
-		return nil
+	}
+	// Once the schedule's initial sessions have started, each one's assigned listener is copied into
+	// the events' session specs. Only the schedule's goroutine changes those specs, so the copy
+	// runs there, in Sleep.
+	assignmentsSynced := false
+	syncAssignments := func() {
+		if assignmentsSynced || len(eventContext.SessionSpecs) < len(schedule.Sessions) {
+			return
+		}
+		sessions.mu.Lock()
+		for i, spec := range eventContext.SessionSpecs {
+			if current, ok := sessions.specs[spec.ID]; ok {
+				eventContext.SessionSpecs[i] = current
+			}
+		}
+		sessions.mu.Unlock()
+		assignmentsSynced = true
 	}
 	eventContext.Sleep = func(ctx context.Context, duration time.Duration) error {
-		until := time.Now().Add(max(0, duration))
-		for {
-			if err := sample(ctx); err != nil {
-				return err
-			}
-			left := time.Until(until)
-			if left <= 0 {
-				return ctx.Err()
-			}
-			if err := workloadSleep(ctx, min(left, w.opts.SampleInterval-time.Since(lastSample))); err != nil {
-				return err
-			}
-		}
+		syncAssignments()
+		return workloadSleep(ctx, duration)
 	}
 	defer func() {
 		if ended.IsZero() {
 			ended = time.Now().UTC()
 		}
-		sessions.recordRegistrations()
-		byKind := RegisteredEventMakers()
-		eventNames := []string{}
-		for _, record := range records {
-			destination := w.events
-			switch byKind[record.Name] {
-			case "fault":
-				destination = w.faults
-			case "drive":
-				destination = w.drives
+		registrations := sessions.recordRegistrations()
+		// count_at_send reads each listener's /metrics after its window before the transcripts are
+		// cut, so the after count covers every receipt the cut holds.
+		var cut faultCut
+		if fault != nil && phase.Fault.Name == "count_at_send" {
+			readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			if read := eventContext.Faults.ReadListenerMetrics; read != nil {
+				cut.AfterMetrics, cut.AfterMetricsErr = read(readCtx, "after")
+			} else {
+				cut.AfterMetricsErr = errors.New("count_at_send: no /metrics read")
 			}
-			destination[record.Name] = append(destination[record.Name], record)
-			eventNames = append(eventNames, record.Name)
+			readCancel()
 		}
+		frames := sessions.Transcripts()
+		comparisonCut := time.Now().UTC()
 		stored := []StoredMessage{}
 		var bytesRead uint64
-		for _, message := range w.tracker.Stored() {
-			if message.StreamSeq <= firstSeq || message.StoredAt.Before(rampEnd) || !message.StoredAt.Before(ended) {
+		for _, message := range w.tracker.StoredAfter(firstSeq) {
+			if message.StoredAt.Before(rampEnd) || !message.StoredAt.Before(ended) {
 				continue
 			}
 			stored = append(stored, message)
 			bytesRead += uint64(message.Bytes)
 			w.tracker.RecordEligibleRecipients(message.StreamSeq, w.ledger.EligibleRecipients(message).ByKind)
 		}
-		absent := map[string]bool{}
-		sessions.mu.Lock()
-		for id, spec := range sessions.specs {
-			if spec.Policy.Absent {
-				absent[id] = true
-			}
+		absent := sessions.absentSessions()
+		accounting := DeliveryAccounting{Registrations: registrations}
+		// drop_after_storage's record names each delivery this count finds lost, as it counts it;
+		// no other step keeps them.
+		if fault != nil && phase.Fault.Name == "drop_after_storage" {
+			accounting.OnLost = func(lost LostDelivery) { cut.Lost = append(cut.Lost, lost) }
 		}
-		sessions.mu.Unlock()
-		counts := (DeliveryAccounting{Registrations: sessions.Registrations()}).CountStorageToReceipt(stored, w.ledger, sessions.Transcripts(), absent)
+		counts := accounting.CountStorageToReceipt(stored, w.ledger, frames, absent)
+		if fault != nil {
+			// The window's boundaries are the schedule's only once its clock started.
+			select {
+			case <-scheduleStarted:
+				cut.MeasuredFrom, cut.WorkloadStoppedAt = rampEnd, ended
+			default:
+			}
+			cut.Frames, cut.Registrations, cut.Counts, cut.Absent, cut.SettledAt, cut.ComparisonCutAt = frames, registrations, counts, absent, settled, comparisonCut
+			faultCtx, faultCancel := context.WithTimeout(context.WithoutCancel(ctx), faultFinalizeBound)
+			stepErr = errors.Join(stepErr, fault.finalize(faultCtx, cut), fault.disarm())
+			faultCancel()
+			records = append(records, fault.record())
+		}
 		kvRates := map[string]float64{}
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		afterKV, kvErr := w.kvSequences(endCtx)
@@ -2345,17 +2744,15 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			if source.Name != phase.Name {
 				continue
 			}
-			for name, multiplier := range source.Axes {
-				profileAxes[name] = multiplier
-			}
+			maps.Copy(profileAxes, source.Axes)
 			if len(source.Steps) > 0 {
 				profileSteps = source.Steps
 			}
 			break
 		}
-		var fault any
+		var faultName any
 		if phase.Fault != nil {
-			fault = phase.Fault.Name
+			faultName = phase.Fault.Name
 		}
 		var replayRatePerS any
 		if replayRate > 0 {
@@ -2369,15 +2766,39 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if ended.After(rampEnd) {
 			w.tracker.RecordGaugeSample(ended.Add(-time.Nanosecond), live, held)
 		}
+		answerCtx, answerCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		answers, answerParts, answerErr := w.writeAnswers(answerCtx, &answerWindow{scope, started, rampEnd, ended})
+		answerCancel()
+		stepErr = errors.Join(stepErr, answerErr)
+		eventCtx, eventCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		for i := range records {
+			completeKillTimings(&records[i], frames, ended)
+			stepErr = errors.Join(stepErr, w.writeEventRecord(eventCtx, &records[i], index))
+		}
+		eventCancel()
+		byKind := RegisteredEventMakers()
+		eventNames := []string{}
+		for _, record := range records {
+			destination := w.events
+			switch byKind[record.Name] {
+			case "fault":
+				destination = w.faults
+			case "drive":
+				destination = w.drives
+			}
+			destination[record.Name] = append(destination[record.Name], record)
+			eventNames = append(eventNames, record.Name)
+		}
 		w.phases = append(w.phases, map[string]any{
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"sessions": cameBy,
 			"offered":  w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
-			"answers": w.answerSummary(rampEnd, ended), "kv_writes_per_s": kvRates,
+			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
-			"events": eventNames, "fault": fault, "session_stops": stops,
+			"events": eventNames, "fault": faultName, "session_stops": stops,
+			"registration_transcripts": registrations, "recipient_transcripts": frames,
 		})
 	}()
 	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency}
@@ -2387,6 +2808,13 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		sessions.preparing = false
 		sessions.mu.Unlock()
 		close(scheduleStarted)
+		sampler.Go(runSampler)
+	}
+	if fault != nil {
+		options.BeforeClock = fault.arm
+		// A store fault is planted from the measured window's start, its later steps at their
+		// offsets after it; another fault answers no act.
+		options.Acts = fault.acts(phase.Ramp)
 	}
 	firstClient := func() (*listenerclient.Client, error) {
 		for _, replica := range eventContext.liveReplicas() {
@@ -2396,27 +2824,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		return nil, errors.New("load workload: no live listener")
 	}
-	options.BindRole = func(ctx context.Context, role, id string) error {
-		// A session carried from an earlier step keeps the roles it holds, so a role its holder
-		// already holds asks the listener nothing.
-		sessions.mu.Lock()
-		bound := sessions.roles[role] == id
-		sessions.mu.Unlock()
-		if bound {
-			return nil
-		}
-		if _, ok := sessions.spec(id); !ok {
-			return fmt.Errorf("load workload: role holder %s is absent", id)
-		}
-		if err := sessions.ListenerSessions.BindRole(ctx, id, role); err != nil {
-			return err
-		}
-		sessions.mu.Lock()
-		sessions.roles[role] = id
-		sessions.mu.Unlock()
-		w.ledger.PutRole(RoleRecord{Role: role, HolderSessionID: id, KeptCopy: true})
-		return nil
-	}
+	options.BindRole = func(ctx context.Context, role, id string) error { return w.bindRole(ctx, sessions, role, id) }
 	options.Webhook = func(ctx context.Context, hook ProfileWebhook) error {
 		client, err := firstClient()
 		if err != nil {
@@ -2426,7 +2834,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	options.QuestionMap = func(ctx context.Context) error {
 		if w.questionURL == "" {
-			if w.beforeCounters["dispatch"] {
+			if w.beforeCounters[programDispatch] {
 				return nil
 			}
 			return errors.New("load workload: no served question-map route")
@@ -2483,19 +2891,17 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
 			Topic: subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Load workload"}
-		publishAt := time.Now()
-		if _, err := w.js.Publish(ctx, subject, workloadRaw(envelope)); err != nil {
+		if err := w.publishOffered(ctx, subject, envelope); err != nil {
 			return err
 		}
-		w.publishAcks = append(w.publishAcks, time.Since(publishAt))
 		for _, group := range message.Recipients {
 			for _, recipient := range group.IDs {
 				switch group.Kind {
 				case "session", "direct", "agent":
-					err = client.Send(ctx, listenerwire.SendRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, TargetSession: fmt.Sprintf("load-session-%08d", recipient)})
+					err = client.Send(ctx, listenerwire.SendRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, TargetSession: scheduleSessionID(recipient)})
 				case "role", "role_holder":
 					w.tracker.RecordRoleSend(time.Now().UTC())
-					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: "notifications.role.load-role-" + strconv.Itoa(recipient)})
+					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: "notifications.role." + scheduleRoleID(recipient)})
 				case "topic":
 					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: fmt.Sprintf("notifications.load.topic.%d", recipient)})
 				case "service_durable":
@@ -2532,21 +2938,16 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		events = append(events, event)
 	}
-	if phase.Fault != nil && index == 0 {
-		if _, ok := LookupEventMaker(phase.Fault.Name); !ok {
-			return fmt.Errorf("load workload: no fault maker %s", phase.Fault.Name)
-		}
-		events = append(events, *phase.Fault)
-	}
-	scheduleCtx := ctx
+	scheduleCtx := running
 	if stepHasDrive(events) {
 		hooks := w.opts.DriveHooks
 		if hooks == nil {
 			hooks = w.driveHooks(eventContext, sessions, schedule, options.BindRole)
 		}
-		scheduleCtx = WithDriveHooks(ctx, hooks)
+		scheduleCtx = WithDriveHooks(running, hooks)
 	}
-	if err := sample(ctx); err != nil {
+	syncAssignments()
+	if _, err := sample(ctx, time.Time{}); err != nil {
 		return err
 	}
 	if eventContext.SendNoJSRequests != nil {
@@ -2597,17 +2998,19 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
 	ended = time.Now().UTC()
+	close(stopSampler)
+	sampler.Wait()
+	if samplerErr != nil {
+		err = errors.Join(fmt.Errorf("load workload: sampler: %w", samplerErr), err)
+	}
 	if replayed != nil {
 		if err != nil {
 			stopReplay()
 		}
 		done := <-replayed
-		err = errors.Join(err, done.err, w.recordReplay(ctx, done.result))
-	}
-	for _, record := range records {
-		if emitErr := w.emit(ctx, "event", record); emitErr != nil {
-			err = errors.Join(err, emitErr)
-		}
+		replayRecordCtx, replayRecordCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		err = errors.Join(err, done.err, w.recordReplay(replayRecordCtx, done.result, &answerWindow{scope, started, rampEnd, ended}))
+		replayRecordCancel()
 	}
 	if err != nil {
 		return err
@@ -2619,7 +3022,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
 		return err
 	}
-	if err := w.settleDeliveries(ctx, sessions, firstSeq); err != nil {
+	err = w.settleDeliveries(ctx, sessions, firstSeq)
+	settled = time.Now().UTC()
+	if err != nil {
 		return err
 	}
 	factor, err := strconv.ParseFloat(profile.Scale, 64)
@@ -2635,7 +3040,31 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			return err
 		}
 	}
-	return w.sampleConsumers(ctx)
+	_, err = w.sampleConsumers(ctx, time.Time{})
+	return err
+}
+
+// bindRole has id claim role through its listener and records it as the role's holder, for the
+// workload's sessions and the recipient ledger. A session carried from an earlier step keeps the
+// roles it holds, so a role its holder already holds asks the listener nothing.
+func (w *loadWorkload) bindRole(ctx context.Context, sessions *workloadSessions, role, id string) error {
+	sessions.mu.Lock()
+	bound := sessions.roles[role] == id
+	sessions.mu.Unlock()
+	if bound {
+		return nil
+	}
+	if _, ok := sessions.spec(id); !ok {
+		return fmt.Errorf("load workload: role holder %s is absent", id)
+	}
+	if err := sessions.ListenerSessions.BindRole(ctx, id, role); err != nil {
+		return err
+	}
+	sessions.mu.Lock()
+	sessions.roles[role] = id
+	sessions.mu.Unlock()
+	w.ledger.PutRole(RoleRecord{Role: role, HolderSessionID: id, KeptCopy: true})
+	return nil
 }
 
 func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadSessions, firstSeq uint64) error {
@@ -2644,21 +3073,13 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 		return nil
 	}
 	until := time.Now().Add(bound)
-	absent := map[string]bool{}
-	sessions.mu.Lock()
-	for id, spec := range sessions.specs {
-		if spec.Policy.Absent {
-			absent[id] = true
-		}
-	}
-	sessions.mu.Unlock()
+	absent := sessions.absentSessions()
 	for {
-		stored := w.tracker.Stored()
-		first := slices.IndexFunc(stored, func(message StoredMessage) bool { return message.StreamSeq > firstSeq })
-		if first < 0 {
+		stored := w.tracker.StoredAfter(firstSeq)
+		if len(stored) == 0 {
 			return nil
 		}
-		counts := (DeliveryAccounting{}).CountStorageToReceipt(stored[first:], w.ledger, sessions.Transcripts(), absent)
+		counts := (DeliveryAccounting{}).CountStorageToReceipt(stored, w.ledger, sessions.Transcripts(), absent)
 		if counts.Lost == 0 || !time.Now().Before(until) {
 			return nil
 		}
@@ -2668,10 +3089,588 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 	}
 }
 
+// faultContext is the run's own fault injection points, for a run whose options supply none:
+// count_at_send's raw /metrics reads of each live listener, each kept as an object, and its check
+// that every live listener runs the build with the tag envoyharnessfault; and the four store
+// faults on the step's sessions and the run's stream, whose waits are the event context e's.
+func (w *loadWorkload) faultContext(sessions *workloadSessions, e *EventContext) *FaultContext {
+	return &FaultContext{ReadListenerMetrics: w.readListenerMetrics, CountAtSendBuild: w.countAtSendBuild,
+		LosePublishAnswer: w.losePublishAnswer(sessions, e), PauseFormerHolder: w.pauseFormerHolder(sessions),
+		TransferUnreadMail: w.transferUnreadMail(sessions), ExpireStream: w.expireStream(sessions)}
+}
+
+// The store faults' sizes and waits (README.md, the store fault rows).
+const (
+	// faultMessages is how many marked messages paused_former_holder publishes to the role before
+	// the claim, and again after it, role_transfer_unread_mail publishes before the claim, and
+	// expired_or_restored_stream sends its target.
+	faultMessages = driveRoleMessages
+	// faultExpiryAge is the MaxAge expired_or_restored_stream sets on the notification stream. The
+	// server then removes every message older than it across the whole stream, at once and for as
+	// long as the setting holds, which is until the listener's keeper puts the deployment's MaxAge
+	// back, within one keeper period: so the fault removes only what has gone unread that long.
+	faultExpiryAge = 10 * time.Second
+	// faultExpiryWait is how long after its sends expired_or_restored_stream lowers MaxAge: past
+	// faultExpiryAge, so its messages, unread since, are among those the server removes.
+	faultExpiryWait = 20 * time.Second
+	// faultKeeperPeriod is the listener's keeper period (internal/bus keeper.go,
+	// defaultKeepInterval): at most this long after the fault lowers MaxAge, the keeper puts the
+	// deployment's stream settings back.
+	faultKeeperPeriod = 30 * time.Second
+	// faultFinalizeBound bounds a planted fault's finalize: its reads after the settle, among them
+	// expired_or_restored_stream's reads of MaxAge for up to two keeper periods.
+	faultFinalizeBound = 2*faultKeeperPeriod + 30*time.Second
+)
+
+// faultMarker is the text that marks the messages of the store fault name that acted at at, which
+// each of its messages carries and the stream's copy of it keeps.
+func (w *loadWorkload) faultMarker(name string, at time.Time) string {
+	return fmt.Sprintf("fault %s seed %d at %d", name, w.oc.Run.Run.Seed, at.UnixNano())
+}
+
+// markedMessages are the messages stored after fence on a subject on takes whose body carries
+// marker, each read from the stream once after the stream observer has read to the stream's last
+// message. A message gone before its read is no message of the fault's it can confirm.
+func (w *loadWorkload) markedMessages(ctx context.Context, fence uint64, marker string, on func(subject string) bool) ([]FaultMessage, error) {
+	found := []FaultMessage{}
+	if _, err := w.drainStream(ctx); err != nil {
+		return found, err
+	}
+	for _, m := range w.tracker.storedAfterMatching(fence, on) {
+		raw, err := w.legacy.GetMsg(bus.Stream, m.StreamSeq, nats.Context(ctx))
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return found, fmt.Errorf("read stored message %d: %w", m.StreamSeq, err)
+		}
+		if bytes.Contains(raw.Data, []byte(marker)) {
+			found = append(found, FaultMessage{StreamSeq: m.StreamSeq, Subject: m.Subject, EventID: m.EventID, SenderSession: m.SenderSession, StoredAt: m.StoredAt})
+		}
+	}
+	return found, nil
+}
+
+// readRoleClaim reads role's claim from the role claim store (bus.RoleClaimBucket) under the key
+// the listener writes for it: an unclaimed role is a claim read that found none.
+func (w *loadWorkload) readRoleClaim(ctx context.Context, role string) (*RoleClaimRead, error) {
+	claim, err := contracts.RoleClaimOf(role)
+	if err != nil {
+		return nil, err
+	}
+	read := &RoleClaimRead{Role: role, Key: claim.Key}
+	kv, err := w.js.KeyValue(ctx, bus.RoleClaimBucket)
+	if err != nil {
+		return nil, fmt.Errorf("the role claim store: %w", err)
+	}
+	entry, err := kv.Get(ctx, claim.Key)
+	read.At = time.Now().UTC()
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
+		return read, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("role %s's claim: %w", role, err)
+	}
+	decoded, err := store.DecodeRoleClaim(entry.Value())
+	if err != nil {
+		return nil, fmt.Errorf("role %s's claim: %w", role, err)
+	}
+	read.Found, read.Holder, read.Revision = true, decoded.HolderSessionID, entry.Revision()
+	return read, nil
+}
+
+// readSessionConsumer reads session's consumer on the stream, the one the listener made for it
+// (bus.SessionConsumerName), and counts messages on the session's own agent subject above its
+// acknowledgement floor: the ones it has not read.
+func (w *loadWorkload) readSessionConsumer(ctx context.Context, session string, messages []FaultMessage) (*SessionConsumerRead, error) {
+	name, ok := bus.SessionConsumerName(session)
+	if !ok {
+		return nil, fmt.Errorf("session %s can have no consumer", session)
+	}
+	info, err := w.legacy.ConsumerInfo(bus.Stream, name, nats.Context(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("session %s's consumer %s: %w", session, name, err)
+	}
+	read := &SessionConsumerRead{Session: session, Consumer: name, NumPending: info.NumPending, NumAckPending: info.NumAckPending,
+		AckFloor: info.AckFloor.Stream, At: time.Now().UTC()}
+	for _, m := range messages {
+		if onAgentSubject(m.Subject, session) && m.StreamSeq > read.AckFloor {
+			read.Unread++
+		}
+	}
+	return read, nil
+}
+
+// faultRoleSessions are a role fault's role and its holder (drivenRole), the session that takes
+// the role, and a third session that publishes to it, each running and reading its frames.
+func faultRoleSessions(sessions *workloadSessions) (role, former, next, sender string, err error) {
+	role, former = sessions.drivenRole()
+	if role == "" {
+		return "", "", "", "", errors.New("the step has bound no role")
+	}
+	if next = sessions.otherSession(former); next == "" {
+		return "", "", "", "", fmt.Errorf("no session but %s reads its frames to take %s", former, role)
+	}
+	if sender = sessions.otherSession(former, next); sender == "" {
+		return "", "", "", "", fmt.Errorf("no third session beside %s and %s reads its frames to publish to %s", former, next, role)
+	}
+	return role, former, next, sender, nil
+}
+
+// publishMarked publishes count role messages numbered from first, each carrying act's marker,
+// from sender through its listener, and records each send as sender read it.
+func publishMarked(ctx context.Context, sessions *workloadSessions, act *StoreFaultAct, sender string, first, count int) {
+	for i := first; i < first+count; i++ {
+		err := sessions.ListenerSessions.SendRole(ctx, sender, act.Role, fmt.Sprintf("%s %d", act.Marker, i))
+		act.Sends = append(act.Sends, faultSend(sender, contracts.RoleTopicPrefix+act.Role, err, time.Now().UTC()))
+	}
+}
+
+// roleFaultSubject takes the subjects a role fault's messages are stored on: the former and the
+// new holder's own agent subjects, and the role's kept lane.
+func roleFaultSubject(role, former, next string) func(string) bool {
+	return func(subject string) bool {
+		if kept, _, ok := bus.ParseKeptRoleSubject(subject); ok {
+			return kept == role
+		}
+		return onAgentSubject(subject, former) || onAgentSubject(subject, next)
+	}
+}
+
+// claimRole is a role fault's recorded act: next claims role with the listener's hard claim, last
+// claim wins, through the run's role binding, and the act records when the claim landed and
+// whether the driver held former disconnected then.
+func (w *loadWorkload) claimRole(ctx context.Context, sessions *workloadSessions, act *StoreFaultAct, former, next string) error {
+	if err := w.bindRole(ctx, sessions, act.Role, next); err != nil {
+		return err
+	}
+	claim := &FaultClaim{Session: next, Role: act.Role, At: time.Now().UTC()}
+	disconnected, err := sessions.Disconnected(former)
+	if err != nil {
+		return err
+	}
+	claim.FormerHolderDisconnected, act.Claim = disconnected, claim
+	return nil
+}
+
+// reconnectTarget reconnects the session act disconnected where no step reconnected it.
+func reconnectTarget(sessions *workloadSessions) func(context.Context, StoreFaultAct) error {
+	return func(ctx context.Context, act StoreFaultAct) error {
+		if act.DisconnectedAt == nil || act.ReconnectedAt != nil {
+			return nil
+		}
+		return sessions.ReconnectSession(ctx, act.Target)
+	}
+}
+
+// losePublishAnswer is lost_publish_answer: a running session that reads its frames sends one
+// marked message to another through an answer hop on its own path to its listener, with its own
+// listener client's bearer and HTTP client. The hop forwards the request whole, waits for the
+// listener's answer, discards it and cuts the sender, so the sender's outcome is unknown while the
+// listener stored the message. The listener's status is the hop's record of the answer.
+func (w *loadWorkload) losePublishAnswer(sessions *workloadSessions, e *EventContext) StoreFaultInjector {
+	return StoreFaultInjector{
+		Steps: []StoreFaultStep{{Run: func(ctx context.Context, act *StoreFaultAct) error {
+			sender := sessions.otherSession()
+			target := sessions.otherSession(sender)
+			if sender == "" || target == "" {
+				return errors.New("lost_publish_answer needs two running sessions that read their frames")
+			}
+			spec, _ := sessions.spec(sender)
+			listener := w.clients[spec.Listener]
+			if listener == nil {
+				return fmt.Errorf("no client of listener %s, %s's", spec.Listener, sender)
+			}
+			address, err := url.Parse(listener.URL)
+			if err != nil {
+				return err
+			}
+			hop, err := newAnswerHop(address, e.bound())
+			if err != nil {
+				return err
+			}
+			act.Target, act.Marker = target, w.faultMarker("lost_publish_answer", act.ActedAt)
+			if act.Fence, err = w.drainStream(ctx); err != nil {
+				return errors.Join(err, hop.Close())
+			}
+			body := agentMessage(sender, act.Marker)
+			body.DedupeKey = fmt.Sprintf("load-fault-lost-answer-%d", act.ActedAt.UnixNano())
+			client := &listenerclient.Client{URL: hop.URL(), Token: listener.Token, HTTP: listener.HTTP}
+			sendErr := client.Send(ctx, listenerwire.SendRequest{MessageBody: body, TargetSession: target})
+			act.Sends = append(act.Sends, faultSend(sender, target, sendErr, time.Now().UTC()))
+			closeErr := hop.Close()
+			if answers := hop.Answers(); len(answers) > 0 {
+				act.ListenerStatus = &answers[0]
+			}
+			if closeErr != nil {
+				return fmt.Errorf("the answer hop: %w", closeErr)
+			}
+			act.Stored, err = w.markedMessages(ctx, act.Fence, act.Marker, func(subject string) bool { return onAgentSubject(subject, target) })
+			return err
+		}}},
+		Committed: w.committedRead(false),
+	}
+}
+
+// pauseFormerHolder is paused_former_holder: the role's holder is paused as a communication pause
+// (DisconnectSession: its connection closes and its registrations and frame reads stop, with no
+// deregistration, its epoch, client instance, roles and resume point kept); a third session
+// publishes marked role messages; another session claims the role as the recorded act; the third
+// publishes as many again; and the former holder resumes with its retained identity
+// (ReconnectSession). The role's claim is read from the claim store before and after.
+func (w *loadWorkload) pauseFormerHolder(sessions *workloadSessions) StoreFaultInjector {
+	return StoreFaultInjector{
+		Steps: []StoreFaultStep{{Run: func(ctx context.Context, act *StoreFaultAct) error {
+			role, former, next, sender, err := faultRoleSessions(sessions)
+			if err != nil {
+				return err
+			}
+			act.Role, act.Target, act.Marker = role, former, w.faultMarker("paused_former_holder", act.ActedAt)
+			if act.HoldersBefore, err = w.readRoleClaim(ctx, role); err != nil {
+				return err
+			}
+			if act.Fence, err = w.drainStream(ctx); err != nil {
+				return err
+			}
+			if err := sessions.DisconnectSession(ctx, former); err != nil {
+				return err
+			}
+			act.DisconnectedAt = new(time.Now().UTC())
+			publishMarked(ctx, sessions, act, sender, 0, faultMessages)
+			if err := w.claimRole(ctx, sessions, act, former, next); err != nil {
+				return err
+			}
+			publishMarked(ctx, sessions, act, sender, faultMessages, faultMessages)
+			if err := sessions.ReconnectSession(ctx, former); err != nil {
+				return err
+			}
+			act.ReconnectedAt = new(time.Now().UTC())
+			if act.Stored, err = w.markedMessages(ctx, act.Fence, act.Marker, roleFaultSubject(role, former, next)); err != nil {
+				return err
+			}
+			act.HoldersAfter, err = w.readRoleClaim(ctx, role)
+			return err
+		}}},
+		Committed: w.committedRead(true),
+		Restore:   reconnectTarget(sessions),
+	}
+}
+
+// transferUnreadMail is role_transfer_unread_mail: the role's holder stays connected and
+// registered but reads nothing (an absent answer policy) while a third session publishes marked
+// role messages to it; the read of its session consumer counts those it has not read; another
+// session claims the role as the recorded act, and the listener copies the former holder's unread
+// role messages to the role's kept lane; then the former holder's policy is restored. The role's
+// claim is read from the claim store before and after.
+func (w *loadWorkload) transferUnreadMail(sessions *workloadSessions) StoreFaultInjector {
+	return StoreFaultInjector{
+		Steps: []StoreFaultStep{{Run: func(ctx context.Context, act *StoreFaultAct) error {
+			role, former, next, sender, err := faultRoleSessions(sessions)
+			if err != nil {
+				return err
+			}
+			act.Role, act.Target, act.Marker = role, former, w.faultMarker("role_transfer_unread_mail", act.ActedAt)
+			spec, _ := sessions.spec(former)
+			if act.HoldersBefore, err = w.readRoleClaim(ctx, role); err != nil {
+				return err
+			}
+			if act.Fence, err = w.drainStream(ctx); err != nil {
+				return err
+			}
+			if err := sessions.SetAnswerPolicy(former, AnswerPolicy{Absent: true}); err != nil {
+				return err
+			}
+			act.PolicyBefore = &spec.Policy
+			publishMarked(ctx, sessions, act, sender, 0, faultMessages)
+			owed, err := w.markedMessages(ctx, act.Fence, act.Marker, func(subject string) bool { return onAgentSubject(subject, former) })
+			if err != nil {
+				return err
+			}
+			if act.Unread, err = w.readSessionConsumer(ctx, former, owed); err != nil {
+				return err
+			}
+			if err := w.claimRole(ctx, sessions, act, former, next); err != nil {
+				return err
+			}
+			if act.HoldersAfter, err = w.readRoleClaim(ctx, role); err != nil {
+				return err
+			}
+			if err := sessions.SetAnswerPolicy(former, spec.Policy); err != nil {
+				return err
+			}
+			act.PolicyRestoredAt = new(time.Now().UTC())
+			act.Stored, err = w.markedMessages(ctx, act.Fence, act.Marker, roleFaultSubject(role, former, next))
+			return err
+		}}},
+		Committed: w.committedRead(true),
+		Restore: func(_ context.Context, act StoreFaultAct) error {
+			if act.PolicyBefore == nil || act.PolicyRestoredAt != nil {
+				return nil
+			}
+			return sessions.SetAnswerPolicy(act.Target, *act.PolicyBefore)
+		},
+	}
+}
+
+// expireStream is expired_or_restored_stream. Its first step disconnects a running session that
+// reads its frames, so what is sent to it stays unread, and another session sends it marked
+// messages. faultExpiryWait later, its second step lowers the notification stream's MaxAge to
+// faultExpiryAge with a stream update of the configuration it read, the duplicate window lowered
+// with it where it is longer (the server refuses a window longer than MaxAge), and nothing else
+// changed; the server removes the messages older than that at once, and the step reads the stream
+// again for the removal before the session reconnects. The committed read after the settle reads
+// MaxAge back at its value before the act, for up to two keeper periods.
+func (w *loadWorkload) expireStream(sessions *workloadSessions) StoreFaultInjector {
+	committed := w.committedRead(false)
+	return StoreFaultInjector{
+		Steps: []StoreFaultStep{
+			{Run: func(ctx context.Context, act *StoreFaultAct) error {
+				target := sessions.otherSession()
+				sender := sessions.otherSession(target)
+				if target == "" || sender == "" {
+					return errors.New("expired_or_restored_stream needs two running sessions that read their frames")
+				}
+				act.Target, act.Marker = target, w.faultMarker("expired_or_restored_stream", act.ActedAt)
+				if err := sessions.DisconnectSession(ctx, target); err != nil {
+					return err
+				}
+				act.DisconnectedAt = new(time.Now().UTC())
+				var err error
+				if act.Fence, err = w.drainStream(ctx); err != nil {
+					return err
+				}
+				for i := range faultMessages {
+					sendErr := sessions.ListenerSessions.SendDirect(ctx, sender, target, fmt.Sprintf("%s %d", act.Marker, i))
+					act.Sends = append(act.Sends, faultSend(sender, target, sendErr, time.Now().UTC()))
+				}
+				act.Stored, err = w.markedMessages(ctx, act.Fence, act.Marker, func(subject string) bool { return onAgentSubject(subject, target) })
+				return err
+			}},
+			{After: faultExpiryWait, Run: func(ctx context.Context, act *StoreFaultAct) error {
+				stream, err := w.js.Stream(ctx, bus.Stream)
+				if err != nil {
+					return err
+				}
+				before, err := stream.Info(ctx)
+				if err != nil {
+					return err
+				}
+				read := &StreamExpiryRead{MaxAgeBefore: before.Config.MaxAge, DuplicatesBefore: before.Config.Duplicates, FirstSeqBefore: before.State.FirstSeq,
+					Gone: []uint64{}, Remaining: []uint64{}}
+				act.Expiry = read
+				if read.MaxAgeBefore != 0 && read.MaxAgeBefore <= faultExpiryAge {
+					return fmt.Errorf("the stream's MaxAge %v is already at most %v", read.MaxAgeBefore, faultExpiryAge)
+				}
+				config := before.Config
+				config.MaxAge = faultExpiryAge
+				config.Duplicates = min(config.Duplicates, faultExpiryAge)
+				read.MaxAgeSet, read.DuplicatesSet = config.MaxAge, config.Duplicates
+				if _, err := w.js.UpdateStream(ctx, config); err != nil {
+					return fmt.Errorf("lower the stream's MaxAge: %w", err)
+				}
+				read.LoweredAt = time.Now().UTC()
+				after, err := stream.Info(ctx)
+				if err != nil {
+					return err
+				}
+				read.FirstSeqAfter = after.State.FirstSeq
+				for _, m := range act.Stored {
+					_, err := w.legacy.GetMsg(bus.Stream, m.StreamSeq, nats.Context(ctx))
+					switch {
+					case errors.Is(err, nats.ErrMsgNotFound):
+						read.Gone = append(read.Gone, m.StreamSeq)
+					case err != nil:
+						return fmt.Errorf("read stored message %d: %w", m.StreamSeq, err)
+					default:
+						read.Remaining = append(read.Remaining, m.StreamSeq)
+					}
+				}
+				read.ReadAt = time.Now().UTC()
+				if err := sessions.ReconnectSession(ctx, act.Target); err != nil {
+					return err
+				}
+				act.ReconnectedAt = new(time.Now().UTC())
+				return nil
+			}},
+		},
+		Committed: func(ctx context.Context, act StoreFaultAct) (StoreFaultCommitted, error) {
+			read, err := committed(ctx, act)
+			if err != nil {
+				return read, err
+			}
+			if act.Expiry == nil {
+				return read, errors.New("the act read no MaxAge before it lowered it")
+			}
+			read.MaxAge, err = w.maxAgeRestored(ctx, act.Expiry.MaxAgeBefore)
+			return read, err
+		},
+		Restore: reconnectTarget(sessions),
+	}
+}
+
+// committedRead is a store fault's committed-effect read after the settle: each of the act's
+// stored messages read again by its stream sequence (found, with the event id its body names, or
+// gone, an empty observation; any other answer is missing evidence), and, with keptLane, each
+// message on the role's kept lane after the act's fence whose body carries the marker and that the
+// act did not already hold, a copy the listener made.
+func (w *loadWorkload) committedRead(keptLane bool) func(context.Context, StoreFaultAct) (StoreFaultCommitted, error) {
+	return func(ctx context.Context, act StoreFaultAct) (StoreFaultCommitted, error) {
+		read := StoreFaultCommitted{Messages: []FaultCommittedRead{}, Copies: []FaultMessage{}}
+		held := map[uint64]bool{}
+		for _, m := range act.Stored {
+			held[m.StreamSeq] = true
+			raw, err := w.legacy.GetMsg(bus.Stream, m.StreamSeq, nats.Context(ctx))
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				read.Messages = append(read.Messages, FaultCommittedRead{StreamSeq: m.StreamSeq})
+				continue
+			}
+			if err != nil {
+				read.At = time.Now().UTC()
+				return read, fmt.Errorf("read stored message %d: %w", m.StreamSeq, err)
+			}
+			var envelope listenerwire.Envelope
+			if err := json.Unmarshal(raw.Data, &envelope); err != nil {
+				read.At = time.Now().UTC()
+				return read, fmt.Errorf("stored message %d is no envelope: %w", m.StreamSeq, err)
+			}
+			if envelope.EventID == "" {
+				read.At = time.Now().UTC()
+				return read, fmt.Errorf("stored message %d names no event id", m.StreamSeq)
+			}
+			read.Messages = append(read.Messages, FaultCommittedRead{StreamSeq: m.StreamSeq, Found: true, EventID: envelope.EventID})
+		}
+		if keptLane {
+			copies, err := w.markedMessages(ctx, act.Fence, act.Marker, func(subject string) bool {
+				role, _, ok := bus.ParseKeptRoleSubject(subject)
+				return ok && role == act.Role
+			})
+			for _, m := range copies {
+				if !held[m.StreamSeq] {
+					read.Copies = append(read.Copies, m)
+				}
+			}
+			if err != nil {
+				read.At = time.Now().UTC()
+				return read, fmt.Errorf("the kept-lane scan: %w", err)
+			}
+		}
+		read.At = time.Now().UTC()
+		return read, nil
+	}
+}
+
+// maxAgeRestored reads the stream's MaxAge until it is back at before, each second for up to two
+// keeper periods, and answers the last read: a MaxAge not back by then is recorded, not hidden.
+func (w *loadWorkload) maxAgeRestored(ctx context.Context, before time.Duration) (*MaxAgeRestoreRead, error) {
+	read := &MaxAgeRestoreRead{BeforeS: before.Seconds()}
+	deadline := time.Now().Add(2 * faultKeeperPeriod)
+	for {
+		info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
+		if err != nil {
+			return read, fmt.Errorf("read the stream's MaxAge: %w", err)
+		}
+		read.Reads, read.At, read.ReadS = read.Reads+1, time.Now().UTC(), info.Config.MaxAge.Seconds()
+		read.Restored = info.Config.MaxAge == before
+		if read.Restored || !time.Now().Before(deadline) {
+			return read, nil
+		}
+		if err := workloadSleep(ctx, time.Second); err != nil {
+			return read, err
+		}
+	}
+}
+
+// readListenerMetrics reads GET /metrics of each live listener replica, when ("before" or "after")
+// count_at_send's window, and stores each complete body as the read /metrics-<when>. A refusal,
+// empty body or body-read error is an error, never an empty read or partial snapshot.
+func (w *loadWorkload) readListenerMetrics(ctx context.Context, when string) ([]ListenerMetricsRead, error) {
+	replicas := w.liveReplicas()
+	if len(replicas) == 0 {
+		return nil, errors.New("count_at_send: no live listener to read /metrics of")
+	}
+	reads := make([]ListenerMetricsRead, 0, len(replicas))
+	for _, replica := range replicas {
+		client := w.clients[replica.InstanceID]
+		if client == nil {
+			return reads, fmt.Errorf("count_at_send: listener %s has no client", replica.InstanceID)
+		}
+		body, err := client.Metrics(ctx)
+		at := time.Now().UTC()
+		if err != nil {
+			return reads, fmt.Errorf("count_at_send: listener %s's /metrics %s the window: %w", replica.InstanceID, when, err)
+		}
+		if len(body) == 0 {
+			return reads, fmt.Errorf("count_at_send: listener %s answered an empty /metrics %s the window", replica.InstanceID, when)
+		}
+		ref, err := w.storeRead(ctx, replica.InstanceID, "/metrics-"+when, body)
+		if err != nil {
+			return reads, err
+		}
+		reads = append(reads, ListenerMetricsRead{InstanceID: replica.InstanceID, At: at, Body: body, Object: ref})
+	}
+	return reads, nil
+}
+
+// countAtSendBuild refuses unless every live listener generation runs a build whose tags hold
+// faultBuildTag, and answers each such build's identity: its program, its commit or digest, its
+// tags and its binary's SHA-256 from the run's build results, with the instances that run it.
+func (w *loadWorkload) countAtSendBuild() (any, error) {
+	replicas := w.liveReplicas()
+	if len(replicas) == 0 {
+		return nil, errors.New("count_at_send: no live listener")
+	}
+	w.oc.Recorder.mu.Lock()
+	results := slices.Clone(w.oc.Recorder.builds)
+	w.oc.Recorder.mu.Unlock()
+	type taggedBuild struct {
+		Program      string   `json:"program"`
+		Commit       *string  `json:"commit"`
+		Digest       *string  `json:"digest"`
+		Tags         []string `json:"tags"`
+		BinarySHA256 string   `json:"binary_sha256"`
+		Instances    []string `json:"instances"`
+	}
+	var builds []taggedBuild
+	for _, replica := range replicas {
+		program, _, ok := w.generationOf(replica.InstanceID)
+		if !ok {
+			return nil, fmt.Errorf("count_at_send: listener %s is no generation of the run", replica.InstanceID)
+		}
+		index := slices.IndexFunc(results, func(r BuildResult) bool { return r.Program == program.Program })
+		if index < 0 {
+			return nil, fmt.Errorf("count_at_send: listener %s runs no recorded build of %s", replica.InstanceID, program.Program)
+		}
+		result := results[index]
+		if !slices.Contains(result.Tags, faultBuildTag) {
+			return nil, fmt.Errorf("count_at_send: listener %s runs the %s build with tags %v, without %s", replica.InstanceID, result.Program, result.Tags, faultBuildTag)
+		}
+		if result.BinarySHA256 == nil {
+			return nil, fmt.Errorf("count_at_send: the %s build records no binary SHA-256", result.Program)
+		}
+		if i := slices.IndexFunc(builds, func(b taggedBuild) bool { return b.Program == result.Program }); i >= 0 {
+			builds[i].Instances = append(builds[i].Instances, replica.InstanceID)
+			continue
+		}
+		builds = append(builds, taggedBuild{Program: result.Program, Commit: result.Commit, Digest: result.Digest, Tags: result.Tags,
+			BinarySHA256: *result.BinarySHA256, Instances: []string{replica.InstanceID}})
+	}
+	return builds, nil
+}
+
 // programConnectionName is the NATS connection name of a program's generation: the record's
 // connection_names, and the client the audit tally files that program's calls under.
 func programConnectionName(program RunProgram, generation RunGeneration) string {
 	return "envoy-" + program.Program + " " + generation.InstanceID
+}
+
+// auditConnectionName is the NATS connection name of the audit run's connection pinned to server.
+func auditConnectionName(server string) string {
+	return HarnessAuditUser + "-" + server
+}
+
+// sessionConnectionName is the NATS connection name of session id's own connection.
+func sessionConnectionName(id string) string {
+	return "session " + id
 }
 
 // workloadAudit is the audit run of a run with audit (RunFile.Audit): its tally, the reads it
@@ -2692,8 +3691,8 @@ func connectPinnedAudit(cfg AuditConnectionConfig, sink AuditSink) (AuditConn, e
 }
 
 // startAudit begins the audit run before any program starts: one connection to each server as
-// harness-audit, pinned to that server's own client port, readiness (Q1; knob
-// audit_skip_readiness has the first /varz read go before it) and each server's quiet point (Q3).
+// harness-audit, pinned to that server's own client port, readiness and each server's quiet point.
+// The audit_skip_readiness knob makes the first /varz read precede readiness.
 // It sets w.audit before anything can fail, so its caller closes what it opened.
 func (w *loadWorkload) startAudit(ctx context.Context) error {
 	spec, knobs := w.oc.Run.Run.Audit, w.oc.Run.Run.Knobs
@@ -2723,12 +3722,12 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 	}
 	known := map[string]string{HarnessAdminUser: ProgramHarness, HarnessSysUser: ProgramHarness, HarnessNOJSUser: ProgramHarness}
 	for _, name := range names {
-		known[HarnessAuditUser+"-"+name] = ProgramHarness
+		known[auditConnectionName(name)] = ProgramHarness
 	}
 	for _, program := range w.oc.Run.Run.Programs {
 		kind := ProgramListener
 		switch {
-		case program.Program == "dispatch":
+		case program.Program == programDispatch:
 			kind = ProgramDispatch
 		case program.Edge:
 			kind = ProgramEdge
@@ -2739,7 +3738,7 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 	}
 	for _, user := range w.auth.Users {
 		if user.Program == ProgramSession {
-			known["session "+user.InstanceID] = ProgramSession
+			known[sessionConnectionName(user.InstanceID)] = ProgramSession
 		}
 	}
 	pending := AuditConnectionConfig{User: HarnessAuditUser, Password: w.secret}
@@ -2747,7 +3746,7 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 		pending.PendingMsgs, pending.PendingBytes = spec.PendingLimits.Msgs, spec.PendingLimits.Bytes
 	}
 	if value, ok := knobs["audit_pending_limit"]; ok {
-		limit, err := eventCount(map[string]any{"value": value}, "value", 0)
+		limit, err := knobCount(value)
 		if err != nil || limit == 0 {
 			return fmt.Errorf("load audit: knob audit_pending_limit %v is not a count above 0", value)
 		}
@@ -2799,7 +3798,7 @@ func (a *workloadAudit) close() {
 	}
 }
 
-// finishAudit ends the audit run in the common finalization order (D1): it stops every program,
+// finishAudit ends the audit run in the common finalization order: it stops every program,
 // awaits each one's Wait result, both EOFs and its spool's flush, closes the harness's own
 // connection, whose stream observer sends JetStream API requests, and only then drains each
 // server, reads its system VARZ and takes its marker (DrainAndClose), which also stores
@@ -2827,6 +3826,97 @@ func (w *loadWorkload) runEndStop(ctx context.Context) error {
 		return err
 	}
 	return w.emit(ctx, "event", record)
+}
+
+// evaluatorStopBound bounds the evaluator's stop at a return before the run's end: Prometheus's
+// last read and its exit at SIGTERM.
+const evaluatorStopBound = 30 * time.Second
+
+// workloadEvaluator is the run's rule evaluator (evaluator.go) and the reads of its Prometheus,
+// which run on a goroutine of their own from the evaluator's start to its stop.
+type workloadEvaluator struct {
+	engine  *Evaluator
+	started bool
+	stopped bool
+	cancel  context.CancelFunc
+	read    chan error
+}
+
+// prepareEvaluator fetches the Prometheus release the harness checkout's `promtool` row pins,
+// writes the evaluator's render and configuration with a target for each program generation the
+// run starts (its first generation started) and the run file's rule_overrides, and records the
+// rules and the release in the harness's identity. It starts nothing.
+func (w *loadWorkload) prepareEvaluator(ctx context.Context) error {
+	checkout := w.opts.HarnessCheckout
+	if checkout == "" {
+		top, err := exec.CommandContext(ctx, "git", "-C", w.opts.RepoDir, "rev-parse", "--show-toplevel").Output()
+		if err != nil {
+			return fmt.Errorf("load workload: the harness checkout: %w", err)
+		}
+		checkout = strings.TrimSpace(string(top))
+	}
+	prometheus, err := FetchPrometheus(ctx, checkout, filepath.Join(w.oc.WorkDir, "prometheus", "prometheus"), w.opts.PrometheusFetch)
+	if err != nil {
+		return err
+	}
+	var targets []ScrapeTarget
+	for _, program := range w.oc.Run.Run.Programs {
+		if program.Program == programDispatch && !w.oc.Run.Dispatch {
+			continue
+		}
+		for i, generation := range program.Generations {
+			targets = append(targets, ScrapeTarget{Program: program.Program, InstanceID: generation.InstanceID, Address: generation.Address, Started: i == 0})
+		}
+	}
+	engine, err := NewEvaluator(EvaluatorConfig{
+		Checkout: checkout, WorkDir: w.oc.WorkDir, Prometheus: prometheus, Targets: targets,
+		Overrides: w.oc.Run.Run.RuleOverrides, Start: w.oc.Recorder.StartChild, HTTP: w.opts.HTTP,
+		Address: w.opts.PrometheusAddress,
+	})
+	if err != nil {
+		return err
+	}
+	w.evaluator = &workloadEvaluator{engine: engine}
+	w.oc.Recorder.Harness.Rules, w.oc.Recorder.Harness.Prometheus = engine.HarnessRules(), prometheus.Identity()
+	return nil
+}
+
+// startEvaluator starts the evaluator once the programs are up and their routes probed, stores
+// each /metrics body it read at the start as metrics/<instance id>-0.prom, and reads Prometheus's
+// answers on a goroutine of their own until the evaluator's stop.
+func (w *loadWorkload) startEvaluator(ctx context.Context) error {
+	e := w.evaluator
+	if err := e.engine.Start(ctx); err != nil {
+		return err
+	}
+	e.started = true
+	for _, m := range e.engine.Record().MetricsAtStart {
+		if m.Body == nil {
+			continue
+		}
+		if _, err := w.oc.Recorder.Store.InsertOnce(ctx, "metrics/"+m.InstanceID+"-0.prom", octetStream, m.Body); err != nil {
+			return err
+		}
+	}
+	readCtx, cancel := context.WithCancel(ctx)
+	e.cancel, e.read = cancel, make(chan error, 1)
+	go func() { e.read <- e.engine.Read(readCtx) }()
+	return nil
+}
+
+// stop ends the evaluator's reads, awaits their end and stops its Prometheus, once, answering the
+// reads' error joined with the stop's. It is nothing for a run that prepared no evaluator.
+func (e *workloadEvaluator) stop(ctx context.Context) error {
+	if e == nil || e.stopped {
+		return nil
+	}
+	e.stopped = true
+	var err error
+	if e.read != nil {
+		e.cancel()
+		err = <-e.read
+	}
+	return errors.Join(err, e.engine.Stop(ctx))
 }
 
 // programChildren are the processes of every program generation the run started.
@@ -2957,7 +4047,7 @@ func stepHasDrive(events []ScheduledEvent) bool {
 func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, schedule Schedule, bindRole func(context.Context, string, string) error) *DriveHooks {
 	hooks := &DriveHooks{Knobs: w.oc.Run.Run.Knobs, Interest: w.interestHooks(), Handback: w.handbackHooks(e), RoleLane: w.roleLaneHooks()}
 	for _, build := range w.oc.Run.Builds {
-		if build.Program == "listener" {
+		if build.Program == programListener {
 			hooks.Build = cmp.Or(build.Digest, build.Commit)
 			break
 		}
@@ -2973,18 +4063,15 @@ func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, s
 		}
 		return child.Snapshot(ctx, reader)
 	}
-	hooks.Publish = func(_ context.Context, subject string, data []byte) error {
-		if err := w.conn.Publish(subject, data); err != nil {
-			return err
-		}
-		return w.conn.FlushTimeout(5 * time.Second)
+	hooks.Publish = func(ctx context.Context, subject string, data []byte) error {
+		return w.publishFlushed(ctx, w.conn, subject, data)
 	}
 	if len(schedule.Roles) > 0 {
 		role := schedule.Roles[0]
-		hooks.Role.Key = fmt.Sprintf("load-role-%d", role.ID)
+		hooks.Role.Key = scheduleRoleID(role.ID)
 		for _, session := range schedule.Sessions {
 			if session.ID != role.Session {
-				hooks.Role.OtherSessionSubject = contracts.LegacyAgentSubject(fmt.Sprintf("load-session-%08d", session.ID))
+				hooks.Role.OtherSessionSubject = contracts.LegacyAgentSubject(scheduleSessionID(session.ID))
 				break
 			}
 		}
@@ -3011,7 +4098,7 @@ func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, s
 // driveLogChild is the process whose log a drive of program reads: the first listener the
 // sessions can be assigned to, or the first generation of Dispatch.
 func (w *loadWorkload) driveLogChild(program string) *ProcessSpool {
-	if program == "listener" {
+	if program == programListener {
 		if replicas := w.liveReplicas(); len(replicas) > 0 {
 			return w.children[replicas[0].InstanceID]
 		}
@@ -3179,9 +4266,8 @@ func (w *loadWorkload) roleHolderKill(ctx context.Context, e *EventContext, sess
 	if _, err := w.drainStream(ctx); err != nil {
 		return reads, err
 	}
-	own := contracts.LegacyAgentSubject(holder)
-	for _, message := range w.tracker.Stored() {
-		if message.StreamSeq > before && message.EventID != "" && (message.Subject == own || strings.HasPrefix(message.Subject, "notifications.agent.") && strings.HasSuffix(message.Subject, "."+holder)) {
+	for _, message := range w.tracker.StoredAfter(before) {
+		if message.EventID != "" && onAgentSubject(message.Subject, holder) {
 			reads.Owed = append(reads.Owed, message.EventID)
 		}
 	}
@@ -3203,7 +4289,7 @@ func (w *loadWorkload) roleHolderKill(ctx context.Context, e *EventContext, sess
 		if _, err := w.drainStream(ctx); err != nil {
 			return reads, err
 		}
-		reads.Received = w.receivedCopies(sessions, next, func(message StoredMessage) bool { return owed[message.EventID] })
+		reads.Received = w.receivedCopies(sessions, next, before, func(message StoredMessage) bool { return owed[message.EventID] })
 		got := map[string]bool{}
 		for _, received := range reads.Received {
 			got[received.EventID] = true
@@ -3217,11 +4303,12 @@ func (w *loadWorkload) roleHolderKill(ctx context.Context, e *EventContext, sess
 	}
 }
 
-// receivedCopies are the frames receiver read of the stored messages match takes, each under its
-// stored message's event id, with kept_lane as the path of a copy from a role's kept lane.
-func (w *loadWorkload) receivedCopies(sessions *workloadSessions, receiver string, match func(StoredMessage) bool) []DriveMessage {
+// receivedCopies are the frames receiver read of the stored messages after sequence after that
+// match takes, each under its stored message's event id, with kept_lane as the path of a copy from
+// a role's kept lane.
+func (w *loadWorkload) receivedCopies(sessions *workloadSessions, receiver string, after uint64, match func(StoredMessage) bool) []DriveMessage {
 	stored := map[uint64]StoredMessage{}
-	for _, message := range w.tracker.Stored() {
+	for _, message := range w.tracker.StoredAfter(after) {
 		if match(message) {
 			stored[message.StreamSeq] = message
 		}
@@ -3250,13 +4337,17 @@ func (w *loadWorkload) roleCopies(ctx context.Context, e *EventContext, sessions
 	other := strings.TrimPrefix(role.OtherSessionSubject, "notifications.agent.")
 	kept := bus.KeptRoleSubject(role.Key)
 	names := map[uint64]bool{}
+	// scanned is the last stored message a scan has read: the next scan reads only those after it,
+	// since the tracker records each message once, in stream order.
+	var scanned uint64
 	deadline := time.Now().Add(e.bound())
 	for {
 		if _, err := w.drainStream(ctx); err != nil {
 			return copies, err
 		}
-		for _, message := range w.tracker.Stored() {
-			if _, read := names[message.StreamSeq]; read || (message.Subject != role.OtherSessionSubject && message.Subject != kept) {
+		for _, message := range w.tracker.StoredAfter(scanned) {
+			scanned = message.StreamSeq
+			if message.Subject != role.OtherSessionSubject && message.Subject != kept {
 				continue
 			}
 			raw, err := w.legacy.GetMsg(bus.Stream, message.StreamSeq, nats.Context(ctx))
@@ -3272,9 +4363,9 @@ func (w *loadWorkload) roleCopies(ctx context.Context, e *EventContext, sessions
 			}
 			return copies
 		}
-		copies.Session = named(w.receivedCopies(sessions, other, match))
+		copies.Session = named(w.receivedCopies(sessions, other, 0, match))
 		_, holder := sessions.drivenRole()
-		copies.KeptLane = slices.DeleteFunc(named(w.receivedCopies(sessions, holder, match)), func(m DriveMessage) bool { return m.Path != "kept_lane" })
+		copies.KeptLane = slices.DeleteFunc(named(w.receivedCopies(sessions, holder, 0, match)), func(m DriveMessage) bool { return m.Path != "kept_lane" })
 		if len(copies.KeptLane) > 0 || !time.Now().Before(deadline) {
 			return copies, nil
 		}
@@ -3288,32 +4379,25 @@ func (w *loadWorkload) roleCopies(ctx context.Context, e *EventContext, sessions
 func (s *workloadSessions) drivenRole() (string, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	names := make([]string, 0, len(s.roles))
-	for name := range s.roles {
-		names = append(names, name)
-	}
+	names := slices.Sorted(maps.Keys(s.roles))
 	if len(names) == 0 {
 		return "", ""
 	}
-	slices.Sort(names)
 	return names[0], s.roles[names[0]]
 }
 
-// otherSession is the first running session, by id, other than except that reads its frames.
-func (s *workloadSessions) otherSession(except string) string {
+// otherSession is the first running session, by id, other than each of except, that reads its
+// frames.
+func (s *workloadSessions) otherSession(except ...string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ids := make([]string, 0, len(s.specs))
+	var first string
 	for id, spec := range s.specs {
-		if id != except && !spec.Policy.Absent {
-			ids = append(ids, id)
+		if id != "" && !slices.Contains(except, id) && !spec.Policy.Absent && (first == "" || id < first) {
+			first = id
 		}
 	}
-	if len(ids) == 0 {
-		return ""
-	}
-	slices.Sort(ids)
-	return ids[0]
+	return first
 }
 
 // The waits and names of the drives that hold a request in process or fail one.
@@ -3625,11 +4709,10 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 	if target == "" {
 		return reads, errors.New("no running session reads its frames")
 	}
-	u, err := url.Parse(w.questionURL)
+	base, err := w.dispatchBase()
 	if err != nil {
 		return reads, err
 	}
-	base := u.Scheme + "://" + u.Host
 	raw, _, err := w.call(ctx, http.MethodPost, base+"/api/v1/issues", map[string]any{
 		"project": "LOAD", "title": "held_first_delivery_mention " + target, "force": true,
 		"spec": "# held_first_delivery_mention\n\nThe first delivery of this issue's event to " + target + " is held.\n",
@@ -3676,22 +4759,26 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 	if err := sessions.SetAnswerPolicy(target, policy); err != nil {
 		return reads, err
 	}
-	since := func(message StoredMessage) bool {
-		return message.StreamSeq > before && message.EventID != "" && onAgentSubject(message.Subject, target)
+	// toTarget is whether a message with an event id is on target's agent subject; the reads take
+	// those stored since the drive began, after before.
+	toTarget := func(message StoredMessage) bool {
+		return message.EventID != "" && onAgentSubject(message.Subject, target)
 	}
 	deadline := time.Now().Add(e.bound())
 	for {
 		if _, err := w.drainStream(ctx); err != nil {
 			return reads, err
 		}
-		first, firstSeq := "", uint64(0)
-		for _, message := range w.tracker.Stored() {
-			if since(message) && (first == "" || message.StreamSeq < firstSeq) {
-				first, firstSeq = message.EventID, message.StreamSeq
+		// The held delivery is the first such message: the tracker records them in stream order.
+		first := ""
+		for _, message := range w.tracker.StoredAfter(before) {
+			if toTarget(message) {
+				first = message.EventID
+				break
 			}
 		}
 		reads.HeldDelivery, reads.StoredMention = []DriveMessage{}, []DriveMessage{}
-		for _, received := range w.receivedCopies(sessions, target, since) {
+		for _, received := range w.receivedCopies(sessions, target, before, toTarget) {
 			if received.EventID == first {
 				reads.HeldDelivery = append(reads.HeldDelivery, received)
 			} else {
@@ -3787,7 +4874,7 @@ func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
 			}
 			envelope := listenerwire.Envelope{EventID: eventID, TraceID: eventID, Source: "agent", SourceEventID: eventID,
 				Topic: subject, DedupeKey: eventID, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "takeover_stalled_handback"}
-			if _, err := w.js.Publish(ctx, subject, workloadRaw(envelope)); err != nil {
+			if err := w.publishStored(ctx, subject, workloadRaw(envelope)); err != nil {
 				return fmt.Errorf("store the held message: %w", err)
 			}
 			hold, err = nats.Connect(proxy.URL(), nats.Name("harness-drive handback hold"), nats.Timeout(5*time.Second), nats.NoReconnect())
@@ -3821,7 +4908,9 @@ func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
 			}
 			conn, message := hold, held
 			// The goroutine's writes end only when the drive closes the stalled proxy, so their
-			// errors answer nobody: the reads say whether the -NAK reached the server.
+			// errors answer nobody: the reads say whether the -NAK reached the server. The filler
+			// is no recorded publish: it fills the stalled socket, and no answer of the server
+			// ends it.
 			go func() {
 				_ = conn.Publish("notifications.load.drive.handback.filler", bytes.Repeat([]byte("x"), driveHandbackFiller))
 				_ = message.Nak()
@@ -4000,14 +5089,12 @@ func (w *loadWorkload) twoFailedRequests(ctx context.Context) (answers []DriveAn
 	errs := make([]error, len(requests))
 	var wg sync.WaitGroup
 	for i, r := range requests {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			requestCtx, cancel := context.WithTimeout(ctx, driveRequestWait)
 			defer cancel()
 			answers[i] = DriveAnswer{Request: r.request, Subject: r.subject, At: time.Now().UTC()}
 			_, errs[i] = conn.RequestWithContext(requestCtx, r.subject, r.data)
-		}()
+		})
 	}
 	wg.Wait()
 	mu.Lock()
@@ -4141,7 +5228,7 @@ func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventConte
 		envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id, Topic: topic, DedupeKey: id,
 			IssuedAt: time.Now().UnixMilli(), PayloadSummary: "webhook_replay_in_process delivery exception", Payload: driveUnreadableMode}
 		exception.At = time.Now().UTC()
-		if _, err := w.js.Publish(ctx, topic, workloadRaw(envelope)); err != nil {
+		if err := w.publishStored(ctx, topic, workloadRaw(envelope)); err != nil {
 			return fmt.Errorf("store the message whose delivery exception is made in process: %w", err)
 		}
 		return nil

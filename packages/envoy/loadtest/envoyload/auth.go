@@ -1,6 +1,6 @@
 package envoyload
 
-// auth.go is the harness's NATS authorization (H5, H5a): the static users of each account of the
+// auth.go is the harness's NATS authorization: the static users of each account of the
 // harness's cluster, each holding a grant natsgrant builds, written as one file of users for each
 // account, which RenderServerConfig's AuthIncludePath includes inside that account's block of
 // nats.conf. A reload rewrites the files alone and sends the servers SIGHUP (NodeSupervisor.Reload),
@@ -55,7 +55,7 @@ const (
 // The harness's own users.
 const (
 	// HarnessUser is the harness's user in ENVOY that reads: JetStream's account info and the
-	// census bucket (natsgrant.KVRead of bus.CensusBucket).
+	// census bucket (harnessKVReads of bus.CensusBucket).
 	HarnessUser = "harness"
 	// HarnessAdminUser is the harness's user in ENVOY that sets up and drives a run: every
 	// subject of the account.
@@ -79,6 +79,22 @@ const (
 	// sysVarzRequest is the system account's VARZ request of any server.
 	sysVarzRequest = "$SYS.REQ.SERVER.*.VARZ"
 )
+
+// harnessKVReads are the calls a reader of one bucket makes and nothing that writes it: the
+// bucket's stream info, direct and stream message gets, its watchers' consumer create and delete,
+// and their flow-control replies. It holds no write to a key and no create or update of the
+// bucket's stream, so the harness's reading user can neither change an entry nor make the bucket.
+func harnessKVReads(bucket string) []string {
+	stream := authKVStream + bucket
+	return []string{
+		authJSAPI + "STREAM.INFO." + stream,
+		authJSAPI + "DIRECT.GET." + stream + ".>",
+		authJSAPI + "STREAM.MSG.GET." + stream,
+		authJSAPI + "CONSUMER.CREATE." + stream + ".>",
+		authJSAPI + "CONSUMER.DELETE." + stream + ".>",
+		"$JS.FC." + stream + ".>",
+	}
+}
 
 // authInstanceID is the form of an instance id: one word a user name and a connection name can
 // carry, as l0.g1 for the second generation of the first listener.
@@ -131,17 +147,7 @@ func NewListenerGenerationUser(instanceID, machineID, password string) (AuthUser
 	if err := checkGeneration(ProgramListener, instanceID, machineID); err != nil {
 		return AuthUserSpec{}, err
 	}
-	return AuthUserSpec{
-		Name:        ProgramListener + "-" + instanceID,
-		Password:    password,
-		Account:     AccountENVOY,
-		Permissions: natsgrant.Listener(machineID),
-		Program:     ProgramListener,
-		InstanceID:  instanceID,
-		MachineID:   machineID,
-		InboxPrefix: defaultInboxPrefix,
-		Measured:    true,
-	}, nil
+	return generationUser(ProgramListener, instanceID, machineID, password, defaultInboxPrefix, natsgrant.Listener(machineID)), nil
 }
 
 // NewWebhookListenerGenerationUser is the user of one generation, instanceID, of an
@@ -151,17 +157,7 @@ func NewWebhookListenerGenerationUser(instanceID, machineID, password string) (A
 	if err := checkGeneration(ProgramListener, instanceID, machineID); err != nil {
 		return AuthUserSpec{}, err
 	}
-	return AuthUserSpec{
-		Name:        ProgramListener + "-" + instanceID,
-		Password:    password,
-		Account:     AccountENVOY,
-		Permissions: natsgrant.WebhookListener(machineID),
-		Program:     ProgramListener,
-		InstanceID:  instanceID,
-		MachineID:   machineID,
-		InboxPrefix: defaultInboxPrefix,
-		Measured:    true,
-	}, nil
+	return generationUser(ProgramListener, instanceID, machineID, password, defaultInboxPrefix, natsgrant.WebhookListener(machineID)), nil
 }
 
 // NewEdgeGenerationUser is the user of one generation, instanceID, of the edge listener as machine
@@ -176,17 +172,7 @@ func NewEdgeGenerationUser(instanceID, machineID string, projects []string, pass
 	if err != nil {
 		return AuthUserSpec{}, fmt.Errorf("envoyload: edge generation %s: %w", instanceID, err)
 	}
-	return AuthUserSpec{
-		Name:        ProgramEdge + "-" + instanceID,
-		Password:    password,
-		Account:     AccountENVOY,
-		Permissions: grant,
-		Program:     ProgramEdge,
-		InstanceID:  instanceID,
-		MachineID:   machineID,
-		InboxPrefix: natsgrant.EdgeInboxPrefix(machineID),
-		Measured:    true,
-	}, nil
+	return generationUser(ProgramEdge, instanceID, machineID, password, natsgrant.EdgeInboxPrefix(machineID), grant), nil
 }
 
 // NewDispatchGenerationUser is the user of one generation, instanceID, of envoy-dispatch and the
@@ -195,17 +181,24 @@ func NewDispatchGenerationUser(instanceID, machineID, password string) (AuthUser
 	if err := checkGeneration(ProgramDispatch, instanceID, machineID); err != nil {
 		return AuthUserSpec{}, err
 	}
+	return generationUser(ProgramDispatch, instanceID, machineID, password, defaultInboxPrefix, natsgrant.Dispatch(machineID)), nil
+}
+
+// generationUser is the measured user of one generation, instanceID, of program as machine
+// machineID, in ENVOY: it holds grant, and its connections take inboxPrefix. The caller has checked
+// the generation (checkGeneration).
+func generationUser(program, instanceID, machineID, password, inboxPrefix string, grant natsgrant.Permissions) AuthUserSpec {
 	return AuthUserSpec{
-		Name:        ProgramDispatch + "-" + instanceID,
+		Name:        program + "-" + instanceID,
 		Password:    password,
 		Account:     AccountENVOY,
-		Permissions: natsgrant.Dispatch(machineID),
-		Program:     ProgramDispatch,
+		Permissions: grant,
+		Program:     program,
 		InstanceID:  instanceID,
 		MachineID:   machineID,
-		InboxPrefix: defaultInboxPrefix,
+		InboxPrefix: inboxPrefix,
 		Measured:    true,
-	}, nil
+	}
 }
 
 // NewSessionUser is the user of the simulated session sessionID: natsgrant.Session, in ENVOY, as
@@ -235,7 +228,7 @@ func NewHarnessUsers(password string, includeNOJS bool) []AuthUserSpec {
 	}
 	users := []AuthUserSpec{
 		harness(HarnessUser, AccountENVOY, natsgrant.Permissions{
-			Publish:   append([]string{authJSAPI + "INFO"}, natsgrant.KVRead(bus.CensusBucket)...),
+			Publish:   append([]string{authJSAPI + "INFO"}, harnessKVReads(bus.CensusBucket)...),
 			Subscribe: []string{authInboxes},
 		}),
 		harness(HarnessAdminUser, AccountENVOY, natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}),
@@ -486,7 +479,7 @@ func DenyPublishSubjects(spec AuthClusterSpec, name string, subjects ...string) 
 		return AuthClusterSpec{}, errors.New("envoyload: a deny names at least one subject")
 	}
 	for _, subject := range subjects {
-		if !authSubject(subject) || strings.Contains(subject, " ") {
+		if !authWord(subject) {
 			return AuthClusterSpec{}, fmt.Errorf("envoyload: %q is no publish subject a deny can name", subject)
 		}
 	}

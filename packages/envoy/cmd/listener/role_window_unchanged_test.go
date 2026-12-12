@@ -50,7 +50,7 @@ func newWindowRig(t *testing.T) *windowRig {
 	t.Cleanup(client.Close)
 	clock := clocktest.New(time.Now())
 	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(windowBucketAge), session.WithSessionClock(clock.Now))
-	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config)
+	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
