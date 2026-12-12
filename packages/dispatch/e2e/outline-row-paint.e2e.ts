@@ -6,17 +6,25 @@ import type { Locator, Page } from "@playwright/test";
 import { createComment, editArtifact, getArtifactText } from "./api";
 import { documentTransport, selectTextIn } from "./editor";
 import { nextFrames } from "./frames";
-import { gotoIssue, phase } from "./issue-page";
+import { closeDetails, gotoIssue, marginShell, openDetails, phase } from "./issue-page";
 import {
   type BoxPixels,
   expectOpeningLanded,
   nodeRow,
+  nodeRows,
   readBoxPixels,
   unfoldEveryBranch,
 } from "./issue-page-g";
 import { caretInNode, SHAPE_CONTRAST, shapesPainted } from "./issue-page-i";
+import { composerField } from "./issue-page-l";
 import type { Box } from "./layout";
-import { seedOutlineKinds, seedOutlineSelection, seedOutlineStanding } from "./outline-row-seed";
+import {
+  seedOutlineDirectMarks,
+  seedOutlineKinds,
+  seedOutlineSelection,
+  seedOutlineStanding,
+  seedOutlineTime,
+} from "./outline-row-seed";
 import { expect, test } from "./test";
 
 type Scheme = "light" | "dark";
@@ -346,6 +354,21 @@ async function outsideControl(page: Page) {
   return page.locator("[data-outline-paint-outside]");
 }
 
+async function recordBodyAtClicks(control: Locator, row: Locator) {
+  const id = await row.getAttribute("data-node-id");
+  expect(id).not.toBeNull();
+  await control.evaluate((element, nodeId) => {
+    const bodies: boolean[] = [];
+    element.addEventListener("click", () => {
+      const row = Array.from(document.querySelectorAll("[data-node-row]")).find(
+        (candidate) => candidate.getAttribute("data-node-id") === nodeId
+      );
+      bodies.push(row?.querySelector("[data-node-body]") !== null && row !== undefined);
+      (element as HTMLElement).dataset.outlinePaintClickBodies = JSON.stringify(bodies);
+    });
+  }, id);
+}
+
 async function holdOn(control: Locator) {
   const box = await boxOf(control);
   await control.page().mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -365,6 +388,7 @@ async function letGo(page: Page) {
 async function markOn(row: Locator, scheme: Scheme, checkpoint: string) {
   await row.focus();
   await expect(row).toBeFocused();
+  await expect(row.locator("[data-node-body]")).toHaveCount(1);
   await row.page().mouse.move(0, 0);
   await expectSelection(row, scheme, true, checkpoint);
   await expectWords(
@@ -383,23 +407,37 @@ for (const scheme of ["light", "dark"] as const) {
     }) => {
       await phase(
         browser,
-        () => seedOutlineSelection(),
+        seedOutlineDirectMarks,
         async (page, seeded) => {
           await page.emulateMedia({ colorScheme: scheme });
           await gotoIssue(page, `/issues/${seeded.key}/conversation`);
           await expectOpeningLanded(page);
           const row = nodeRow(page, seeded.first);
           const outside = await outsideControl(page);
+          await expect(page.locator('[data-node-type="comment"]')).toHaveCount(2);
+          await expect(row.locator("[data-node-words]")).toHaveText("The first words.");
+          await expect(nodeRow(page, seeded.second).locator("[data-node-words]")).toHaveText(
+            "The second words."
+          );
           await outside.focus();
           const baseline = await expectSelection(row, scheme, false, "unmarked-baseline");
           await page.keyboard.press("Tab");
           await markOn(row, scheme, "1063-marked-before");
           await expectKeyboardRing(row, scheme, true, "1063-actual-keyboard-ring");
+          await recordBodyAtClicks(outside, row);
           const left = await row
             .locator("[data-node-words]")
             .evaluate((element) => element.getBoundingClientRect().left);
           await holdOn(outside);
+          await expect(row.locator("[data-node-body]")).toHaveCount(1);
+          await expect(row.locator("[data-row-acts]")).toHaveCount(1);
           await expectSelection(row, scheme, true, "1063-retained-on-outside-control");
+          await expectWords(
+            row.locator("[data-node-words]"),
+            "text",
+            scheme,
+            "1063-retained-on-outside-control-words"
+          );
           await expectKeyboardRing(row, scheme, false, "1063-no-ring-on-retained-selection");
           expect(
             await row
@@ -407,7 +445,10 @@ for (const scheme of ["light", "dark"] as const) {
               .evaluate((element) => element.getBoundingClientRect().left)
           ).toBe(left);
           await letGo(page);
+          await expect(outside).toHaveAttribute("data-outline-paint-click-bodies", "[true]");
+          await expect(outside).toBeFocused();
           await expect(row.locator("[data-node-body]")).toHaveCount(0);
+          await expect(row.locator("[data-row-acts]")).toHaveCount(0);
           const released = await expectSelection(row, scheme, false, "1063-released");
           for (const constituent of ["fill", "enclosure", "leading"] as const) {
             expect(
@@ -418,10 +459,14 @@ for (const scheme of ["light", "dark"] as const) {
 
           await markOn(row, scheme, "1088-marked-before-Tab");
           await page.keyboard.press("w");
-          await expect(row.locator("[data-row-report]")).toBeVisible();
+          await expect(row.locator("[data-row-report]")).toHaveText(
+            "No decision is recorded behind this row."
+          );
           await page.keyboard.press("Tab");
-          await expect(row).not.toBeFocused();
+          await expect(composerField(page)).toBeFocused();
           await expect(row.locator("[data-row-report]")).toHaveCount(0);
+          await expect(row.locator("[data-node-body]")).toHaveCount(0);
+          await expect(row.locator("[data-row-acts]")).toHaveCount(0);
           await expectSelection(row, scheme, false, "1100-released-by-Tab");
 
           await markOn(row, scheme, "1286-marked-before-blur");
@@ -437,15 +482,25 @@ for (const scheme of ["light", "dark"] as const) {
             document.body.append(plain);
           });
           const plain = page.locator("[data-outline-paint-plain]");
+          await recordBodyAtClicks(plain, row);
           const box = await boxOf(plain);
           await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
           await page.mouse.down();
           await expect
             .poll(() => page.evaluate(() => document.activeElement === document.body))
             .toBe(true);
+          await expect(row.locator("[data-node-body]")).toHaveCount(1);
           await expectSelection(row, scheme, true, "1286-retained-with-no-control");
+          await expectWords(
+            row.locator("[data-node-words]"),
+            "text",
+            scheme,
+            "1286-retained-with-no-control-words"
+          );
           await letGo(page);
+          await expect(plain).toHaveAttribute("data-outline-paint-click-bodies", "[true]");
           await expect(row.locator("[data-node-body]")).toHaveCount(0);
+          await expect(row.locator("[data-row-acts]")).toHaveCount(0);
           await expectSelection(row, scheme, false, "1286-released-after-no-control-press");
         }
       );
@@ -475,10 +530,18 @@ for (const scheme of ["light", "dark"] as const) {
           await expectSelection(row, scheme, true, "3079-retained-before-editor-draws");
           await transport.release();
           await expect(row.locator('[contenteditable="true"]')).toHaveCount(1);
+          const editable = row.locator('[contenteditable="true"]');
           await expect(row.locator('[contenteditable="true"] [data-block-id="r1"]')).toBeVisible();
           await nextFrames(page);
           await expect(outside).toBeFocused();
           expect(await caretInNode(page)).toBe(false);
+          expect(
+            await editable.evaluate((element) =>
+              element.contains(window.getSelection()?.anchorNode ?? null)
+            ),
+            "3079: the late editor took a caret while the outside control held focus"
+          ).toBe(false);
+          await expect(row.locator("[data-node-body]")).toHaveCount(1);
           await expectSelection(row, scheme, true, "3079-retained-after-editor-draws");
           await row.focus();
           await page.keyboard.press("Escape");
@@ -500,9 +563,13 @@ for (const scheme of ["light", "dark"] as const) {
           await markOn(row, scheme, "3233-marked-before-editor-never-draws");
           await page.keyboard.press("Enter");
           await expect(row.locator("[data-editor-box]")).toHaveCount(1);
+          await expect(row).toBeFocused();
           await page.keyboard.press("Shift");
+          await expect(row).toBeFocused();
           await page.keyboard.press("Tab");
+          await expect(row.locator('[contenteditable="true"]')).toBeFocused();
           await page.keyboard.press("Tab");
+          await expect(composerField(page)).toBeFocused();
           await expect(row.locator("[data-editor-box]")).toHaveCount(0);
           await expect(row.locator("[data-node-body]")).toHaveCount(0);
           await expectSelection(row, scheme, false, "3233-released-editor-never-draws");
@@ -518,7 +585,7 @@ for (const scheme of ["light", "dark"] as const) {
       for (const caller of [2251, 4378, 4493, 4547, 4608, 12601] as const) {
         await phase(
           browser,
-          () => seedOutlineSelection(caller === 4493 ? "task" : "statement"),
+          () => seedOutlineSelection(caller === 4493 ? "task" : "statement", true),
           async (page, seeded) => {
             await page.emulateMedia({ colorScheme: scheme });
             if (caller === 4608) {
@@ -541,20 +608,31 @@ for (const scheme of ["light", "dark"] as const) {
             const editable = row.locator('[contenteditable="true"]');
             await expect(editable).toBeFocused();
             await expectSelection(row, scheme, true, `${caller}-marked-while-editing`);
+            const otherLink = editable.locator('[data-block-id="t2"] header a[href]');
+            await expect(otherLink).toHaveCount(1);
             let released = row;
             if (caller === 2251) {
               released = nodeRow(page, seeded.last);
               await markOn(released, scheme, "2251-marked-after-script-focus");
             } else if (caller === 12601) {
-              await editArtifact(seeded.specId, { ops: [{ op: "delete", block: "r1" }] });
+              await editArtifact(seeded.specId, {
+                ops: ["r0", "r1", "t2"].map((block) => ({ op: "delete" as const, block })),
+              });
               await expect(row).toHaveCount(0);
               expect(await caretInNode(page)).toBe(false);
+              await expect(page.locator("[data-editor-box]")).toHaveCount(0);
+              await nextFrames(page);
+              expect(await page.evaluate(() => document.activeElement === document.body)).toBe(
+                true
+              );
               released = nodeRow(page, seeded.first);
-              await released.focus();
+              await page.keyboard.press("Tab");
+              await expect(released).toBeFocused();
               await markOn(released, scheme, "12601-marked-after-return");
             } else if (caller === 4493) {
               await page.keyboard.press("Tab");
               await expectSelection(row, scheme, true, "4493-marked-on-own-link");
+              await expect(editable.locator('[data-block-id="r1"] header a[href]')).toBeFocused();
               await expect(editable).toHaveCount(1);
             } else if (caller === 4547) {
               await editable.dispatchEvent("touchstart");
@@ -566,6 +644,7 @@ for (const scheme of ["light", "dark"] as const) {
                 await page.keyboard.press("Tab");
                 await expect(bar.getByRole("button", { name, exact: true })).toBeFocused();
                 await expectSelection(row, scheme, true, `4547-marked-on-${name}`);
+                await expect(editable).toHaveCount(1);
               }
             } else if (caller === 4608) {
               await page.keyboard.press("Tab");
@@ -587,6 +666,10 @@ for (const scheme of ["light", "dark"] as const) {
               await page.keyboard.press("Tab");
             }
             await page.keyboard.press("Tab");
+            await expect(composerField(page)).toBeFocused();
+            await expect(otherLink).not.toBeFocused();
+            await expect(row.locator('[contenteditable="true"]')).toHaveCount(0);
+            await expect(row.locator("[data-node-body]")).toHaveCount(0);
             await expect(released.locator('[contenteditable="true"]')).toHaveCount(0);
             await expect(released.locator("[data-node-body]")).toHaveCount(0);
             await expectSelection(released, scheme, false, `${caller}-released`);
@@ -617,8 +700,15 @@ for (const scheme of ["light", "dark"] as const) {
           ["minor", "Waiting for review", "text-muted", "decision-waiting-review"],
         ] as const;
         for (const [id, word, role, glyph] of standing) {
-          const status = row(id).locator('[data-row-part="status"] [data-node-state]');
+          const standingRow = row(id);
+          const status = standingRow.locator('[data-row-part="status"] [data-node-state]');
+          await expect(standingRow).toHaveAttribute(
+            "data-node-state",
+            id === "kept" || id === "replaced" ? id : "waiting_review"
+          );
           await expect(status).toHaveText(word);
+          if (id === "kept")
+            await expect(standingRow.locator("[data-kept-by][data-author-text]")).toHaveText("alice");
           await expectWords(status, role, scheme, `${id}-standing`);
           const painted = status.locator("..");
           if (id === "second") {
@@ -649,6 +739,17 @@ for (const scheme of ["light", "dark"] as const) {
         await expect(row("first").locator("[data-node-unsure]")).toHaveCount(0);
         const declined = nodeRow(page, seeded.declined);
         await expect(declined).toHaveAttribute("data-node-state", "declined");
+        await expect(
+          declined.locator('[data-row-part="status"] [data-node-state]')
+        ).toHaveText("Declined");
+        await expect(declined.locator("[data-declined-by]")).toHaveText("alice");
+        await expectGlyph(
+          declined.locator("[data-declined-by]"),
+          "author-person",
+          "text-muted",
+          scheme,
+          "declined-person-visible-shape"
+        );
         await expectWords(
           declined.locator('[data-row-part="status"] [data-node-state]'),
           "text-muted",
@@ -670,9 +771,26 @@ for (const scheme of ["light", "dark"] as const) {
         const other = nodeRow(page, seeded.other);
         const edge = async (checkpoint: string) => {
           await own.scrollIntoViewIfNeeded();
-          await expect(own.locator("[data-answer-text] p")).toHaveText([
-            "Keep the rail.",
-            "It is 56 px wide -  no wider.",
+          await expect(own.locator("[data-node-words]")).toHaveText(
+            "Does the built page work for you?"
+          );
+          await expect
+            .poll(() =>
+              own.locator("[data-answer-text] p").evaluateAll((paragraphs) =>
+                paragraphs.map((paragraph) => paragraph.textContent)
+              )
+            )
+            .toEqual(["Keep the rail.", "It is 56 px wide -  no wider."]);
+          expect(
+            await own.locator("[data-node-option]").evaluateAll((options) =>
+              options.map((option) => [
+                option.getAttribute("data-node-option"),
+                option.textContent,
+              ])
+            )
+          ).toEqual([
+            ["", "○Works"],
+            ["chosen", "●Changes needed"],
           ]);
           await expect(own.locator("[data-answer-author]")).toHaveText("alice");
           const geometry = await own.evaluate((element) => {
@@ -715,6 +833,8 @@ for (const scheme of ["light", "dark"] as const) {
             expect(rect.x - (geometry.x + geometry.rule)).toBeGreaterThanOrEqual(
               geometry.padding - 0.5
             );
+            expect(rect.y).toBeGreaterThanOrEqual(geometry.y);
+            expect(rect.bottom).toBeLessThanOrEqual(geometry.y + geometry.height);
             expect(rect.right).toBeLessThanOrEqual(geometry.x + geometry.width + 0.5);
             expect(rect.x).toBeGreaterThanOrEqual(geometry.parent?.x ?? Number.POSITIVE_INFINITY);
             expect(rect.right).toBeLessThanOrEqual(geometry.parent?.right ?? 0);
@@ -860,6 +980,11 @@ for (const scheme of ["light", "dark"] as const) {
           expect(
             colourCoverage(pixels, roleColour("text-muted", scheme)).count
           ).toBeGreaterThanOrEqual(4);
+          const bulletGround = (await renderedColours(bullet.locator(".."))).ground;
+          expect(
+            contrast(roleColour("text-muted", scheme), bulletGround.slice(0, 3) as unknown as RGB),
+            `${word}-${id}-neutral-bullet: the mark is below 3:1 on its actual ground`
+          ).toBeGreaterThanOrEqual(SHAPE_CONTRAST);
           if (glyph === null) await expect(tag.locator("svg")).toHaveCount(0);
           else {
             await expect(tag.locator("svg")).toHaveAttribute("data-glyph", glyph);
@@ -885,6 +1010,7 @@ for (const scheme of ["light", "dark"] as const) {
           );
         const otherPaths = inventory.filter(({ token }) => token !== "reading");
         expect(otherPaths.length).toBeGreaterThan(0);
+        for (const { path } of otherPaths) expect(path).toMatch(/\S/);
         expect(
           otherPaths.some(
             ({ path }) => path === "M1 3 h5 l2 2 l2 -2 h5 v10 h-5 l-2 2 l-2 -2 h-5 Z M8 5 v10"
@@ -897,7 +1023,16 @@ for (const scheme of ["light", "dark"] as const) {
           const row = nodeRow(page, id);
           const option = row.locator('[data-pick-option="1024 px"]');
           const words = option.locator("[data-author-text]").first();
+          const mark = option.locator("[data-page-chrome]").first();
           await expect(option).toHaveText("○1024 px");
+          await expect(mark).toHaveText("○");
+          await expectWords(
+            mark,
+            role,
+            scheme,
+            `${id}-option-rest-mark`,
+            role === "attention" ? "attention-tint" : undefined
+          );
           await expectWords(
             words,
             role,
@@ -913,6 +1048,13 @@ for (const scheme of ["light", "dark"] as const) {
             `${id}-option-hover`,
             role === "attention" ? "attention-tint" : undefined
           );
+          await expectWords(
+            mark,
+            role,
+            scheme,
+            `${id}-option-hover-mark`,
+            role === "attention" ? "attention-tint" : undefined
+          );
           await page.mouse.down();
           await expect(outside).toBeFocused();
           await expectWords(
@@ -922,9 +1064,18 @@ for (const scheme of ["light", "dark"] as const) {
             `${id}-option-held`,
             role === "attention" ? "attention-tint" : undefined
           );
+          await expectWords(
+            mark,
+            role,
+            scheme,
+            `${id}-option-held-mark`,
+            role === "attention" ? "attention-tint" : undefined
+          );
           if (id === seeded.open) {
             await letGo(page);
             await expect(option).toHaveAttribute("aria-pressed", "true");
+            await expect(mark).toHaveText("●");
+            await expectWords(mark, role, scheme, `${id}-option-chosen-mark`, "attention-tint");
             await expectWords(words, role, scheme, `${id}-option-chosen`, "attention-tint");
             await outside.focus();
           } else {
@@ -932,6 +1083,96 @@ for (const scheme of ["light", "dark"] as const) {
             await page.mouse.up();
           }
         }
+      });
+    });
+
+    // SLOW(>=2s): selects three stored nodes by tree keys and opens Details by Shift+M for each full-date checkpoint.
+    test("Time full dates are visible through keyboard Details and follow timed and undated rows", async ({
+      browser,
+    }) => {
+      await phase(browser, seedOutlineTime, async (page, seeded) => {
+        await page.emulateMedia({ colorScheme: scheme });
+        await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+        await expectOpeningLanded(page);
+        await unfoldEveryBranch(page);
+        const rows = nodeRows(page);
+        const undated = nodeRow(page, seeded.node);
+        await expect(undated).toHaveAttribute("data-node-type", "requirement");
+        await expect(undated.locator("time")).toHaveCount(0);
+        for (const { id } of seeded.timed) await expect(nodeRow(page, id)).toHaveCount(1);
+        const order = await rows.evaluateAll((elements) =>
+          elements.map((element) => element.getAttribute("data-node-id"))
+        );
+        const choose = async (id: string) => {
+          const index = order.indexOf(id);
+          expect(index, `the ordered outline has no row for ${id}`).toBeGreaterThanOrEqual(0);
+          await page.keyboard.press("Home");
+          await expect(rows.first()).toBeFocused();
+          for (let step = 0; step < index; step += 1) await page.keyboard.press("ArrowDown");
+          await expect(nodeRow(page, id)).toBeFocused();
+        };
+        const expected = await page.evaluate(
+          (timed) =>
+            timed.map(({ id, at }) => {
+              const date = new Date(at);
+              const day = date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+              return {
+                id,
+                at,
+                full: date.toLocaleString(),
+                short:
+                  date.getFullYear() === new Date().getFullYear()
+                    ? day
+                    : `${day} ${date.getFullYear()}`,
+              };
+            }),
+          seeded.timed
+        );
+        await page.keyboard.press("j");
+        await expect(rows.first()).toBeFocused();
+        const facts = marginShell(page).getByTestId("focused-node-facts");
+        const timeLabel = facts.locator("dt").filter({ hasText: /^Time:$/ });
+        const value = timeLabel.locator("..").locator(":scope > dd");
+        const previous: string[] = [];
+        for (const [index, timed] of expected.entries()) {
+          await choose(timed.id);
+          const time = nodeRow(page, timed.id).locator("time[data-node-time]");
+          await expect(time).toHaveCount(1);
+          await expect(time).toHaveText(timed.short);
+          await expect(time).toBeVisible();
+          await expect(time.locator("*")).toHaveCount(0);
+          await expect(time).toHaveAttribute("datetime", timed.at);
+          await expect(time).toHaveJSProperty("tabIndex", -1);
+          await expect(time).toHaveAttribute("aria-description", timed.full);
+          await expect(time).toHaveAccessibleDescription(timed.full);
+          await expect(time).not.toHaveAttribute("aria-describedby");
+          await expect(time).not.toHaveAttribute("data-base-ui-tooltip-trigger");
+          await expect(marginShell(page)).toBeHidden();
+          await openDetails(page);
+          await expect(facts).toHaveAttribute("data-focused-node", timed.id);
+          const checkpoint =
+            index === 0
+              ? "time-first-keyboard-details-visible-value"
+              : "time-second-keyboard-details-visible-value";
+          await expect(value, checkpoint).toHaveText(timed.full);
+          expect(await value.textContent(), checkpoint).toBe(timed.full);
+          await expectWords(value, "text", scheme, checkpoint);
+          await expect(value.locator("time, button, a, input, [tabindex]")).toHaveCount(0);
+          await expect(page.getByRole("tooltip")).toHaveCount(0);
+          for (const full of previous) await expect(facts).not.toContainText(full);
+          previous.push(timed.full);
+          await closeDetails(page);
+          await expect(nodeRow(page, timed.id)).toBeFocused();
+        }
+        expect(new Set(previous).size, "the fixture must exercise two different full dates").toBe(2);
+        await choose(seeded.node);
+        await expect(undated.locator("time")).toHaveCount(0);
+        await expect(marginShell(page)).toBeHidden();
+        await openDetails(page);
+        await expect(facts).toHaveAttribute("data-focused-node", seeded.node);
+        await expect(facts).toBeVisible();
+        await expect(timeLabel, "time-undated-keyboard-details-has-no-time-fact").toHaveCount(0);
+        for (const full of previous) await expect(facts).not.toContainText(full);
       });
     });
   });
