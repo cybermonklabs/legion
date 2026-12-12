@@ -31,6 +31,7 @@ go_library(
         "project_scope.go",
         "proxy_port.go",
         "publish_in_process.go",
+        "raise_holder_epochs.go",
         "recipients.go",
         "relay_socket.go",
         "relay_socket_caller.go",
@@ -85,6 +86,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
@@ -302,6 +304,12 @@ go_test(
         "role_claim_retry_test.go",
         "role_claim_sweep_route_test.go",
         "role_claim_unreadable_test.go",
+        "role_dead_letter_test.go",
+        "role_epoch_answers_test.go",
+        "role_epoch_frames_test.go",
+        "role_epoch_helpers_test.go",
+        "role_epoch_raise_test.go",
+        "role_epoch_routes_test.go",
         "role_frame_test.go",
         "role_grant_guard_test.go",
         "role_handoff_copy_behind_test.go",
@@ -324,6 +332,7 @@ go_test(
         "role_keep_refusal_test.go",
         "role_keep_sessions_copy_behind_test.go",
         "role_keep_stop_test.go",
+        "role_keep_sweep_notices_test.go",
         "role_keep_sweep_window_test.go",
         "role_keep_test.go",
         "role_keep_unaccounted_counter_test.go",
@@ -456,6 +465,8 @@ go_test(
         anchored(GROUPS[0]),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        # role_dead_letter_test.go writes and reads role-notices/session.json.
+        "//packages/contracts:files_fixtures_role_notices_any",  # keep
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
@@ -524,6 +535,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",

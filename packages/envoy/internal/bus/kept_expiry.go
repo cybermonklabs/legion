@@ -313,6 +313,9 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 // (DroppedAt), and ForwardUnconfirmed, whether a walk claimed the copy to forward it and no walk
 // confirmed that forward, so the copy may have reached the session that held the role then.
 //
+// A notice's own id is its Nats-Msg-Id header (KeptExpiryMsgID for the listener's), which a
+// reader applies whole, never a field of this body: DedupeKey stays the copy's own message's key.
+//
 // It lives here, as KeptRoleCursor does, because the listener writes it and Dispatch's outbox
 // reads it: a body each spelled out for itself would decode a drifted tag as zero.
 type KeptCopyExpiry struct {
@@ -329,7 +332,41 @@ type KeptCopyExpiry struct {
 	// for one. The notice reader uses it to distinguish a copy kept on Dispatch's request from
 	// an outbox copy that owns no post delivery (CopyKind). Earlier Dispatch builds ignore it.
 	KeepFor string `json:"keep_for,omitempty"`
+	// FinalReason is why the copy ended for good, where its writer names one:
+	// KeptExpiryFinalReasonExpired, KeptExpiryFinalReasonLost or
+	// KeptExpiryFinalReasonRecipientRefused. The listener names one only where its walk takes over
+	// a claim of a loss or a refusal that another writer made, and then names that loss or refusal
+	// (cmd/listener's keptCopyFinalReason); for its own ends, any of those this type's doc names, it
+	// names none. It is an open string: a reader keeps a value it does not know verbatim and decodes
+	// the notice as before, and the empty value is left out.
+	FinalReason string `json:"final_reason,omitempty"`
+	// ReadState is what the writer knows of whether the copy's message was read before it ended:
+	// KeptExpiryReadStateUnknown where it cannot tell, as for a message it imported or recovered,
+	// and any other string a later writer adds. It is an open string: an absent field is the
+	// native path, and a present value, the empty string included, is kept verbatim apart from
+	// absence. A present value never shows that nobody read the message, and it decides no
+	// outcome. The listener writes none.
+	ReadState *string `json:"read_state,omitempty"`
 }
+
+// The final reasons a KeptCopyExpiry names (KeptCopyExpiry.FinalReason): the copy's keep window
+// ended with no session taking it, the copy was lost, or its recipient refused it.
+const (
+	KeptExpiryFinalReasonExpired          = "expired"
+	KeptExpiryFinalReasonLost             = "lost"
+	KeptExpiryFinalReasonRecipientRefused = "recipient_refused"
+)
+
+// KeptExpiryReadStateUnknown is the read state of a notice whose writer cannot tell whether the
+// message was read before it ended (KeptCopyExpiry.ReadState, listenerwire.RoleLaneException's
+// ReadState).
+const KeptExpiryReadStateUnknown = "unknown"
+
+// KeptDaemonNotice is the body of a stored notice to a project's daemon (KeptDaemonSubject): the
+// listener's report of a role message it did not deliver (listenerwire.RoleLaneException), one
+// body for both, so the daemon reads a stored notice as it reads that report. The notice's own id
+// is its Nats-Msg-Id header, and the body's DedupeKey stays the original message's.
+type KeptDaemonNotice = listenerwire.RoleLaneException
 
 // CopyKind is the kind of copy n names. The dedupe key and source event id name a Dispatch
 // post delivery under the same rule ClassifyKeptCopy applies (dispatchCopyKind). Otherwise a

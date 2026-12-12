@@ -1,5 +1,7 @@
 package intake
 
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheConsumersRunUnderTheAuthServicesDaemonGrant publishes one of the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases)
+
 import (
 	"context"
 	"encoding/base64"
@@ -135,11 +137,13 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 // daemonGrantCalls to the call that needs it, and the test fails on an entry the table does not
 // map. On the hub, with LogEvents capturing the connection's refusals:
 //
-//   - OpenConsumers creates the three durables, and a second OpenConsumers on a new connection
+//   - OpenConsumers creates the four durables, and a second OpenConsumers on a new connection
 //     reopens them (a restarted daemon).
 //   - The admin publishes the Dispatch fixture testdata/dispatch/issue-updated.json, the GitHub
-//     fixture testdata/github/pr-opened.json and a listener wake envelope built here (no wake
-//     fixture is in testdata/), and Lag reads each consumer's one waiting event with its time.
+//     fixture testdata/github/pr-opened.json, a stored notice of the producer-written fixture
+//     packages/contracts/fixtures/role-notices/daemon.json on this project's subject, and a
+//     listener wake envelope built here (no wake fixture is in testdata/), and Lag reads each
+//     consumer's one waiting event with its time.
 //   - DispatchTarget, DispatchPosition and ReconcilePosition answer before the consumers run, and
 //     again once they have, when the Dispatch consumer's idle is confirmed by a read of the stream's
 //     store.
@@ -203,7 +207,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 		return js
 	}
-	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project)}
+	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project), keptConsumerName(spec.Project)}
 
 	first := connect("first")
 	if _, err := OpenConsumers(ctx, first, pool, spec); err != nil {
@@ -223,6 +227,8 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	githubSent := publish(t, admin, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
+	notice := keptNoticeNamed(t, "expired")
+	keptSent := publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body))
 	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
 		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli())))
 	for _, name := range names {
@@ -256,10 +262,11 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		return Result{}, nil
 	}))
 	defer stop()
-	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 4 })
+	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 5 })
 	assertAcknowledgedThrough(t, stream, names[0], dispatchSent)
 	assertAcknowledgedThrough(t, stream, names[1], githubSent)
 	assertAcknowledgedThrough(t, stream, names[2], wakeSent)
+	assertAcknowledgedThrough(t, stream, names[3], keptSent)
 
 	caught, err := consumers.DispatchPosition(ctx)
 	if err != nil || !caught.Idle || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(target) {

@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -165,7 +167,7 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 // read-back that failed among them, keeps its error (failed).
 func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, caller string) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
-	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	decoded, err := g.decode(given)
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}
@@ -192,6 +194,24 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		return g.noFact(ctx, replayed, caller)
 	}
 	return replayed
+}
+
+// decode decodes given's stored message as its delivery was decoded (decodeDelivery): a stored
+// notice by the Nats-Msg-Id of the header block the record keeps, and every other message by its
+// subject and envelope.
+func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {
+	if !strings.HasPrefix(given.Subject, keptNoticePrefix) {
+		return decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	}
+	var id string
+	if given.Headers != nil {
+		headers, err := nats.DecodeHeadersMsg(given.Headers)
+		if err != nil {
+			return decodedMessage{}, fmt.Errorf("read the headers of the stored notice on %s: %w", given.Subject, err)
+		}
+		id = headers.Get(jetstream.MsgIDHeader)
+	}
+	return decodeKeptNotice(given.Subject, g.spec.Project, id, given.Payload)
 }
 
 // noFact closes replayed's record as a replay that found no fact in its message, in a statement

@@ -1,0 +1,110 @@
+{
+  "cases": [
+    {
+      "name": "expired",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000041:3c9e1f0a7b2d4e86",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21041\",\"reason\":\"expired\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:41\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "expired-read-state-unknown",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000042:a7d40c2e91f3b658",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21042\",\"reason\":\"expired\",\"read_state\":\"unknown\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:42\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "expired-read-state-unfamiliar",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000043:5be8f2017c9d34a0",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21043\",\"reason\":\"expired\",\"read_state\":\"some-future-state\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:43\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "expired-read-state-empty",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000044:e09a6d3f4c1b7825",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21044\",\"reason\":\"expired\",\"read_state\":\"\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:44\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "lost",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000045:1f7c3b9e05d2a864",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21045\",\"reason\":\"lost\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:45\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "lost-read-state-unknown",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000046:c4a2e8b6d0f19357",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21046\",\"reason\":\"lost\",\"read_state\":\"unknown\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:46\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "lost-read-state-unfamiliar",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000047:8d5f0a3c7e2b9146",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21047\",\"reason\":\"lost\",\"read_state\":\"some-future-state\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:47\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "lost-read-state-empty",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000048:4e1b9d7a2c6f0853",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21048\",\"reason\":\"lost\",\"read_state\":\"\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:48\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "recipient-refused",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000049:b3f6082d9a4e1c75",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21049\",\"reason\":\"recipient_refused\",\"recipient_session\":\"ses_infra_architect\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:49\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "expired-recovered-unsettled",
+      "facts": "recovered-unsettled",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000050:07ce5a1b3f9d2e64",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21050\",\"reason\":\"expired\",\"read_state\":\"unknown\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:50\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "lost-recovered-unsettled",
+      "facts": "recovered-unsettled",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000051:9a2d4f6e8b0c1357",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21051\",\"reason\":\"lost\",\"read_state\":\"unknown\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:51\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "expired-rebuilt-orphan",
+      "facts": "rebuilt-orphan",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000052:6b8e0d2f4a1c3e59",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21052\",\"reason\":\"expired\",\"read_state\":\"unknown\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:52\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "lost-rebuilt-orphan",
+      "facts": "rebuilt-orphan",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000053:f2c4e6a8b0d13579",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21053\",\"reason\":\"lost\",\"read_state\":\"unknown\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:53\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "expired-redelivered",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000041:3c9e1f0a7b2d4e86",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21041\",\"reason\":\"expired\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:41\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "expired-another-nonce",
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-infra-12-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000041:d81a3e5c7f9b0246",
+      "body": "{\"original_topic\":\"notifications.role.INFRA.legion-infra-infra-12-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21041\",\"reason\":\"expired\",\"payload_summary\":\"design-approved on INFRA-12\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:41\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "expired-second-project",
+      "subject": "notifications.envoy.kept.daemon.PRIV.legion-priv-priv-3-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000007:2a4c6e8f0b1d3f57",
+      "body": "{\"original_topic\":\"notifications.role.PRIV.legion-priv-priv-3-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21007\",\"reason\":\"expired\",\"payload_summary\":\"design-approved on PRIV-3\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:7\",\"source\":\"agent\",\"source_session\":\"\"}"
+    },
+    {
+      "name": "lost-second-project",
+      "subject": "notifications.envoy.kept.daemon.PRIV.legion-priv-priv-3-architect",
+      "nats_msg_id": "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000008:70e2c4a6b8d0f193",
+      "body": "{\"original_topic\":\"notifications.role.PRIV.legion-priv-priv-3-architect\",\"event_id\":\"6f1d2a9c4e8b40f7a3d5c1e9b7f21008\",\"reason\":\"lost\",\"read_state\":\"unknown\",\"payload_summary\":\"design-approved on PRIV-3\",\"payload\":\"{\\\"kind\\\":\\\"design-approved\\\",\\\"version\\\":3}\",\"dedupe_key\":\"legion-outbox:8\",\"source\":\"agent\",\"source_session\":\"\"}"
+    }
+  ]
+}

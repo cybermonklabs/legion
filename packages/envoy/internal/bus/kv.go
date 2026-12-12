@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -1226,6 +1228,69 @@ func IsCASConflict(err error) bool {
 // 10164, which nats.APIError's Is matches by code.
 var wrongLastSequenceReplicated = &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
 
+// mapKVRevisionMismatch mirrors nats.go's mapRevisionMismatch (kv.go:769-773):
+// JetStream answers a failed Nats-Expected-Last-Subject-Sequence with code
+// 10071, or 10164 on a replicated stream; wrapping with
+// nats.ErrKeyRevisionMismatch gives DeleteWithHeader callers the same
+// compare-and-swap error values as Delete.
+func mapKVRevisionMismatch(err error) error {
+	if isWrongLastSequence(err) {
+		return fmt.Errorf("%w: %w", err, nats.ErrKeyRevisionMismatch)
+	}
+	return err
+}
+
+// isWrongLastSequence reports whether err is JetStream's answer to a write whose expected last
+// subject sequence the stream does not hold: code 10071, or 10164 on a replicated stream.
+func isWrongLastSequence(err error) bool {
+	var apiErr *nats.APIError
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant)
+}
+
+// HeaderDeletes is a bucket handle that handles a conditional delete carrying
+// headers (DeleteWithHeader) in place of the bucket's stream: the fault seam
+// for a test whose wrapper of a handle (NewKeyValue, KeyValue.Legacy) plants a
+// fault in or counts every delete of the bucket, header deletes included.
+// DeleteWithHeader asks a handle that implements it after its own key checks,
+// under its caller's ctx, and sends nothing to the stream. No nats.go handle
+// implements it.
+type HeaderDeletes interface {
+	DeleteWithHeader(ctx context.Context, key string, revision uint64, header nats.Header) error
+}
+
+// DeleteWithHeader writes a conditional delete marker for key fenced on
+// revision, carrying a copy of header beside KV-Operation: DEL and
+// Nats-Expected-Last-Subject-Sequence: <revision>. It publishes on
+// `$KV.<bucket>.<key>` through the handle's jetstream context under ctx as
+// DeleteWithin deletes: sent again while no stream takes it within ctx and the
+// handle's noStreamWait, each send under a context that ends noStreamMargin
+// before ctx's deadline, and at once when ctx is canceled (writtenWithin). It
+// keeps Delete's key checks, refusal reporting and compare-and-swap error
+// mapping (nats.ErrKeyRevisionMismatch for codes 10071 and 10164) so
+// IsCASConflict reads its conflict as it reads Delete's. The caller's header
+// map is never mutated.
+func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision uint64, header nats.Header) error {
+	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+		return err
+	}
+	if !natsKeyValid(key) {
+		return kvAnswer(key, nats.ErrInvalidKey)
+	}
+	if deletes, ok := kv.legacy.(HeaderDeletes); ok {
+		return deletes.DeleteWithHeader(ctx, key, revision, header)
+	}
+	msg := nats.NewMsg("$KV." + kv.Bucket() + "." + key)
+	for k, vals := range header {
+		msg.Header[k] = slices.Clone(vals)
+	}
+	msg.Header.Set(kvOperationHeader, kvDeleteMarker)
+	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(revision, 10))
+	_, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (struct{}, error) {
+		_, err := kv.streams.PublishMsg(sends, msg)
+		return struct{}{}, err
+	})
+	return kvAnswer(key, mapKVRevisionMismatch(legacyAnswer(err)))
+}
 func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.deleteCheck(key); err != nil {
 		return err

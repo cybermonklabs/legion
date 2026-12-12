@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -862,7 +863,7 @@ func TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne(t *testing.T) {
 	} {
 		at := stored
 		at.MsgID = tc.msgID
-		letter, _ := keptRoleDeadLetter(role, at, tc.item, dropped, keptRoleDrop{reason: deadLetterExpired})
+		letter, _ := keptRoleDeadLetter(role, at, tc.item, dropped, rolenotice.Drop{Reason: rolenotice.Expired})
 		for _, want := range []string{"The key of the message is " + idempotencyKey + ".", "send it as a new message with a new key"} {
 			if !strings.Contains(letter.Payload, want) {
 				t.Fatalf("%s: the dead letter does not say %q:\n%s", tc.name, want, letter.Payload)

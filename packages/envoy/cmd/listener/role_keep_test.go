@@ -111,7 +111,7 @@ func claimRoleWith(t *testing.T, harness listenerDeliveryHarness, sessionID, rol
 	if err := harness.sessions.Put(sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	if _, err := harness.registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole(sessionID, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 }
@@ -257,7 +257,7 @@ func TestAPublishToALapsedClaimIsKeptAndTheClaimStands(t *testing.T) {
 			t.Parallel()
 			d, client, held := heldSessionKeptRoleDeps(t)
 			lastSeen := tc.register(t, d, client, held, tc.holder)
-			if _, err := d.registry.SetRole(tc.holder, "test-machine", role, false); err != nil {
+			if _, _, err := d.registry.SetRole(tc.holder, "test-machine", role, false); err != nil {
 				t.Fatalf("claim %s for %s: %v", role, tc.holder, err)
 			}
 
@@ -301,7 +301,7 @@ func TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing(t *testing.
 		role   = "kept-lapsed-opted-out"
 		holder = "ses_kept_lapsed_opted_out"
 	)
-	if _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for a session the store does not hold: %v", role, err)
 	}
 	probe, err := client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + role)
@@ -791,7 +791,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 			harness := newListenerDeliveryHarness(t)
 			topic := contracts.RoleTopicPrefix + tc.role
 			if tc.holder != "" {
-				if _, err := harness.registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
+				if _, _, err := harness.registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
 					t.Fatalf("claim %s for a session the store does not hold: %v", tc.role, err)
 				}
 			}
@@ -1288,7 +1288,7 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 	if err != nil {
 		t.Fatalf("open the registry that writes the claim: %v", err)
 	}
-	if _, err := writer.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := writer.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for a session the store does not hold: %v", role, err)
 	}
 	harness := newListenerDeliveryHarnessOn(t, client)
@@ -1317,23 +1317,42 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 	}
 }
 
-// The kept lane is the listener's own: its copies and the cursors of its drains. A publish to it
-// through the route would let any bearer holder rewind a role's drain or put a copy of its own on
-// the lane, so the route refuses that prefix as it refuses agent topics, and stores nothing.
+// The kept lane is the listener's own: its copies, the cursors of its drains, and the stored
+// notices to each project's daemon and to sessions, which lie under the same kept prefix. A
+// publish to it through the route would let any bearer holder rewind a role's drain, put a copy of
+// its own on the lane, or forge a notice a project's daemon or a session acts on, so the route
+// refuses that whole prefix as it refuses agent topics, and stores nothing. Every subject under the
+// prefix meets the one refusal of the one lane: the refusal a copy's own subject meets, which
+// names the kept prefix.
+//
+// It fails if the listener's reserved lane is narrowed below the kept prefix: a forged notice's
+// subject is then no lane of the listener's, so the route does not refuse it as one, and a
+// deployed stream that still carries the subject would store it. The row's stream, which this
+// build ensures, then carries no such subject, so the route refuses the publish for that instead,
+// and that refusal is not the kept lane's.
 func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	const role = "kept-lane-guard"
-	for _, subject := range []string{bus.KeptRoleSubject(role), bus.KeptRoleCursorSubject(role)} {
+	publish := func(subject string) *httptest.ResponseRecorder {
+		recorder, _ := publishThrough(d, `{"topic":"`+subject+`","source":"agent","message":"a copy of my own"}`)
+		return recorder
+	}
+	laneRefusal := publish(bus.KeptRoleSubject(role)).Body.String()
+	for _, subject := range []string{
+		bus.KeptRoleSubject(role),
+		bus.KeptRoleCursorSubject(role),
+		bus.KeptDaemonSubject("INFRA", role),
+		bus.KeptSessionSubject("INFRA", "ses_kept_lane_forged"),
+	} {
 		t.Run(subject, func(t *testing.T) {
 			t.Parallel()
-			recorder, _ := publishThrough(d,
-				`{"topic":"`+subject+`","source":"agent","message":"a copy of my own"}`)
+			recorder := publish(subject)
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("publish to %s: status %d, body %s; want 400", subject, recorder.Code, recorder.Body.String())
 			}
-			if body := recorder.Body.String(); !strings.Contains(body, bus.KeptTopicPrefix) {
-				t.Fatalf("the refusal of %s is %q, want it to name %s", subject, body, bus.KeptTopicPrefix)
+			if body := recorder.Body.String(); !strings.Contains(body, bus.KeptTopicPrefix) || body != laneRefusal {
+				t.Fatalf("the refusal of %s is %q, want the kept lane's own refusal %q, which names %s", subject, body, laneRefusal, bus.KeptTopicPrefix)
 			}
 			if _, err := client.LastStoredMessage(testwait.Context(t), subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
 				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", subject, err)

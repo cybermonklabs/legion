@@ -8,6 +8,9 @@
   "issued_at": 1794992400000,
   "expires_at": 1794996000000,
   "kept_at": 1794992700000,
+  "holder_epoch": 1794992400000000,
+  "holder_generation": 3,
+  "read_state": "unknown",
   "mention_dedupe_keys": {
     "ses_other": "mention.ses_other.evt-role-field"
   },

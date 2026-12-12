@@ -263,6 +263,8 @@ packages/envoy:
       - internal/kvchunk
       - internal/cputest
       - cmd/natstail
+      - internal/rolenotice
+      - cmd/role-notice-probe
       - loadtest/browsertype
       - internal/dedupe
       - internal/testcleanup
@@ -454,5 +456,6 @@ packages/envoy:
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
     modelreplay/fixturelock: formal-models
+    modelreplay/roleepoch: formal-models
   # The leg that runs a package no place names: envoy-go's last, the rest of the module.
   unlisted: envoy-go

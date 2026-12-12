@@ -58,7 +58,7 @@ import {
 } from "@legion/envoy-client/askgate-marker";
 import { brokerTokenFor, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
-import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery";
+import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
 import { DISPATCH_IN_PROCESS_DEADLINE_MS } from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
@@ -27495,6 +27495,35 @@ describe("an envelope that carries the role field", () => {
     ]);
   });
 
+  // A listener of this release writes `holder_epoch` on each role message it stores for a role's
+  // holder on the holder's own agent subject, and a role lease's writer adds `holder_generation`
+  // beside it: the pair. No reader here names either field.
+  test("the relay's frame reader: a role frame with the holder epoch alone or the pair is shown the card and the inbox entry a frame without them is shown", async () => {
+    const { holder_epoch: _epoch, holder_generation: _generation, ...withoutEpoch } = withRole;
+    const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 };
+    const withPair = { ...withEpoch, holder_generation: 3 };
+    const shown = async (query: string, envelope: object) => {
+      const session = await boot(query);
+      try {
+        session.agent.push(JSON.stringify(envelope));
+        await until("the frame's card", () => session.cards().length === 1);
+        const inbox = await session.tool("envoy_inbox").execute("", {});
+        const cards = session.cards().map(({ details, ...card }) => ({
+          ...card,
+          details: { ...(details as object), envoyCard: "minted" },
+        }));
+        return { cards, inbox: inbox.content[0]?.text };
+      } finally {
+        await session.stop();
+      }
+    };
+    const before = await shown("holder-epoch-card-without", withoutEpoch);
+
+    expect(before.cards).toHaveLength(1);
+    expect(await shown("holder-epoch-card-with", withEpoch)).toEqual(before);
+    expect(await shown("holder-epoch-card-with-pair", withPair)).toEqual(before);
+  });
+
   test("the relay's repeat check (consumer-delivery.ts parseIdentity, envoy.ts ClaimIdentitySchema): a copy of a shown frame that carries the role field is the same delivery, shown once", async () => {
     const session = await boot("role-field-copy");
     try {
@@ -27587,4 +27616,192 @@ describe("an envelope that carries the role field", () => {
       });
     });
   }
+});
+
+// The dead letter `internal/rolenotice` writes to a role message's sender, as
+// `fixtures/role-notices/session.json` holds it: the listener's TestWriteTheRoleDeadLetterFixture
+// writes it through the real builder. A role service's notice carries its complete id,
+// `role-expired:<publication id>:<nonce>`, in both `event_id` and `dedupe_key`, from `source:
+// envoy`, whose key names no event, so the session claims and records the notice by `event_id`
+// alone (`ClaimIdentitySchema`, `ledgerIdentity`). `read_state` is what the writer knows of whether
+// the original message was read: the envelope keeps it as written, and nothing here infers
+// anything from it.
+describe("a role notice to the sender of a message nobody took", () => {
+  const SENDER = "ses_infra_sender";
+  const AGENT = `notifications.agent.${SENDER}`;
+  const notices = (
+    JSON.parse(
+      readFileSync(
+        new URL("../../contracts/fixtures/role-notices/session.json", import.meta.url),
+        "utf8"
+      )
+    ) as {
+      readonly cases: readonly {
+        readonly name: string;
+        readonly subject: string;
+        readonly nats_msg_id: string;
+        readonly body: string;
+      }[];
+    }
+  ).cases;
+  const notice = (name: string) => {
+    const found = notices.find((written) => written.name === name);
+    if (found === undefined) throw new Error(`session.json holds no notice named ${name}`);
+    return found;
+  };
+
+  /** The `event_id` a card's `details` name it by (`handCard`, `ledgerIdentity`). */
+  const cardEventID = ({ details }: { readonly details?: unknown }): unknown =>
+    typeof details === "object" && details !== null && "event_id" in details
+      ? details.event_id
+      : undefined;
+
+  /** Boots session `SENDER` on a listener that answers every registration with a consumer. */
+  async function boot(query: string) {
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+      responseWithRegistration(input, init, {})) as typeof fetch;
+    // Each caller's own query loads an instance of its own, so the specifier cannot be static.
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    const context = sessionContext(SENDER);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const agent = natsState.controls.get(AGENT);
+    if (agent === undefined) throw new Error("the session's own subject reaches no relay");
+    const cards = () =>
+      fixture.deliveries.filter((delivery) => delivery.customType === "envoy-message");
+    const inbox = async () => {
+      const tool = fixture.tools.find((candidate) => candidate.name === "envoy_inbox");
+      if (tool === undefined) throw new Error("envoy_inbox was not registered");
+      const listed = await tool.execute("", {});
+      return JSON.parse(listed.content[0]?.text ?? "[]") as readonly {
+        readonly event_id: string;
+      }[];
+    };
+    return {
+      agent,
+      cards,
+      inbox,
+      stop: () => fixture.handlers.get("session_shutdown")?.({}, context),
+    };
+  }
+
+  /** What `SENDER` is shown of the one frame `raw`: its card and the inbox entry it lists. */
+  async function shown(query: string, raw: string) {
+    const session = await boot(query);
+    try {
+      session.agent.push(raw);
+      await until("the notice's card", () => session.cards().length === 1);
+      // Each card's marker is minted fresh (`envoyCard`, src/card-wake.ts), so the row compares
+      // everything else the card holds.
+      const cards = session.cards().map(({ details, ...card }) => ({
+        ...card,
+        details: { ...(details as object), envoyCard: "minted" },
+      }));
+      return { cards, inbox: await session.inbox() };
+    } finally {
+      await session.stop();
+    }
+  }
+
+  test("the session notice decoder and handler (renderInbound, envoy.ts deliver): a notice keeps its read state - absent, unknown, a value no reader knows and the empty string - on the envelope renderInbound hands on, and is shown the card and inbox entry it is shown without it, under its complete id", async () => {
+    for (const [name, readState] of [
+      ["expired", undefined],
+      ["expired-read-state-unknown", "unknown"],
+      ["expired-read-state-unfamiliar", "some-future-state"],
+      ["expired-read-state-empty", ""],
+    ] as const) {
+      const { body, subject, nats_msg_id } = notice(name);
+      const written = JSON.parse(body) as Record<string, unknown>;
+      const envelope = renderInbound(body, SENDER, subject).envelope;
+
+      expect(envelope).toEqual(written);
+      expect(envelope !== undefined && "read_state" in envelope).toBe(readState !== undefined);
+      expect(envelope?.read_state).toBe(readState);
+      const { read_state: _readState, ...withoutReadState } = written;
+      const card = await shown(`role-notice-${name}`, body);
+      expect(await shown(`role-notice-${name}-without`, JSON.stringify(withoutReadState))).toEqual(
+        card
+      );
+      expect(card.cards.map(cardEventID)).toEqual([nats_msg_id]);
+      expect(card.inbox.map((entry) => entry.event_id)).toEqual([nats_msg_id]);
+    }
+  });
+
+  test("notice-event-id-carrier: the relay's frame reader shows the notice's card and inbox entry under the complete notice id, which the envelope carries in event_id and dedupe_key from envoy", async () => {
+    const { body, subject, nats_msg_id } = notice("expired");
+    expect(renderInbound(body, SENDER, subject).envelope).toMatchObject({
+      event_id: nats_msg_id,
+      dedupe_key: nats_msg_id,
+      source: "envoy",
+    });
+    const card = await shown("role-notice-carrier", body);
+
+    expect(card.cards.map(({ details }) => details)).toEqual([
+      expect.objectContaining({ event_id: nats_msg_id }),
+    ]);
+    expect(card.cards.some(({ details }) => "dedupe_key" in details)).toBe(false);
+    expect(card.inbox.map((entry) => entry.event_id)).toEqual([nats_msg_id]);
+  });
+
+  test("notice-event-id-distinct: the relay's repeat check shows two notices of one publication under two nonces as two cards, each under its complete id", async () => {
+    const first = notice("expired");
+    const second = notice("expired-another-nonce");
+    // A notice of another publication, relayed after both: once its card is out, the relay has
+    // decided both notices before it. The wait reads the card's rendered envelope, which names the
+    // id as the frame carried it, whatever identity the card was claimed under.
+    const after = notice("lost");
+    const session = await boot("role-notice-distinct");
+    try {
+      session.agent.push(first.body);
+      session.agent.push(second.body);
+      session.agent.push(after.body);
+      await until("the later notice's card", () =>
+        session.cards().some((card) => card.content.includes(after.nats_msg_id))
+      );
+
+      expect(session.cards().map(cardEventID)).toEqual([
+        first.nats_msg_id,
+        second.nats_msg_id,
+        after.nats_msg_id,
+      ]);
+    } finally {
+      await session.stop();
+    }
+  });
+
+  test("notice-event-id-redelivery: the relay's repeat check answers each notice relayed again at a new sequence done and shows no card for it", async () => {
+    const first = notice("expired");
+    const second = notice("expired-another-nonce");
+    const again = notice("expired-redelivered");
+    expect(again.nats_msg_id).toBe(first.nats_msg_id);
+    const after = notice("lost");
+    const session = await boot("role-notice-redelivery");
+    try {
+      session.agent.push(first.body);
+      session.agent.push(second.body);
+      await until("both notices' cards", () => session.cards().length === 2);
+      session.agent.push(again.body, "_INBOX.role-notice-again-1");
+      session.agent.push(second.body, "_INBOX.role-notice-again-2");
+      session.agent.push(after.body);
+      await until("the later notice's card", () =>
+        session.cards().some((card) => card.content.includes(after.nats_msg_id))
+      );
+
+      expect(session.cards().map(cardEventID)).toEqual([
+        first.nats_msg_id,
+        second.nats_msg_id,
+        after.nats_msg_id,
+      ]);
+      for (const inbox of ["_INBOX.role-notice-again-1", "_INBOX.role-notice-again-2"]) {
+        expect(
+          natsState.published
+            .filter((published) => published.subject === inbox)
+            .map((published) => new TextDecoder().decode(published.data))
+        ).toContain("done");
+      }
+    } finally {
+      await session.stop();
+    }
+  });
 });

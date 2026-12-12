@@ -13,8 +13,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -117,25 +116,15 @@ const (
 	keptByDispatchKeepFor = "dispatch_keep_for"
 )
 
-// deadLetterReason identifies why the walk ended a copy. The cursor keeps it
-// so a walk that takes over an unfinished end reports the same reason.
-type deadLetterReason string
-
-const (
-	deadLetterExpired      deadLetterReason = "expired"
-	deadLetterDeliveryMode deadLetterReason = "delivery_mode"
-	deadLetterKeyConflict  deadLetterReason = "key_conflict"
-)
-
 // unconfirmedClaimSuffix is what a walk adds to the reason it writes into its claim of a copy it
 // ends with a dead letter, whichever reason that is, when a walk before it claimed the copy to
-// forward it and no walk confirmed that forward (keptRoleDrop.forwarded, keptRoleDrop.claimReason):
-// the claim then reads expired_unconfirmed or delivery_mode_unconfirmed. The claim carries that
-// qualifier because the walk that takes the claim over reads the claim and nothing else
-// (keptCopyClaimOf), and its dead letter must still say that the message may have reached the
-// session that held the role then: the forward's claim that said so is overwritten by this one.
-// It is a part of the claim alone: the dead letter's own reason, its line and its label stay
-// deadLetterExpired or deadLetterDeliveryMode.
+// forward it and no walk confirmed that forward (rolenotice.Drop.Forwarded, claimReason): the
+// claim then reads expired_unconfirmed or delivery_mode_unconfirmed, and a loss's claim
+// lost_unconfirmed. The claim carries that qualifier because the walk that takes the claim over
+// reads the claim and nothing else (keptCopyClaimOf), and its dead letter must still say that the
+// message may have reached the session that held the role then: the forward's claim that said so
+// is overwritten by this one. It is a part of the claim alone: the dead letter's own reason, its
+// line and its label stay the drop's (rolenotice.Reason).
 const unconfirmedClaimSuffix = "_unconfirmed"
 
 // The walk's lines for a copy it drops: the drop itself, which keeps the text a production check
@@ -695,7 +684,10 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 // find the role undeliverable and keep it, and the stream's duplicate window collapses their
 // copies into the single stored one; Dispatch's outbox keeps under that id too. The envelope is
 // stored as it is, so its topic stays the role topic it was published on and the next holder is
-// handed the message as its sender sent it.
+// handed the message as its sender sent it, but for holder_epoch, which no copy on a kept lane
+// carries: the copy is no forward, and the walk that forwards it writes the holder epoch of the
+// claim that walk reads (roleForward.forwarded). This is the keep of the publish route's role
+// send, of the role lane and of a role-marked send whose role moved (keepRoleSend).
 //
 // The stream remembers a message id for 72 hours, longer than any copy's keep window, so a
 // duplicate is read before it is answered (heldKeptRoleCopy). A copy still on one of the role's
@@ -717,6 +709,7 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 // listener's clock just before the publish, logged at debug: the store time is no earlier than
 // that, so the answer never promises more than the walk keeps.
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
+	dropEpoch(&item)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	first := bus.KeptMsgID(item.DedupeKey, role)
 	msgID := first
@@ -1222,7 +1215,7 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, lane keptLane) (k
 // forward's claim is dropped with a dead letter, at the end of its hour or inside it because the
 // role's live holder does not take its delivery mode, the dead letter says that the message may
 // have reached the session that held the role then. The claim of that dead letter says so as
-// well, whichever reason it names (keptRoleDrop.claimReason), so every walk that takes it over
+// well, whichever reason it names (claimReason), so every walk that takes it over
 // after this one sends the dead letter that says so too. A walk whose forward failed gives a
 // forward's claim up without losing that either: its release names the copy as one whose forward
 // may have reached the holder (bus.KeptRoleCursor.ForwardUnconfirmed) where it took over a
@@ -1316,13 +1309,16 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		return err
 	}
+	// holderEpoch is the holder epoch of the claim the last drain hold read (roleKeepDrainHolds),
+	// the read that let this walk forward the copy it reads next: that forward carries it.
+	var holderEpoch uint64
 	for scanned := 0; ; scanned++ {
 		if scanned >= cfg.keptScanBound() || result.forwarded >= cfg.keptDrainBound() {
 			result.end = roleKeepWorkLeft
 			return result, nil
 		}
 		if holder != "" {
-			held, err := roleKeepDrainHolds(ctx, cfg, role, holder)
+			held, epoch, err := roleKeepDrainHolds(ctx, cfg, role, holder)
 			if err != nil {
 				result.end = roleKeepDrainFailed
 				return result, fmt.Errorf("read role %s's claim before its kept lane after %d: %w", role, kept, err)
@@ -1334,6 +1330,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 				result.end = roleKeepHolderMoved
 				return result, nil
 			}
+			holderEpoch = epoch
 		}
 		stored, err := cfg.client.NextStoredMessage(ctx, keptSubject, kept+1)
 		if errors.Is(err, nats.ErrMsgNotFound) {
@@ -1363,9 +1360,10 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			result.end, err = roleKeepWriteFailed(err)
 			return result, err
 		}
-		handed := roleForward{item: item, sessionID: holder}
+		handed := roleForward{item: item, sessionID: holder, holderEpoch: holderEpoch}
 		// The copy goes under the envelope the lane's own forward of it carries
-		// (roleForward.forwarded), with the time the stream stored it beside it.
+		// (roleForward.forwarded), with the time the stream stored it beside it and the holder
+		// epoch of the claim the drain hold before it read.
 		forward := handed.forwarded()
 		keptAt := stored.Time.UnixMilli()
 		forward.KeptAt = &keptAt
@@ -1387,7 +1385,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
 			cfg.attemptCache.Clear(item.DedupeKey, holder)
-			if err := endCopy(stored, keptKeyConflictVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed())); err != nil {
+			if err := endCopy(stored, keptTerminalVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed(), rolenotice.KeyConflict)); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
 				return result, err
 			}
@@ -1449,9 +1447,10 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 // the stream decides by the frame's takeover copy on the kept lane of its role (lateFrameWithdrawn):
 // a copy that stands, stored now or before, is on that lane, which this walk or the next hands
 // the holder, so this copy is the holder's with no second forward. A mark for the same role sends
-// the frame again with its own event id, its keep headers and the id from withdrawnForwardMsgID.
-// A mark for another role returns errLateFrameKeyConflict so the walk can end this copy. Other
-// errors leave it for a later walk.
+// the frame again with its own event id, its keep headers and the id from withdrawnForwardMsgID,
+// carrying the holder epoch forward carries, the epoch of the claim the walk read, and not the one
+// the withdrawn frame carries. A mark for another role returns errLateFrameKeyConflict so the walk
+// can end this copy. Other errors leave it for a later walk.
 func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, seq uint64) error {
 	for {
 		frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
@@ -1462,6 +1461,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		if err != nil || !withdrawn {
 			return err
 		}
+		frame.HolderEpoch, frame.HolderGeneration = forward.HolderEpoch, forward.HolderGeneration
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
 		ack, err := cfg.forwardAndWait(subject, forward, msgID, roleForwardBound(), stored.Keep)
 		if err != nil || !ack.Duplicate {
@@ -1472,7 +1472,8 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 }
 
 // roleKeepDrainHolds reads role's claim record (readRoleClaimHolder) and reports whether it names
-// holder, so this walk may go on forwarding to it. It is read before each copy a walk for a holder
+// holder, so this walk may go on forwarding to it, with the holder epoch of that claim, which the
+// walk's forward of the copy it reads next carries. It is read before each copy a walk for a holder
 // reads, the copies the walk ends included: a copy refused as an echo, as a repeat or for a
 // delivery mode the holder does not take is refused for that holder, so none is ended for a
 // session that no longer holds the role. That is at most roleKeepScanMax record reads a walk,
@@ -1483,32 +1484,33 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 // pass resolves whoever holds the role then. A read that did not answer is returned as its error,
 // which ends the walk as a failed one: the handover waits it out and resolves the holder again,
 // and no copy is forwarded on a claim no read answered.
-func roleKeepDrainHolds(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string) (bool, error) {
-	claimed, err := readRoleClaimHolder(ctx, cfg, role)
+func roleKeepDrainHolds(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string) (bool, uint64, error) {
+	claimed, epoch, err := readRoleClaimHolder(ctx, cfg, role)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
-	return claimed == holder, nil
+	return claimed == holder, epoch, nil
 }
 
 // readRoleClaimHolder reads role's claim record from the role bucket stream's leader
 // (store.Registry.RoleClaimFromLeader, within ctx and listenerClaimReadTimeout, whichever ends
 // first: roleHolderReadTimeout in every deployed build), and returns the session it names, empty
-// for a role no record claims. It is the read the session relay makes before it delivers a role
-// message (takeOverFrame) and the read the kept lane makes of who holds a role outside a
-// resolution - the handover's retry and the drain hold - so each decides on the record, and none
-// on the registry's watched copy of the bucket, which can lack a claim the bucket holds or keep
-// one the bucket dropped. It is never a direct get: on a replicated bucket a copy that has not
-// applied a takeover answers the previous holder's claim, and the relay would hand that holder a
-// role message the new holder never receives.
-func readRoleClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (string, error) {
+// for a role no record claims, and the holder epoch it carries (store.RoleClaim.HolderEpoch), 0
+// for none. It is the read the session relay makes before it delivers a role message
+// (takeOverFrame) and the read the kept lane makes of who holds a role outside a resolution - the
+// handover's retry and the drain hold - so each decides on the record, and none on the registry's
+// watched copy of the bucket, which can lack a claim the bucket holds or keep one the bucket
+// dropped. It is never a direct get: on a replicated bucket a copy that has not applied a takeover
+// answers the previous holder's claim, and the relay would hand that holder a role message the new
+// holder never receives.
+func readRoleClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (string, uint64, error) {
 	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, listenerClaimReadTimeout)
 	defer cancel()
 	claim, err := cfg.registry.RoleClaimFromLeader(readCtx, role)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return claim.HolderSessionID, nil
+	return claim.HolderSessionID, claim.HolderEpoch(), nil
 }
 
 // leaderRoleClaims is the claim side (roles.ClaimStore) of each resolution of a role's holder that
@@ -1583,13 +1585,39 @@ const (
 	keptCopyExpiryClaimed
 	// keptCopyKeyConflictClaimed: a walk started the terminal report for a key conflict.
 	keptCopyKeyConflictClaimed
+	// keptCopyLostClaimed: the claim's writer found the message lost, gone for good, and claimed
+	// the copy to end it with a dead letter of that loss (rolenotice.Lost), or with an expiry notice
+	// for a copy Dispatch answers for, and no walk confirmed that end. The listener writes no such
+	// claim itself: a walk only takes one over, and ends the copy for the loss its claim names,
+	// whatever the copy's age and whoever holds the role, never as an expired copy.
+	keptCopyLostClaimed
+	// keptCopyRefusedClaimed: the claim's writer saw the session that held the role take the copy
+	// and refuse it, and claimed the copy to end it with a dead letter of that refusal
+	// (rolenotice.RecipientRefused), or with an expiry notice for a copy Dispatch answers for, and no
+	// walk confirmed that end. As with a loss, the listener only takes such a claim over.
+	keptCopyRefusedClaimed
 )
+
+// terminalReason is the reason of a claim that ends its copy whatever the copy's age and whoever
+// holds the role, with no forward tried (keptTerminalVerdict): a key conflict's, a loss's or a
+// refusal's. Every other claim reports no reason.
+func (c keptCopyClaim) terminalReason() (rolenotice.Reason, bool) {
+	switch c.kind {
+	case keptCopyKeyConflictClaimed:
+		return rolenotice.KeyConflict, true
+	case keptCopyLostClaimed:
+		return rolenotice.Lost, true
+	case keptCopyRefusedClaimed:
+		return rolenotice.RecipientRefused, true
+	}
+	return "", false
+}
 
 // forwardUnconfirmed reports whether a walk claimed the copy to forward it and no walk confirmed
 // that forward, so the stream may hold the forward and the copy may have reached the session that
 // held the role then: c is a forward's claim, or a dead letter's claim that carries the qualifier
-// a walk wrote when it took such a claim over. It is the one rule keptRoleDrop.forwarded is set
-// by, for a drop of either reason (judgeKeptRoleCopy).
+// a walk wrote when it took such a claim over. It is the one rule rolenotice.Drop.Forwarded is
+// set by, for a drop of any reason (judgeKeptRoleCopy).
 func (c keptCopyClaim) forwardUnconfirmed() bool {
 	return c.kind == keptCopyForwardClaimed || c.unconfirmed
 }
@@ -1602,9 +1630,12 @@ func (c keptCopyClaim) forwardUnconfirmed() bool {
 // reached the holder, however many walks claimed and released it before. A dead letter's claim
 // names the reason the walk that made it ended the copy for, and whether the copy's forward may
 // have reached the holder (bus.KeptRoleCursor.DeadLetter, which endKeptCopyWithDeadLetter writes
-// as keptRoleDrop.claimReason makes it), so the walk that takes it over sends the dead letter
-// again for the same reason and with the same qualifier. The cursor's suffix
-// qualifies the reason. An unknown reason falls back to expiry without the qualifier.
+// as claimReason makes it), so the walk that takes it over sends the dead letter again for the
+// same reason and with the same qualifier. The cursor's suffix qualifies the reason, a loss's and a
+// refusal's as every other: lost_unconfirmed is a loss whose forward may have reached the holder.
+// A loss and a refusal, which the listener never claims a copy for, are read as their own
+// terminal claims and never as expiry. An unknown reason falls back to expiry without the
+// qualifier. No reason is an error: the cursor's value is an open string.
 func keptCopyClaimOf(cursor bus.KeptRoleCursor, seq uint64) keptCopyClaim {
 	switch {
 	case cursor.Claiming == 0 && cursor.ForwardUnconfirmed == seq:
@@ -1615,13 +1646,17 @@ func keptCopyClaimOf(cursor bus.KeptRoleCursor, seq uint64) keptCopyClaim {
 		return keptCopyClaim{kind: keptCopyForwardClaimed}
 	}
 	reason, unconfirmed := strings.CutSuffix(cursor.DeadLetter, unconfirmedClaimSuffix)
-	switch deadLetterReason(reason) {
-	case deadLetterDeliveryMode:
+	switch rolenotice.Reason(reason) {
+	case rolenotice.DeliveryMode:
 		return keptCopyClaim{kind: keptCopyModeClaimed, unconfirmed: unconfirmed}
-	case deadLetterExpired:
+	case rolenotice.Expired:
 		return keptCopyClaim{kind: keptCopyExpiryClaimed, unconfirmed: unconfirmed}
-	case deadLetterKeyConflict:
+	case rolenotice.KeyConflict:
 		return keptCopyClaim{kind: keptCopyKeyConflictClaimed, unconfirmed: unconfirmed}
+	case rolenotice.Lost:
+		return keptCopyClaim{kind: keptCopyLostClaimed, unconfirmed: unconfirmed}
+	case rolenotice.RecipientRefused:
+		return keptCopyClaim{kind: keptCopyRefusedClaimed, unconfirmed: unconfirmed}
 	}
 	return keptCopyClaim{kind: keptCopyExpiryClaimed}
 }
@@ -1660,8 +1695,8 @@ type keptCopyVerdict struct {
 	report func()
 	// drop is why a copy the walk ends with a dead letter or an expiry notice is dropped: its
 	// reason, and whether its forward may have reached the holder, which the claim written for the
-	// end (keptRoleDrop.claimReason) and the notice (bus.KeptCopyExpiry.ForwardUnconfirmed) carry.
-	drop keptRoleDrop
+	// end (claimReason) and the notice (bus.KeptCopyExpiry.ForwardUnconfirmed) carry.
+	drop rolenotice.Drop
 }
 
 // judgeKeptRoleCopy judges one copy of role's kept lane, stored at stored and under claim
@@ -1694,7 +1729,7 @@ type keptCopyVerdict struct {
 //     named a sender session (bus.KeptCopySession), unless no walk claimed it and its window ended
 //     more than an hour before (roleKeepStaleAfter): a copy a walk claimed is owed one whatever its
 //     age. A walk for a holder names that holder in the dead letter as the session that holds the
-//     role now (keptRoleDrop.holder), since telling the sender no session held the role would be
+//     role now (rolenotice.Drop.Holder), since telling the sender no session held the role would be
 //     false; the dead letter of a copy whose forward may have reached the holder (below) says that
 //     instead. A copy Dispatch's outbox kept (bus.KeptCopyOutbox) is owed an expiry notice to
 //     Dispatch in place of a dead letter (keptCopyExpiry, endKeptCopyWithExpiryNotice),
@@ -1727,7 +1762,10 @@ type keptCopyVerdict struct {
 // A persisted key-conflict claim is handled after the withdrawal check and before a delivery-mode
 // or expiry judgement. It repeats the terminal disposition without trying to forward the copy.
 // The terminal disposition keeps the claim's unconfirmed-forward qualifier in the dead letter
-// or notice, where one is owed.
+// or notice, where one is owed. A loss's claim and a refusal's (keptCopyLostClaimed,
+// keptCopyRefusedClaimed) are terminal in the same way and at the same point: the copy is ended
+// for the loss or the refusal its claim names, never as an expired copy, whatever its age and
+// whoever holds the role (keptTerminalVerdict).
 //
 // The forward claim of a copy inside its keep window is no reason of its own: that copy is judged as any
 // copy, and the walk claims it again, for the forward or for the dead letter that judgement gives
@@ -1756,13 +1794,13 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 				slog.Uint64("sequence", stored.Sequence))
 		}}
 	}
-	if claim.kind == keptCopyKeyConflictClaimed {
-		return keptKeyConflictVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
+	if reason, terminal := claim.terminalReason(); terminal {
+		return keptTerminalVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed(), reason)
 	}
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())
-	endDrop := func(report func(), drop keptRoleDrop, stale bool) keptCopyVerdict {
-		drop.forwarded = claim.forwardUnconfirmed()
+	endDrop := func(report func(), drop rolenotice.Drop, stale bool) keptCopyVerdict {
+		drop.Forwarded = claim.forwardUnconfirmed()
 		return keptCopyVerdict{step: keptDropStep(kind, stale), item: item, at: at, report: report, drop: drop}
 	}
 	if claim.kind == keptCopyModeClaimed {
@@ -1770,16 +1808,16 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		case kind == bus.KeptCopySession:
 			// The cursor does not retain the holder that refused the copy.
 			mode, err := payloadDeliveryMode(item.Payload)
-			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode, mode: mode, unreadable: err != nil}, false)
+			return endDrop(nil, rolenotice.Drop{Reason: rolenotice.DeliveryMode, Mode: mode, Unreadable: err != nil}, false)
 		case kind.IsDispatch():
-			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode}, false)
+			return endDrop(nil, rolenotice.Drop{Reason: rolenotice.DeliveryMode}, false)
 		}
 	}
 	if claim.kind == keptCopyExpiryClaimed || keptCopyExpired(at, stored) {
 		age := at.Sub(stored.Time)
 		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && age > keptCopyWindow(stored)+roleKeepStaleAfter
 		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, untold)
-		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder}, stale)
+		return endDrop(report, rolenotice.Drop{Reason: rolenotice.Expired, Holder: holder}, stale)
 	}
 	if holder == "" {
 		return keptCopyVerdict{step: keptCopyWait, item: item}
@@ -1790,7 +1828,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		return keptCopyVerdict{step: keptCopyForward, item: item, at: at}
 	case forwardModeUnadvertised, forwardModeUnreadable:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, untold)
-		return endDrop(report, keptRoleDrop{reason: deadLetterDeliveryMode, holder: holder, mode: verdict.mode, unreadable: verdict.kind == forwardModeUnreadable}, false)
+		return endDrop(report, rolenotice.Drop{Reason: rolenotice.DeliveryMode, Holder: holder, Mode: verdict.mode, Unreadable: verdict.kind == forwardModeUnreadable}, false)
 	default:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, keptCopyUntold{})
 		return keptCopyVerdict{step: keptCopyEnd, item: item, report: report}
@@ -1808,12 +1846,26 @@ func keptDropStep(kind bus.KeptCopyKind, stale bool) keptCopyStep {
 	}
 }
 
-func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
+// keptTerminalUntoldLines is the ERROR line of a copy with no sender session, owed no dead letter
+// and no notice, that a terminal claim ends (keptTerminalVerdict), by the claim's reason.
+var keptTerminalUntoldLines = map[rolenotice.Reason]string{
+	rolenotice.KeyConflict:      "listener dropped a conflicting kept role message with no sender",
+	rolenotice.Lost:             "listener dropped a lost kept role message with no sender",
+	rolenotice.RecipientRefused: "listener dropped a refused kept role message with no sender",
+}
+
+// keptTerminalVerdict is the end of a copy under a terminal claim (keptCopyClaim.terminalReason)
+// for reason, with the claim's unconfirmed-forward qualifier (forwarded): a dead letter of that
+// reason to the copy's sender, or an expiry notice for a copy Dispatch answers for, whose line is
+// the end's one report, and for a copy owed neither an end in one cursor write whose report is an
+// ERROR line (keptTerminalUntoldLines), a failed delivery and a count on
+// envoy_role_kept_expired_unaccounted_total. No such end is counted as an expired copy.
+func keptTerminalVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool, reason rolenotice.Reason) keptCopyVerdict {
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	verdict := keptCopyVerdict{
 		step: keptDropStep(kind, false),
 		item: item, at: at,
-		drop: keptRoleDrop{reason: deadLetterKeyConflict, forwarded: forwarded},
+		drop: rolenotice.Drop{Reason: reason, Forwarded: forwarded},
 	}
 	if verdict.step == keptCopyEnd {
 		logger, count := cfg.logger, cfg.messagesDelivered
@@ -1826,9 +1878,9 @@ func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, sto
 				slog.String("role", role),
 				slog.String("dedupe_key", key),
 				slog.Uint64("sequence", stored.Sequence),
-				slog.String("reason", string(deadLetterKeyConflict)),
+				slog.String("reason", string(reason)),
 			}, untold.attrs()...)
-			logger.DeliveryLog(slog.LevelError, "listener dropped a conflicting kept role message with no sender",
+			logger.DeliveryLog(slog.LevelError, keptTerminalUntoldLines[reason],
 				"", topic, event, "failed", attrs...)
 		}
 	}
@@ -1903,157 +1955,36 @@ func (u keptCopyUntold) count(cfg listenerDeliveryHandlerConfig) {
 	}
 }
 
-// keptRoleDrop is why a walk drops a copy it ends with a dead letter, which the dead letter's text
-// says (keptRoleDeadLetter) and its line names.
-type keptRoleDrop struct {
-	reason deadLetterReason
-	// forwarded is a copy a walk claimed to forward inside its keep window and whose forward no walk
-	// confirmed: the stream may have stored that forward, so the copy may have reached the
-	// session that held the role then. It qualifies a drop of either reason, since such a copy
-	// is dropped at the end of its keep window or, inside it, because the role's live holder now does
-	// not take its delivery mode (keptCopyClaim.forwardUnconfirmed). The claim of the copy's dead
-	// letter carries it (claimReason), so every walk that takes that claim over drops the copy
-	// as forwarded again (keptCopyClaimOf).
-	forwarded bool
-	// holder is, for a delivery mode drop, the live session that held the role and does not take
-	// the copy's delivery mode, empty where a walk sends a dead letter again and no longer knows
-	// that session. For an expired copy it is the live session a walk for a holder found when it
-	// dropped the copy, which holds the role now, and empty for a walk with no live holder.
-	holder string
-	// mode is the delivery mode that session does not take, empty where none could be read.
-	mode string
-	// unreadable is a copy whose delivery mode cannot be read unambiguously
-	// (forwardModeUnreadable).
-	unreadable bool
-}
-
 // claimReason is the reason a walk writes into its claim of the copy it ends with a dead letter
 // or an expiry notice for d (bus.KeptRoleCursor.DeadLetter, endKeptCopyWithDeadLetter,
 // endKeptCopyWithExpiryNotice): d's reason, with unconfirmedClaimSuffix after it for a copy whose
-// forward may have reached the holder (d.forwarded), whichever reason that is. It is the one place
-// a drop is written into a claim. keptCopyClaimOf is the one place a claim is read back, so a walk
-// that takes the claim over drops the copy for the reason, and with the qualifier, this drop has:
-// a delivery mode refusal stays one, and is not reported as an expired copy, and a forward that
-// may have reached the holder is still told.
-func (d keptRoleDrop) claimReason() string {
-	if d.forwarded {
-		return string(d.reason) + unconfirmedClaimSuffix
+// forward may have reached the holder (rolenotice.Drop.Forwarded), whichever reason that is. It is
+// the one place a drop is written into a claim. keptCopyClaimOf is the one place a claim is read
+// back, so a walk that takes the claim over drops the copy for the reason, and with the qualifier,
+// this drop has: a delivery mode refusal stays one, and is not reported as an expired copy, and a
+// forward that may have reached the holder is still told.
+func claimReason(d rolenotice.Drop) string {
+	if d.Forwarded {
+		return string(d.Reason) + unconfirmedClaimSuffix
 	}
-	return string(d.reason)
-}
-
-// summary is the reason the dead letter's payload_summary gives, a phrase that ends its one line.
-// A delivery mode drop's is its delivery mode's whether or not its forward may have reached the
-// holder (d.forwarded), which the dead letter's text says after it (explanation).
-func (d keptRoleDrop) summary() string {
-	switch {
-	case d.reason == deadLetterKeyConflict:
-		return "its key is already in use for another role"
-	case d.reason == deadLetterDeliveryMode && d.unreadable:
-		return "Envoy could not read its delivery mode"
-	case d.reason == deadLetterDeliveryMode:
-		return "the session that held the role does not take its delivery mode"
-	case d.forwarded:
-		return "its hour ended before Envoy confirmed that the session that held the role got it"
-	case d.holder != "":
-		return "its hour ended before the session that holds the role now took it"
-	}
-	return "no session held the role in the hour that Envoy kept it"
-}
-
-// explanation is the reason the dead letter's payload gives, in sentences. A copy whose forward
-// may have reached the holder (d.forwarded) is told of that forward whichever reason it was
-// dropped for: an expired one in the sentences about its hour, and one dropped for its delivery
-// mode in the sentences that end the text, after the ones about the delivery mode.
-func (d keptRoleDrop) explanation() string {
-	const readRole = "You can use envoy_role_get to see which session holds the role before you send the message again."
-	if d.reason == deadLetterKeyConflict {
-		reason := "Envoy could not send this copy because its key names a withdrawn forward for another role."
-		if d.forwarded {
-			reason += " An earlier forward attempt may have reached a holder."
-		}
-		return reason
-	}
-	if d.reason == deadLetterExpired {
-		if d.forwarded {
-			return "Envoy started to send the message to the session that held the role. " +
-				"The hour ended before Envoy confirmed that send. The message may have reached that session. " + readRole
-		}
-		if d.holder != "" {
-			return "The hour ended before session " + d.holder + ", which holds the role now, took the message. " + readRole
-		}
-		return "No session held the role in the hour that Envoy kept the message. " + readRole
-	}
-	subject, object, held := "The session that held the role", "the session that held the role", ""
-	if d.holder != "" {
-		subject, object, held = "Session "+d.holder, "session "+d.holder, "Session "+d.holder+" held the role. "
-	}
-	var text string
-	switch {
-	case d.unreadable:
-		text = held + "Envoy could not read the delivery mode of the message, so Envoy did not send it to " + object + "."
-	case d.mode != "":
-		text = held + subject + " does not take the delivery mode " + d.mode + "."
-	default:
-		text = held + subject + " does not take the delivery mode of the message."
-	}
-	if d.forwarded {
-		text += " Before that, Envoy started to send the message to the session that held the role then. " +
-			"Envoy did not confirm that send. The message may have reached that session."
-	}
-	return text
-}
-
-// keyedEventID is the event id of an envelope several listeners publish under one message id, key:
-// the first 32 hex characters of key's SHA-256, the length of an id.New. A kept copy's dead letter
-// and the sweep's repeated wake report are each named so, and the stream keeps the first copy
-// that reaches it, so the lines of every listener that sent one name the event id the stream
-// holds.
-func keyedEventID(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:16])
+	return string(d.Reason)
 }
 
 // keptRoleDeadLetter is the dead letter of the copy item, stored at stored on role's kept lane and
-// dropped at dropped for drop, and the message id it is published under. It is a stored envelope
-// from source envoy on the copy sender's agent subject, with no source_session of its own, so the
-// sender's host shows it as a message from Envoy, and source_event_id names the copy. Its dedupe
-// key and its message id are both envoy.dead-letter.<role>.<the copy's sequence>, which no other
-// copy has, so the stream holds one dead letter for each copy however many walks and listeners
-// send it, and its event id is that key's (keyedEventID). issued_at is the walk's clock when it
-// judged the copy. Its text names the role, the copy's event id, the message (keptCopyNamed: a
-// Dispatch comment or message by its reference and none of its body, any other Dispatch message
-// by its event id alone, a message from any other source by its first line), why Envoy dropped
-// it, and when Envoy kept it and dropped it, in UTC. It ends with the message's key
-// (keptCopyKey) and tells the sender to send the message again as a new message under a new key:
-// a send under the same key is the same request, which Envoy can answer as it answered the first
-// one without sending the message to any session.
-func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) (contracts.Envelope, string) {
-	key := "envoy.dead-letter." + role + "." + strconv.FormatUint(stored.Sequence, 10)
-	text := strings.Join([]string{
-		"Envoy dropped a message that you published to role " + role + ".",
-		"The event ID of the message is " + item.EventID + ".",
-		keptCopyNamed(item),
-		"Envoy kept the message at " + stored.Time.UTC().Format(time.RFC3339) +
-			". Envoy dropped the message at " + dropped.UTC().Format(time.RFC3339) + ".",
-		drop.explanation(),
-		"The key of the message is " + keptCopyKey(item, stored.MsgID, role) + ". " + deadLetterNewKey,
-	}, "\n")
-	return contracts.Envelope{
-		EventID:        keyedEventID(key),
-		Source:         "envoy",
-		SourceEventID:  item.EventID,
-		Topic:          contracts.LegacyAgentSubject(item.SourceSession),
-		DedupeKey:      key,
-		IssuedAt:       dropped.UnixMilli(),
-		PayloadSummary: "Envoy dropped your message to role " + role + ": " + drop.summary() + ".",
-		Payload:        text,
-		TraceID:        id.New(),
-	}, key
+// dropped at dropped for drop, and the message id it is published under: the listener's dead
+// letter (rolenotice.ListenerDeadLetter), under envoy.dead-letter.<role>.<the copy's sequence>,
+// dated by the walk's clock when it judged the copy. What only the listener can read it hands the
+// builder: the key the sender gave the message (keptCopyKey) and when the stream stored the copy.
+func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop rolenotice.Drop) (contracts.Envelope, string) {
+	return rolenotice.ListenerDeadLetter(rolenotice.Notice{
+		Role:      role,
+		Copy:      item,
+		Key:       keptCopyKey(item, stored.MsgID, role),
+		KeptAt:    stored.Time,
+		DroppedAt: dropped,
+		Drop:      drop,
+	}, stored.Sequence)
 }
-
-const deadLetterNewKey = "If you send the message again with the same key, Envoy can answer as it answered the first send, " +
-	"and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 
 // keptCopyKey is the key the sender gave the message item is a kept copy of, stored on role's kept
 // lane under msgID: the copy's dedupe key, or for a takeover's copy the key of the message it
@@ -2063,84 +1994,6 @@ const deadLetterNewKey = "If you send the message again with the same key, Envoy
 func keptCopyKey(item contracts.Envelope, msgID, role string) string {
 	key := strings.TrimPrefix(takenFrameOriginal(item, msgID, role).DedupeKey, contracts.RoleForwardDedupePrefix)
 	return strings.TrimPrefix(key, bus.PublishDedupePrefix)
-}
-
-// dispatchPostUnquoted is the sentence a dead letter gives after naming a Dispatch comment or
-// message by its id and its reference, in place of its first line.
-const dispatchPostUnquoted = "Envoy names a comment or a message from Dispatch by its ID and its reference and quotes none of it, because its author can edit or delete it."
-
-// dispatchUnquoted is the line a dead letter gives in place of the first line of any other
-// Dispatch message, which the letter names by its event id alone.
-const dispatchUnquoted = "Envoy does not quote a message from Dispatch, and names this one by its event ID alone."
-
-// keptCopyNamed is the line of item's dead letter that says which message item is. A message from
-// any source but dispatch is named by its first line: its summary cut by contracts.OneLineSummary,
-// the rule the publish route cuts every summary it stores by, so a copy the route kept is quoted
-// as it was stored, and a raw role publish's at the same 160 runes. A Dispatch frame's summary is
-// the head of what the event carries (internal/dispatch/outbox payloadSummary), and the line
-// quotes none of it. A comment's or a message's frame carries the head of the post's body, and the
-// letter is written as late as the end of the copy's hour, after the post's author may have edited
-// or deleted the post, so the line names the post by its id and its reference (dispatchPostRef),
-// which gives the post as it is now, and says why (dispatchPostUnquoted). Every other Dispatch
-// frame - an ask's, an issue's, a delivery receipt, and a post's whose event names no reference -
-// is named by its event id alone, and the line says only that (dispatchUnquoted).
-func keptCopyNamed(item contracts.Envelope) string {
-	if item.Source != "dispatch" {
-		return "The first line of the message is: " + contracts.OneLineSummary(item.PayloadSummary)
-	}
-	kind, postID, ref := dispatchPostRef(item.Payload)
-	if ref == "" {
-		return dispatchUnquoted
-	}
-	return "The message is Dispatch " + kind + " " + postID + ": " + ref + ". " + dispatchPostUnquoted +
-		" Read the reference to see the " + kind + " as it is now."
-}
-
-// dispatchPostKinds is the kind of post a Dispatch event carries, by the event type's first
-// token, as a reference names it: a suggestion is a comment (model.CommentEventPayload).
-var dispatchPostKinds = map[string]string{
-	"message":    "message",
-	"comment":    "comment",
-	"suggestion": "comment",
-}
-
-// dispatchEvent is what dispatchPostRef reads of a Dispatch frame's payload, the whole Dispatch
-// event (internal/dispatch/outbox envelope, model.Event): the event's type and issue key, and of
-// the event's own payload the post's id and, for a comment on a project document, the document's
-// project and slug (model.CommentEventPayload's project_key and artifact_slug).
-type dispatchEvent struct {
-	Type     string `json:"type"`
-	IssueKey string `json:"issue_key"`
-	Payload  struct {
-		ID           string `json:"id"`
-		ProjectKey   string `json:"project_key"`
-		ArtifactSlug string `json:"artifact_slug"`
-	} `json:"payload"`
-}
-
-// dispatchPostRef is the kind, the id and the reference of the post that payload, a Dispatch
-// event, carries. The reference is written as Dispatch's reference graph addresses an item
-// (internal/dispatch/refs itemRef): dispatch://<issue key>/<kind>/<id> for a post of an issue, and
-// dispatch://<project>/artifact/<slug>/comment/<id> for a comment on a project document. All three
-// are empty for a payload that does not decode as an event, for an event of no message or
-// comment, and for one that lacks the post's id or its owner, so a dead letter names no reference
-// it would have to guess.
-func dispatchPostRef(payload string) (kind, postID, ref string) {
-	var event dispatchEvent
-	if json.Unmarshal([]byte(payload), &event) != nil {
-		return "", "", ""
-	}
-	prefix, _, _ := strings.Cut(event.Type, ".")
-	kind, postID = dispatchPostKinds[prefix], event.Payload.ID
-	switch {
-	case kind == "" || postID == "":
-		return "", "", ""
-	case event.IssueKey != "":
-		return kind, postID, "dispatch://" + event.IssueKey + "/" + kind + "/" + postID
-	case kind == "comment" && event.Payload.ProjectKey != "" && event.Payload.ArtifactSlug != "":
-		return kind, postID, "dispatch://" + event.Payload.ProjectKey + "/artifact/" + event.Payload.ArtifactSlug + "/comment/" + postID
-	}
-	return "", "", ""
 }
 
 // deadLetterRefusal is why the stream refuses letter, the dead letter of a copy whose publish named
@@ -2161,7 +2014,7 @@ func deadLetterRefusal(sender string, letter contracts.Envelope) error {
 // for a walk whose cursor stands at kept, through the one order every end of a copy with a
 // publish takes (endKeptCopyWithPublish): the claim, written with the drop's reason, qualified,
 // whichever reason it is, where the copy's forward may have reached the holder
-// (keptRoleDrop.claimReason); the dead letter, published through cfg.publishDeadLetter
+// (claimReason); the dead letter, published through cfg.publishDeadLetter
 // (keptRoleDeadLetter); and the confirm. Its report is counted on envoy_role_dead_letters_total.
 // It reports what endKeptCopyWithPublish reports.
 //
@@ -2179,7 +2032,7 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 			slog.String("role", role),
 			slog.String("event_id", item.EventID),
 			slog.String("source_session", item.SourceSession),
-			slog.String("reason", string(judged.drop.reason)),
+			slog.String("reason", string(judged.drop.Reason)),
 			slog.String("dead_letter_event_id", letter.EventID),
 			slog.Uint64("sequence", stored.Sequence),
 		},
@@ -2193,7 +2046,7 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 	}
 	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
 		judged:  judged,
-		claim:   judged.drop.claimReason(),
+		claim:   claimReason(judged.drop),
 		publish: func(ctx context.Context) error { return cfg.publishDeadLetter(ctx, letter.Topic, letter, msgID) },
 		what:    fmt.Sprintf("send the dead letter of role %s's kept message %s to %s", role, item.EventID, item.SourceSession),
 		report:  report,
@@ -2283,11 +2136,12 @@ func reportKeptCopyEnd(cfg listenerDeliveryHandlerConfig, judged keptCopyVerdict
 }
 
 // keptCopyExpiry is the expiry notice of the copy item, stored at stored on role's kept lane and
-// dropped at dropped: its event, the attempt its message id names (bus.KeptCopyAttempt), its key,
-// its stream sequence, when the stream stored it and the walk dropped it, and whether the copy's
-// forward may have reached the session that held the role (forwardUnconfirmed).
+// dropped at dropped for drop: its event, the attempt its message id names (bus.KeptCopyAttempt),
+// its key, its stream sequence, when the stream stored it and the walk dropped it, whether the
+// copy's forward may have reached the session that held the role (rolenotice.Drop.Forwarded), and
+// the final reason of a loss or a refusal (keptCopyFinalReason).
 // A timed copy's key comes from its keep header so a takeover does not rename the send.
-func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, forwardUnconfirmed bool) bus.KeptCopyExpiry {
+func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop rolenotice.Drop) bus.KeptCopyExpiry {
 	notice := bus.KeptCopyExpiry{
 		EventID:            item.EventID,
 		SourceEventID:      item.SourceEventID,
@@ -2297,7 +2151,8 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 		Sequence:           stored.Sequence,
 		KeptAt:             stored.Time.UnixMilli(),
 		DroppedAt:          dropped.UnixMilli(),
-		ForwardUnconfirmed: forwardUnconfirmed,
+		ForwardUnconfirmed: drop.Forwarded,
+		FinalReason:        keptCopyFinalReason(drop.Reason),
 	}
 	if stored.Keep.Key != "" {
 		notice.DedupeKey = stored.Keep.Key
@@ -2308,12 +2163,29 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 	return notice
 }
 
+// keptCopyFinalReason is the final reason an expiry notice names for a drop of reason: a loss's
+// (bus.KeptExpiryFinalReasonLost) or a refusal's (bus.KeptExpiryFinalReasonRecipientRefused), which
+// a walk only takes over from a claim another writer made (keptCopyLostClaimed,
+// keptCopyRefusedClaimed), so Dispatch reads the end that writer found and not an expiry. The
+// listener's own ends - an expiry, a delivery mode refusal, a key conflict - name none, so their
+// notice is the body it was before final reasons existed.
+func keptCopyFinalReason(reason rolenotice.Reason) string {
+	switch reason {
+	case rolenotice.Lost:
+		return bus.KeptExpiryFinalReasonLost
+	case rolenotice.RecipientRefused:
+		return bus.KeptExpiryFinalReasonRecipientRefused
+	}
+	return ""
+}
+
 // endKeptCopyWithExpiryNotice ends a copy Dispatch answers for (bus.KeptCopyKind.IsDispatch)
-// at the end of its keep window, at a terminal key conflict, or when its live holder does not take
-// its delivery mode. It ends the copy at stored for a walk whose cursor stands at kept, through the one
+// at the end of its keep window, under a terminal claim (a key conflict, a loss or a refusal), or
+// when its live holder does not take its delivery mode. It ends the copy at stored for a walk
+// whose cursor stands at kept, through the one
 // order every end of a copy with a publish takes (endKeptCopyWithPublish): the claim, written with
 // the drop's reason, qualified where the copy's forward may have reached the holder
-// (keptRoleDrop.claimReason), so a walk that takes it over (keptCopyClaimOf) sends the notice again
+// (claimReason), so a walk that takes it over (keptCopyClaimOf) sends the notice again
 // for the same reason and with the same qualifier, and a delivery mode refusal is not reported
 // again as an expired copy; the notice, stored on the role's expiry subject under the copy's own
 // message id through cfg.publishExpiryNotice (bus.Client.PublishKeptCopyExpiry, keptCopyExpiry),
@@ -2328,10 +2200,10 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 // where the notice says its forward may have. It reports what endKeptCopyWithPublish reports.
 func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, judged keptCopyVerdict) (ended, unconfirmed bool, err error) {
 	cfg, role := lane.cfg, lane.role
-	notice := keptCopyExpiry(role, stored, judged.item, judged.at, judged.drop.forwarded)
+	notice := keptCopyExpiry(role, stored, judged.item, judged.at, judged.drop)
 	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
 		judged:  judged,
-		claim:   judged.drop.claimReason(),
+		claim:   claimReason(judged.drop),
 		publish: func(ctx context.Context) error { return cfg.publishExpiryNotice(ctx, notice) },
 		what:    fmt.Sprintf("tell Dispatch role %s's kept message %s ended", role, judged.item.EventID),
 		report: keptCopyEndReport{

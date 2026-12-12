@@ -73,6 +73,79 @@ describe("EnvelopeSchema", () => {
     expect(typeof item.expires_at).toBe("number");
   });
 
+  test("reads a role frame's holder epoch as a positive whole number, and an envelope without one as before", () => {
+    const epoch = 1794992400000000;
+    expect(EnvelopeSchema.parse(buildEnvelope({ holder_epoch: epoch })).holder_epoch).toBe(epoch);
+    expect("holder_epoch" in EnvelopeSchema.parse(buildEnvelope({}))).toBe(false);
+    for (const bad of [0, -1, 1.5]) {
+      expect(EnvelopeSchema.safeParse(buildEnvelope({ holder_epoch: bad })).success).toBe(false);
+    }
+  });
+
+  // The epoch is the pair (holder_generation, holder_epoch). A carrier keeps both fields as they
+  // came: the pair, the count alone that a claim before leases carries, and neither.
+  describe("holder generation", () => {
+    const epoch = 1794992400000000;
+    const forms: [string, Record<string, unknown>, Record<string, number>][] = [
+      [
+        "the pair",
+        { holder_epoch: epoch, holder_generation: 3 },
+        { holder_epoch: epoch, holder_generation: 3 },
+      ],
+      [
+        "the pair at generation 0",
+        { holder_epoch: epoch, holder_generation: 0 },
+        { holder_epoch: epoch, holder_generation: 0 },
+      ],
+      ["the count alone", { holder_epoch: epoch }, { holder_epoch: epoch }],
+      ["neither", {}, {}],
+    ];
+    for (const [name, fields, kept] of forms) {
+      test(`keeps ${name} as it came`, () => {
+        const item = EnvelopeSchema.parse(buildEnvelope(fields));
+        const carried = JSON.parse(JSON.stringify(item)) as Record<string, unknown>;
+        expect({
+          holder_epoch: carried.holder_epoch,
+          holder_generation: carried.holder_generation,
+        }).toEqual({ holder_epoch: undefined, holder_generation: undefined, ...kept });
+        expect("holder_generation" in carried).toBe("holder_generation" in kept);
+      });
+    }
+    test("refuses a generation that is no whole number at or above 0", () => {
+      for (const bad of [-1, 1.5, "3"]) {
+        expect(
+          EnvelopeSchema.safeParse(buildEnvelope({ holder_epoch: epoch, holder_generation: bad }))
+            .success
+        ).toBe(false);
+      }
+    });
+  });
+
+  // read_state is an open string: absent is the native path, and every present value, the empty
+  // string and one no reader knows yet included, is kept verbatim apart from absence.
+  describe("read_state", () => {
+    test("keeps an absent read_state absent", () => {
+      const carried = JSON.parse(JSON.stringify(EnvelopeSchema.parse(buildEnvelope({}))));
+      expect("read_state" in carried).toBe(false);
+    });
+    for (const [name, value] of [
+      ["unknown", "unknown"],
+      ["an unfamiliar value", "some-future-state"],
+      ["the empty string", ""],
+    ] as const) {
+      test(`keeps ${name} present and verbatim`, () => {
+        const carried = JSON.parse(
+          JSON.stringify(EnvelopeSchema.parse(buildEnvelope({ read_state: value })))
+        );
+        expect("read_state" in carried).toBe(true);
+        expect(carried.read_state).toBe(value);
+      });
+    }
+    test("refuses a read_state that is no string", () => {
+      expect(EnvelopeSchema.safeParse(buildEnvelope({ read_state: 1 })).success).toBe(false);
+    });
+  });
+
   test("accepts signal-quality envelope fields", () => {
     const item = EnvelopeSchema.parse(
       buildEnvelope({

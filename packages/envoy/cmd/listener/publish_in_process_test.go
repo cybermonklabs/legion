@@ -591,7 +591,9 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 // A takeover's copy of a frame onto the role's kept lane publishes again while its message id is
 // still in process under another publish (bus.ErrDuplicateInProcess), under the id it refused,
 // until an answer names the copy, as the keep's own does (publishPastInProcess): a copy refused
-// twice and then stored is a copy made, under takenFrameMsgID each time.
+// twice and then stored is a copy made, under takenFrameMsgID each time. The frame carries an
+// epoch pair, as a forward to a holder does, and its copy on the kept lane carries neither half
+// of it (dropEpoch).
 func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -599,6 +601,7 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
 		&natsgo.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, contracts.RoleForwardDedupePrefix+"taken-in-process-"+id.New())
+	item.HolderEpoch, item.HolderGeneration = new(int64(1794992400000000)), new(int64(3))
 	const seq = 7
 	cfg := harness.config
 	var ids []string
@@ -623,6 +626,9 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	var kept contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &kept); err != nil || kept.EventID != item.EventID {
 		t.Fatalf("the lane holds %s (%v), want event %s", stored.Data, err, item.EventID)
+	}
+	if kept.HolderEpoch != nil || kept.HolderGeneration != nil {
+		t.Fatalf("the kept copy carries holder epoch %v and holder generation %v, want neither: %s", kept.HolderEpoch, kept.HolderGeneration, stored.Data)
 	}
 }
 

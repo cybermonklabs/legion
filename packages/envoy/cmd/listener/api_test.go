@@ -757,7 +757,7 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read holder last seen: %v", err)
 			}
-			if _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
+			if _, _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
 				t.Fatalf("set holder: %v", err)
 			}
 			if err := sessions.Delete(context.Background(), "ses_holder"); err != nil {
@@ -806,7 +806,7 @@ func TestRoleHolderLapsedResponseDoesNotInventLastSeen(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	if _, err := registry.SetRole("ses_lapsed", "test-machine", "reviewer", false); err != nil {
+	if _, _, err := registry.SetRole("ses_lapsed", "test-machine", "reviewer", false); err != nil {
 		t.Fatalf("set lapsed holder: %v", err)
 	}
 	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
@@ -1545,7 +1545,7 @@ func TestPublishHandler_ReportsRoleHolderOnlyWhenLive(t *testing.T) {
 	if err := sessions.Put("ses_holder", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register holder: %v", err)
 	}
-	if _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
+	if _, _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
 		t.Fatalf("set holder: %v", err)
 	}
 	state := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
@@ -1665,7 +1665,7 @@ func TestRoleGetHandlerReturnsLiveHolder(t *testing.T) {
 	if err := sessions.Put("ses_holder", session.SessionEntry{MachineID: "test-machine", Host: "example-host-a", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register holder: %v", err)
 	}
-	if _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
+	if _, _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
 		t.Fatalf("set holder: %v", err)
 	}
 	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
@@ -2737,7 +2737,7 @@ func TestUnsubscribeAllReleasesTheRoleClaimsOfTheProcessThatAsked(t *testing.T) 
 		role      = "legion-controller"
 	)
 	claimRequest := store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", ClientInstanceID: holdingProcess, Role: role}
-	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), claimRequest); err != nil {
+	if _, _, err := registry.SetRoleWithPrevious(testwait.Context(t), claimRequest); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 

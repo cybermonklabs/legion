@@ -388,7 +388,7 @@ A role message on a lane in the form that names a project, for a Legion role of 
 or held by the caller's `previous_session_id`.
 It accepts `if_holder_session_id` when that value matches `session_id` after whitespace is trimmed.
 It cannot be combined with `if_claim_revision`.
-A third holder is refused with status 409 and, where the caller may see it, the holder's session ID.
+A third holder is refused with status 409 and, where the caller may see it, the holder's session ID, with the `holder_epoch` of that holder's claim where the claim carries one.
 The listener does not authenticate the caller-named predecessor against the worker's registration.
 The worker keeps that predecessor fixed across retries. The condition prevents an accidental
 takeover of a third session; a caller can already make an unconditional `POST /v1/roles/set`.

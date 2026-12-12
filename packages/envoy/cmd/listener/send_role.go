@@ -75,7 +75,8 @@ func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps,
 
 // resolveMarkedKeepSend checks the leaders when the session read did not find a marked keep
 // send's target live. It returns the resolution and true if the target still holds the role and
-// is live, so the ordinary send can go on. Otherwise it answers the request and returns false.
+// is live, so the ordinary send can go on, carrying the holder epoch of the claim that resolution
+// read (item.HolderEpoch). Otherwise it answers the request and returns false.
 func resolveMarkedKeepSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep) (roles.Resolution, bool) {
 	result, err := resolveRoleHolderFromLeaders(ctx, d, item.Role)
 	if err != nil {
@@ -85,6 +86,7 @@ func resolveMarkedKeepSend(ctx context.Context, w http.ResponseWriter, d *listen
 	targetHoldsRole := result.Holder == target
 	switch {
 	case targetHoldsRole && result.State == roles.Live:
+		stampClaimEpoch(item, result.HolderEpoch)
 		return result, true
 	case request.ConnectedOnly && targetHoldsRole:
 		refuseConnectedRoleStopped(w, record, item.Role)
@@ -263,7 +265,9 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // keepRoleSend keeps item, a send marked with its role whose target no longer holds the role or
 // is not live, for the role's next live holder, with the keep the publish route's role
 // send takes (keepForNextHolder), which also hands the role's kept lane to whoever holds the role
-// now: a live holder that took the role while the send was on its way receives it at once. It
+// now: a live holder that took the role while the send was on its way receives it at once. The
+// copy carries no holder_epoch (storeKeptRoleCopy): the walk's forward of it carries the epoch of
+// the claim the walk reads. It
 // answers the 202 listenerwire.KeptSendResponse with the copy the lane holds, which the record's
 // line names too, as the publish route's kept answer does (roleSend.kept): whole for its own
 // sender, and for anyone else the key-taken answer or the envelope this send built

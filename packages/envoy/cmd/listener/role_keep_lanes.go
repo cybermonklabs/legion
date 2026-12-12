@@ -307,7 +307,7 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 	if handoverShutDown(ctx) {
 		return false
 	}
-	claimed, claimErr := readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
+	claimed, _, claimErr := readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
 	if handoverShutDown(ctx) {
 		return false
 	}

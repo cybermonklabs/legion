@@ -294,11 +294,15 @@ type walkedKeptCopy struct {
 
 // keptCopyWalk is what one walk of the kept copies read (walkKeptCopies): each role's lanes by
 // keep time, each lane's copies in stream order, how many copies it read, and the newest copy
-// across both families.
+// across both families. readThrough is the newest stream sequence the walk read at all, a copy
+// that names a lane or a message on the copy families that names none (keptLaneOf), which the
+// pass's line names beside where the next walk starts, so a reader sees how far the walk read
+// past its last copy.
 type keptCopyWalk struct {
-	lanes  map[string]map[time.Duration][]walkedKeptCopy
-	copies int
-	last   walkedKeptCopy
+	lanes       map[string]map[time.Duration][]walkedKeptCopy
+	copies      int
+	last        walkedKeptCopy
+	readThrough uint64
 }
 
 // walkKeptCopies reads both kept copy families from the same position through the stream
@@ -331,6 +335,7 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from, through uint6
 				return walk, fmt.Errorf("read the kept copies on %s from %d: %w", filter, next, err)
 			}
 			next = stored.Sequence + 1
+			walk.readThrough = max(walk.readThrough, stored.Sequence)
 			lane, ok := keptLaneOf(stored.Subject)
 			if !ok {
 				continue
@@ -591,6 +596,7 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 	cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep walked the kept copies",
 		slog.Uint64("from", from),
 		slog.Int("walked", walk.copies),
+		slog.Uint64("read_through", walk.readThrough),
 		slog.Uint64("next", s.from))
 }
 

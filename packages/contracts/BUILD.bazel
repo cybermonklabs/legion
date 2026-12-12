@@ -101,6 +101,9 @@ filegroup(
     srcs = [
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
+        # The session notices the real dead-letter builder writes, which
+        # tests/envelope-role-field.test.ts reads.
+        "fixtures/role-notices/session.json",
         "fixtures/session-grant.json",
     ],
     visibility = ["//packages/claude-envoy:__pkg__"],
@@ -154,6 +157,9 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
+        # The session notices the real dead-letter builder writes, which
+        # src/__tests__/transport.test.ts reads.
+        "fixtures/role-notices/session.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
         # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
@@ -173,6 +179,9 @@ filegroup(
         "fixtures/daemon-notice/controller-wake.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
+        # The session notices the real dead-letter builder writes, which
+        # extensions/envoy.test.ts reads.
+        "fixtures/role-notices/session.json",
         "fixtures/session-grant.json",
         # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
         # @legion/envoy-client/test/route-answers reads.
@@ -671,6 +680,31 @@ filegroup(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
+)
+
+# The producer-written stored role notices: //packages/envoy/internal/bus writes and holds the
+# daemon and expiry notices, //packages/envoy/cmd/listener the session's dead letters,
+# listenerwire's round trip reads them, and the daemon's stored-notice readers read them. The Bun
+# rows of envoy-client, claude-envoy and pi-envoy read the session's through their reads_ groups.
+# keep
+filegroup(
+    name = "files_fixtures_role_notices_any",
+    srcs = glob(["fixtures/role-notices/*"]),
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/bus:__pkg__",
+        "//packages/envoy/listenerwire:__pkg__",
+    ],
+)
+
+# The role claim's shared vectors, which src/role-claim.test.ts and listenerwire's
+# TestRoleClaimVectorsDecodeAsInTypeScript both decode.
+# keep
+exports_files(
+    ["fixtures/role-claim.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test, and the step

@@ -241,7 +241,7 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 // (natsauth.DaemonCredential) is the connection's (chooseNATSConnection), and workflow.connect
 // dials it through natsauth.ConnectService: the auth service is given the file's token at every
 // CONNECT and admits it as daemon/<account>, under the name the daemon's connection carries
-// (natsauth.ConnectionName). On that connection the connect creates the project's three durable
+// (natsauth.ConnectionName). On that connection the connect creates the project's four durable
 // consumers, subscribeNoticeExceptions receives the admin's role-lane exception, and neither the
 // daemon's log nor the server's names a refused permission but the earlier consumer's delete.
 //
@@ -279,7 +279,7 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 		t.Fatalf("the hub lists the workflow connection as %+v, want one connection named %q authorized as %s", listed, name, tokenUser)
 	}
 
-	for _, consumer := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
+	for _, consumer := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer, keptGrantConsumer} {
 		if _, err := stream.Consumer(t.Context(), consumer); err != nil {
 			t.Fatalf("the workflow's connect through the auth service created no %s: %v\n%s", consumer, err, tokenPermissionRefusals(logs, hub))
 		}

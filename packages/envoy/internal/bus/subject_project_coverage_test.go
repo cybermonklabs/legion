@@ -45,13 +45,16 @@ var subjectProjectCensus = map[string][]string{
 	"notifications.envoy.exceptions.notifications.agent.>": {"notifications.envoy.exceptions.notifications.agent.>"},
 	"notifications.envoy.exceptions.notifications.team.>":  {"notifications.envoy.exceptions.notifications.team.>"},
 	// The listener's own lanes: kept role messages, their cursors and the expiry notices of the
-	// copies Dispatch's outbox kept there (KeptExpiredSubject), resume floors, and the roles a
-	// session took from another.
+	// copies Dispatch's outbox kept there (KeptExpiredSubject), the stored notices to a project's
+	// daemon (KeptDaemonSubject) and to a session (KeptSessionSubject), each built here by its own
+	// builder over every project, resume floors, and the roles a session took from another.
 	KeptTopicPrefix + ">": {
 		KeptRoleSubjectPrefix + ">",
 		KeptTopicPrefix + "cursor.>",
 		KeptRoleForPrefix + ">",
 		KeptExpiredSubjectPrefix + ">",
+		KeptDaemonSubject("*", ">"),
+		KeptSessionSubject("*", ">"),
 	},
 	SessionResumeSubjectPrefix + ">": {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":      {TakeoverSubjectPrefix + ">"},
@@ -85,6 +88,22 @@ func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 			if !slices.ContainsFunc(rows, func(row string) bool { return SubjectContains(row, family) }) {
 				t.Errorf("family %q has no contracts.SubjectProject row, so every name of it reads as no project", family)
 			}
+		}
+	}
+	// A family's row reads each name its builder writes for the project the builder was given, and
+	// a name built over no project, or over every project, for none: a row that knows the family
+	// but reads its project from the wrong token reads these otherwise.
+	for _, built := range []struct{ subject, project string }{
+		{KeptDaemonSubject("INFRA", "legion-infra-infra-12-architect"), "INFRA"},
+		{KeptDaemonSubject("PRIV", "legion-infra-controller"), "PRIV"},
+		{KeptDaemonSubject(contracts.NoProject, "legion-infra-controller"), contracts.NoProject},
+		{KeptDaemonSubject("*", "legion-infra-controller"), contracts.NoProject},
+		{KeptSessionSubject("INFRA", "ses_a"), "INFRA"},
+		{KeptSessionSubject(contracts.NoProject, "ses_a"), contracts.NoProject},
+		{KeptSessionSubject("*", "ses_a"), contracts.NoProject},
+	} {
+		if project, _, ok := contracts.SubjectProject(built.subject); !ok || project != built.project {
+			t.Errorf("contracts.SubjectProject(%q) = %q, %v; want %q, true", built.subject, project, ok, built.project)
 		}
 	}
 }

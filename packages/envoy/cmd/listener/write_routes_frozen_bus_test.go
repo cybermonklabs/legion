@@ -294,13 +294,15 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 // POST /v1/roles/set's claim (store.Registry.SetRoleWithPrevious) and a soft claim's read of the
 // role's holder are role-bucket calls the claimant's registration write does not reach, so each
 // is frozen on its own here: the relay passes everything up to the first protocol line naming the
-// role bucket and swallows that line and every one after it. For the claim's read that is the
-// direct get of the claim, published to $JS.API.DIRECT.GET; for the claim's write it is the
-// hard claim's conditional publish of the claim to its own subject, which nats.go sends after
-// the read and the claimant's interest write have answered, so the write itself is what meets the
-// silent bus, and the rollback that follows a write that did not answer must not take the request
-// past its budget either. The negative control is a hard claim of another role
-// (role-store-control) by the same claimant on the same rig before the freeze: it is served.
+// role bucket and swallows that line and every one after it. For the claim's read, a hard claim's
+// and a soft claim's alike, that is the read of the claim from the role bucket stream's leader
+// (store.Registry.RoleClaimFromLeader), published to $JS.API.STREAM.MSG.GET.KV_envoy_roles; for
+// the claim's write it is the hard claim's conditional publish of the claim to its own subject,
+// which nats.go sends after the read and the claimant's interest write have answered, so the write
+// itself is what meets the silent bus, and the rollback that follows a write that did not answer
+// must not take the request past its budget either. The negative control is a hard claim of
+// another role (role-store-control) by the same claimant on the same rig before the freeze: it is
+// served.
 func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.T) {
 	t.Parallel()
 	const (

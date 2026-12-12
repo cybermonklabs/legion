@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -2887,6 +2888,24 @@ const (
 	ListenerWakeFollowed = "followed_topic"
 	ListenerWakeReady    = "listener_ready"
 )
+
+// KeptNotice is one notice Envoy stored for this project's daemon (keptNoticePrefix), which the
+// kept durable delivers: Envoy's word that a message it kept for one of the project's roles ended
+// undelivered. ID is the notice's complete id, its Nats-Msg-Id header, as the writer sent it
+// (`role-expired:<publication id>:<nonce>`): whole and opaque, never parsed or trimmed, so two
+// notices that differ in any part of it, the nonce alone among them, are two notices. ApplyFact
+// marks it processed under KeptNoticeSource, so a notice delivered again once applied applies
+// nothing. Exception is the notice's body as the writer wrote it, the listener's report of a role
+// message it did not deliver (listenerwire.RoleLaneException): its DedupeKey is the original
+// message's key, never the notice's id; its ReadState is absent or present as written, the empty
+// string a present value; and its Payload is the original message whole. The daemon decides what
+// the notice does by its Reason alone.
+type KeptNotice struct {
+	ID        string
+	Exception listenerwire.RoleLaneException
+}
+
+func (KeptNotice) namedIssue() (string, bool) { return "", false }
 
 // PodBackstopDue is one armed backstop of a released pod coming due (the pod_wake_backstops row
 // at its due_at): the phase worker it names is woken whatever else did or did not happen since
