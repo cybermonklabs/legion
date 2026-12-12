@@ -191,7 +191,10 @@ func (m keptRoleMessage) roleNotComing(state supervise.ClaimState) *keptRoleMess
 // failed publish that keeps its row (publishFailed) into a roleWait on the capped backoff:
 // whoever changes the rule for waiting on a role changes roleWaitGate and role_wait.go rather than
 // chasing the executors apart. The one role wait that ends its row, a message the listener
-// refuses for itself (messageRefused), is settle's end for every kind rather than an executor's.
+// refuses for itself (messageRefused), is settle's end for every kind rather than an executor's:
+// one line at Error and no follow-up of the kind, no notice and no message on the issue, not the
+// one an undelivered hook prompt writes either, but a notice of a pod no path can read's end on
+// the store's record of that read (refusedNoReaderEnd).
 // The executors still own their own non-claim ends and waits, and what each listener refusal ends
 // rather than keeps (notice's fence and architectEnded, roleMessage's no-holder/capability/denied
 // ends, updateAsk's round and no-holder end, keptRoleMessageEnded's hour, deliverHeld's

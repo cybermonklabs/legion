@@ -582,9 +582,12 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 
 // settle records what a row's run came to, under the lease the run held: a wait or a failure is
 // retried on the row's backoff (or after the wait GitHub asks for), a failure no retry repairs is
-// finished refused with its follow-up (permanentRefusal, finishRefused), and anything else is
-// finished. A row whose finish or retry fails is logged and left leased: its lease expires and the
-// row is due again, so one row's failed transaction never stops the rows after it.
+// finished refused with its kind's follow-up (permanentRefusal, finishRefused), a message to one
+// role that the listener refused for the message itself is finished with one ERROR line and no
+// follow-up but a notice of a pod no path can read's end on the record of that read
+// (messageRefused, refusedNoReaderEnd), and anything else is finished. A row whose finish or retry
+// fails is logged and left leased: its lease expires and the row is due again, so one row's failed
+// transaction never stops the rows after it.
 //
 // A row that waits for its role, or for an event of the daemon's own (roleWaitRun), is logged by
 // its wait rather than by its attempts (logWait): once
@@ -717,7 +720,8 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 // end line: where the delete already removed the row, ErrOutboxLeaseLost ends quietly without
 // logging again, and the delete made due what the row's end makes due. An owner-step row finishes
 // under its lease the same way, waiting or not, and its finish also ends its notice, in the same
-// transaction and only where the delete removed the row (finishOwnerStep).
+// transaction and only where the delete removed the row (finishOwnerStep). A lease no longer held
+// finishes nothing and returns no error, for an owner-step as for every other row (FinishOutbox).
 // A successful no-reader notice writes its delivery in this transaction, beside its deletion.
 // A failed-forward report on this lease keeps the row instead, its marks cleared, and kept says
 // so: settle then settles the row as that failure (noReaderForwardFailed) once this transaction
@@ -773,9 +777,28 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) (kept bool, e
 	return kept, nil
 }
 
+// messageRefusedLine is the one line, at Error, that finishRefused writes once it has finished a
+// row of a kind that publishes to one role whose message the listener refused for the message
+// itself (messageRefused).
+const messageRefusedLine = "outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent"
+
 // finishRefused finishes a row whose failure no retry repairs (permanentRefusal), its follow-up in
-// the same transaction and only while the row's lease still holds (FinishLeasedOutbox), so a worker
-// whose lease expired commits nothing beside the one that holds the row now.
+// the same transaction and only while the row's lease still holds (endRefused, FinishLeasedOutbox),
+// so a worker whose lease expired commits nothing beside the one that holds the row now.
+//
+// A row of a kind that publishes a message to one role (record.OutboxKind.WaitsForRole) whose
+// message the listener refused for the message itself (messageRefused) is read first, and its
+// finish tells nobody: the listener answers the same message the same way however often it is
+// sent, so the daemon built a message that no session of the role will ever be handed, which
+// neither the role nor the issue's architect can repair. No notice is queued and no message goes
+// on the issue, not the one an undelivered hook prompt writes either. The one write beside the
+// delete is the end of a notice of a pod no path can read on the store's record of that read
+// (refusedNoReaderEnd), since the outbox deletes the row and that record is the one word of how
+// the notice ended that stays; so only an architect's or a controller's notice has its payload
+// decoded here. The one line, at Error once the finish commits, is what says the message is lost:
+// it names the row, its kind, its issue, its attempts and the refusal. An architect's notice for an
+// owner step still ends its notice beside the delete (finishOwnerStep), as every end of such a row
+// does.
 //
 // A status row Dispatch refused finishes so it no longer holds its issue's later writes back. Its
 // reason and its status are two writes, and the one the issue's lifecycle stands on is the
@@ -807,15 +830,15 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) (kept bool, e
 // alert.
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
 // that write registers (projectRecords, store.OnCommit), so the notice's lane is woken as the
-// finish commits and the notice is published without a sweep. Only the hand-over's finish takes
-// the lock every fact applies under and settles as a fact's does (settling), since the fence it
-// drops is an input of the end of a merge's run. Every other refused row's finish writes nothing
-// a fact reads, so it runs in a plain transaction (store.Transact) and waits behind no fact. Each
-// line says the refusal as the row and the notice keep it (storetext.FarSideError); settle logged
-// it whole. A row that was waiting, a hook prompt whose role never took it among them, logs the
-// end of its wait once the finish commits (waitEndedOnCommit), and the finish makes due every row
-// that waits for its end, as finish does (finishedWaits): a notice refused for itself ends the
-// wait of the next notice to its architect.
+// finish commits and the notice is published without a sweep. A hand-over's finish settles as a
+// fact's does (settling), since the fence it drops is an input of the end of a merge's run. Other
+// refused finishes use store.Transact without settling runs; their writes can still take the fact
+// serializer, as a no-reader notice's end does (store.EndNoReaderNoticeTx). An owner step's notice
+// ends in that transaction too (finishOwnerStep). Each line says the refusal as the row and the
+// notice keep it (storetext.FarSideError); settle logged it whole. A row that was waiting, a hook
+// prompt whose role never took it among them, logs the end of its wait once the finish commits
+// (waitEndedOnCommit), and the finish makes due every row that waits for its end, as finish does
+// (finishedWaits): a notice refused for itself ends the wait of the next notice to its architect.
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	kept := storetext.FarSideError(cause.Error())
 	if messageRefused(row.Kind, cause) {
@@ -824,10 +847,16 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// to a role that no session of it will ever be handed, a fault of the daemon's own that
 		// the issue's architect cannot repair. So none of the kind's own follow-ups runs, not the
 		// message on the issue a hook prompt that ends undelivered writes either, and the line is
-		// at Error. It names what the row's wait lines name (waitFields): the role, or the topic
-		// held to no claim of this daemon, and the listener's refusal as its answer.
-		return r.endRefused(ctx, row, nil, func() {
-			r.log.Error("outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent",
+		// at Error. The one write beside the delete is a notice of a pod no path can read's end on
+		// the store's record of that read (refusedNoReaderEnd). The line names what the row's wait
+		// lines name (waitFields): the role, or the topic held to no claim of this daemon, and the
+		// listener's refusal as its answer.
+		noReader, err := r.refusedNoReaderEnd(row, kept)
+		if err != nil {
+			return err
+		}
+		return r.endRefused(ctx, row, noReader, func() {
+			r.log.Error(messageRefusedLine,
 				append(append([]any{"row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts}, waitFields(cause)...),
 					"error", kept)...)
 		}, false)
@@ -956,9 +985,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// opens the message also tells the issue's architect, once a message. The message row and
 		// the notice are written in the finish's own transaction, so the prompt ends and the
 		// message names it together, or neither.
-		// permanentRefusal ends a hook prompt's row on a *keptRoleMessageUndelivered, and on the
-		// listener's refusal of its message itself, which ended above (messageRefused), so
-		// undelivered is set.
+		// The listener's refusal of the message itself was read first (messageRefused), so the
+		// hook prompt here ended on a *keptRoleMessageUndelivered, and undelivered is set.
 		var undelivered *keptRoleMessageUndelivered
 		errors.As(cause, &undelivered)
 		var posts time.Time
@@ -1007,12 +1035,15 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	return r.endRefused(ctx, row, follow, told, dropsFence)
 }
 
-// endRefused is finishRefused's transaction: follow, where set, then the finish of row while its
-// lease holds (FinishLeasedOutbox; for an owner-step, finishOwnerStep, which ends its notice
-// beside it), the rows that wait for its end made due (expediteFinished), told logged once it
-// commits, and the end of row's wait, where it waited (waitEndedOnCommit). It takes the lock every
-// fact applies under (settling) where dropsFence says follow deletes a hand-over's fence, and is a
-// plain transaction otherwise.
+// endRefused is finishRefused's transaction, the one finish of a refused row: follow, where set,
+// then the finish of row while its lease holds (FinishLeasedOutbox; for an owner-step,
+// finishOwnerStep, which ends its notice beside the delete, as finish does), the rows that wait
+// for its end made due (expediteFinished), told logged once it commits (store.OnCommit), and the
+// end of row's wait, where it waited (waitEndedOnCommit). Unlike finish, a lost lease is returned
+// rather than ignored, so no terminal refusal line is logged for a row this worker did not remove.
+// It takes the lock every fact applies under (settling) where dropsFence says follow deletes a
+// hand-over's fence, and is a plain transaction (store.Transact) otherwise. Either transaction can
+// take the fact serializer through follow's own writes.
 func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 		return store.Transact(ctx, r.pool, write)
@@ -1321,7 +1352,9 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // hands back inside its role wait: the listener answers that message the same way however often
 // it is sent, so the row would wait on the capped backoff for ever and no claim could take it.
 // It is read before the kinds' own rules, so a hook prompt keeps its end on a
-// *keptRoleMessageUndelivered beside it.
+// *keptRoleMessageUndelivered beside it. Its finish runs none of its kind's follow-ups but a
+// notice of a pod no path can read's end on the record of that read (finishRefused,
+// refusedNoReaderEnd).
 func permanentRefusal(row record.OutboxRow, err error) bool {
 	if messageRefused(row.Kind, err) {
 		return true
@@ -2631,9 +2664,8 @@ func (r *outbox) dropHandover(ctx context.Context, issue string, payload record.
 // what the settle reads (intake.OpenSettlers over the outbox's handlers) and the commit hooks its
 // writes register, and settles the runs it ended before the commit (workflow's settleRuns). Every
 // write in it takes that ctx, so the store notes the issues those writes touch. Only a transaction
-// that drops a fence runs here: the lock puts it behind every fact, and a write that changes no
-// input of the end has neither a fact to wait for nor a run to settle, so it runs in a plain
-// store.Transact.
+// that drops a fence runs here, since it needs to settle runs. Other writes use store.Transact
+// without settling; they can still take the same serializer for their own records.
 func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, r.handlers...)
@@ -2768,8 +2800,8 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // running the row is the wake only if the architect is given the catch-up to read.
 //
 // An owner-step row ends its notice when its row finishes, told or not, in the finish's own
-// transaction (finish, finishOwnerStep), so no end of the row here can leave the end of its notice
-// out. A told one has its mark written at the publish (ownerStepTold), before that end.
+// transaction (finish, endRefused, finishOwnerStep), so no end of the row here can leave the end of
+// its notice out. A told one has its mark written at the publish (ownerStepTold), before that end.
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if err := r.deliverNotice(ctx, row, payload); err != nil {
 		return err
@@ -3648,8 +3680,10 @@ func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role)
 //
 // A topic with no live holder (notify.ErrNoHolder) ends the row: noHolder is logged at Info with
 // fields, and the answer is false with no error. Every other failed publish (publishFailed) is
-// returned as the publisher gave it, which updateAsk makes the row's wait for its role (roleWait).
-// The answer is true when the publisher took the message.
+// returned as the publisher gave it, which updateAsk makes the row's wait for its role (roleWait),
+// and which settle ends at that run where the listener refused the message itself
+// (messageRefused, permanentRefusal, finishRefused). The answer is true when the publisher took
+// the message.
 func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic, message, noHolder string, fields ...any) (bool, error) {
 	err := r.publish(ctx, topic, message, message, record.OutboxKey(row.ID))
 	if errors.Is(err, notify.ErrNoHolder) {
@@ -4190,6 +4224,49 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 	return supervise.Readmission{Issue: payload.Readmission.Issue, Seq: payload.Readmission.Seq}
 }
 
+// waitForMarkedMergerStart keeps an unconditional merger resume from overtaking a queued marked
+// start or superseding its first launch while that launch is still owed (Machine.SignOffLaunchOwed).
+// That includes a launch the boot restores as launch_uncertain, and its release to queued until the
+// boot's relaunch of it is decided. A claim that relaunch's decision leaves queued is owed no launch,
+// so the row then runs as it would with no mark. The row stays retryable, with no phase fence of its
+// own: an obsolete marked start can finish without acting and this row still resumes the claim.
+// supervise calls this before every claim mutation, especially StartedBy and step preparation.
+// An older supervise start does not chronologically hold another supervise start
+// (record's outboxInOrder). Branch, teardown and slot holds still apply. This wait releases the
+// lane for the marked start rather than waiting on a row held behind this one.
+//
+// The wait is one for any change of the merger's claim (launchWait, record.WaitForClaim), as
+// deliveryWake's wait for the same queued start is: the marked start's run brings the claim back,
+// and its launch's registration, its ready, which ends the launch owed, and its failure are each a
+// change of the claim the machine tells (supervise.Deps.ClaimChanged), so each makes the row due
+// at once. Three ends change no claim: the marked start finishing without acting once the issue
+// left its entry, the delete of its row, and the boot's relaunch decided with the claim left
+// queued. So the wait keeps its moment, deliveryWakeInRelease on, and the row runs then at the
+// latest. The wait is no refusal of claimKeyWaits, whose recheck reads the claim's machine alone,
+// and a queued row is nothing that machine shows; a change of the claim that lands before the
+// row's retry commits its key is caught by the same moment.
+func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.OutboxRow, issue record.Issue,
+	payload record.SuperviseRequest, token claim.Token) error {
+	if payload.Op == "start" && payload.Role == claim.RoleMerger && payload.Generation == issue.Generation &&
+		payload.Phase == "" && !payload.AfterSignOff && workflowStart(payload) {
+		machine, found := r.supervisor.Machine(token)
+		var queued bool
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			queued, err = store.SignOffStartQueued(ctx, tx, row.Issue, token, payload.Generation)
+			return err
+		}); err != nil {
+			return err
+		}
+		markedLaunch := found && machine.SignOffLaunchOwed()
+		if queued || markedLaunch {
+			return launchWait(token, wait.Until(r.now().UTC().Add(deliveryWakeInRelease),
+				fmt.Sprintf("start row %d of %s waits for the marked merger start to finish its launch", row.ID, issue.Key)))
+		}
+	}
+	return nil
+}
+
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
@@ -4209,6 +4286,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	}
+	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
+		return err
 	}
 	// A close row of the issue's own tree runs through that tree's cleanup reservation. A suspend
 	// or tree close of a tree the issue has since left runs through stopInLeftTree; the checks below
@@ -4662,6 +4742,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
 				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch,
 				StartAt: startAt}
+			task.PhaseAssignment = payload.Phase != "" && !payload.News && payload.WakeKind == "" &&
+				payload.CheckLook == 0 && payload.RetroRun == 0 && !payload.RetroWake &&
+				(payload.Entry > 0 || payload.LevelResume())
+			if task.PhaseAssignment {
+				task.PhaseAssignmentEntry = payload.Entry
+			}
+			if payload.LevelResume() {
+				// The row fences the resume to its entry; the existing delivery handshake still sees
+				// a level-entry resume as entry zero.
+				task.Entry = 0
+			}
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
@@ -4850,6 +4941,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// whatever the issue's phase. A newer entry's start of another plan task is delivered too:
 		// it replaces the kept task rather than repeating its work (Delivery.SupersededByPlanTask).
 		held, gave := machine.Claim(), false
+		if task != nil && payload.RuleResume && payload.LevelResume() && !supervise.HoldsWork(held.Pending) {
+			// Read only the certificate and work revision: a retirement may have committed
+			// after its reply was lost. Compare them with the registered session in memory.
+			revision, completion, err := store.ReadPhaseCompletion(ctx, r.pool, token)
+			if err != nil {
+				return err
+			}
+			if revision == held.WorkRevision &&
+				completion.Matches(held.Session, payload.Generation, payload.Phase, payload.PlanTask, payload.Entry, held.WorkRevision) {
+				task = nil
+			}
+		}
 		if (payload.ResumeTask || supervise.FailedOrRetired(state) || releasedHold) && keepsStartTask(held, task) {
 			r.log.Info("outbox start of a claim that holds its phase's task; not delivered again", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "phase", payload.Phase, "held", held.Pending.ID)
@@ -6842,7 +6945,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	if err := r.designGateHoldsStart(ctx, issue, payload, roleRow); err != nil {
 		return startNews{}, false, err
 	}
-	if !payload.News && payload.Entry == 0 {
+	if !payload.News && (payload.Entry == 0 || payload.LevelResume()) {
 		return startNews{task: payload.Task, roundNamed: payload.RoundNamed}, false, nil
 	}
 	if news, err = r.newsForStart(ctx, issue, payload, token); err != nil {

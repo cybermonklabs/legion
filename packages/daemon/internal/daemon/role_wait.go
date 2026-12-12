@@ -447,16 +447,17 @@ func (r *outbox) claimWaitEnded(key string, cause error) bool {
 	return !found || !w.holds(machine)
 }
 
-// launchWait is waiting, the wait of a row of a kind that waits for its role
-// (record.OutboxKind.WaitsForRole) for a launch of token's claim still to come, as the row's event
-// wait for any change of that claim (record.WaitForClaim): the launch its own run's wake asked of
-// the released role (wakeForDelivery), a try of which the machine makes again at its probe
-// interval while it waits for what its spec reads (supervise.ErrLaunchWaits), the start queued that
-// brings the role back, the launch the
-// wake pacing holds over no process (parkedWait), or a reviewer's relaunch at the head its record
-// holds (reviewerAtRecordedHead). That launch, its registration and its ready are each a change of
-// the claim the machine tells (supervise.Deps.ClaimChanged), so each
-// makes the row due at once, and its ready finds the row however far its backoff has climbed.
+// launchWait is waiting, the wait of a row for a launch of token's claim still to come, as the
+// row's event wait for any change of that claim (record.WaitForClaim): for a row of a kind that
+// waits for its role (record.OutboxKind.WaitsForRole), the launch its own run's wake asked of the
+// released role (wakeForDelivery), a try of which the machine makes again at its probe interval
+// while it waits for what its spec reads (supervise.ErrLaunchWaits), the start queued that brings
+// the role back or a queued marked merger start (deliveryWake), the launch the wake pacing holds
+// over no process (parkedWait), or a reviewer's relaunch at the head its record holds
+// (reviewerAtRecordedHead); and for an unconditional start of the merger, the marked merger start
+// still queued or its launch still owed (waitForMarkedMergerStart). That launch, its registration
+// and its ready are each a change of the claim the machine tells (supervise.Deps.ClaimChanged), so
+// each makes the row due at once, and its ready finds the row however far its backoff has climbed.
 // Such a wait that names its moment (wait.Until) keeps it, so the row runs then at the latest.
 func launchWait(token claim.Token, waiting error) error {
 	return eventWait(record.WaitForClaim(token), waiting)
@@ -632,9 +633,11 @@ func publishFailed(err error) bool {
 // whole, which it answers the same way however often the same message is sent. No claim, ready or
 // session can take such a row, so it ends undelivered at that run, after that one publish, rather
 // than wait on the capped backoff for ever (permanentRefusal, finishRefused): it takes no wait and
-// writes no wait line, and its end is one line at Error. Every executor that waits for its role
-// (record.OutboxKind.WaitsForRole) carries that refusal as its role wait's answer (roleWait),
-// which is where this reads it.
+// writes no wait line, its end is one line at Error, and it runs no follow-up of its kind but a
+// notice of a pod no path can read's end on the store's record of that read (refusedNoReaderEnd).
+// Every executor that waits for its role (record.OutboxKind.WaitsForRole) carries that refusal as
+// its role wait's answer (roleWait), which is where this reads it. A state row ends on the same
+// refusal by its own rule (permanentRefusal), with a line of its own.
 func messageRefused(kind record.OutboxKind, err error) bool {
 	var role roleWaiting
 	var refused notify.ErrMessageRefused

@@ -50,10 +50,11 @@ const (
 	// 8.5 minutes. Either way settle logs the row by its wait, not at each attempt (logWait).
 	parkedWakeBound = 5 * time.Minute
 	// deliveryWakeInRelease is how long a delivery row waits before it reads its role again while
-	// a release of its issue's pod still stands, or while a start that brings the role back is
-	// queued (wakeForDelivery). It is the delay a listener's wake report takes to read a release
-	// again (workflow's wakeRetryInRelease), and the teardown or the start it waits for is one row
-	// of the issue's lanes.
+	// a release of its issue's pod still stands or a start of its role is queued (wakeForDelivery).
+	// An unconditional merger-start row uses it while a marked start is queued or its first launch
+	// is still owed, including one restored at boot (outbox.waitForMarkedMergerStart). A listener's
+	// wake report uses the same delay to read a release again (workflow's wakeRetryInRelease).
+	// The teardown and starts run on the issue's lanes.
 	deliveryWakeInRelease = 30 * time.Second
 	// A wake that has not reached the woken role's first turn within workflow.StrandedReleaseWake
 	// is the same fact two passes read: this one warns about it and marks it (R5), and the
@@ -386,10 +387,13 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 // start: a wake taken then would record a resume of a pod that no release took, and the records
 // would count that pod's return. The start resumes the role in the same pod, a change of the claim
 // that makes the row due at once, since this wait is one for any change of the claim too
-// (launchWait), and the row's attempt then waits for the role's launch as for any launch. A role
-// with an open resume refuses the take whatever is queued, and the call resumes it below. A claim
-// the cancel did not resume is still released with no start queued, and the attempt wakes it in
-// the same pod.
+// (launchWait), and the row's attempt then waits for the role's launch as for any launch. A queued
+// marked merger start holds the delivery the same way even with an open resume: it must mark the
+// claim before its first launch (store.SignOffStartQueued). Once that start runs, the delivery
+// retries: at once where its run changes the claim, and at the wait's moment where it finishes
+// without acting because the issue left its entry, which changes no claim. Otherwise a role with an
+// open resume refuses the take, and the call resumes it below. A claim the cancel did not resume is
+// still released with no start queued, and the attempt wakes it in the same pod.
 //
 // The role's one open resume is what makes the wake one wake however often the row retries, so a
 // notice that backs off for ten minutes resumes the claim once. A claim of an issue that has left
@@ -515,7 +519,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 	}
 	if took.StartQueued {
 		return false, time.Time{}, launchWait(token, wait.Until(r.now().UTC().Add(deliveryWakeInRelease),
-			fmt.Sprintf("a wake for %s waits for the start queued for %s's %s, which brings the role back", detail, issue.Key, held.Role)))
+			fmt.Sprintf("a wake for %s waits for the start queued for %s's %s to run", detail, issue.Key, held.Role)))
 	}
 	// The record no longer holds the claim released: a start resumed it, or a path took it over,
 	// after the machine's view above. The row waits on its backoff and reads the claim again.
@@ -637,10 +641,10 @@ func (r *outbox) parkedWait(turn time.Time, text string) error {
 // wake of a role the pause stopped, which store.PodRecords.PauseOfWake gives the pause (the
 // listener's report of a role message the pause held, or of a message another session sent the
 // role, a CI settlement or a backstop), each queue a start row, and the claim reads released until
-// that start runs. A queued start holds no delivery of a role with an open resume
+// that start runs. An unmarked queued start holds no delivery of a role with an open resume
 // (store.Store.TakeDeliveryWake), and the resume wakes every lane at once (projectPause.Resumed),
-// so a held delivery of the same role that wakeForDelivery wakes for can run before that start and
-// find the role released under the held wake. The third is the wake
+// so a held delivery of the same role can run first and find it released under the held wake.
+// A marked merger start instead holds the delivery until it can mark the claim. The third is the wake
 // an earlier delivery row of the role, which the pause held, took after the resume. That row
 // resumes the claim in process at once, and the claim reads launching, with no process, while its
 // launch waits for its turn in the wake pacing (supervise's parkWake). A later row finds that

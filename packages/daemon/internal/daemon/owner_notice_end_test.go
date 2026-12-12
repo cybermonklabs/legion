@@ -453,15 +453,16 @@ func (c *endCase) rehold() {
 // owner-step of an open run of an acceptance to one end. The rows are the telling, published at T
 // and finished half the bound later, which ends at its finish and not at its publish, and each
 // end of a row without a telling: (a) the listener's refusal of the notice itself, which no retry
-// repairs, so the row ends at its first run (finishRefused, endRefused); (b) a copy not held again
-// because its architect stopped with its finished tree, which an earlier listener reports after
-// the row finished, an hour later, so the end stays the finish; (c) a holder that refuses the
-// delivery mode; (d) NATS that denies the listener the forward; (e) no holder, where the architect
-// will not hold its role again; (f) an issue with no architect; (g) an architect stopped with its
-// finished tree; (h) a step that no longer runs. A last row holds a stale notice: run 2 of the
-// acceptance started while the owner-step of run 1 was queued, and the end of the notice of run 1
-// leaves owner_notice_ended_at of run 2 as it was, so the owner's silence over run 2 still runs
-// from its own moments.
+// repairs, so the row ends at its first run, in finishRefused rather than in finish (endRefused);
+// (b) a copy not held again because its architect stopped with its finished tree, which an earlier
+// listener reports after the row finished, an hour later, so the end stays the finish; (c) a
+// holder that refuses the delivery mode; (d) NATS that denies the listener the forward; (e) no
+// holder, where the architect will not hold its role again; (f) an issue with no architect; (g) an
+// architect stopped with its finished tree; (h) a step that no longer runs; (i) the refusal of (a)
+// again, in the listener's words for an envelope over the server's max payload. A last row holds a
+// stale notice: run 2 of the acceptance started while the owner-step of run 1 was queued, and the
+// end of the notice of run 1 leaves owner_notice_ended_at of run 2 as it was, so the owner's
+// silence over run 2 still runs from its own moments.
 //
 // The controls: an end path that finishes its row outside the finish leaves its row's end
 // unwritten; an end written at the publish fails the telling, which then holds T; and a write not
@@ -510,6 +511,9 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 		{name: "(f) an issue with no architect", shape: endAtUnroutable, starts: 1, end: endsAt(&outboxPublisher{})},
 		{name: "(g) an architect stopped with its finished tree", shape: endAtLingering, starts: 1, end: endsAt(&outboxPublisher{})},
 		{name: "(h) a step that no longer runs", shape: endAtHeld, state: supervise.StateIdle, starts: 1, end: endsAt(&outboxPublisher{})},
+		{name: "(i) the listener refuses the message itself", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
+			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",
+				notify.ErrMessageRefused{Status: 413, Message: "too large to publish whole: an envelope of 1114573 bytes against the server's max payload of 1048576 bytes"})})},
 		{name: "a stale notice of run 1 after run 2 started", shape: endAtOwn, state: supervise.StateIdle, starts: 2,
 			end: func(c *endCase) time.Time {
 				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{err: denied})

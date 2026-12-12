@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -271,6 +272,41 @@ func (d *eventWaitRow) keepsTheOutboxBackoff(n int, logs *syncBuffer) {
 	}
 }
 
+// waitsOnAtItsMoment runs the row n times and fails the test unless each run left it waiting for
+// key, its step one higher, and due moment after that run: an event wait that names its moment
+// (wait.Until), which runs then whatever step its capped backoff stands at (retry).
+func (d *eventWaitRow) waitsOnAtItsMoment(key string, moment time.Duration, n int) {
+	d.t.Helper()
+	step := d.state().step
+	for range n {
+		after := d.run()
+		at := d.runs[len(d.runs)-1]
+		if !after.queued {
+			d.t.Fatalf("row %d left the outbox at its run at step %d, want it waiting for %s", d.id, step, key)
+		}
+		if after.key != key || after.step != step+1 || !after.due.Equal(at.Add(moment)) {
+			d.t.Fatalf("after its run at step %d row %d waits for %q at step %d, due %s after the run; want %q at step %d, due %s after it",
+				step, d.id, after.key, after.step, after.due.Sub(at), key, step+1, moment)
+		}
+		step++
+	}
+}
+
+// lastError is the error the row's last run left on it, "" where the outbox no longer holds the
+// row.
+func (d *eventWaitRow) lastError() string {
+	d.t.Helper()
+	var last string
+	err := d.pool.QueryRow(context.Background(), "select coalesce(last_error, '') from outbox where id = $1", d.id).Scan(&last)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
+		d.t.Fatalf("read the last error of row %d: %v", d.id, err)
+	}
+	return last
+}
+
 // eventWaitHarness is one isolated database with the trees roots open, the daemon's own claim store
 // (store.Store) under a supervisor on the fake runtime, the outbox on a held clock, and the
 // workflow runtime whose hook every machine the supervisor makes tells of each change of its claim.
@@ -377,9 +413,13 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 // refused finish and delete; E21 and E22, reviewerAtRecordedHead; E24, a notice whose architect's
 // start is queued; E25, a held message whose wake's launch of a released reviewer waits for what
 // its spec reads; E26 and E27, the step preparation's waits; E28, a start whose resume's launch
-// waits for what its spec reads), makes its row wait for
-// that event's key on the capped backoff, and the event makes the row due at once, at its first
-// outbox run after it. Each wait whose end the daemon does not record (O1 to O9) keeps its backoff.
+// waits for what its spec reads; E29 and E30, an unconditional start of the merger and a hook
+// prompt to a released merger behind the merger's marked start or its launch), makes its row wait
+// for that event's key on the capped backoff, E29 and E30 at the moment their waits name instead,
+// and the event makes the row due at once, at its first outbox run after it. Each wait whose end
+// the daemon does not record (O1 to O9) keeps its backoff. O10 is the one end of E29's and E30's
+// waits that changes no claim, the marked start finishing without acting: the row runs at its
+// moment, which the wait keeps for that end.
 // E1, a start behind its claim's pending delivery,
 // which waits for that delivery's change alone (record.WaitForPendingDelivery) rather than for any
 // change of the claim, and E2 to E4, the design gate's waits, are no rows here: each has tests of
@@ -422,6 +462,8 @@ func TestEventWaitListed(t *testing.T) {
 		{"E26 a start of a step's agent waits for its claim to end another agent's turn", eventWaitStepTurnEnds},
 		{"E27 a start that names no agent waits for the start of its step's agent", eventWaitStepAgentStart},
 		{"E28 a start whose resume's launch waits for its spec's reads waits for the launch's retry", eventWaitStartLaunchWaits},
+		{"E29 an unconditional start of the merger waits for the launch its claim's sign-off mark is for", eventWaitMarkedMergerLaunch},
+		{"E30 a hook prompt to a released merger waits for its queued marked start", eventWaitDeliveryMarkedMergerStart},
 		{"O1 a write waits for a Dispatch that serves its route", eventWaitNoRoute},
 		{"O2 a claim release waits for Dispatch to apply it", eventWaitClaimRelease},
 		{"O3 a fresh session waits for the Envoy listener to free its role", eventWaitForgetsForRole},
@@ -431,6 +473,7 @@ func TestEventWaitListed(t *testing.T) {
 		{"O7 a start of a role its issue's live pod was built before waits for that pod to go", eventWaitPodLacksTheRole},
 		{"O8 a task-branch start waits for a pod that can adopt its branch", eventWaitPodLacksTaskBranch},
 		{"O9 a next-change start waits for its last merged head", eventWaitNoMergedHead},
+		{"O10 an unconditional start of the merger runs at its moment behind a marked start that finishes without acting", eventWaitMarkedStartFinishedUnacted},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1625,6 +1668,97 @@ func eventWaitStartLaunchWaits(t *testing.T) {
 	}
 }
 
+// markedLaunchRow is the start row a marked merger start of E29's merger was: the claim's last
+// start row and the row its sign-off mark is of (supervise.Claim.SignOffMarked), run and finished
+// before the rig begins, so the outbox holds no row of it.
+const markedLaunchRow = 7
+
+// markedMergerStart is the merger's start after the owner's sign-off of LEGION-208's merging entry
+// 1 (record.SuperviseRequest.AfterSignOff), as the move into merging queues it.
+func markedMergerStart() record.SuperviseRequest {
+	return record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleMerger, Phase: phase.Merging, Generation: 1,
+		Entry: 1, Task: "Merge the signed-off head.", AfterSignOff: true}
+}
+
+// unconditionalMergerStart is a start of LEGION-208's merger that names no phase, as a wake's
+// does, which waits for a marked merger start and its launch (waitForMarkedMergerStart).
+func unconditionalMergerStart() record.SuperviseRequest {
+	return record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleMerger, Generation: 1}
+}
+
+// markedLaunchRig is the rig of E29: LEGION-208 in merging, its merger's claim launched with no
+// session registered yet under the sign-off mark of a marked merger start that has run
+// (markedLaunchRow), so the launch that mark is for is still owed
+// (supervise.Machine.SignOffLaunchOwed), and an unconditional start of the merger, due now.
+func markedLaunchRig(t *testing.T) (*eventWaitHarness, *eventWaitRow, claim.Token, *supervise.Machine) {
+	t.Helper()
+	h := newEventWaitHarness(t, "LEGION-208")
+	h.issue("LEGION-208", phase.Merging, "in_progress", nil)
+	merger := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
+	machine, _, err := h.sup.Create(h.ctx, supervise.Claim{Token: merger, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleMerger, State: supervise.StateQueued, LastStartRow: markedLaunchRow, SignOffMarkRow: markedLaunchRow,
+		SignOffMarkAt: time.Now().UTC().Add(-time.Minute), SignOffMarkEntry: 1}, "")
+	if err != nil {
+		t.Fatalf("create the merger's marked claim: %v", err)
+	}
+	h.sup.deps.Conns.(*fake.Conns).Register(merger, fake.NewConn())
+	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: merger}); err != nil {
+		t.Fatalf("launch the merger's marked claim: %v", err)
+	}
+	if !machine.SignOffLaunchOwed() {
+		t.Fatalf("the merger's claim is %+v, want the launch its sign-off mark is for still owed", machine.Claim())
+	}
+	return h, h.queue("LEGION-208", unconditionalMergerStart(), h.clock.Now()), merger, machine
+}
+
+// E29: an unconditional start of the merger while the launch its claim's sign-off mark is for is
+// still owed (waitForMarkedMergerStart, supervise.Machine.SignOffLaunchOwed) waits for any change of
+// the claim (launchWait), each run due at the wait's moment, deliveryWakeInRelease on, and touches
+// nothing of the claim; the launch's ready, which ends the mark, makes it due at once, and its run
+// goes past the wait.
+func eventWaitMarkedMergerLaunch(t *testing.T) {
+	h, start, merger, machine := markedLaunchRig(t)
+
+	start.waitsOnAtItsMoment(record.WaitForClaim(merger), deliveryWakeInRelease, 3)
+	if got := machine.Claim(); !got.SignOffMarked() || got.LastStartRow != markedLaunchRow {
+		t.Fatalf("while the start waited the merger's claim is %+v, want the marked launch of row %d as it was", got, markedLaunchRow)
+	}
+	start.dueAtItsEvent(func() { readyClaimAs(t, h.sup, merger, claim.RoleMerger, "ses-merger") })
+	if last := start.lastError(); strings.Contains(last, "waits for the marked merger start") {
+		t.Fatalf("the start's run at the marked launch's ready answered %q, want it past the marked start's wait", last)
+	}
+}
+
+// E30: a hook prompt to a released merger whose marked merger start is queued
+// (store.SignOffStartQueued) takes no wake and waits for any change of the merger's claim
+// (deliveryWake's launchWait), each run due at the wait's moment, deliveryWakeInRelease on: that
+// start must mark the claim before its first launch. The marked start's run, its row's end and the
+// rule resume that brings the released claim back, changes the claim, which makes the message due
+// at once.
+func eventWaitDeliveryMarkedMergerStart(t *testing.T) {
+	h := newEventWaitHarness(t, "LEGION-208")
+	h.issue("LEGION-208", phase.Merging, "in_progress", nil)
+	merger := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
+	machine := releasedMergerOf(t, h.sup, h.trees, "LEGION-208")
+	marked := h.queue("LEGION-208", markedMergerStart(), h.clock.Now().Add(24*time.Hour))
+	prompt := h.queue("LEGION-208", record.HookPrompt{Hook: "merge-check", Role: claim.RoleMerger, Claim: merger, From: phase.Merging,
+		To: phase.Retro, Count: 1, Counts: map[string]int{}, Prompt: "Read the merge finding."}, h.clock.Now())
+
+	prompt.waitsOnAtItsMoment(record.WaitForClaim(merger), deliveryWakeInRelease, 2)
+	if resumed := len(h.rt.CallsOf("Resume")); !machine.Claim().Released() || resumed != 0 {
+		t.Fatalf("while the message waited the merger is %+v and was resumed %d times, want it released and never resumed",
+			machine.Claim(), resumed)
+	}
+	prompt.dueAtItsEvent(func() {
+		if _, err := h.pool.Exec(h.ctx, "delete from outbox where id = $1", marked.id); err != nil {
+			t.Fatalf("end the marked start row %d: %v", marked.id, err)
+		}
+		if err := machine.Handle(h.ctx, supervise.RequestRuleResume{Claim: merger, Reason: "the marked merger start"}); err != nil {
+			t.Fatalf("the marked start's resume of %s: %v", merger, err)
+		}
+	})
+}
+
 // R6 (E26 to E28): what a wait on its claim's key waits for can end between the run that refuses
 // the row and the retry that commits that key as the row's wait, where the claim-change hook's
 // release finds the row on no key. The retry's recheck of the refusal's condition (claimWaitEnded,
@@ -1847,6 +1981,41 @@ func eventWaitNoMergedHead(t *testing.T) {
 	start.keepsTheOutboxBackoff(eventWaitBackoffRuns, h.logs)
 	if len(h.sup.supervised()) != 0 {
 		t.Fatal("the next-change start created a claim without a merged head")
+	}
+}
+
+// O10: an unconditional start of the merger behind a marked merger start still queued
+// (waitForMarkedMergerStart, store.SignOffStartQueued) waits for any change of the claim at its
+// moment, deliveryWakeInRelease on, as E29's start does. The marked start's run changes the claim
+// where it acts, but where it finishes without acting, once the issue left the entry its sign-off
+// was for, its row leaves the outbox and no claim changes: its finish makes no row due
+// (finishedWaits), and the row's delete here stands in for it. Nothing makes the start due then; it
+// runs at its moment and goes past the wait. That end is why the wait keeps its moment, and
+// deliveryWake's wait for the same start (E30) keeps it for the same end.
+func eventWaitMarkedStartFinishedUnacted(t *testing.T) {
+	h := newEventWaitHarness(t, "LEGION-208")
+	h.issue("LEGION-208", phase.Merging, "in_progress", nil)
+	merger := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
+	releasedMergerOf(t, h.sup, h.trees, "LEGION-208")
+	marked := h.queue("LEGION-208", markedMergerStart(), h.clock.Now().Add(24*time.Hour))
+	start := h.queue("LEGION-208", unconditionalMergerStart(), h.clock.Now())
+
+	start.waitsOnAtItsMoment(record.WaitForClaim(merger), deliveryWakeInRelease, 2)
+	waiting := start.state()
+	start.forget()
+	if _, err := h.pool.Exec(h.ctx, "delete from outbox where id = $1", marked.id); err != nil {
+		t.Fatalf("finish the marked start row %d without acting: %v", marked.id, err)
+	}
+	start.release()
+	start.drain()
+	if got := start.state(); !got.queued || got.attempts != waiting.attempts || got.key != waiting.key || got.step != waiting.step ||
+		!got.due.Equal(waiting.due) {
+		t.Fatalf("once the marked start left the outbox the start is %+v, want it as it was, %+v, not run before its moment: that finish changes no claim",
+			got, waiting)
+	}
+	start.run()
+	if last := start.lastError(); strings.Contains(last, "waits for the marked merger start") {
+		t.Fatalf("the start's run at its moment answered %q, want it past the marked start's wait", last)
 	}
 }
 
