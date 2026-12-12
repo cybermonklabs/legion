@@ -19,7 +19,7 @@ import (
 // mergedView is what a merged read of a context N admits from the other mailboxes of N's session,
 // by the merged-view rule of the parent design ("Context admission and eligibility"): a copy of
 // another mailbox X is in the view only when its mailbox sequence is above X's floor, N's scope
-// permits it (scopePermits), and it is direct mail of N's session, or its source is before the cut
+// permits it (native.ScopePermits), and it is direct mail of N's session, or its source is before the cut
 // of N's registration in force with its topic in that registration's accepted set, or its
 // Envoy-Session-Contexts stamp names N. N's own items are always in the view. No eligibility
 // interval and no follow history enters it, so a follow or an unfollow after the registration

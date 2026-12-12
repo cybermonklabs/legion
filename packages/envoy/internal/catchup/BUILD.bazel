@@ -21,7 +21,6 @@ go_library(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/redact",
@@ -55,7 +54,6 @@ go_test(
         "retention_live_test.go",
         "retire_count_live_test.go",
         "rig_live_test.go",
-        "scope_test.go",
         "start_live_test.go",
         "tail_live_test.go",
         "transfer_live_test.go",

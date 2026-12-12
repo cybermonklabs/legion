@@ -61,7 +61,7 @@ func (v *viewCase) registration(ctx string, topics ...string) listenerwire.Catch
 		ContextID:       ctx,
 		Kind:            listenerwire.CatchupContextRegistration,
 		RequestID:       newRequestID(),
-		Scope:           "projects",
+		Scope:           native.ProjectScopePerson,
 		Projects:        []string{catchuptest.CopyProject},
 		Topics:          append([]string{}, topics...),
 		MailboxStreamID: v.identity,
