@@ -26,10 +26,10 @@ import (
 // bound artifacts, and requires each test that passed at the base in a required file to pass at
 // the head, under its own file and name or the ones its move names.
 const (
-	// bunLegacyPrefix and bunLegPrefix begin a wrapper artifact's name, followed by its job's id,
+	// bunWrapperPrefix and bunLegPrefix begin a wrapper artifact's name, followed by its job's id,
 	// and a Bazel leg's, as the reader reads them.
-	bunLegacyPrefix = "bun-test-reports-"
-	bunLegPrefix    = "bazel-bep-"
+	bunWrapperPrefix = "bun-test-reports-"
+	bunLegPrefix     = "bazel-bep-"
 	// A leg's build events and its list of targets, at the root of its artifact.
 	bunStream  = "bep.json"
 	bunTargets = "targets.txt"
@@ -46,15 +46,19 @@ var (
 	bunTargetName = regexp.MustCompile(`^bun_test(_.+)?$`)
 )
 
-// bunNamed says the label is named as a bun_test target is, so the reader reads its results.
-func bunNamed(label string) bool {
+// bunTarget gives the package of a label named as a bun_test target is, whose results the reader
+// reads, and whether the label is so named, as bun_target in bun_test_reports.py does.
+func bunTarget(label string) (pkg string, ok bool) {
 	m := bunLabel.FindStringSubmatch(label)
-	return m != nil && bunTargetName.MatchString(m[2])
+	if m == nil || !bunTargetName.MatchString(m[2]) {
+		return "", false
+	}
+	return m[1], true
 }
 
-// bunLegacy says the source is the wrapper artifact of its own job.
-func bunLegacy(s sourceInput) bool {
-	return s.Artifact != nil && s.Artifact.Name == bunLegacyPrefix+strconv.FormatInt(s.JobID, 10)
+// bunWrapper says the source is the wrapper artifact of its own job.
+func bunWrapper(s sourceInput) bool {
+	return s.Artifact != nil && s.Artifact.Name == bunWrapperPrefix+strconv.FormatInt(s.JobID, 10)
 }
 
 // bunLeg says the source is a Bazel leg's artifact that binds its build events.
@@ -70,16 +74,16 @@ func bunLeg(s sourceInput) bool {
 func bunUnread(s sourceInput) error {
 	name := s.Artifact.Name
 	switch {
-	case bunLegacy(s), bunLeg(s):
+	case bunWrapper(s), bunLeg(s):
 		return nil
 	case strings.HasPrefix(name, gh.ResultsPrefix), strings.HasPrefix(name, gh.CachePrefix):
 		return fmt.Errorf("source %s: %s is a per-invocation results or cache artifact, which bazel-cache bundle writes: no ci.yaml job uploads one, and the pinned reader does not read it", s.Key, name)
-	case strings.HasPrefix(name, bunLegacyPrefix):
-		return fmt.Errorf("source %s: the reader reads %s as the wrapper artifact of job %s, and the source's job_id is %d", s.Key, name, strings.TrimPrefix(name, bunLegacyPrefix), s.JobID)
+	case strings.HasPrefix(name, bunWrapperPrefix):
+		return fmt.Errorf("source %s: the reader reads %s as the wrapper artifact of job %s, and the source's job_id is %d", s.Key, name, strings.TrimPrefix(name, bunWrapperPrefix), s.JobID)
 	case strings.HasPrefix(name, bunLegPrefix):
 		return fmt.Errorf("source %s: the Bazel leg artifact %s declares no member %s, the leg's build events the reader reads", s.Key, name, bunStream)
 	}
-	return fmt.Errorf("source %s: the pinned reader reads only %s<job id> and %s* artifacts, not %s", s.Key, bunLegacyPrefix, bunLegPrefix, name)
+	return fmt.Errorf("source %s: the pinned reader reads only %s<job id> and %s* artifacts, not %s", s.Key, bunWrapperPrefix, bunLegPrefix, name)
 }
 
 // bunIdentity says s names a test as `<file>: <name>`: a member path cannot hold a colon, so the
@@ -183,9 +187,9 @@ type bunArtifactRead struct {
 	refused []bunRefusal
 }
 
-// legacyInput takes a wrapper artifact whole: the reader reads every run it holds, so each of its
+// wrapperInput takes a wrapper artifact whole: the reader reads every run it holds, so each of its
 // files must be bound.
-func legacyInput(files *sourceFiles, s sourceInput) bunArtifactRead {
+func wrapperInput(files *sourceFiles, s sourceInput) bunArtifactRead {
 	r := bunArtifactRead{inputs: []bunInput{bunInputOf(s)}}
 	declared := make(map[string]bool, len(s.Artifact.Members))
 	for _, f := range s.Artifact.Members {
@@ -217,11 +221,12 @@ func readerKey(id bep.ResultID) bep.ResultID {
 // own and no other result of its name; each report's result is an executed result of an sh_test
 // rule so named; and each report's test.xml is that result's own output.
 func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactRead, error) {
-	r := bunArtifactRead{members: []inputRef{{s.Key, bunStream}}}
+	events := inputRef{s.Key, bunStream}
+	r := bunArtifactRead{members: []inputRef{events}}
 	refuse := func(subject, format string, args ...any) {
 		r.refused = append(r.refused, bunRefusal{Subject: subject, Reason: fmt.Sprintf(format, args...)})
 	}
-	name, err := files.get(r.members[0])
+	name, err := files.get(events)
 	if err != nil {
 		return r, err
 	}
@@ -232,14 +237,14 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactR
 	}
 	// The reader reads a bun_test target the leg took whether or not a report binds it, so the leg
 	// itself, and not only each bound result, must be a complete invocation.
-	if stream.Started == nil || stream.Finished == nil || !stream.Finished.HasExitCode || !stream.LastMessage {
+	if incompleteInvocation(stream) {
 		refuse(s.Key, "BEP invocation is incomplete")
 		return r, nil
 	}
 	var reports []reportInput
 	bound := make(map[bep.ResultID]string)
 	for _, report := range m.Reports {
-		if report.BEP.Stream != r.members[0] {
+		if report.BEP.Stream != events {
 			continue
 		}
 		if first, ok := bound[report.BEP.Result]; ok {
@@ -251,7 +256,7 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactR
 	}
 	named := make(map[bep.ResultID]bep.ResultID)
 	for _, t := range stream.TestResults {
-		if !bunNamed(t.ID.Label) {
+		if _, ok := bunTarget(t.ID.Label); !ok {
 			continue
 		}
 		key := readerKey(t.ID)
@@ -296,11 +301,11 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactR
 	}
 	for _, report := range reports {
 		result, err := findResult(stream, report.BEP.Result, bunKind)
-		if err == nil && !bunNamed(report.BEP.Result.Label) {
+		if _, ok := bunTarget(report.BEP.Result.Label); err == nil && !ok {
 			err = fmt.Errorf("%s is no bun_test target: an %s named bun_test or bun_test_<lane>", report.BEP.Result.Label, bunKind)
 		}
 		if err == nil {
-			err = verifyOutputBinding(files, r.members[0], report.Data, result, "test.xml")
+			err = verifyOutputBinding(files, events, report.Data, result, "test.xml")
 		}
 		if err != nil {
 			refuse(report.Name, "%v", err)
@@ -356,8 +361,8 @@ func bunStore(m *proofManifest, files *sourceFiles, side, store string) (bunStor
 			jobs = append(jobs, bunJobOf(files, s))
 		}
 		var a bunArtifactRead
-		if bunLegacy(s) {
-			a = legacyInput(files, s)
+		if bunWrapper(s) {
+			a = wrapperInput(files, s)
 		} else {
 			var err error
 			if a, err = legInput(m, files, s); err != nil {
@@ -390,8 +395,8 @@ func bunStore(m *proofManifest, files *sourceFiles, side, store string) (bunStor
 			p.inputs = append(p.inputs, in)
 		}
 		for _, label := range a.labels {
-			if found := bunLabel.FindStringSubmatch(label); found != nil && bunTargetName.MatchString(found[2]) && validMember(found[1]) {
-				packages[found[1]] = true
+			if pkg, ok := bunTarget(label); ok && validMember(pkg) {
+				packages[pkg] = true
 			}
 		}
 	}
@@ -404,10 +409,7 @@ func bunStore(m *proofManifest, files *sourceFiles, side, store string) (bunStor
 			return p, err
 		}
 	}
-	for pkg := range packages {
-		p.packages = append(p.packages, pkg)
-	}
-	slices.Sort(p.packages)
+	p.packages = slices.Sorted(maps.Keys(packages))
 	return p, nil
 }
 
@@ -438,7 +440,7 @@ func bunRoot(ctx context.Context, src *sourceRepo, commit, root string, packages
 			return err
 		}
 		for _, e := range entries {
-			if name := path.Base(e.Path); e.Type == "blob" && (name == "BUILD.bazel" || name == "BUILD") {
+			if e.Type == "blob" && measuredKind(e.Path) == "build" {
 				builds = append(builds, e)
 				oids = append(oids, e.OID)
 			}
@@ -512,16 +514,7 @@ func runBunReader(ctx context.Context, script, dir string, require []string, std
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, out, diagnostics
 	cmd.Env = childEnv()
-	err = cmd.Run()
-	status := -1
-	var exit *exec.ExitError
-	if err == nil {
-		status = 0
-	} else if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-		status, err = exit.ExitCode(), nil
-	} else {
-		err = fmt.Errorf("run the Bun reader: %w", errors.Join(err, ctx.Err()))
-	}
+	status, err := readerExit(ctx, cmd.Run(), "the Bun reader")
 	return status, errors.Join(err, out.Close(), diagnostics.Close())
 }
 

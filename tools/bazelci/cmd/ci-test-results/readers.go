@@ -52,7 +52,7 @@ var bunReports []byte
 //go:embed pinned/bun_test_record.py
 var bunRecord []byte
 
-// bunPins are the Bun reader and the record module it imports, in the order runKeptBun writes
+// bunPins are the Bun reader and the record module it imports, in the order writeBunReader writes
 // bunReports and bunRecord.
 var bunPins = []readerPin{
 	{Profile: "kept-bun-v1", Version: "a66beffe7484d00289ab9fbb7be1167e4e02f2b4", Filename: "bun_test_reports.py", SHA256: "9cd968d2fcb4d0fc4ed53915ab5cb015c34129b6071d4ab2ef274b664b4296e7", Source: "https://github.com/cybermonklabs/legion/blob/a66beffe7484d00289ab9fbb7be1167e4e02f2b4/.github/scripts/bun_test_reports.py"},
@@ -169,6 +169,19 @@ func childEnv(extra ...string) []string {
 	return append(env, extra...)
 }
 
+// readerExit gives a reader's exit status and launch error from its run's error. A normal exit,
+// zero or not, is data; any other end is an error of running the label.
+func readerExit(ctx context.Context, err error, label string) (int, error) {
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, nil
+	case errors.As(err, &exit) && exit.ExitCode() >= 0:
+		return exit.ExitCode(), nil
+	}
+	return -1, fmt.Errorf("run %s: %w", label, errors.Join(err, ctx.Err()))
+}
+
 // A normal reader exit is data, not a launch error: the comparator's exit 1 stays intact.
 func runPinnedReader(ctx context.Context, profile string, o readerOptions, scriptPath, outputDir string) (int, error) {
 	pin, ok := readerPins[profile]
@@ -210,15 +223,7 @@ func runPinnedReader(ctx context.Context, profile string, o readerOptions, scrip
 		cmd := exec.CommandContext(ctx, "python3", append([]string{"-I", scriptPath}, args...)...)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = outputDir, out, stderr
 		cmd.Env = childEnv()
-		err = cmd.Run()
-		var exit *exec.ExitError
-		if err == nil {
-			status = 0
-		} else if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-			status, err = exit.ExitCode(), nil
-		} else {
-			err = fmt.Errorf("run %s: %w", profile, errors.Join(err, ctx.Err()))
-		}
+		status, err = readerExit(ctx, cmd.Run(), profile)
 	}
 	return status, errors.Join(err, out.Close(), stderr.Close())
 }

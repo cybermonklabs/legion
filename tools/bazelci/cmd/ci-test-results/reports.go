@@ -36,10 +36,20 @@ func sameProducer(files *sourceFiles, a, b inputRef) bool {
 	return x.Key != "" && y.Key != "" && x.RunID == y.RunID && x.Attempt == y.Attempt && x.JobID == y.JobID && x.HeadSHA == y.HeadSHA
 }
 
+// goTestKind is the BEP kind of a go_test target. findResult's errors call it a Go test, the words
+// a Go profile's invocation.json records.
+const goTestKind = "go_test rule"
+
+// incompleteInvocation says the build events are no complete invocation: they have no start, no
+// finish with an exit code, or no last message.
+func incompleteInvocation(s *bep.Stream) bool {
+	return s.Started == nil || s.Finished == nil || !s.Finished.HasExitCode || !s.LastMessage
+}
+
 // findResult finds the executed result of a complete invocation, of a configured target of the
 // kind and its completed build.
 func findResult(stream *bep.Stream, id bep.ResultID, kind string) (*bep.TestResult, error) {
-	if stream.Started == nil || stream.Finished == nil || !stream.Finished.HasExitCode || !stream.LastMessage {
+	if incompleteInvocation(stream) {
 		return nil, fmt.Errorf("BEP invocation is incomplete")
 	}
 	results := make(map[bep.ResultID]*bep.TestResult, len(stream.TestResults))
@@ -74,18 +84,19 @@ func findResult(stream *bep.Stream, id bep.ResultID, kind string) (*bep.TestResu
 		}
 	}
 	if !configured || !completed {
-		return nil, fmt.Errorf("BEP result has no configured %s/completed target binding", kind)
+		name := kind
+		if kind == goTestKind {
+			name = "Go test"
+		}
+		return nil, fmt.Errorf("BEP result has no configured %s/completed target binding", name)
 	}
 	return r, nil
 }
 
 // verifyOutputBinding binds an archive member to the result's testActionOutput of that name: its
 // path is the producer's testlogs layout of the output's URI, and its digest and length are those
-// Bazel supplies.
+// Bazel supplies. Its callers hold the member and the stream to one producer first.
 func verifyOutputBinding(files *sourceFiles, stream, member inputRef, result *bep.TestResult, output string) error {
-	if !sameProducer(files, stream, member) {
-		return fmt.Errorf("BEP and %s have different source producers", output)
-	}
 	name, err := files.get(member)
 	if err != nil {
 		return err
@@ -458,7 +469,7 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 				}
 				streams[b.Stream] = stream
 			}
-			result, err = findResult(stream, b.Result, "go_test rule")
+			result, err = findResult(stream, b.Result, goTestKind)
 			if err != nil {
 				return nil, fmt.Errorf("report %s: %w", r.Name, err)
 			}
@@ -467,6 +478,9 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 				return nil, fmt.Errorf("same executed result supplied more than once on one comparison side")
 			}
 			seen[identity] = true
+			if !sameProducer(files, b.Stream, b.Log) {
+				return nil, fmt.Errorf("BEP and log have different source producers")
+			}
 			if err := verifyOutputBinding(files, b.Stream, b.Log, result, "test.log"); err != nil {
 				return nil, err
 			}

@@ -213,14 +213,13 @@ func (m *proofManifest) validate() error {
 		return fmt.Errorf("manifest options cannot name local report paths; use bound references")
 	}
 	refs := make(map[inputRef]bool)
-	keys := make(map[string]bool)
 	sources := make(map[string]sourceInput, len(m.Sources))
 	physical := make(map[sourcePhysicalID]string)
 	for _, s := range m.Sources {
-		if s.Key == "" || keys[s.Key] || s.RunID < 1 || s.Attempt < 1 || s.JobID < 1 || s.JobName == "" || !commitPattern.MatchString(s.HeadSHA) {
+		if _, repeated := sources[s.Key]; s.Key == "" || repeated || s.RunID < 1 || s.Attempt < 1 || s.JobID < 1 || s.JobName == "" || !commitPattern.MatchString(s.HeadSHA) {
 			return fmt.Errorf("source %q needs unique key, run, attempt, exact head and job id/name", s.Key)
 		}
-		keys[s.Key], sources[s.Key] = true, s
+		sources[s.Key] = s
 		if (s.Artifact == nil) == (s.Log == nil) {
 			return fmt.Errorf("source %s needs exactly one artifact or job log", s.Key)
 		}

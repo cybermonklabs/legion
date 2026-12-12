@@ -217,7 +217,7 @@ func TestBunManifestValidates(t *testing.T) {
 		{"no required file", func(m *proofManifest) { m.RequireFiles = nil }, "require_files"},
 		{"a bazel-results artifact", func(m *proofManifest) { m.Sources[0].Artifact.Name = "bazel-results-contracts-1" }, "which bazel-cache bundle writes"},
 		{"a bazel-cache artifact", func(m *proofManifest) { m.Sources[0].Artifact.Name = "bazel-cache-contracts-1" }, "which bazel-cache bundle writes"},
-		{"another job's wrapper artifact", func(m *proofManifest) { m.Sources[1].Artifact.Name = bunLegacyPrefix + "502" }, "wrapper artifact of job 502, and the source's job_id is 501"},
+		{"another job's wrapper artifact", func(m *proofManifest) { m.Sources[1].Artifact.Name = bunWrapperPrefix + "502" }, "wrapper artifact of job 502, and the source's job_id is 501"},
 		{"a bazel-bep artifact with no bep.json", func(m *proofManifest) {
 			a := m.Sources[0].Artifact
 			a.Members = slices.DeleteFunc(a.Members, func(f memberInput) bool { return f.Path == bunStream })
@@ -372,7 +372,7 @@ func TestBunStoreRefusesAWrapperArtifactBoundInPart(t *testing.T) {
 
 func (f *bunFixture) shared(key, commit string, run int64, extra ...string) sourceInput {
 	f.t.Helper()
-	return f.artifact(key, bunLegacyPrefix+"501", commit, run, 501, sharedJob, []gh.Step{{Name: "Set up job", Conclusion: "success"}, {Name: "Keep the bun test reports", Conclusion: "success"}},
+	return f.artifact(key, bunWrapperPrefix+"501", commit, run, 501, sharedJob, []gh.Step{{Name: "Set up job", Conclusion: "success"}, {Name: "Keep the bun test reports", Conclusion: "success"}},
 		map[string]string{sharedReport: junit("src/b.test.ts", bunCase{"shared works", "pass"}), sharedReport + ".run": "bun test\n", sharedReport + ".exit": `{"status": 0, "errors": 0}` + "\n"},
 		extra...)
 }
@@ -414,7 +414,7 @@ func TestBunStoreHoldsOnlyBoundArtifactsAndThePinnedReaderReadsIt(t *testing.T) 
 		t.Fatal(err)
 	}
 	slices.Sort(held)
-	want := []string{"artifacts.json", contractsLeg + "/" + bunStream, contractsLeg + "/" + contractsXML, contractsLeg + "/" + bunTargets, bunLegacyPrefix + "501/" + sharedReport, bunLegacyPrefix + "501/" + sharedReport + ".exit", bunLegacyPrefix + "501/" + sharedReport + ".run", "jobs.json"}
+	want := []string{"artifacts.json", contractsLeg + "/" + bunStream, contractsLeg + "/" + contractsXML, contractsLeg + "/" + bunTargets, bunWrapperPrefix + "501/" + sharedReport, bunWrapperPrefix + "501/" + sharedReport + ".exit", bunWrapperPrefix + "501/" + sharedReport + ".run", "jobs.json"}
 	slices.Sort(want)
 	if !slices.Equal(held, want) {
 		t.Errorf("store holds\n%q\nwant\n%q", held, want)

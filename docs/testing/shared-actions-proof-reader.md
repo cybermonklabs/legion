@@ -480,7 +480,7 @@ Each `from` appears once; the moves are the consumer's renames, and the provider
 
 - `KEPT "<test>"`, or for a moved test `KEPT "<from>" -> "<to>" moved head_reports="<reports>"`, naming the reader's reports that hold its pass at the head.
 
-- `LOST "<test>" head=<statuses>`, with `absent` where the head has no row of it.
+- `LOST "<test>" head=<statuses>`, or for a moved test `LOST "<from>" -> "<to>" moved head=<statuses>`, with `absent` where the head has no row of it.
 
 - `MOVE-UNUSED` for a move whose `from` has no `pass` row of a required file at the base; it fails nothing.
 
