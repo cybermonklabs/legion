@@ -40,12 +40,18 @@ type mergedView struct {
 
 // mergedView reads the view of context cid of session sid under the captured identity: its
 // registration in force (registrationInForce), whose scope, cut and accepted topics the view
-// holds.
+// holds (viewOf).
 func (s *Service) mergedView(ctx context.Context, sid, cid, identity string) (*mergedView, error) {
 	registration, cut, err := s.registrationInForce(ctx, sid, cid)
 	if err != nil {
 		return nil, err
 	}
+	return viewOf(sid, cid, identity, registration, cut)
+}
+
+// viewOf is the view of context cid of session sid under identity whose registration in force is
+// registration, stored at cut.
+func viewOf(sid, cid, identity string, registration listenerwire.CatchupContextRecord, cut uint64) (*mergedView, error) {
 	mailbox, err := native.SessionMailboxSubject(sid, cid)
 	if err != nil {
 		return nil, err
@@ -147,10 +153,8 @@ func directTo(subject, sid string) bool {
 }
 
 // registrationInForce is the registration in force of context cid of session sid and its sequence
-// in ENVOY_NOTIFICATIONS, which is its cut: the record in force (recordInForce) when that is a
-// registration, and the registration it names when it is a follow or an unfollow. A context whose
-// subject holds no record in force is refused unknown, and one whose record in force is a
-// retirement retired, naming that record's sequence.
+// in ENVOY_NOTIFICATIONS, which is its cut, read from the context's state by the rule in force
+// (recordInForce, registrationOf).
 func (s *Service) registrationInForce(ctx context.Context, sid, cid string) (listenerwire.CatchupContextRecord, uint64, error) {
 	subject, err := native.ContextSubject(sid, cid)
 	if err != nil {
@@ -160,6 +164,16 @@ func (s *Service) registrationInForce(ctx context.Context, sid, cid string) (lis
 	if err != nil {
 		return listenerwire.CatchupContextRecord{}, 0, err
 	}
+	return s.registrationOf(ctx, subject, sid, cid, state)
+}
+
+// registrationOf is the registration in force of context cid of session sid, whose record subject
+// is subject and whose state is state, and its sequence in ENVOY_NOTIFICATIONS, which is its cut:
+// the record in force when that is a registration, and the registration it names, read at the
+// stream's leader, when it is a follow or an unfollow. A context whose subject holds no record in
+// force is refused unknown, and one whose record in force is a retirement retired, naming that
+// record's sequence.
+func (s *Service) registrationOf(ctx context.Context, subject, sid, cid string, state contextState) (listenerwire.CatchupContextRecord, uint64, error) {
 	if err := state.refusal(); err != nil {
 		return listenerwire.CatchupContextRecord{}, 0, err
 	}

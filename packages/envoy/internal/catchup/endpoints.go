@@ -46,11 +46,10 @@ type answering[Req, Ans listenerwire.CatchupWireType] struct {
 // The tail check (serveTail), the catch-up request's store in the work queue (serveCatchup), the
 // contexts' registration, follow, unfollow and retirement (serveRegister, serveFollow,
 // serveUnfollow, serveRetire), the dead letter (serveDeadLetter), the sender budget's reserve and
-// settle (serveReserve, serveSettle), the stored read (serveStoredRead) and the daemon's read
-// (serveDaemonRead) are served. The three read endpoints share one handler (reads), so a read that
-// matches two of their subjects is answered alike by either, and a read of a kind the closed list
-// does not hold is refused bad_request. The replay answers every request unavailable with the
-// one-second retry (unavailable), and the library asks again.
+// settle (serveReserve, serveSettle), the stored read (serveStoredRead), the daemon's read
+// (serveDaemonRead) and the operator's replay (serveReplay) are served. The three read endpoints
+// share one handler (reads), so a read that matches two of their subjects is answered alike by
+// either, and a read of a kind the closed list does not hold is refused bad_request.
 func (s *Service) endpoints() []endpoint {
 	tail := answering[listenerwire.CatchupTailRequest, listenerwire.CatchupTailAnswer]{
 		requestID: func(r listenerwire.CatchupTailRequest) string { return r.RequestID },
@@ -154,7 +153,7 @@ func (s *Service) endpoints() []endpoint {
 		{
 			name:    listenerwire.CatchupReplayVerb,
 			subject: native.CatchupPrefix + listenerwire.CatchupReplayVerb + "." + listenerwire.CatchupOperatorKind + ".*",
-			handle:  handler(replay, unavailable(replay)),
+			handle:  handler(replay, s.serveReplay),
 		},
 	}
 }
@@ -237,15 +236,6 @@ func refuseBody[Req, Ans listenerwire.CatchupWireType](req micro.Request, a answ
 		}
 	}
 	return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
-}
-
-// unavailable answers every request with the unavailable refusal and its retry,
-// listenerwire.CatchupUnavailableRetryAfterMs, after which the library sends the request again:
-// the answer of an endpoint whose operation this build does not serve.
-func unavailable[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans]) func(context.Context, micro.Request, Req) (Ans, bool) {
-	return func(_ context.Context, _ micro.Request, request Req) (Ans, bool) {
-		return a.refused(a.requestID(request), unavailableRefusal()), true
-	}
 }
 
 // serve is the NATS Services handler of e: it runs e's handler on a goroutine of its own for each

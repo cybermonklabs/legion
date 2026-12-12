@@ -156,6 +156,35 @@ func (w *Writer) Marker(sid, ctx, marker, gapKind, ttl string) uint64 {
 	return w.store(&natsgo.Msg{Subject: mailbox, Header: header})
 }
 
+// RegistrationMarker stores in the context's mailbox fan-out's registration marker of the context's
+// registration record at registrationSeq of ENVOY_NOTIFICATIONS, with the header fan-out writes
+// (native.BuildFanoutMarkerHeader) less its mailbox fence: its Envoy-Source-Stream-Id is
+// ENVOY_NOTIFICATIONS' identity now and its Envoy-Source-Seq the record's sequence, so it is the
+// context's activation point while that record is its registration in force. It returns the
+// sequence the stream stored it at.
+func (w *Writer) RegistrationMarker(sid, ctx string, registrationSeq uint64) uint64 {
+	w.t.Helper()
+	mailbox, err := native.SessionMailboxSubject(sid, ctx)
+	if err != nil {
+		w.t.Fatalf("the mailbox of a registration marker: %v", err)
+	}
+	headers, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
+		Kind:            native.MarkerRegistration,
+		MailboxSubject:  mailbox,
+		MailboxStreamID: w.MailboxIdentity(),
+		SourceStreamID:  w.NotificationsIdentity(),
+		SourceSeq:       registrationSeq,
+	})
+	if err != nil {
+		w.t.Fatalf("the header of a registration marker: %v", err)
+	}
+	header := natsgo.Header(headers.Map())
+	// No fan-out runs here to fence, as SessionCopy says.
+	header.Del(native.HeaderNatsExpectedLastSubjectSequence)
+	header.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
+	return w.store(&natsgo.Msg{Subject: mailbox, Header: header})
+}
+
 // RoleCopy stores a role copy of the role service's format (native.BuildRoleCopyHeader) on the
 // role's mailbox, after predecessor, the role mailbox's last sequence: its Nats-TTL is never, so it
 // stays below every session copy stored after it while those expire.
