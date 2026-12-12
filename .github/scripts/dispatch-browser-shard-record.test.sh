@@ -121,4 +121,19 @@ run_record "$dir"
 check "exits 0" "$(is "$status" 0)"
 check "keeps no worker's log" "$(is "$(find "$dir/dispatch-e2e-record/workers" -type f | wc -l | tr -d ' ')" 0)"
 
+echo "case: a shard target that names the directory its run wrote under, with no \$RUNNER_TEMP"
+dir=$(fixture own-directory)
+mkdir -p "$dir/dispatch-e2e-run-ghi789/worker-2/log"
+echo "worker-2 dispatch says" > "$dir/dispatch-e2e-run-ghi789/worker-2/log/dispatch.log"
+reset_line 30 7 > "$dir/dispatch-e2e-run-ghi789/worker-2/postgres.log"
+set +e
+out=$(env -u RUNNER_TEMP "$record_script" "$dir" 2>&1)
+status=$?
+set -e
+check "exits 0" "$(is "$status" 0)"
+check "keeps the stack's server log under that directory's record" \
+  "$(is "$(cat "$dir/dispatch-e2e-record/workers/worker-2/dispatch.log")" "worker-2 dispatch says")"
+check "reads that directory's Postgres log" "$(contains "$out" "worker-2/postgres.log (1 resets)")"
+check "says it has no store log where the directory holds none" "$(contains "$out" "no weed log")"
+
 summary "dispatch-browser-shard-record.sh"

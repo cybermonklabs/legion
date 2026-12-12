@@ -10,25 +10,31 @@
 # sampler's two files.
 # The runner sets $RUNNER_TEMP for every step.
 #
+# An alone target that RUNNER_TEMP does not reach writes both under its own $TEST_TMPDIR instead,
+# and runs this script itself at its end with that directory as its one argument
+# (dispatch-browser-alone-suite.sh), so the record holds the same files.
+#
 # The shard job's step of this name is .github/scripts/dispatch-browser-shard-record.sh, a
 # script of its own: that job runs a file store beside its stacks, and collects its log too,
 # while no store runs on this job's machine.
 #
 # Run from anywhere, with $RUNNER_TEMP set: .github/scripts/dispatch-browser-alone-record.sh
+#   or with the directory the run wrote under: .github/scripts/dispatch-browser-alone-record.sh <dir>
 # CI runs it in dispatch-browser.yaml's alone job, at the step "What the run left behind".
 set -euo pipefail
 
-echo "=== $RUNNER_TEMP ==="
-ls -l "$RUNNER_TEMP"
+root=${1:-$RUNNER_TEMP}
+echo "=== $root ==="
+ls -l "$root"
 echo "=== the stack's own logs (tail) ==="
-for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/log/*.log; do
+for log in "$root"/dispatch-e2e-run-*/worker-*/log/*.log; do
   [ -f "$log" ] || continue
   echo "--- $log"
   tail -30 "$log"
 done
-record="$RUNNER_TEMP/dispatch-e2e-record"
+record="$root/dispatch-e2e-record"
 mkdir -p "$record/workers"
-for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/log/*.log; do
+for log in "$root"/dispatch-e2e-run-*/worker-*/log/*.log; do
   [ -f "$log" ] || continue
   worker=$(basename "$(dirname "$(dirname "$log")")")
   mkdir -p "$record/workers/$worker"
