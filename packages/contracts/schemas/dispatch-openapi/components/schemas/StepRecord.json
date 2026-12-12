@@ -61,6 +61,12 @@
     "model": {
       "type": "string"
     },
+    "profile": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "rating": {
       "type": [
         "null",
@@ -130,6 +136,9 @@
         "null",
         "string"
       ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
@@ -145,6 +154,7 @@
     "model",
     "set_model",
     "answers",
+    "profile",
     "generation",
     "attempt",
     "started_at",
