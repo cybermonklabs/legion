@@ -13,12 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -118,7 +120,8 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 3, "jobs": []any{
 				map[string]any{"name": "shard", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure",
 					"completed_at": "2026-12-09T02:00:00Z", "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.CIOKCheck, "status": "completed", "conclusion": "failure"},
+				map[string]any{"name": mergebot.CIOKCheck, "status": "completed", "conclusion": "failure",
+					"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
 				map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"},
 			}})
 		case "/repos/" + repo + "/actions/runs/99/artifacts":
@@ -179,18 +182,18 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	t.Run("red staging", func(t *testing.T) {
 		database := storetest.Open(t)
 		const staging = "019404f0-0000-7000-8000-000000000099"
-		members, err := json.Marshal([]mergebot.Member{{Number: 1, Head: strings.Repeat("2", 40)}})
-		if err != nil {
-			t.Fatal(err)
+		id := uuid.MustParse(staging)
+		stagings := mergebotstore.New(database.Pool)
+		if ok, err := stagings.StartStaging(t.Context(), mergebot.Staging{
+			Repo: repo, ID: id, Group: id, BaseSHA: strings.Repeat("c", 40),
+			Members: []mergebot.Member{{Number: 1, Head: strings.Repeat("2", 40)}},
+		}); err != nil || !ok {
+			t.Fatalf("seed retry staging: %t, %v", ok, err)
 		}
-		_, err = database.Pool.Exec(t.Context(), `insert into merge_bot_stagings
-			(repo,id,group_id,base_sha,members,sha,tree,commits)
-			values ($1,$2,$2,$3,$4,$5,$6,jsonb_build_array($5::text))`,
-			repo, staging, strings.Repeat("c", 40), members, strings.Repeat("a", 40), strings.Repeat("b", 40))
-		if err != nil {
-			t.Fatal(err)
+		if ok, err := stagings.RecordStagingBuild(t.Context(), repo, id, strings.Repeat("a", 40), strings.Repeat("b", 40), []string{strings.Repeat("a", 40)}); err != nil || !ok {
+			t.Fatalf("seed retry build: %t, %v", ok, err)
 		}
-		_, err = database.Pool.Exec(t.Context(), `insert into merge_bot_staging_pushes
+		_, err := database.Pool.Exec(t.Context(), `insert into merge_bot_staging_pushes
 			(repo,staging,n,ref,reason,sent_at,run) values ($1,$2,1,$3,'first',now(),99)`,
 			repo, staging, "automation/merge-bot/"+staging+"/1")
 		if err != nil {
