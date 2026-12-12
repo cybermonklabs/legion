@@ -1448,6 +1448,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 
 - A read takes the commit statuses of a head only where the App's token for that repository holds Commit statuses at read, and the head's workflow runs (`GET /repos/{owner}/{repo}/actions/runs?head_sha=<sha>`, whose events it gives each run's suite) only where that token holds Actions at read (`githubapp.Client.RepositoryTokenWithReads`).
   GitHub refuses either list to a token without its permission at every read, so a read asks for neither there, and a head read without Actions has no event on its runs.
+  A head GitHub answers no check run for has no suite event to give, so a read asks for none of its workflow runs, and its answer lacks no list for that.
   The contract's read answer of a head whose statuses list or workflow runs a read did not list is not complete, and its cause names each such list: `the head's statuses list was not read: the App holds no Commit statuses read on <owner>/<repo>` for a token without Commit statuses, `the head's workflow runs were not read: the App holds no Actions read on <owner>/<repo>` for a token without Actions, or the listing's error after the same words where GitHub failed it; the reconcile pass and the verify answer take a head read without one of them as before.
 
 - An installation-token mint asks only for the reads that installation grants at read or write, within actions, checks, contents, issues, metadata, pull requests and statuses.
