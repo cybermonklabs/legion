@@ -1,5 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: an armed press is live only until a frame and a task after it, and user-event waits a task after every press it makes, so the click the armed cases make and the commit after it must come in the same task, which user-event has no form for; nor has it one for a key marked as an input method's, at keyCode 229.
 import { act, fireEvent, render, renderHook } from "@testing-library/react";
 import {
@@ -20,6 +20,7 @@ import { frameAndTasks, nextFrame } from "../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
 import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
+import { DispatchQueryClient } from "../api/query-client";
 import { useReadBound } from "../api/read-bound";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { PANEL_ATTRIBUTE, useKeymap } from "../features/shell/keymap";
@@ -887,7 +888,7 @@ const HELD_READ = ["issues"] as const;
 /** A query client of its own for each hook these rows render, so no hold of one row's read is
  *  another's (`useReadBound` keeps its holds with the client). */
 function underClient(): (props: { children: ReactNode }) => ReactNode {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   return ({ children }) => createElement(QueryClientProvider, { client }, children);
 }
 

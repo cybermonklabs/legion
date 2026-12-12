@@ -2,8 +2,6 @@
 import { writeFile } from "node:fs/promises";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
-import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import { plannerSession, setLiveSessions } from "./agents";
 import {
   createAgentMessage,
@@ -23,6 +21,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
 import { type Browser, expect, type Page, type Request, type TestInfo, test } from "./test";
+import { TIMED_POLL_COUNT, TIMED_POLL_HEADER, TIMED_POLLS, tagTimedPolls } from "./timed-polls";
 import { isLiveSocket, loadsDocument } from "./traffic";
 import { asUser } from "./users";
 
@@ -33,76 +32,6 @@ import { asUser } from "./users";
 // The writer is an autonomous session acting through the bearer API, as in `live.e2e.ts`; only
 // alice's browser is real.
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
-
-/** The page's two polls: the Inbox's credential list (`credentialPendingQuery`,
- *  `web/src/features/credentials/pending.ts`) and the agent registry (`AgentRegistryPoller`,
- *  `web/src/features/refs/agent-registry.ts`). Each is a TanStack query whose `refetchInterval` is
- *  a `setInterval` of 15 s (`QueryObserver`'s `#updateRefetchInterval`), which TanStack starts
- *  again only when that query's own observer subscribes, changes its options or sees its own query
- *  update. An issue's status write refreshes neither query - `eventRefreshTargets` names no
- *  credential key, and the one `agents` key it names is `["agents", "issue-picker"]`, exactly - so
- *  it neither starts nor resets either timer. A window that spans a tick holds that tick's read,
- *  which no write sent: two runs of the status writes row counted one against the move to done,
- *  the credential list once and the registry once. */
-const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v1/agents"];
-
-/** The intervals of `TIMED_POLLS`, which two constants hold apart (`pending.ts` says why). */
-const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT_REGISTRY_POLL_MS];
-
-/** The header `tagTimedPolls` puts on a read that a page starts on a poll's own timer. */
-const TIMED_POLL_HEADER = "x-dispatch-e2e-timed-poll";
-
-/** Where `tagTimedPolls` counts, on the page's `window`, the poll intervals it has wrapped. */
-const TIMED_POLL_COUNT = "dispatchE2eTimedPollIntervals";
-
-/**
- * Tags each read `page` starts on a poll's own timer, so a counted window can leave those reads
- * out and still count the same paths whenever anything else sends them. A poll's read starts
- * inside its timer's callback, before the callback returns: the interval calls `Query.fetch`,
- * which runs the query function at once (`createRetryer`'s `start`), and the query function
- * reaches `fetch` through `DispatchApiClient.read`, `exchange` and `answered` with no `await`
- * before it. So the script wraps the page's `setInterval`: while the callback of an interval of
- * `POLL_INTERVALS_MS` runs, every `fetch` the page starts carries `TIMED_POLL_HEADER`. A read a
- * write sets off starts elsewhere - in the event feed's batch timeout, a render or an effect - and
- * carries none. The script is added after `page.clock.install()`, whose own script runs first, so
- * it wraps the clock's `setInterval`; `TIMED_POLL_COUNT` says whether it did.
- */
-async function tagTimedPolls(page: Page): Promise<void> {
-  await page.addInitScript(
-    ({ count, delays, header }) => {
-      let running = 0;
-      const wrapped = { started: 0 };
-      Object.assign(window, { [count]: wrapped });
-      const setIntervalOf = window.setInterval;
-      window.setInterval = ((handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
-        if (typeof handler !== "function" || !delays.includes(Number(timeout))) {
-          return setIntervalOf(handler, timeout, ...rest);
-        }
-        const callback = handler;
-        wrapped.started += 1;
-        const timed = (...args: unknown[]) => {
-          running += 1;
-          try {
-            callback(...args);
-          } finally {
-            running -= 1;
-          }
-        };
-        return setIntervalOf(timed, timeout, ...rest);
-      }) as typeof window.setInterval;
-      const fetchOf = window.fetch;
-      window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-        if (running === 0) return fetchOf(input, init);
-        const headers = new Headers(
-          init?.headers ?? (input instanceof Request ? input.headers : undefined)
-        );
-        headers.set(header, "1");
-        return fetchOf(input, { ...init, headers });
-      }) as typeof window.fetch;
-    },
-    { count: TIMED_POLL_COUNT, delays: POLL_INTERVALS_MS, header: TIMED_POLL_HEADER }
-  );
-}
 
 /** What one page sends: its GETs under `/api/` since the last `reset`, every read of one issue's
  *  detail since the page opened, and whether any request is still in flight. The event feed rides

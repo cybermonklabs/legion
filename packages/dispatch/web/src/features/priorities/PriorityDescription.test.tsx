@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, mock, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -8,6 +8,7 @@ import { BeforeEffects, stepBeforeEffects } from "../../__tests__/before-effects
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DisplayTree } from "../../api/types";
 import type { CreateEditor } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
@@ -81,7 +82,7 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
     (_next: string, _from: string): Promise<WriteAnswer> => new Promise<WriteAnswer>(() => {})
   );
   const madeOn: string[] = [];
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   // What runs in the next commit `rerender` makes: after the editor's render, before its effects
   // take in the text that render drew (`beforeEffects`).

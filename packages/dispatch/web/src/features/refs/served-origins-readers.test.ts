@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { createElement, type ReactNode } from "react";
@@ -7,8 +7,9 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { hereHref, setDispatchOrigins } from "../../api/origins";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueReferenceSummary } from "../../api/types";
 import { joinSplitLinks } from "../issue-page/joined-links";
 import { KeepNewIssuePage } from "../issue-page/new-page-parameter";
@@ -71,7 +72,7 @@ function board(origin: string): string {
 
 /** A query client of the row's own, as a fresh page has. */
 function newQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
 /** `RefLink.tsx`'s link pass over a rendered body that holds a link to CORE-1 and a link to the

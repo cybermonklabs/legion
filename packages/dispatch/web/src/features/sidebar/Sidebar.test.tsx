@@ -1,5 +1,5 @@
 import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -7,8 +7,9 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { type Commits, recordCommits } from "../../__tests__/commits";
 import { answerAgentStates } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, MyRepliesResponse, UserAgentStates } from "../../api/types";
 import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { liveViewsOf } from "../agent-view/live-views";
@@ -114,7 +115,7 @@ function renderRail({
     return input.pinned === true ? { ...rest, pinned_at: "2026-09-14T12:00:00Z" } : rest;
   });
   spies.push(putAgentState);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(queryClient);
   queryClient.setQueryData(whoAmIQuery().queryKey, {
     event_head: "0",

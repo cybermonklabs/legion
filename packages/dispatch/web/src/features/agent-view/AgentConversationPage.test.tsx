@@ -28,7 +28,7 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -55,16 +55,12 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import {
-  AGENT_LIST_REFILLING,
-  ApiError,
-  api,
-  createApiClient,
-  NetworkError,
-} from "../../api/client";
+import { AGENT_LIST_REFILLING, ApiError, createApiClient, NetworkError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, Message, UserAgentStates } from "../../api/types";
 import * as browserTimings from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
@@ -214,7 +210,7 @@ afterEach(() => {
 
 /** A query client whose live socket the teardown closes. */
 function newClient(): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
   });
   clients.push(client);

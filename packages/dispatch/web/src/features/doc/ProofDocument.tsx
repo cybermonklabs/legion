@@ -4,7 +4,12 @@ import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryFunctionContext,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   type ReactNode,
   useCallback,
@@ -25,6 +30,8 @@ import {
 } from "../../api/client";
 import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { drawsFailure } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
 import type {
   Artifact,
   Ask,
@@ -136,7 +143,7 @@ const CONTROL_CHARACTERS = /\p{Cc}/gu;
 export const liveTextQueryOptions = (artifactId: string) =>
   queryOptions({
     queryKey: ["artifact", artifactId, "text"],
-    queryFn: () => api.getArtifactText(artifactId),
+    queryFn: (context) => readerOf(context).getArtifactText(artifactId),
   });
 
 /** An ask of the owner's read, with the server's reading of its question beside it, which the
@@ -154,7 +161,8 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
     issueKey === null
       ? {
           queryKey: ["artifact", artifactId, "asks"],
-          queryFn: () => api.listArtifactAsks(artifactId),
+          queryFn: (context: QueryFunctionContext) =>
+            readerOf(context).listArtifactAsks(artifactId),
         }
       : issueAsksQuery(issueKey);
   return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
@@ -425,6 +433,9 @@ export function ProofDocument({
   // the document it is about.
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
+  /** Whether the server refused this admission's socket as outside the Proof schema: what the page
+   *  admits after it is its own read again, on its own timer, rather than the editor it opened. */
+  const [socketRefused, setSocketRefused] = useState(false);
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   /** Why the closed document's last Comment opened no composer, for the reader. */
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
@@ -459,7 +470,7 @@ export function ProofDocument({
   const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
   const artifactQuery = useQuery({
     queryKey: ["artifact", artifact.id],
-    queryFn: () => api.getArtifact(artifact.id),
+    queryFn: (context) => readerOf(context).getArtifact(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   // The repair replaces this document, so it uploads under the document's own name whatever the
@@ -515,6 +526,15 @@ export function ProofDocument({
   const admissionHidesEditor =
     repairError !== undefined || rebuildError !== undefined || newerContent;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
+  // Whether the live editor is on its way for what the page shows (`DocumentReferences`): not
+  // once its load has failed (`failed`) or the server refused its socket, not while an admission
+  // holds it closed or its socket is down, and not while a past version is shown in its place,
+  // behind which its article stays mounted, hidden.
+  const liveEditorOpening =
+    version === undefined &&
+    admission === undefined &&
+    !socketRefused &&
+    (connection === "connecting" || connection === "connected");
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
     enabled: version === undefined,
@@ -526,7 +546,7 @@ export function ProofDocument({
   const versionQuery = useQuery({
     enabled: version !== undefined,
     queryKey: ["artifact", artifact.id, "version", version],
-    queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
+    queryFn: (context) => readerOf(context).getArtifactVersion(artifact.id, version ?? 0),
   });
   const asksQuery = useQuery(
     ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null)
@@ -890,9 +910,12 @@ export function ProofDocument({
     // Admission reads in a row that found content this build cannot read yet.
     let newerReads = 0;
     let refusalTimer: number | undefined;
+    let retryPending = false;
+    let admitting = false;
     setConnection("connecting");
     setPending(undefined);
     setLoadError(undefined);
+    setSocketRefused(false);
     setAdmission(undefined);
     schemaReadOnlyRef.current = false;
     setSchemaReadOnly(false);
@@ -1041,8 +1064,19 @@ export function ProofDocument({
     // artifact event's invalidation, say - leaves a connected editor and its unsent edits alone.
     // A blocked admission waits for the next successful read of the text, which a repair upload
     // or a rebuild brings about, and is admitted again (`readmitRef`). An admission that found
-    // content this build cannot read yet reads the text again on its own timer instead.
+    // content this build cannot read yet reads the text again on its own timer instead, as does
+    // one whose socket the server refused. The person who has the document open waits on that
+    // read, under "connecting" or the block, since the editor opens only once it succeeds. So the
+    // timer's admission is a person's read, as the mount's and a re-admission's are, and as every
+    // `fetchQuery` of the app is by default.
     const admit = () => {
+      if (!mounted || admitting || document !== undefined) {
+        return;
+      }
+      admitting = true;
+      retryPending = false;
+      window.clearTimeout(refusalTimer);
+      refusalTimer = undefined;
       const textRead = queryClient
         .fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
         .then(
@@ -1082,7 +1116,7 @@ export function ProofDocument({
             );
             const delay = SCHEMA_REFUSAL_DELAYS_MS[newerReads] ?? NEWER_CONTENT_RELOAD_MS;
             newerReads += 1;
-            refusalTimer = window.setTimeout(admit, delay);
+            refusalTimer = window.setTimeout(retryAdmission, delay);
             return;
           }
           if (block !== undefined) {
@@ -1103,15 +1137,19 @@ export function ProofDocument({
             schemaCreatable: compiledSchemaCreatable,
             schemaVersion: compiledBlockSchema.version,
             onAdmission: (readOnly) => {
+              if (!mounted) {
+                return;
+              }
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
               construction?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
             },
             onOutsideSchema: () => {
-              if (!mounted) {
+              if (!mounted || document !== connection) {
                 return;
               }
               teardown();
+              setSocketRefused(true);
               const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
               refusals += 1;
               if (delay === undefined) {
@@ -1123,10 +1161,10 @@ export function ProofDocument({
                 return;
               }
               setConnection("connecting");
-              refusalTimer = window.setTimeout(admit, delay);
+              refusalTimer = window.setTimeout(retryAdmission, delay);
             },
             onStatus: (status) => {
-              if (!failed) {
+              if (mounted && !failed) {
                 setConnection(status);
               }
             },
@@ -1137,6 +1175,9 @@ export function ProofDocument({
               }
             },
             onSynced: () => {
+              if (!mounted || document !== connection) {
+                return;
+              }
               refusals = 0;
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
@@ -1274,13 +1315,45 @@ export function ProofDocument({
           document = connection;
           connectionRef.current = connection;
         })
-        .catch(reportLoadFailure);
+        .catch(reportLoadFailure)
+        .finally(() => {
+          admitting = false;
+        });
     };
+    // Both automatic schedules leave one due admission pending while the browser document is
+    // hidden. Showing it queues that admission after ordinary work, without another backoff.
+    const retryAdmission = () => {
+      refusalTimer = undefined;
+      if (!mounted) {
+        return;
+      }
+      if (globalThis.document.visibilityState === "hidden") {
+        retryPending = true;
+        return;
+      }
+      retryPending = false;
+      admit();
+    };
+    const onVisibilityChange = () => {
+      if (
+        !mounted ||
+        !retryPending ||
+        globalThis.document.visibilityState === "hidden" ||
+        refusalTimer !== undefined
+      ) {
+        return;
+      }
+      refusalTimer = window.setTimeout(retryAdmission, 0);
+    };
+    globalThis.document.addEventListener("visibilitychange", onVisibilityChange);
     admit();
 
     return () => {
       mounted = false;
       window.clearTimeout(refusalTimer);
+      refusalTimer = undefined;
+      retryPending = false;
+      globalThis.document.removeEventListener("visibilitychange", onVisibilityChange);
       readmitRef.current = undefined;
       teardown();
     };
@@ -1544,7 +1617,7 @@ export function ProofDocument({
         {/* The editor paints the body itself and draws its references as decorations: why the
             renderer has no mount here is the reading list's `document-body`
             (`DISPATCH_READING_SURFACES`). */}
-        <DocumentReferences editor={editorHandle} source={textSource} />
+        <DocumentReferences editor={editorHandle} opening={liveEditorOpening} source={textSource} />
         <DocumentRefPicker
           editor={editorHandle}
           enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}
@@ -1603,7 +1676,7 @@ export function ProofDocument({
           </aside>
         ) : null}
       </article>
-      {version === undefined ? null : versionQuery.isError ? (
+      {version === undefined ? null : drawsFailure(versionQuery) ? (
         <section aria-label={`Document version ${version}`} className="space-y-3">
           <p>
             No version {version} of {artifact.name}.

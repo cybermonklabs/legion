@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
   ColumnDef,
   ColumnFiltersState,
@@ -25,7 +25,9 @@ import {
   snapshotFrame,
 } from "../__tests__/live-socket-harness";
 import { installResizeObserver } from "../__tests__/scroll-box";
-import { ApiError, api } from "../api/client";
+import { api } from "../__tests__/shared-api";
+import { ApiError } from "../api/client";
+import { DispatchQueryClient } from "../api/query-client";
 import type {
   Agent,
   DeliveryMeasuresResponse,
@@ -427,7 +429,7 @@ test("SelectionBar: Escape from a control inside the bar arms the bar's hand-off
  *  Discard, and CORE-2, still out past its deadline, with Stop trying. Moves the fake clock the
  *  case installed. */
 async function drawPendingWrites(): Promise<void> {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   draw(
     <QueryClientProvider client={client}>
@@ -507,7 +509,7 @@ function drawPage(page: ReactNode, url: string, client = plainClient()): () => v
 
 /** A query client that does not retry a read, as the pages' own test files read through. */
 function plainClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
 /** Puts back `spies`, the case's answers to the reads of `api` a page makes, after the case. */

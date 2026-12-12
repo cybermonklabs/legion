@@ -1,6 +1,14 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
+import {
+  INTERACTIVE_READ,
+  promoteFetchOutOf,
+  readContextOf,
+  readingAs,
+} from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../issue/ClaimChip";
 import { useAgentText } from "../refs/AgentName";
@@ -92,10 +100,18 @@ export interface ListingRead {
    *  carries. Undefined before the first answer. */
   readonly total: number | undefined;
   readonly isPending: boolean;
-  /** Whether the whole read failed, once the client's own retries of it (`queryRetry`) are spent. */
+  /** Whether the whole read is drawn as failed (`drawsFailure`): it failed, once the client's own
+   *  retries of it (`queryRetry`) are spent, and it stands failed while it is read again holding
+   *  no answer, which TanStack draws as pending with its error cleared. So the failure and its
+   *  Retry stay while an automatic refresh of it waits for the browser's budget of background
+   *  starts. */
   readonly isError: boolean;
-  /** Reads the listing again: the whole read. */
-  readonly refetch: () => Promise<unknown>;
+  /** How many fetches of the whole read have failed since it was made or reset: a listing with no
+   *  row in yet stands failed by it (`standsFailed`). */
+  readonly errorUpdateCount: number;
+  /** Reads the listing again, the whole read, as the reader's Retry: it joins a read of it out
+   *  and promotes it, so it waits for no background start (`useReadRetry`). */
+  readonly retry: () => Promise<unknown>;
 }
 
 /**
@@ -107,25 +123,34 @@ export interface ListingRead {
  * waits for it is `AllInContext`'s rule. Once the whole read holds the listing, nothing reads the
  * first page again: a refresh reads the whole read alone.
  *
+ * The two reads mount together, so the page a person opened reads both for them: each starts in
+ * the scope of the page's load (`initial`) or of the press or navigation that drew the table
+ * (`interactive`), and neither waits for the browser's budget of background starts. A refresh
+ * nobody asked for reads them in the background (`read-purpose.ts`).
+ *
  * The priority page's table and its links out of the scope both take this read of the work under
  * the priority, so the two share one set of requests. The priorities page's table of the work in
  * flight under no priority reads its listing the same way. `enabled` false holds both reads.
  */
 export function useListingRead(listing: IssueListing, open: boolean, enabled = true): ListingRead {
-  const whole = useQuery({ ...issueListingQuery(listing, open), enabled });
+  const wholeRead = issueListingQuery(listing, open);
+  const whole = useQuery({ ...wholeRead, enabled });
   const first = useInfiniteQuery({
     ...listingFirstPageQuery(listing, open),
     enabled: enabled && readsInPages(listing) && whole.data === undefined,
   });
+  const { retry } = useReadRetry(whole, wholeRead.queryKey);
   const page = first.data?.pages[0];
   const rows = whole.data ?? page?.issues ?? undefined;
+  const failed = drawsFailure(whole);
   return {
     data: rows,
     allIn: whole.data !== undefined,
     total: whole.data?.length ?? page?.total,
-    isPending: rows === undefined && !whole.isError,
-    isError: whole.isError,
-    refetch: () => whole.refetch(),
+    isPending: rows === undefined && !failed,
+    isError: failed,
+    errorUpdateCount: whole.errorUpdateCount,
+    retry,
   };
 }
 
@@ -169,8 +194,11 @@ export function useIssueTableItems(
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
   const openIssues = useListingRead(listing, true, !doneLoaded);
   const issues = doneLoaded ? everyIssue : openIssues;
+  // The listing drawn as failed, the full one before the one the table shows, and undefined while
+  // neither is. Each listing's Retry is the reader's read of its whole read, which joins a read of
+  // it out and promotes it (`ListingRead.retry`).
   const listingError =
-    wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
+    wantsDone && drawsFailure(everyIssue) ? everyIssue : drawsFailure(issues) ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
   const missingParents = useMemo(() => {
     const keys = new Set(all.map((issue) => issue.key));
@@ -180,11 +208,20 @@ export function useIssueTableItems(
       ),
     ];
   }, [all]);
+  const ancestryKey = ["issue-ancestors", listingName(listing), ...missingParents];
   const ancestry = useQuery({
-    queryKey: ["issue-ancestors", listingName(listing), ...missingParents],
+    queryKey: ancestryKey,
     enabled: missingParents.length > 0 && issues.allIn,
     retry: false,
-    queryFn: async () => {
+    queryFn: async (context) => {
+      // Each parent is read by a fetch of its own issue's query, which reads for what this walk's
+      // fetch reads for (`readingAs`): a walk a refresh started stays a background read to its
+      // last parent, and one the page's load started stays its load.
+      // A person's read that meets the walk, as its Retry does, meets the parents' reads too.
+      // Each parent's fetch out is promoted with the walk, since its own wait for the budget would
+      // hold the walk's answer. The parents read after that are the person's.
+      const walk = readContextOf(context);
+      const promoted = walk.query?.promoted;
       const known = new Map<string, EpicAncestor>(all.map((issue) => [issue.key, issue]));
       const ancestors: EpicAncestor[] = [];
       // A parent this reader cannot read — deleted, or in a project they are not in — costs
@@ -204,9 +241,19 @@ export function useIssueTableItems(
         if (missing.length === 0) return { ancestors, unreadable: [...unreadable] };
         for (let from = 0; from < missing.length; from += PARENT_READS_IN_FLIGHT) {
           const slice = missing.slice(from, from + PARENT_READS_IN_FLIGHT);
+          const promoteSlice = () => {
+            for (const key of slice) promoteFetchOutOf(queryClient, issueQuery(key).queryKey);
+          };
+          promoted?.addEventListener("abort", promoteSlice, { once: true });
+          const read = promoted?.aborted === true ? INTERACTIVE_READ : walk;
           const answers = await Promise.allSettled(
-            slice.map((key) => queryClient.fetchQuery({ ...issueQuery(key), staleTime: Infinity }))
+            slice.map((key) =>
+              readingAs(queryClient, read, () =>
+                queryClient.fetchQuery({ ...issueQuery(key), staleTime: Infinity })
+              )
+            )
           );
+          promoted?.removeEventListener("abort", promoteSlice);
           answers.forEach((answer, index) => {
             const key = slice[index];
             if (answer.status === "fulfilled") {
@@ -218,6 +265,8 @@ export function useIssueTableItems(
       }
     },
   });
+  // Its Retry is the reader's read, which joins a walk out and promotes it (`useReadRetry`).
+  const ancestryRetry = useReadRetry(ancestry, ancestryKey);
   const epics = useMemo(() => all.filter(isEpic), [all]);
   const allItems = useMemo(
     () =>
@@ -233,6 +282,7 @@ export function useIssueTableItems(
     all,
     allItems,
     ancestry,
+    ancestryRetry,
     doneLoaded,
     epics,
     everyIssue,

@@ -2,9 +2,17 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
 
 import { ApiError, ambiguousItems } from "../../api/client";
+import { drawsFailure } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
+import {
+  askQuery,
+  commentQuery,
+  messageQuery,
+  referencesQuery,
+  useWholeRouteRead,
+} from "../refs/reference-target";
 import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
 
 /** The item routes: `/issues/KEY/asks|comments|messages/<id>`. */
@@ -13,6 +21,10 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
 /**
  * Where an item deep link lands.
  *
+ * - `pending` — the read the landing answers from is out. A read that failed holding no answer
+ *   and runs again is pending too, and `failed` is the landing its failure gave
+ *   (`standsFailed`): today's page draws it meanwhile, and the outline's fallback keeps the
+ *   landing its following settled on instead (`useAddressFallback`).
  * - `redirect` — the item lives beside a document (an anchored comment or ask, or an ask block),
  *   so its link opens that document with the thread in view; or it belongs to another issue
  *   (`owner`, that issue's key), so its link opens that issue's address of the item.
@@ -26,16 +38,40 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
  * - `unavailable` — the lookup itself failed; the reader can retry it.
  */
 export type ItemLanding =
-  | { kind: "pending" }
+  | { kind: "pending"; failed?: FailedLanding }
   | { kind: "redirect"; to: string; owner?: string }
   | { kind: "rewrite"; to: string }
-  | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
   | { kind: "turn" }
+  | FailedLanding;
+
+/** The landings a failed read gives (`ItemLanding`). */
+export type FailedLanding =
+  | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
   | { kind: "missing" }
   | { kind: "unavailable"; retry: () => void };
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
+}
+
+/** The landing a read drawn as failed gives (`ItemLanding`): the matches the server listed for
+ *  an ambiguous prefix (`candidates`), `missing` for a 400 or a 404, which no retry helps, and
+ *  `unavailable` with the read's Retry otherwise. A read that runs again is pending, carrying that
+ *  landing as `failed`. */
+function failedLanding(
+  read: { readonly isError: boolean },
+  retry: { readonly error: unknown; readonly retry: () => Promise<unknown> },
+  candidates?: readonly IDCandidate[]
+): ItemLanding {
+  const failure = retry.error;
+  const dead = failure instanceof ApiError && (failure.status === 404 || failure.status === 400);
+  const failed: FailedLanding =
+    candidates !== undefined
+      ? { candidates, kind: "ambiguous" }
+      : dead
+        ? { kind: "missing" }
+        : { kind: "unavailable", retry: () => void retry.retry() };
+  return read.isError ? failed : { failed, kind: "pending" };
 }
 
 /**
@@ -82,25 +118,21 @@ export function useItemLanding(
     ...messageQuery(route.key, id),
     enabled: route.kind === "message" && id !== undefined,
   });
+  // Each read's Retry is the reader's read (`useReadRetry`).
+  const resolutionRetry = useReadRetry(resolution, referencesQuery(prefix).queryKey);
+  const commentRetry = useReadRetry(comment, commentQuery(id).queryKey);
+  const askRetry = useReadRetry(ask, askQuery(id).queryKey);
+  const messageRetry = useReadRetry(message, messageQuery(route.key, id).queryKey);
 
   if (!isItemRoute(route)) {
     return undefined;
   }
   if (prefix !== undefined) {
+    if (drawsFailure(resolution)) {
+      return failedLanding(resolution, resolutionRetry, ambiguousItems(resolutionRetry.error));
+    }
     if (resolution.isPending) {
       return { kind: "pending" };
-    }
-    if (resolution.isError) {
-      const candidates = ambiguousItems(resolution.error);
-      if (candidates !== undefined) {
-        return { candidates, kind: "ambiguous" };
-      }
-      const dead =
-        resolution.error instanceof ApiError &&
-        (resolution.error.status === 404 || resolution.error.status === 400);
-      return dead
-        ? { kind: "missing" }
-        : { kind: "unavailable", retry: () => void resolution.refetch() };
     }
     // The answer named one item: the address is rewritten to its whole id, and the page lands
     // again on the route that id makes, which reads the item as any whole-id address does.
@@ -117,6 +149,7 @@ export function useItemLanding(
           blockID: undefined,
           item: comment.data?.comment,
           query: comment,
+          retry: commentRetry,
         }
       : route.kind === "ask"
         ? {
@@ -130,21 +163,19 @@ export function useItemLanding(
             blockID: ask.data?.ask.block_id ?? undefined,
             item: ask.data?.ask,
             query: ask,
+            retry: askRetry,
           }
         : {
             artifactID: undefined,
             blockID: undefined,
             item: message.data?.message,
             query: message,
+            retry: messageRetry,
           };
-  const { artifactID, blockID, item, query } = resolved;
+  const { artifactID, blockID, item, query, retry } = resolved;
+  if (drawsFailure(query)) return failedLanding(query, retry);
   if (query.isPending) {
     return { kind: "pending" };
-  }
-  if (query.isError) {
-    const dead =
-      query.error instanceof ApiError && (query.error.status === 404 || query.error.status === 400);
-    return dead ? { kind: "missing" } : { kind: "unavailable", retry: () => void query.refetch() };
   }
 
   if (item === undefined) {

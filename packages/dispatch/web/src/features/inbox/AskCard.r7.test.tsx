@@ -5,7 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import type {
   AnswerAskInput,
   Ask,

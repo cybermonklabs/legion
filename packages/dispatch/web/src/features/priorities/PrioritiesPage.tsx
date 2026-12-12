@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { prioritiesQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -164,6 +166,7 @@ const isTab = (value: string): value is PrioritiesTab => Object.hasOwn(TAB_LABEL
  */
 export function PrioritiesPage(): ReactNode {
   const priorities = useQuery(prioritiesQuery());
+  const retry = useReadRetry(priorities, prioritiesQuery().queryKey);
   const params = useAddressParams();
   const update = useAddressUpdate();
   const address = usePageAddress();
@@ -248,16 +251,16 @@ export function PrioritiesPage(): ReactNode {
     // arms the bar for it, and the focus follows the action there (`armBarFor`).
     if (opener !== null && landWhole(opener)) armBarFor(opener);
   }, [written]);
-  if (priorities.isPending) return <LoadingSkeleton label="Loading priorities" />;
-  if (priorities.isError)
+  if (priorities.isError || standsFailed(priorities))
     return (
       <QueryError
-        error={priorities.error}
+        error={retry.error}
         message="Could not load the priorities."
-        onRetry={() => void priorities.refetch()}
-        retrying={priorities.isFetching}
+        onRetry={() => void retry.retry()}
+        retrying={retry.retrying}
       />
     );
+  if (priorities.isPending) return <LoadingSkeleton label="Loading priorities" />;
   const body = priorities.data;
   const rows = body.priorities ?? [];
   // Each tab's panel is in the page whichever is chosen, as the tab list's `aria-controls`

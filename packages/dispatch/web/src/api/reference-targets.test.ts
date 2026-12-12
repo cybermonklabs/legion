@@ -1,8 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 
-import { api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
+import { api } from "../__tests__/shared-api";
+
+import { REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
 import { referenceTargetsQuery } from "./queries";
+import { DispatchQueryClient } from "./query-client";
 
 /**
  * The one batched read every name a page draws comes from (`referenceTargetsQuery`). The server
@@ -45,7 +47,7 @@ test("a set under the cap is one request, and the answer is the route's own", as
   );
   try {
     const refs = addresses(REFERENCE_TARGETS_MAX);
-    const answer = await new QueryClient().fetchQuery(referenceTargetsQuery(refs));
+    const answer = await new DispatchQueryClient().fetchQuery(referenceTargetsQuery(refs));
     expect(read.mock.calls.length).toBe(1);
     expect(answer.targets.map((target) => target.ref)).toEqual([...refs].sort());
   } finally {
@@ -59,7 +61,7 @@ test("a set past the cap is read in batches of it, and every address is named on
   );
   try {
     const refs = addresses(REFERENCE_TARGETS_MAX * 2 + 1);
-    const answer = await new QueryClient().fetchQuery(referenceTargetsQuery(refs));
+    const answer = await new DispatchQueryClient().fetchQuery(referenceTargetsQuery(refs));
     // One request per batch of the cap, none of them past it: a batch the server refuses names
     // nothing at all.
     expect(read.mock.calls.map((call) => call[0].length)).toEqual([
@@ -88,7 +90,7 @@ test("a set inside the cap but past the request line's budget is read in batches
   );
   try {
     const refs = longAddresses(REFERENCE_TARGETS_MAX);
-    const answer = await new QueryClient().fetchQuery(referenceTargetsQuery(refs));
+    const answer = await new DispatchQueryClient().fetchQuery(referenceTargetsQuery(refs));
     const batches = read.mock.calls.map((call) => call[0]);
     expect(batches.length).toBeGreaterThan(1);
     for (const batch of batches) {
@@ -108,7 +110,9 @@ test("a set inside the cap but past the request line's budget is read in batches
     read.mockClear();
     const long = `dispatch://CORE-1/spec#b-r2${"x".repeat(REFERENCE_TARGETS_MAX_QUERY_CHARS + 1)}`;
     const short = ["dispatch://CORE-1/spec#b-r0", "dispatch://CORE-1/spec#b-r1"];
-    const mixed = await new QueryClient().fetchQuery(referenceTargetsQuery([long, ...short]));
+    const mixed = await new DispatchQueryClient().fetchQuery(
+      referenceTargetsQuery([long, ...short])
+    );
     expect(read.mock.calls.map((call) => call[0])).toEqual([short, [long]]);
     expect(mixed.targets.map((target) => target.ref)).toEqual([...short, long]);
 
@@ -117,7 +121,7 @@ test("a set inside the cap but past the request line's budget is read in batches
     read.mockClear();
     const first = `dispatch://CORE-1/spec#b-a${"x".repeat(REFERENCE_TARGETS_MAX_QUERY_CHARS + 1)}`;
     const after = "dispatch://CORE-1/spec#b-r0";
-    await new QueryClient().fetchQuery(referenceTargetsQuery([after, first]));
+    await new DispatchQueryClient().fetchQuery(referenceTargetsQuery([after, first]));
     expect(read.mock.calls.map((call) => call[0])).toEqual([[first], [after]]);
 
     // A batch whose query string is exactly the budget is one request, and one character more
@@ -130,12 +134,12 @@ test("a set inside the cap but past the request line's budget is read in batches
     const exact = [`${head}${"x".repeat(fill)}`, tail];
     expect(queryOf(exact).length).toBe(REFERENCE_TARGETS_MAX_QUERY_CHARS);
     read.mockClear();
-    await new QueryClient().fetchQuery(referenceTargetsQuery(exact));
+    await new DispatchQueryClient().fetchQuery(referenceTargetsQuery(exact));
     expect(read.mock.calls.map((call) => call[0])).toEqual([exact]);
     const over = [`${head}${"x".repeat(fill + 1)}`, tail];
     expect(queryOf(over).length).toBe(REFERENCE_TARGETS_MAX_QUERY_CHARS + 1);
     read.mockClear();
-    await new QueryClient().fetchQuery(referenceTargetsQuery(over));
+    await new DispatchQueryClient().fetchQuery(referenceTargetsQuery(over));
     expect(read.mock.calls.map((call) => call[0])).toEqual([[over[0]], [tail]]);
   } finally {
     read.mockRestore();
@@ -160,7 +164,7 @@ test("an empty set is not read", async () => {
     expect(options.enabled).toBe(false);
     expect(options.queryKey[0]).toBe("reference-targets");
     expect(options.queryKey[1]).toEqual([]);
-    const answer = await new QueryClient().fetchQuery(options);
+    const answer = await new DispatchQueryClient().fetchQuery(options);
     expect(read.mock.calls.length).toBe(0);
     expect(answer.targets).toEqual([]);
   } finally {

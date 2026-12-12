@@ -4,6 +4,8 @@ import { Link, useParams } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { useKeptReadError } from "../../api/read-retry";
 import type {
   Agent,
   BroadcastExclusion,
@@ -193,16 +195,16 @@ export function BroadcastPage(): ReactNode {
   const excluded = exclusionsFromState(useNavigationState());
   const { agents, current } = useAgents(true, true);
   const broadcast = useQuery(broadcastQuery(id));
+  const error = useKeptReadError(broadcast, broadcastQuery(id).queryKey);
 
-  if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;
-  if (broadcast.isError) {
+  if (broadcast.isError || standsFailed(broadcast)) {
     return (
       <p className={dangerText}>
-        Could not load this broadcast:{" "}
-        {broadcast.error instanceof Error ? broadcast.error.message : "network error"}
+        Could not load this broadcast: {error instanceof Error ? error.message : "network error"}
       </p>
     );
   }
+  if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;
 
   const sent = broadcast.data;
   const recipients = sent.recipients ?? [];

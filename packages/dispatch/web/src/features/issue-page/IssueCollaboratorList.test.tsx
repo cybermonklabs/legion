@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
 import type { LegionStepRole } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
@@ -83,7 +84,7 @@ function renderCollaborators(
   const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(collaborators);
   if (firstFailure !== undefined) read.mockRejectedValueOnce(firstFailure);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([...agents]);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const owner = createRef<HTMLButtonElement>();
   const view = render(
     <MemoryRouter>

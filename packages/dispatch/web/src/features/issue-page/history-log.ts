@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 
 /** The history's own filtered log of an issue, under its own key so it never shares Activity's
  *  unfiltered cache. */
@@ -15,6 +15,7 @@ export function historyLogKey(issueKey: string): readonly ["events", string, "hi
 export function issueUnreadBoundaryQuery(issueKey: string, lastReadSeq: number) {
   return queryOptions({
     queryKey: ["events", issueKey, "unread-boundary", lastReadSeq] as const,
-    queryFn: () => api.getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
+    queryFn: (context) =>
+      readerOf(context).getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
   });
 }

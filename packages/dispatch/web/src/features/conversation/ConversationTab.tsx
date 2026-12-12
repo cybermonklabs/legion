@@ -15,9 +15,11 @@ import {
   useState,
 } from "react";
 
-import { api, issueStateRequest } from "../../api/client";
+import { issueStateRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { drawsFailure } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
 import type { Artifact, UserState } from "../../api/types";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
@@ -156,7 +158,7 @@ export function ConversationTab({
   // `invalidateQueries({ queryKey: ["asks", key] })` already written reaches this read too.
   const asks = useQuery({
     queryKey: ["asks", issueKey, "thread"],
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
+    queryFn: (context) => readerOf(context).listIssueAskThreads(issueKey, "all"),
   });
   // The comments come a page of threads at a time, the newest activity first, and the tab walks
   // every page itself (below), drawing what has come while the rest is out: the largest issue
@@ -165,22 +167,27 @@ export function ConversationTab({
   // The route answers no comment on an ask: the asks read carries those, in each ask's thread.
   const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
+  const nextCursor = comments.data?.pages.at(-1)?.before;
   // The next page while one follows, the last read of one did not fail, and no read of the pages
   // is out: a refetch of the pages (an event's, a write's) is let finish rather than cancelled
-  // by the next page's read, which would start over from the page it stands on.
+  // by the next page's read, which would start over from the page it stands on. One follows while
+  // the last page names a cursor (`before`, the next page's parameter), and each new cursor runs
+  // the effect again: TanStack tells the tab of a read on a timer of its own (`notifyManager`), so
+  // a page whose read starts and answers before that timer runs draws the tab with `isFetching`
+  // false, as the draw before its read had it, and only the cursor tells that the page landed.
   useEffect(() => {
-    if (hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage();
-  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError]);
+    if (nextCursor != null && !isFetching && !isFetchNextPageError) void fetchNextPage();
+  }, [fetchNextPage, isFetching, isFetchNextPageError, nextCursor]);
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
   const messages = useQuery({
     queryKey: ["issue-messages", issueKey],
-    queryFn: () => api.listIssueMessages(issueKey),
+    queryFn: (context) => readerOf(context).listIssueMessages(issueKey),
   });
   // Each version of each phase handoff, without its body; a card reads its body when expanded.
   const handoffs = useQuery({
     queryKey: ["handoffs", issueKey],
-    queryFn: () => api.listHandoffs(issueKey),
+    queryFn: (context) => readerOf(context).listHandoffs(issueKey),
   });
   // The list is on the page once each of the four reads has answered its first time, the comments
   // with their first page; until then `loading` hides it and withholds
@@ -201,12 +208,13 @@ export function ConversationTab({
   // ordered by activity, not by sequence, so the log is read for this and for the head alone.
   const unreadBoundary = useQuery({
     queryKey: ["events", issueKey, "unread-boundary", lastReadSeq],
-    queryFn: () => api.getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
+    queryFn: (context) =>
+      readerOf(context).getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
   });
   // The issue's head: what a dwell on the newest conversation marks read.
   const head = useQuery({
     queryKey: ["events", issueKey, "head"],
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
+    queryFn: (context) => readerOf(context).getIssueEvents(issueKey, { limit: 1, order: "desc" }),
   });
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
   const headSeq = head.data?.[0]?.seq ?? 0;
@@ -416,13 +424,14 @@ export function ConversationTab({
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
   // Each read that failed, as the list says so: a first read that failed, or a read again of it
   // (an event's) - which leaves what it returned before on the list. A page of older comments
-  // that failed is said under the list instead, where its threads would be. A failed read that is
-  // fetched again is `pending` while it is out, so its line goes until it answers.
+  // that failed is said under the list instead, where its threads would be. A failed read that
+  // holds no answer still stands failed while it is fetched again, so its line stays until it
+  // answers (`drawsFailure`).
   const failures = [
-    comments.isError && !isFetchNextPageError ? "Could not load the comments." : undefined,
-    asks.isError ? "Could not load the questions." : undefined,
-    messages.isError ? "Could not load the messages." : undefined,
-    handoffs.isError ? "Could not load the handoffs." : undefined,
+    drawsFailure(comments) && !isFetchNextPageError ? "Could not load the comments." : undefined,
+    drawsFailure(asks) ? "Could not load the questions." : undefined,
+    drawsFailure(messages) ? "Could not load the messages." : undefined,
+    drawsFailure(handoffs) ? "Could not load the handoffs." : undefined,
   ].filter((failure) => failure !== undefined);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
   // The list of turns, held in state so the hooks watch the node the list has now: the list is

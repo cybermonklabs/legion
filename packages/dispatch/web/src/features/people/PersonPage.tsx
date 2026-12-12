@@ -2,8 +2,10 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useKeptReadError } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
@@ -45,17 +47,22 @@ const RELATION_LABELS: Record<string, string> = {
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
   useDocumentTitle(`${login} · Dispatch`);
+  const nodesKey = ["people", login, "nodes"];
   const nodes = useInfiniteQuery({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
-    queryKey: ["people", login, "nodes"],
+    queryFn: (context) =>
+      readerOf(context).listPersonNodes(login, { limit: PAGE_SIZE, offset: context.pageParam }),
+    queryKey: nodesKey,
   });
+  const error = useKeptReadError(nodes, nodesKey);
 
-  if (nodes.isPending) return <LoadingSkeleton label="Loading this person's nodes" />;
-  if (nodes.isError) {
-    return <p className={dangerText}>Could not load this page: {nodes.error.message}</p>;
+  if (nodes.isError || standsFailed(nodes)) {
+    return (
+      <p className={dangerText}>Could not load this page: {error?.message ?? "network error"}</p>
+    );
   }
+  if (nodes.isPending) return <LoadingSkeleton label="Loading this person's nodes" />;
   const rows = nodes.data.pages.flatMap((page) => page.rows ?? []);
 
   return (

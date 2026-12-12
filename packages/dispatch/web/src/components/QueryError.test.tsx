@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { pressHeld } from "../__tests__/held-press";
+import { DispatchQueryClient } from "../api/query-client";
 import { QueryError } from "./QueryError";
 
 /** A read drawn as the Artifacts tab draws its references: its answer, or, once a read of it
@@ -35,7 +36,7 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
     if (reads === 2) throw new Error("The read failed.");
     return held.promise;
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
       <Read read={read} />

@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+
+import { DispatchQueryClient } from "../../api/query-client";
 
 import type { Actor, Agent } from "../../api/types";
 import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
@@ -382,7 +384,7 @@ test("a plain line's names are kept while a registry poll names the deleted post
   // does.
   const cited = new Map([[comment, { author: { id: helper, kind: "session" } }]]);
   const published = publishedNames(new Map([[comment, ""]]), { cited, deleted });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["agents"], [listed(writer, "Planner", 1), listed(helper, "Helper", 1)]);
   const names = renderHook(() => useIssueNames("KEY-1"), {
     wrapper: ({ children }: { children: ReactNode }) =>

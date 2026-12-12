@@ -1,10 +1,10 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
 } from "@legion/contracts/dispatch-api-constants";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -31,10 +31,13 @@ import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
+import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { issueCoverageQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import { openInteractiveScope, READ_SCOPE_QUIET_MS } from "../../api/read-purpose";
 import type {
   Agent,
   ApprovalGateLine,
@@ -280,7 +283,7 @@ function renderIssuePage(
   path = "/issues/CORE-1",
   navigateTo?: string,
   seedText?: string,
-  queryClient = new QueryClient({
+  queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   })
 ) {
@@ -1529,7 +1532,7 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
     }
     throw new Error("check-runs unavailable");
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
@@ -2336,7 +2339,7 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
   const originalGetMyState = api.getMyState;
   const originalGetIssueSubscribers = api.getIssueSubscribers;
   const originalListIssueAsks = api.listIssueAsks;
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   // Pre-warm CORE-2 so switching to it is an instant cache hit with no
@@ -3238,7 +3241,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
     open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
   };
   const restore = stubIssuePage(waitingIssue);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
@@ -3488,7 +3491,7 @@ test("IssuePage's pin refreshes the sidebar's pinned list once the pin is saved"
   const restore = stubIssuePage(issue);
   const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
   const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   // The sidebar's read of the pinned issues, as it is cached beside the page.
@@ -3861,7 +3864,7 @@ test("a refused write of the header's Status is reported in the pending changes 
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new ApiError(400, { code: "INVALID_ISSUE", error: "the write was refused" })
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
@@ -4021,7 +4024,7 @@ function GoBack(): ReactNode {
 /** The issue page over a history of its own, so a test can go back from the address it opened
  *  and see what the page left behind it. */
 function renderLandingHistory(entries: string[]) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const runtime = fakeDocumentRuntime({});
@@ -4291,7 +4294,7 @@ test("IssuePage marks a match deleted, and another edited, once their correction
       error: `the id prefix "${SHORT_ID}" names 2 items; write more of the id`,
     })
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = renderIssuePage(
@@ -4457,5 +4460,59 @@ test("a tab's place is read down the column that scrolls the page, and put back 
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+// Dashboard's code comes in a chunk of its own, which can take longer than a scope's quiet wait.
+// Its reads are the reads of the press that opened its tab all the same: what the panel draws
+// while the chunk loads holds the scope open (`useReadScopeHold`). No other row of this file
+// opens Dashboard, so its first run waits for that chunk. Warm reruns keep the resolved lazy
+// tab and can draw and read within the press's scope.
+test("Dashboard's first read, once its code lands after the quiet wait, is the press's that opened its tab", async () => {
+  const restore = stubIssuePage(issue);
+  // What each read of the issue's results named itself for. It is the first of Dashboard's reads
+  // to reach the network: the page's stubs and its cache answer the ones before it.
+  const named: (string | null)[] = [];
+  answerRequests(
+    http.get("/api/v1/issues/CORE-1/results", ({ request }) => {
+      named.push(request.headers.get("Dispatch-Web-Read"));
+      return Response.json({ checks: [] });
+    })
+  );
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/children", undefined, undefined, queryClient);
+
+  try {
+    const tab = await screen.findByRole("tab", { name: "Dashboard" });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(named).toEqual([]);
+    const press = onFakeClock(async () => {
+      // The press opens a scope, as the page's watch of presses does, and the tab. It is one
+      // synchronous click: user-event lets promises run between its events, and the chunk's
+      // load could land there.
+      openInteractiveScope(queryClient);
+      act(() => tab.click());
+      // When Dashboard is still undrawn, no other read may hold the scope open. A warm rerun
+      // can already have drawn it and started its reads inside the press's scope.
+      const panel = document.getElementById("issue-dashboard-panel");
+      expect(panel).not.toBeNull();
+      if (panel?.childElementCount === 0) {
+        expect(queryClient.isFetching()).toBe(0);
+      }
+      // On a cold run, the quiet wait runs out before the chunk lands.
+      act(() => {
+        jest.advanceTimersByTime(READ_SCOPE_QUIET_MS * 2);
+      });
+    });
+    // Mount the cold fallback and advance the clock synchronously before this async act.
+    // A warm tab has already started reads, whose answers can update it as the clock restores.
+    await act(() => press);
+    await waitFor(() => expect(named).toHaveLength(1));
+    expect(named).toEqual(["interactive"]);
+  } finally {
+    view.unmount();
+    restore();
   }
 });

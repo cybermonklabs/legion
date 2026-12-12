@@ -1367,6 +1367,40 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
+/**
+ * The reads under a project document's `["artifact", id]` that an edit of one of its comments can
+ * change: its comments, its ask list, whose threads hold the comment, and every other read under
+ * the prefix, but not the document's own read (`["artifact", id]`), its live text
+ * (`["artifact", id, "text"]`), its blocks (`["artifact", id, "blocks"]`) or their combined read
+ * (`["artifact", id, "text-with-blocks"]`). The comments and the ask list, the two the edit changes,
+ * are plain targets, so a fetch of either already out at the event is moved to a targeted read at
+ * once, and pays the refresh where it has composed nothing of its answer yet (`retargetFetchOut`),
+ * rather than waiting for a test of the answer it brings.
+ * The server's edit (`editCommentAs`) writes the comment's body and edit time, the comment's own index
+ * and references, and its thread's margin record, which the document holds in its marks map beside
+ * its tree and never in it (`docs.Service.applyMargin`); it writes no row, version, review or ask
+ * of the document. The document's own read answers its row, its versions and its approval; its
+ * text answers the markdown and the token of its tree, the version holding that markdown and the
+ * answers of its asks; its blocks answer the tree's blocks, the comments and asks anchored to each
+ * and where meaning search stands on each. The anchor refresh the margin write runs writes only an
+ * anchor's quote and whether it is orphaned, and appends an event of its own for each anchor it
+ * changes (`comment.anchor_refreshed`, `ask.anchor_refreshed`), which reads all of them again.
+ */
+function readsACommentEditCanChange(id: string): RefreshTarget[] {
+  return [
+    { queryKey: ["artifact", id, "comments"] },
+    { queryKey: ["artifact", id, "asks"] },
+    {
+      queryKey: ["artifact", id],
+      when: (_data, query) =>
+        query.queryKey.length > 2 &&
+        query.queryKey[2] !== "text" &&
+        query.queryKey[2] !== "blocks" &&
+        query.queryKey[2] !== "text-with-blocks",
+    },
+  ];
+}
+
 /** What a project document's event refreshes: an ask, a comment, a version or a review on a
  *  document that belongs to no issue. */
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
@@ -1377,16 +1411,23 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     throw new Error("document event is missing its project");
   }
   const id = event.artifact_id;
+  const edited = event.type === "comment.edited";
   const targets: RefreshTarget[] = [
-    { queryKey: ["artifact", id] },
+    // A comment's edit changes none of the document's own read, its text, its blocks or their
+    // combined read (`readsACommentEditCanChange`).
+    ...(edited ? readsACommentEditCanChange(id) : [{ queryKey: ["artifact", id] }]),
     { queryKey: ["project", event.project, "artifacts"] },
-    // The document page reads the document by `project/slug`, which the event does not name; its
-    // id is the one the event does.
-    {
+  ];
+  // The document page reads the document by `project/slug`, which the event does not name; its
+  // id is the one the event does.
+  // This `["artifact-ref", …]` read is the same handler's answer as the read by id (`getArtifact`),
+  // so a comment edit leaves it out too.
+  if (!edited) {
+    targets.push({
       queryKey: ["artifact-ref"],
       when: (data) => data === undefined || (data as Artifact).id === id,
-    },
-  ];
+    });
+  }
   // A reference to the document shows its name, kind and latest version. A correction moves the
   // name it shows. A new document can be the one a reference that found nothing named (no data
   // to test), so it refreshes those too.
@@ -1977,11 +2018,15 @@ const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
  * panel; an ask's read, its thread, the list its row lives in (its issue's asks, or its
  * document's), the Inbox row showing its count, and its panel; a document's panel; a block's
  * graph read, which its panel and every link to it share (pinned or not), and its document's
- * panel, which lists the edges at its blocks. Past the server's cap of one kind the event names
- * none of that kind's targets and lists the kind in `references_changed_truncated_kinds`, so every
- * read of that kind refreshes beside the targets of the other kinds; an event that is truncated
- * without the list (an older server) cut issues or asks, and one that lists a kind this build
- * does not know refreshes every read that holds a count or a panel.
+ * panel, which lists the edges at its blocks. An issue the server names only as the owner of
+ * content the write changed carries its own key as `issue_key` (the owner's mark): its panel lists
+ * only the edges into the issue itself, so it is left alone, and an issue named any other way (no
+ * `issue_key`, as an older server names every one, or another key) refreshes all three. Past the
+ * server's cap of one kind the event names none of that kind's targets and lists the kind in
+ * `references_changed_truncated_kinds`, so every read of that kind refreshes beside the targets of
+ * the other kinds; an event that is truncated without the list (an older server) cut issues or
+ * asks, and one that lists a kind this build does not know refreshes every read that holds a count
+ * or a panel.
  */
 function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
   const listedKinds = payloadStrings(event, "references_changed_truncated_kinds");
@@ -1998,9 +2043,11 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     if (target.kind === "issue") {
       targets.push(
         { exact: true, queryKey: ["issue", target.id] },
-        { exact: true, queryKey: ["issue", target.id, "references"] },
-        referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
+        { exact: true, queryKey: ["issue", target.id, "references"] }
       );
+      if (target.issue_key !== target.id) {
+        targets.push(referencePanel(buildDispatchReference({ key: target.id, kind: "issue" })));
+      }
       continue;
     }
     if (target.kind === "artifact") {

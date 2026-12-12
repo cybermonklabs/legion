@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { api } from "../../api/client";
+import { drawsFailure } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
@@ -12,25 +14,27 @@ import type { MarginOwner } from "./useMarginItems";
  */
 export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: string | undefined) {
   const freshness = useNewIssuePageFreshness();
+  const queryKey =
+    owner?.kind === "document"
+      ? ["artifact", owner.artifactId, "asks"]
+      : ["asks", owner?.kind === "issue" ? owner.key : undefined];
   // The issue's rows carry more fields than the artifact's, and AskWithTrees declares the
   // optional write_recipients of a write's answer, so neither list type is the other's subtype
   // and the query's data type is named here as the type both lists are assignable to.
   const query = useQuery<AskWithTrees[]>({
     enabled: owner !== undefined,
-    queryFn: () => {
+    queryFn: (context) => {
       if (owner === undefined) {
         throw new Error("Answered asks require a margin owner.");
       }
       return owner.kind === "document"
-        ? api.listArtifactAsks(owner.artifactId, "all")
-        : api.listIssueAsks(owner.key, "all");
+        ? readerOf(context).listArtifactAsks(owner.artifactId, "all")
+        : readerOf(context).listIssueAsks(owner.key, "all");
     },
-    queryKey:
-      owner?.kind === "document"
-        ? ["artifact", owner.artifactId, "asks"]
-        : ["asks", owner?.kind === "issue" ? owner.key : undefined],
+    queryKey,
     ...freshness,
   });
+  const retry = useReadRetry(query, queryKey);
   const asks = useMemo(
     () =>
       owner?.kind === "document"
@@ -38,12 +42,19 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
         : (query.data ?? []).filter((ask) => ask.anchor?.artifact_id === artifactID),
     [artifactID, owner?.kind, query.data]
   );
+  const failed = drawsFailure(query);
 
   return {
     /** Every ask of the owner, unfiltered: what the Pinned tab resolves a pinned ask from. */
     all: query.data ?? [],
     asks,
-    error: query.isError ? query : undefined,
+    /** Whether the read is drawn as failed (`drawsFailure`). */
+    failed,
     pending: query.isPending,
+    /** The reader's read of the asks again, joining and promoting a read out (`useReadRetry`). */
+    retry: retry.retry,
+    /** Whether a read of the asks the reader waits on is out (`useReadRetry`), asked only while
+     *  the read is drawn as failed, so no other render reads its `isFetching`. */
+    retrying: failed && retry.retrying,
   };
 }

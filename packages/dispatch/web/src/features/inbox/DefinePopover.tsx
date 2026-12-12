@@ -1,10 +1,10 @@
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type { Definition } from "../../api/types";
 import { boxInSight } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
@@ -125,13 +125,14 @@ type Answered =
 
 /** The text of a document a citation names, with its blocks: an issue's spec by the issue's
  *  document, or another document of the issue by its slug. Undefined for any other place. */
-async function citedText(route: DispatchReferenceRoute) {
+async function citedText(route: DispatchReferenceRoute, context: QueryFunctionContext) {
+  const reader = readerOf(context);
   if (route.kind === "spec") {
-    const issue = await api.getIssue(route.key);
-    return api.getArtifactTextWithBlocks(issue.primary_artifact_id);
+    const issue = await reader.getIssue(route.key);
+    return reader.getArtifactTextWithBlocks(issue.primary_artifact_id);
   }
   if (route.kind === "artifact" && "key" in route) {
-    return api.getIssueArtifactTextWithBlocks(route.key, route.slug);
+    return reader.getIssueArtifactTextWithBlocks(route.key, route.slug);
   }
   return undefined;
 }
@@ -143,7 +144,7 @@ function useCitationName(route: PagedReferenceRoute): string {
   const blockId = "block" in route ? route.block?.id : undefined;
   const text = useQuery({
     enabled: blockId !== undefined && (route.kind === "spec" || route.kind === "artifact"),
-    queryFn: () => citedText(route),
+    queryFn: (context) => citedText(route, context),
     queryKey: ["define-citation", buildReferencePath(route)],
   }).data;
   const document = shortForm({ ...route, block: undefined } as DispatchReferenceRoute);
@@ -279,7 +280,7 @@ export function DefinePopover({
   const later = useQuery({
     enabled: first !== undefined && agentAnswerDue(first, pressedAt),
     queryKey: ["definition", first?.id],
-    queryFn: () => api.getDefinition(first?.id ?? ""),
+    queryFn: (context) => readerOf(context).getDefinition(first?.id ?? ""),
     refetchInterval: (query) =>
       agentAnswerDue(query.state.data ?? first, pressedAt) ? AGENT_POLL_MS : false,
   });

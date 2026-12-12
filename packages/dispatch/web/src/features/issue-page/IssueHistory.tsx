@@ -6,9 +6,11 @@ import {
 } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { promoteFetchOutOf, readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { IssueDetails, UserState } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -19,12 +21,12 @@ import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useCatchUp } from "../steps/StepsTab";
 import { issueAsks } from "./agents-only";
-import { DetailsErrorLine, retryRead } from "./details-error";
+import { DetailsErrorLine } from "./details-error";
 import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
@@ -153,12 +155,12 @@ export function IssueHistory({
   const log = useInfiniteQuery({
     initialPageParam: null as number | null,
     queryKey: historyLogKey(issueKey),
-    queryFn: ({ pageParam }) =>
-      api.getIssueEvents(
+    queryFn: (context) =>
+      readerOf(context).getIssueEvents(
         issueKey,
-        pageParam === null
+        context.pageParam === null
           ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, order: "desc" }
-          : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
+          : { before: context.pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
       ),
     // A page can hold more than the server's 200 once a read of this key's own log sits above a
     // full response (mergeEventPages); it is still a full page with older events beneath it.
@@ -170,6 +172,8 @@ export function IssueHistory({
         mergeEventPages(current as EventPages | undefined, incoming as EventPages)
       ),
   });
+  // The log's Retry while its first page stands failed (`useReadRetry`).
+  const logRead = useReadRetry(log, historyLogKey(issueKey));
   // The first event of the whole log past the reader's read mark, shared with the Conversation
   // tab under its key: every thread carries `seq` 0, since the filtered log leaves out the events
   // that write a post, so its first turn's `created_at` against this moment tells whether the
@@ -184,17 +188,17 @@ export function IssueHistory({
   // open of Details reads the cache however long ago the outline read it. The asks tell a reply
   // under a question, the outline's, from one under an approval request.
   const comments = useQuery({
-    queryFn: () => api.listComments(issueKey),
+    queryFn: (context) => readerOf(context).listComments(issueKey),
     queryKey: ["comments", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
-    queryFn: () => api.listIssueMessages(issueKey),
+    queryFn: (context) => readerOf(context).listIssueMessages(issueKey),
     queryKey: ["issue-messages", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
+    queryFn: (context) => readerOf(context).listIssueAsks(issueKey, "all"),
     queryKey: ["asks", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
@@ -435,22 +439,29 @@ export function IssueHistory({
   // page lands, whatever a refetch of the log does after it (`pageFailure`), and a refetch that
   // failed over the pages held draws no line, which leaves the control under the entries to read
   // on.
-  const seeksThread =
+  //
+  // The history wants such a thread (`wantsThread`) while a read is in flight too. Each page it
+  // reads on to for that thread is the person's read. That reading on starts only once the read in
+  // flight has landed, so the history promotes that read while it wants the thread (below).
+  const wantsThread =
     ((item !== undefined && itemPlace === undefined) || landingUnread) &&
     comments.data !== undefined &&
     messages.data !== undefined &&
     log.hasNextPage &&
-    !log.isFetching &&
     !readFailed;
+  const seeksThread = wantsThread && !log.isFetching;
   // The read of the next page while it is out, from a press of Show more, of the next page's
   // Retry, or the history's own reading on: a press made meanwhile joins it and sends nothing,
   // where the render's `isFetchingNextPage` can be older than a second press made before React
   // draws the first one's read. It is marked here, and not joined by `cancelRefetch: false`,
   // which joins whatever read of the log is out: a refetch a live event sent, common on a busy
   // issue, would take the press and read no page. A press with no such read out reads the next
-  // page as `fetchNextPage` does by default, ending a refetch that is out. The read's end is
-  // drawn again once it is no longer marked, since the render its page lands in can come first,
-  // and the history reads on from that one.
+  // page as `fetchNextPage` does by default, ending a refetch that is out. Every read of the next
+  // page is the person's read, since `fetchNextPage` with no purpose said reads as the person's
+  // (`read-purpose.ts`). So a press made while the history's own read of the next page is out
+  // joins a read that is already the person's, and has nothing to promote. The read's end is drawn
+  // again once it is no longer marked, since the render its page lands in can come first, and the
+  // history reads on from that one.
   const olderRead = useRef<Promise<unknown> | null>(null);
   const [, setOlderReadsEnded] = useState(0);
   const readOlderPage = () => {
@@ -463,9 +474,26 @@ export function IssueHistory({
   // The history reads on, a page at a time, for the thread of the turn an address names or of the
   // writer's landing, or for the entries it draws next (`short`), once the threads' reads have
   // answered, while no read of the log is out, and never after one failed: the next page's
-  // failure, which a refetch leaves standing, is read again only by a press.
+  // failure, which a refetch leaves standing, is read again only by a press. Every page it reads
+  // on to is the person's read. A page for such a thread is one their navigation or their own write
+  // asked for. A page a press of Show more or Retry still needs (`asked`) is one their press asked
+  // for, as is the page the press reads itself. A page for the first entries is one the person
+  // waits on, since Details draws the loading line in place of the history until those entries
+  // are in. Each is read by `fetchNextPage` with no purpose said, which reads as the person's
+  // (`read-purpose.ts`).
+  //
+  // Each of them waits for a read of the log that is out to land before it reads on. That read can
+  // be a refetch a live event sent, a background read that waits for the browser's budget of
+  // background starts. Where the browser's storage refused that budget, it never starts. So while
+  // the history wants a thread (`wantsThread`), a press waits for its pages (`pressWaits`) or the
+  // first entries wait for theirs (`firstFill`), the history promotes the read out where it is a
+  // background read (`promoteFetchOutOf`), and it goes at once as the person's read. A read out
+  // that is no background read is left as it is.
   const readsOn = seeksThread || (short && settled && !log.isFetching && !readFailed);
   useEffect(() => {
+    if ((wantsThread || pressWaits || firstFill) && log.isFetching) {
+      promoteFetchOutOf(queryClient, historyLogKey(issueKey));
+    }
     if (readsOn) readOlderPage();
   });
   const togglePin = (eventId: number) =>
@@ -556,7 +584,7 @@ export function IssueHistory({
   // disabled while it reads, since Chromium drops the focus of a focused button that turns
   // disabled to the page, so the focus stays on the control pressed while its read is out, and a
   // press of it then joins that read rather than ending it and sending another (`readOlderPage`
-  // for a page, `retryRead` for the log). Each press made with the focus on its control is held
+  // for a page, `useReadRetry` for the log). Each press made with the focus on its control is held
   // until what it asked for is drawn; Safari's pointer press, which focuses no button, puts the
   // focus on the history's own box instead (`historyBox`), so it holds nothing. A press of the
   // control already held keeps the first press's hold, the controls drawn before it with it, so
@@ -742,7 +770,7 @@ export function IssueHistory({
   const failed = saysFailure ? (
     <div ref={failure}>
       <DetailsErrorLine
-        error={log.error}
+        error={logRead.error}
         failure={pageFailure?.failure ?? log.errorUpdateCount}
         message={ANSWER_LINES.history_unreadable}
         onRetry={() => {
@@ -750,10 +778,11 @@ export function IssueHistory({
           // focus on as it does; the log's Retry, under the heading, to the heading. Neither is
           // disabled while it reads, since Chromium drops the focus of a focused button that
           // turns disabled to the page, so a read that fails again leaves the focus on it; it
-          // reads busy while its own read is out, and a press then joins that read rather than
-          // ending it and sending another: the next page's as `readOlderPage` says, which ends a
-          // refetch of the log that is out, the log's by `retryRead`, which the query decides as
-          // the press lands, as the render's `isFetching` can be older than a second press made
+          // reads busy while its own read is out, the log's only while the reader waits on it, and
+          // a press then joins that read rather than ending it and sending another: the next
+          // page's as `readOlderPage` says, which ends a refetch of the log that is out, the log's
+          // by `useReadRetry`, which promotes the read it joins and lets the query decide as the
+          // press lands, as the render's `isFetching` can be older than a second press made
           // before React draws the first one's read.
           const active = document.activeElement;
           if (
@@ -772,9 +801,9 @@ export function IssueHistory({
           if (nextPageFailed) {
             setAsked(true);
             readOlderPage();
-          } else void retryRead(log)();
+          } else void logRead.retry();
         }}
-        retrying={nextPageFailed ? log.isFetchingNextPage : log.isFetching}
+        retrying={nextPageFailed ? log.isFetchingNextPage : logRead.retrying}
       />
     </div>
   ) : null;
@@ -802,6 +831,7 @@ export function IssueHistory({
         handoffId={addressedHandoff?.id}
         handoffs={handoffs}
         heading={heading}
+        issueKey={issueKey}
         runs={runs}
       />
       {!listDrawn && !logFailed ? (

@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the click below leaves the page with the focus still in the title's field, which user-event has no form for: its click moves the focus first, and the field's blur would write before the page goes.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -21,9 +21,11 @@ import {
   PRIORITY_DESCRIPTION_CHANGED,
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, priorityPatchRequest } from "../../api/client";
+import { ApiError, priorityPatchRequest } from "../../api/client";
 import { advancesIssuesQuery, prioritiesQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Issue,
   IssueSummary,
@@ -171,7 +173,7 @@ function page(
   search = "",
   gate?: (options: { open?: boolean }) => Promise<void>,
   makeClient: () => QueryClient = () =>
-    new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(BODY);
   const listed = (advances: readonly string[] | undefined) =>

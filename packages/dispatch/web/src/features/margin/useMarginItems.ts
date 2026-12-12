@@ -2,9 +2,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { inboxQuery, userStateQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   Actor,
   Anchor,
@@ -383,16 +385,18 @@ export function useMarginItems(
   const comments = useQuery({
     enabled: owner !== undefined,
     queryKey: commentsQueryKey,
-    queryFn: () => {
+    queryFn: (context) => {
       if (owner === undefined) {
         throw new Error("Margin comments require an owner.");
       }
       return owner.kind === "document"
-        ? api.listArtifactComments(owner.artifactId)
-        : api.listComments(owner.key);
+        ? readerOf(context).listArtifactComments(owner.artifactId)
+        : readerOf(context).listComments(owner.key);
     },
     ...freshness,
   });
+  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
+  const commentsRetry = useReadRetry(comments, commentsQueryKey);
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -400,11 +404,12 @@ export function useMarginItems(
   const pinned = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedIds.length > 0,
     queryKey: ["events", issueKey, "margin-pinned", pinnedIds],
-    queryFn: () => {
+    queryFn: (context) => {
       if (owner?.kind !== "issue") {
         throw new Error("Pinned margin events require an issue owner.");
       }
-      return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
+      const reader = readerOf(context);
+      return fetchPinnedEvents(reader.getIssueEvents.bind(reader), owner.key, pinnedIds);
     },
   });
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id);
@@ -419,11 +424,12 @@ export function useMarginItems(
   const pinnedMessages = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedMessageIds.length > 0,
     queryKey: ["issue-messages", issueKey, "margin-pinned", pinnedMessageIds],
-    queryFn: () => {
+    queryFn: (context) => {
       if (owner?.kind !== "issue") {
         throw new Error("Pinned margin messages require an issue owner.");
       }
-      return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
+      const reader = readerOf(context);
+      return Promise.all(pinnedMessageIds.map((id) => reader.getMessage(owner.key, id)));
     },
   });
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
@@ -646,15 +652,15 @@ export function useMarginItems(
     },
   });
 
-  const answeredAskError = answeredAsks.error;
-  const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => void answeredAskError.refetch();
+  const retryAnsweredAsk = answeredAsks.failed ? () => void answeredAsks.retry() : undefined;
 
   return {
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
+    /** Whether a read of the answered asks the reader waits on is out: their Retry's busy. */
+    answeredAsksRetrying: answeredAsks.retrying,
     asksPending: asks.isPending,
-    commentsError: comments.isError,
+    commentsError: drawsFailure(comments),
     commentsPending: comments.isPending,
     commentRecords: comments.data ?? [],
     /** The decisions beside the spec's blocks, in the spec's order. */
@@ -678,7 +684,7 @@ export function useMarginItems(
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,
     retryAnsweredAsk,
-    retryComments: () => void comments.refetch(),
+    retryComments: () => void commentsRetry.retry(),
     retryItem,
     threads,
   };

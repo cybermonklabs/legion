@@ -1,9 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueSummary } from "../../api/types";
 import { issuePageOf } from "./issue-page-fixture";
@@ -81,7 +81,7 @@ const refused = () => Promise.reject(new Error("refused"));
 
 /** Renders the open work under ship-it, a listing read in pages, in `client`. */
 function renderPages(
-  client: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client: QueryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
@@ -124,7 +124,7 @@ test("a whole read that fails is read no more often than the client retries it, 
   });
   expect(reads).toHaveBeenCalledTimes(1);
   expect(result.current.allIn).toBe(false);
-  await act(async () => result.current.refetch());
+  await act(async () => result.current.retry());
   await waitFor(() => expect(result.current.allIn).toBe(true));
   expect(result.current.isError).toBe(false);
   expect(reads).toHaveBeenCalledTimes(2);

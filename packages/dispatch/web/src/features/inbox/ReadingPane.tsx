@@ -11,8 +11,9 @@ import {
   useState,
 } from "react";
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
@@ -317,11 +318,11 @@ function ApprovalBody({
   // under the document page's own version key, as today's card reads it (`EarlierApproval`).
   const baselineQuery = useQuery({
     enabled: settled && approvedVersion !== undefined,
-    queryFn: () => {
+    queryFn: (context) => {
       if (approvedVersion === undefined) {
         throw new Error("A baseline read needs the approved version.");
       }
-      return api.getArtifactVersion(artifactId, approvedVersion);
+      return readerOf(context).getArtifactVersion(artifactId, approvedVersion);
     },
     queryKey: ["artifact", artifactId, "version", approvedVersion],
   });
@@ -341,18 +342,22 @@ function ApprovalBody({
   const latestVersion =
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
   // A document the column cannot read, and a request on a document that holds no version to
-  // show, both fall back to the card.
-  const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
+  // show, both fall back to the card. A read that failed holding no answer goes on falling back
+  // while it is read again (`standsFailed`).
+  const failed =
+    artifactQuery.isError ||
+    standsFailed(artifactQuery) ||
+    (artifact !== undefined && latestVersion === undefined);
   // The version the column draws, read under the key `VersionView` reads it by: both readers
   // share the one cache entry, so naming it here costs the page no second request, and the
   // answer tells the column when the text it shows has landed.
   const versionQuery = useQuery({
     enabled: settled && latestVersion !== undefined,
-    queryFn: () => {
+    queryFn: (context) => {
       if (latestVersion === undefined) {
         throw new Error("A version read needs the latest version.");
       }
-      return api.getArtifactVersion(artifactId, latestVersion);
+      return readerOf(context).getArtifactVersion(artifactId, latestVersion);
     },
     queryKey: ["artifact", artifactId, "version", latestVersion],
   });

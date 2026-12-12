@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { priorityHistoryQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
 import type { PriorityAct } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -67,13 +68,13 @@ function foldRuns(acts: readonly PriorityAct[]): PriorityAct[] {
  *  (`VISIBILITY`). */
 function PriorityHistory({ id }: { id: string }): ReactNode {
   const history = useQuery(priorityHistoryQuery(id));
-  if (history.isPending) return <LoadingSkeleton label="Loading what happened" />;
-  if (history.isError)
+  if (history.isError || standsFailed(history))
     return (
       <p className={`text-sm ${dangerText}`} role="alert">
         Could not load what happened to this priority.
       </p>
     );
+  if (history.isPending) return <LoadingSkeleton label="Loading what happened" />;
   // The day a reading stands on, read once for the whole list: a reading that crossed midnight
   // part way down it would head two entries of the same day differently.
   const today = dateKey(new Date().toISOString());

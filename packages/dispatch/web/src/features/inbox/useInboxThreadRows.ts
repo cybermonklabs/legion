@@ -17,6 +17,8 @@ import {
 } from "react";
 
 import { dismissedThreadsQuery, inboxThreadsQuery, whoAmIQuery } from "../../api/queries";
+import { readInBackground } from "../../api/read-purpose";
+import { useReadRetries } from "../../api/read-retry";
 import type { MyReplyRow } from "../../api/types";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
@@ -61,10 +63,12 @@ export interface InboxThreadRows {
   readonly rows: readonly InboxListRow[];
   /** The next Dismissed cursor, exposed to automatic paging once its rows are in the list. */
   readonly nextCursor: string | undefined;
-  /** Reads the next page of the Dismissed view, or undefined where there is none to read: the
-   *  Inbox's own list is unpaged, and the last dismissed page names no next cursor. */
+  /** Automatically prefetches the next Dismissed page as a background read. */
+  readonly prefetchMore: (() => void) | undefined;
+  /** Reads the next Dismissed page for a person's press, promoting and joining a next-page read
+   *  already out rather than cancelling it. Undefined where there is no next page. */
   readonly showMore: (() => void) | undefined;
-  /** Whether the page **Show more** asks for is already on its way. */
+  /** Whether a person waits on the next page, not an automatic prefetch waiting for admission. */
   readonly showingMore: boolean;
 }
 
@@ -209,6 +213,8 @@ export function useInboxThreadRows({
   /** Which of the reader's two lists is showing. */
   show: InboxShow;
 }): InboxThreadRows {
+  const client = useQueryClient();
+  const nextPageRead = useReadRetries();
   // Whether each read stands refused, from the outcomes of its fetches: asked before either read's
   // observer, so the cache listener that keeps those outcomes comes first (`useFetchRefusal`).
   const threadsRefused = useFetchRefusal(THREADS_HASH);
@@ -222,8 +228,9 @@ export function useInboxThreadRows({
     ...inboxThreadsQuery(),
     enabled: human && !asksOnly && show === "inbox",
   });
+  const dismissedRead = dismissedThreadsQuery();
   const dismissed = useInfiniteQuery({
-    ...dismissedThreadsQuery(),
+    ...dismissedRead,
     enabled: human && !asksOnly && show === "dismissed",
   });
   const pages = dismissed.data?.pages;
@@ -274,10 +281,23 @@ export function useInboxThreadRows({
       show === "dismissed" && read === shownOutcome?.rows && !dismissed.isFetching
         ? (pages?.at(-1)?.next_cursor ?? undefined)
         : undefined,
+    prefetchMore:
+      show === "dismissed" && dismissed.hasNextPage
+        ? () =>
+            void readInBackground(client, () => dismissed.fetchNextPage({ cancelRefetch: false }))
+        : undefined,
     showMore:
       show === "dismissed" && dismissed.hasNextPage
-        ? () => void dismissed.fetchNextPage()
+        ? () =>
+            void nextPageRead.retry(dismissedRead.queryKey, () => {
+              // Read the live fetch, not the render's snapshot: near-end paging may have started
+              // since that render. Joining a whole-list refetch would read no next page.
+              const forward =
+                client.getQueryCache().get(DISMISSED_HASH)?.state.fetchMeta?.fetchMore
+                  ?.direction === "forward";
+              return dismissed.fetchNextPage({ cancelRefetch: !forward });
+            })
         : undefined,
-    showingMore: dismissed.isFetchingNextPage,
+    showingMore: nextPageRead.retrying(dismissedRead.queryKey, dismissed.isFetchingNextPage),
   };
 }

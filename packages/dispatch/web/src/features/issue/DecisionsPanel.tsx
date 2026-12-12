@@ -2,6 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 
+import { standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
@@ -352,6 +354,7 @@ export function DecisionsPanel({
   issueKey: string;
 }): ReactNode {
   const view = useQuery(issueDecisionsQuery(issueKey, true));
+  const retry = useReadRetry(view, issueDecisionsQuery(issueKey, true).queryKey);
   const spec = artifacts.find((artifact) => artifact.primary && artifact.kind === "doc");
   // The words of every statement the decisions shaped, from one read of their names. A failed
   // read is shown by `StatementNamesError`, and each statement is still drawn as a link.
@@ -374,17 +377,17 @@ export function DecisionsPanel({
         shown: withStatementTexts(fromEntry(entry), statementExcerpt),
       }));
   }, [artifacts, issueKey, spec?.id, statementExcerpt, view.data?.entries]);
-  if (view.isPending) {
-    return <LoadingSkeleton label="Decisions loading" />;
-  }
-  if (view.isError) {
+  if (view.isError || standsFailed(view)) {
     return (
       <QueryError
         message="Could not load the decisions."
-        onRetry={() => void view.refetch()}
-        retrying={view.isFetching}
+        onRetry={() => void retry.retry()}
+        retrying={retry.retrying}
       />
     );
+  }
+  if (view.isPending) {
+    return <LoadingSkeleton label="Decisions loading" />;
   }
   const entries = view.data.entries ?? [];
   const questions = entries.filter((entry) => entry.answer_state === "open");

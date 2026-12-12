@@ -27,6 +27,8 @@ import { createElement } from "react";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
+import { runningPage } from "../../__tests__/running-page";
+import { webBrowserIdentifier, webTabIdentifier } from "../../api/request-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";
@@ -964,6 +966,44 @@ test("a document's first connect opens at once, and each reconnect after a serve
     );
   } finally {
     jest.useRealTimers();
+  }
+});
+
+// A browser sets no header on a websocket, so the document socket names the page's build, its
+// browser and its tab in its address, as the live socket does, beside the schema versions the
+// server decides the socket's admission from; the provider sends the same parameters on each
+// socket it opens, a reconnect's included.
+test("the document socket names the build, the browser and the tab beside its Hocuspocus parameters", async () => {
+  const artifact = artifactId();
+  const script = runningPage("/assets/index-current.js");
+  try {
+    await withProvider(artifact, async ({ socket, synced }) => {
+      const first = await socket(0);
+      serveInYgoOrder(first, serverWithHeading(100), "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      // The server drops the socket; the provider opens the next at once (a draw of 0).
+      first.drop();
+      const second = await socket(1);
+      expect(
+        [first, second].map((opened) => {
+          const address = new URL(opened.url);
+          return [address.pathname, Object.fromEntries(address.searchParams)];
+        })
+      ).toEqual(
+        Array.from({ length: 2 }, () => [
+          `/ws/doc/${encodeURIComponent(artifact)}`,
+          {
+            schema_creatable: "1",
+            schema_version: "1",
+            web_browser: webBrowserIdentifier(),
+            web_build: "/assets/index-current.js",
+            web_tab: webTabIdentifier(),
+          },
+        ])
+      );
+    });
+  } finally {
+    script.remove();
   }
 });
 

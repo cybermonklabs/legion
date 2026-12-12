@@ -15,8 +15,9 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { api, isAgentHistoryNoAnswer } from "../../api/client";
+import { api, type DispatchApiClient, isAgentHistoryNoAnswer } from "../../api/client";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
+import type { ReadPurpose } from "../../api/request-context";
 import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentHistory,
@@ -34,6 +35,7 @@ import {
   pageNeedsReplay,
   pauseHistory,
   rejectHistoryPage,
+  withdrawHistoryRead,
 } from "./agent-history";
 import {
   type AgentConversation,
@@ -170,6 +172,55 @@ function readReplayNotice(value: unknown): number | undefined {
     : undefined;
 }
 
+/** A signal nothing aborts: the view's own history read is never promoted, since a person's read
+ *  takes its place instead, and never moved to targeted, since it is targeted from the start. */
+const NEVER = new AbortController().signal;
+
+/**
+ * The client one history read goes through, bound to what the read is for (`ReadPurpose`): an
+ * `initial` or `interactive` read goes at once. A `background` read, the view's own upkeep, waits
+ * for the browser's budget of background starts as every background read of the page does, as a
+ * targeted read, and ends with `request`. `held` is told whether an attempt of it waits for its
+ * start (`ReadOwner.held`) or was handed to transport (`ReadOwner.composing`).
+ */
+function historyReader(
+  purpose: ReadPurpose,
+  request: AbortController,
+  held: (waiting: boolean) => void
+): DispatchApiClient {
+  if (purpose !== "background") return api.reading({ purpose });
+  return api.reading({
+    origin: "targeted",
+    purpose,
+    query: {
+      composing: () => held(false),
+      ended: request.signal,
+      held: () => held(true),
+      promoted: NEVER,
+      released: request.signal,
+      targeted: NEVER,
+    },
+  });
+}
+
+/** Publish the control before its read. Cleanup or a newer revision discards the queued read;
+ *  a ref argument is read only when the microtask runs. */
+function deferHistoryRead<Target, Argument>(
+  current: { readonly revision: number },
+  read: (target: Target, argument?: Argument) => Promise<void>,
+  target: Target,
+  argument?: { readonly current: Argument | undefined }
+): () => void {
+  const revision = current.revision;
+  let cancelled = false;
+  queueMicrotask(() => {
+    if (!cancelled && current.revision === revision) void read(target, argument?.current);
+  });
+  return () => {
+    cancelled = true;
+  };
+}
+
 /** The relay and query cache keep no transcript. This mount merges replays and pages for its
  * active chain, but leaves the abandoned turns behind when the session moves to another. */
 export function useAgentStream(sessionID: string): AgentStreamState {
@@ -183,11 +234,21 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   const { history } = heard;
   const active = useRef<{
     scope: typeof scope;
+    /** The view's one request slot: the history read out, if any. */
     request: AbortController | undefined;
+    /** Whether an attempt of `request` waits for the browser's budget of background starts to
+     *  let it start: nothing of it is on the network, and a person's read takes its place. */
+    held: boolean;
+    /** Says whether an attempt of `request` waits for its start. */
+    hold: (request: AbortController, waiting: boolean) => void;
+    /** Frees the slot `request` holds, if it still holds it. */
+    leave: (request: AbortController) => void;
     revision: number;
     resubscribe: () => void;
     restart: () => void;
   }>(null);
+  // What the controls draw of `held` above: whether the read out waits for its start.
+  const [held, setHeld] = useState(false);
   // The press that started the top's walk keeps the reader's place for each page it reads on.
   const pressPrepend = useRef<(() => void) | undefined>(undefined);
   const update = useCallback(
@@ -206,8 +267,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     const timing = trackLiveDisplay(scope.sessionID);
     const stopRead = () => {
       current.revision += 1;
-      current.request?.abort();
-      current.request = undefined;
+      if (current.request === undefined) return;
+      current.request.abort();
+      current.leave(current.request);
     };
     let activeChain: AgentStreamConversationFrame | undefined;
     // One subscription can hear the same notice more than once, or its covering replay first.
@@ -373,6 +435,17 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       });
     let unsubscribe: () => void;
     const current = {
+      held: false,
+      hold: (request: AbortController, waiting: boolean) => {
+        if (current.request !== request || current.held === waiting) return;
+        current.held = waiting;
+        setHeld(waiting);
+      },
+      leave: (request: AbortController) => {
+        if (current.request !== request) return;
+        current.hold(request, false);
+        current.request = undefined;
+      },
       request: undefined as AbortController | undefined,
       resubscribe: () => {
         unsubscribe();
@@ -411,47 +484,81 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
   }, [scope, update]);
 
-  const { replays } = heard;
-  const probeReplay =
-    connection === "open" && !heard.refused && history.top.kind === "probe" ? replays : null;
+  const { refused, replays } = heard;
+  // The probe a replay leaves the view owing goes once nothing else is out. The effect asks again
+  // at each change of the history, so a probe whose place a person's read took goes once that read
+  // has ended.
   useEffect(() => {
     const current = active.current;
-    if (probeReplay === null || current?.scope !== scope || current.request !== undefined) return;
+    if (
+      connection !== "open" ||
+      refused ||
+      history.top.kind !== "probe" ||
+      current?.scope !== scope ||
+      current.request !== undefined
+    ) {
+      return;
+    }
     const request = new AbortController();
     current.request = request;
     const reportSupport = (supported: boolean | undefined) => {
       if (current.request !== request) return;
-      current.request = undefined;
+      current.leave(request);
       update((previous) => {
         const history = finishHistoryProbe(previous.history, supported);
         return history === previous.history ? previous : { ...previous, history };
       });
     };
-    void api
+    // What the first replay leaves the view to find out is part of what the view first draws, so
+    // that probe is an `initial` read. A later replay's probe is the view's own upkeep, a
+    // background read: a person's read takes its place while it waits for its start.
+    const purpose = replays === 1 ? "initial" : "background";
+    const reader = historyReader(purpose, request, (waiting) => current.hold(request, waiting));
+    void reader
       .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
       .then(
         () => reportSupport(true),
         (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined)
       );
-  }, [probeReplay, scope, update]);
+  }, [connection, history, refused, replays, scope, update]);
 
   const status = streamStatus(heard, connection);
   const canLoad = connection === "open" && status === "live" && history.beforeReplay === undefined;
   const readPage = useCallback(
     async (read: HistoryPageRead, beforePrepend?: () => void, press?: HistoryPress) => {
       const current = active.current;
-      if (!canLoad || current?.scope !== scope || current.request !== undefined) return;
+      if (!canLoad || current?.scope !== scope) return;
+      // The read out of the view's one request slot, if any, and the state this read begins on
+      // without it, with its run: failure uses the state at its start. A press starts a run, and a
+      // read by itself goes on with the run of the press whose page gave its cursor: either is the
+      // person's. Any other read is the view's own upkeep.
+      const waiting = current.request;
+      const start = waiting === undefined ? history : withdrawHistoryRead(history);
+      const begun = beginHistoryPage(start, read, press);
+      const person = begun.run?.pressed === true;
+      // The slot holds one read at a time. A person's read takes the place of a read of the view's
+      // own that waits for its start, none of it on the network yet: that read is called off, and
+      // the place it was for still owes it. Any other read waits for the read out.
+      if (waiting !== undefined) {
+        if (!person || !current.held) return;
+        waiting.abort();
+        current.leave(waiting);
+      }
       const request = new AbortController();
       current.request = request;
       current.revision += 1;
-      // The state the read begins on, with its run, as failure uses the state at its start.
-      const begun = beginHistoryPage(history, read, press);
       update((previous) => ({
         ...previous,
-        history: beginHistoryPage(previous.history, read, press),
+        history: beginHistoryPage(
+          waiting === undefined ? previous.history : withdrawHistoryRead(previous.history),
+          read,
+          press
+        ),
       }));
+      const purpose = person ? "interactive" : "background";
+      const reader = historyReader(purpose, request, (waits) => current.hold(request, waits));
       try {
-        const page = await api.getAgentStreamHistory(
+        const page = await reader.getAgentStreamHistory(
           scope.sessionID,
           read.cursor.before,
           request.signal
@@ -475,14 +582,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         if (pageNeedsReplay(begun, read, earlier)) current.restart();
       } catch (error) {
         if (current.request !== request) return;
-        const failure = rejectHistoryPage(history, read, isAgentHistoryNoAnswer(error), replays);
+        const failure = rejectHistoryPage(start, read, isAgentHistoryNoAnswer(error), replays);
         update((previous) => ({
           ...previous,
           history: anchorPendingGap(failure.history, previous.conversation),
         }));
         if (failure.resubscribe) current.restart();
       } finally {
-        if (current.request === request) current.request = undefined;
+        current.leave(request);
       }
     },
     [canLoad, history, replays, scope, update]
@@ -496,46 +603,30 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   // A press reads on past a page that gave an older cursor and no turn.
   const due = useMemo(() => (canLoad ? dueTopRead(history) : undefined), [canLoad, history]);
   const { top } = history;
-  // A press that still reads on holds every control, and the automatic read waits for it.
-  const disabled =
-    !canLoad ||
-    top.kind === "probe" ||
-    top.kind === "loading" ||
-    history.loadingGap !== undefined ||
-    due !== undefined;
+  // A read out holds every control, and so does a press that still reads on, until it has read.
+  // A read of the view's own that waits for its start holds none: a person's read takes its place.
+  const busy = top.kind === "probe" || top.kind === "loading" || history.loadingGap !== undefined;
+  const disabled = !canLoad || (busy && !held) || due !== undefined;
   const automatic = disabled
     ? undefined
     : history.gaps.find((gap) => gap.kind === "gap" && !gap.error);
   useEffect(() => {
     const current = active.current;
-    if (automatic?.kind !== "gap" || current?.scope !== scope || current.request !== undefined) {
-      return;
-    }
-    const revision = current.revision;
-    let cancelled = false;
-    // Publish the control first. A press and this automatic read share one request slot.
-    queueMicrotask(() => {
-      if (!cancelled && current.revision === revision) void loadGap(automatic);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [automatic, loadGap, scope]);
+    if (automatic?.kind !== "gap" || current?.scope !== scope) return;
+    // A read of the view's own that waits for its start leaves the slot to a read this makes on a
+    // press's run (`readPage`); any other read out keeps it.
+    if (current.request !== undefined && !held) return;
+    return deferHistoryRead(current, loadGap, automatic);
+  }, [automatic, held, loadGap, scope]);
 
   // The press issues the read it still owes by itself.
   useEffect(() => {
     const current = active.current;
-    if (due === undefined || current?.scope !== scope || current.request !== undefined) return;
-    const revision = current.revision;
-    let cancelled = false;
-    // Publish the loading top first, as the automatic gap read does: both use one request slot.
-    queueMicrotask(() => {
-      if (!cancelled && current.revision === revision) void readPage(due, pressPrepend.current);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [due, readPage, scope]);
+    if (due === undefined || current?.scope !== scope) return;
+    // A read of the view's own that waits for its start leaves the slot to the press (`readPage`).
+    if (current.request !== undefined && !held) return;
+    return deferHistoryRead(current, readPage, due, pressPrepend);
+  }, [due, held, readPage, scope]);
 
   const gaps = useMemo<readonly GapControl[]>(() => {
     const controls: GapControl[] = [];

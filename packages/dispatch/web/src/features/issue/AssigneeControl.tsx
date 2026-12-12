@@ -2,6 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { usersQuery } from "../../api/queries";
+import { drawsFailure, drawsLoading } from "../../api/read-failure";
+import { useReadOnReach } from "../../api/read-purpose";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
@@ -65,8 +67,9 @@ export function AssigneeControl({
   variant?: "badge" | "header";
 }): ReactNode {
   const page = usePageWords();
-  const [wanted, setWanted] = useState(false);
-  const users = useQuery({ ...usersQuery(), enabled: wanted });
+  const usersRead = usersQuery();
+  const [wanted, reachPeople] = useReadOnReach(usersRead.queryKey);
+  const users = useQuery({ ...usersRead, enabled: wanted });
   const [open, setOpen] = useState(false);
   const write = useIssueAssignee(issueKey, host);
   /** The assignee as the badge and the list draw it (`IssueFieldWrite.shown`). */
@@ -95,13 +98,13 @@ export function AssigneeControl({
     <>
       <span
         className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
-        {...badgeReachHandlers(() => setWanted(true))}
+        {...badgeReachHandlers(reachPeople)}
       >
         <MultiSelect
           chevron={false}
           disabled={disabled}
-          emptyMessage={users.isPending ? "Loading people…" : "Nobody matches that."}
-          error={users.isError ? "Could not load the people list." : null}
+          emptyMessage={drawsLoading(users) ? "Loading people…" : "Nobody matches that."}
+          error={drawsFailure(users) ? "Could not load the people list." : null}
           label={assigneeControlName(issueKey)}
           mode="single"
           onOpenChange={setOpen}

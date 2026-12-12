@@ -3,8 +3,10 @@ import type { ReactNode } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { api } from "../../api/client";
 import { projectArchitectureSourcesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
+import { drawsFailure, drawsLoading } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { AddressRedirect, usePageAddress } from "../../lib/page-address";
@@ -73,7 +75,7 @@ export function ProjectPage(): ReactNode {
   const projectKey = route?.project;
   const inbox = useQuery({
     queryKey: ["inbox", projectKey],
-    queryFn: () => api.getInbox(projectKey),
+    queryFn: (context) => readerOf(context).getInbox(projectKey),
     enabled: projectKey !== undefined,
   });
   // Whose questions the pill counts, read as every other surface that counts work waiting on
@@ -87,6 +89,11 @@ export function ProjectPage(): ReactNode {
     ...projectArchitectureSourcesQuery(projectKey ?? ""),
     enabled: projectKey !== undefined,
   });
+  const sourcesRetry = useReadRetry(
+    sources,
+    projectArchitectureSourcesQuery(projectKey ?? "").queryKey
+  );
+  const sourcesFailed = drawsFailure(sources);
   const hasSource = (sources.data?.length ?? 0) > 0;
   useKeymapScope("project");
   useKeymap("project", [
@@ -111,15 +118,15 @@ export function ProjectPage(): ReactNode {
   const sourceError = (
     <QueryError
       message="Could not load this project's architecture sources."
-      onRetry={() => void sources.refetch()}
-      retrying={sources.isFetching}
+      onRetry={() => void sourcesRetry.retry()}
+      retrying={sourcesRetry.retrying}
     />
   );
+  if (drawsFailure(projects)) {
+    return <p className={dangerText}>Could not load this project.</p>;
+  }
   if (projects.isPending) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
-  }
-  if (projects.isError) {
-    return <p className={dangerText}>Could not load this project.</p>;
   }
   if (project === undefined) {
     return <NotFoundPage />;
@@ -129,11 +136,11 @@ export function ProjectPage(): ReactNode {
     // without (the list is empty) opens on Issues, the filter parameters forwarded. A failed
     // read is shown, never quietly turned into Issues. `AddressRedirect` replaces the entry, so
     // Back leaves for the page before; sidebar links stay on the bare path.
+    if (sourcesFailed) {
+      return sourceError;
+    }
     if (sources.isPending) {
       return null;
-    }
-    if (sources.isError) {
-      return sourceError;
     }
     if (hasSource) {
       return (
@@ -150,11 +157,11 @@ export function ProjectPage(): ReactNode {
   if (route.kind === "architecture") {
     // Like the bare path: nothing until the source lookup settles, so the tab strip never
     // renders without its active tab.
+    if (sourcesFailed) {
+      return sourceError;
+    }
     if (sources.isPending) {
       return null;
-    }
-    if (sources.isError) {
-      return sourceError;
     }
     if (!hasSource) {
       // A direct link to /architecture on a project without a source: nothing to show there.
@@ -201,11 +208,11 @@ export function ProjectPage(): ReactNode {
           {/* No source read yet is not no source: the reader sees that the tab strip may still
               gain Architecture, or why it cannot say. A refetch that fails after a read answered
               keeps that answer, and the tab strip with it, so it says nothing here. */}
-          {sources.isPending ? (
+          {drawsLoading(sources) ? (
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">
               Checking for an architecture…
             </span>
-          ) : sources.isError && sources.data === undefined ? (
+          ) : sources.data === undefined && sourcesFailed ? (
             <span
               className={`flex flex-wrap items-center gap-2 text-xs ${dangerText}`}
               role="alert"
@@ -213,7 +220,7 @@ export function ProjectPage(): ReactNode {
               Could not check for an architecture.
               <button
                 className="font-medium underline"
-                onClick={() => void sources.refetch()}
+                onClick={() => void sourcesRetry.retry()}
                 type="button"
               >
                 Retry

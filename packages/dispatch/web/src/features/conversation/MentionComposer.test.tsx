@@ -5,13 +5,14 @@ import type { CommentBodyBlockV2, CommentBodyV2 } from "@legion/contracts/dispat
 import {
   type MutationKey,
   onlineManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   QueryObserver,
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -30,20 +31,24 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import {
   architectureTree,
   issueCollaborators,
   searchResponse,
 } from "../../__tests__/search-fixture";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
+import { type Admission, backgroundAdmission } from "../../api/background-admission";
 import {
   ApiError,
-  api,
   commentBodyRequest,
   REQUEST_DEADLINE_MS,
   requestTimeoutMessage,
 } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
+import { inboxQuery, userStateQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import { readInBackground, watchReadGestures } from "../../api/read-purpose";
 import type {
   Agent,
   AskRead,
@@ -205,7 +210,7 @@ function boxFor(props: ComposerOptions): DispatchWritingBox {
 function renderComposer(options: ComposerOptions = {}) {
   const queryClient =
     options.queryClient ??
-    new QueryClient({
+    new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
   const composer = (props: ComposerOptions) => {
@@ -548,6 +553,37 @@ test("an emptied draft takes its pills with it at once", async () => {
   }
 });
 
+// Typing opens no scope of a person's read (`read-purpose.ts`). The name of a reference the
+// person typed, which its pill waits on, is read as theirs all the same: the draft opens a scope
+// as its typing rests. The page's watch of presses is on here, and nothing is pressed: the field
+// takes the focus, and the words are typed.
+test("the name of a reference typed into the draft is read as the person's", async () => {
+  // What each read of CORE-2's summary named itself for, which this row answers itself.
+  summaryRead.mockRestore();
+  const named: (string | null)[] = [];
+  answerRequests(
+    http.get("/api/v1/issues/CORE-2/summary", ({ request }) => {
+      named.push(request.headers.get("Dispatch-Web-Read"));
+      return Response.json(summaryOf("CORE-2"));
+    })
+  );
+  const { queryClient, view } = renderComposer();
+  const stopWatching = watchReadGestures(queryClient, window);
+
+  try {
+    const field = screen.getByLabelText("Comment");
+    act(() => field.focus());
+    await userEvent.setup().keyboard("See CORE-2");
+    await waitFor(() => expect(named).toHaveLength(1));
+    expect(named).toEqual(["interactive"]);
+    const pills = await screen.findByRole("region", { name: "References" });
+    await waitFor(() => expect(pillsDrawn(pills)).toEqual([CORE_2]));
+  } finally {
+    stopWatching();
+    view.unmount();
+  }
+});
+
 // R7: the pills read the draft with the facts the renderer reads the stored record with, and
 // with the record the write will have - here an issue comment, whose `#id`s resolve against its
 // issue's spec. So a bare key whose issue exists and a `#id` the spec declares get the pills the
@@ -569,7 +605,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
   const stored = render(
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <MarkdownBody
           markdown={text}
@@ -675,7 +711,7 @@ async function expectPillsAsStored(
   const stored = render(
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <MarkdownBody
           markdown={text}
@@ -946,7 +982,7 @@ test("reopening the same reply restores its canonical prefills after cancel", as
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider
         client={
-          new QueryClient({
+          new DispatchQueryClient({
             defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
           })
         }
@@ -995,7 +1031,7 @@ test("a reply's prefill on today's composer names each party its parent was deli
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider
         client={
-          new QueryClient({
+          new DispatchQueryClient({
             defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
           })
         }
@@ -1033,7 +1069,7 @@ test("a reply's prefill on today's composer names each party its parent was deli
  *  (`answered`), drawn while its host lists that message standing: `composer` draws it under
  *  another listing, `lines` reads its status lines and `offersUse` whether it offers Use it here. */
 function renderKeptReply() {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const sendKey: MutationKey = ["conversation-composer", "CORE-1"];
@@ -1140,7 +1176,7 @@ const OLDER_DRAFT_RESTORED = "[@Planner](dispatch://agent/A) please look";
 test("an unsent reply an older build kept with its mentions comes back naming them, and sends to them", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const sendKey: MutationKey = ["inbox-thread", "thread-1"];
@@ -1182,7 +1218,7 @@ test("an unsent reply an older build kept with its mentions comes back naming th
 test("a draft an older build kept for an address with its mentions comes back naming them, and sends to them", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const sendKey: MutationKey = ["conversation-composer", "CORE-1"];
@@ -1343,7 +1379,7 @@ test("a refusal held for a reply to a message deleted since names no Reply to go
   const createMessage = spyOn(api, "createMessage").mockRejectedValue(
     new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const owner: ComposerOwner = { issueKey: "CORE-1", kind: "issue" };
@@ -1677,7 +1713,7 @@ test("every mention in the draft survives the edits around it", async () => {
 test("opening the picker refetches the live agents", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["agents"], [planner]);
@@ -1852,7 +1888,7 @@ test("a mention survives its target going offline before Send", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["agents"], [planner]);
@@ -2394,6 +2430,137 @@ test("an edit opened on a body that differs from the comment's only between its 
     }).toEqual({ saves: 0, take: true });
   } finally {
     view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
+// The read of a comment's body as its edit opens is the person's, whose Save waits on it. A host
+// can give the open editor a newer body of the same comment while that read is out, as Threads
+// does once a refresh of its list lands: the editor lets that read go, since it was of a body the
+// field no longer shows, and reads the comment again. No read holds the edit yet, so Save waits
+// on this read too, and it goes as the person's past a budget of background starts that hands
+// out none, as where the browser's storage refused the budget. The answer of the read let go,
+// landing last, changes neither the field nor the read Save is held to, and the page's own
+// background read waits throughout.
+test("read ownership: an editor whose host gives a newer body while its first read is out reads the comment again as the person's while admission stays shut", async () => {
+  const user = userEvent.setup();
+  // Each read that reached the network, by its path and what it named itself for
+  // (`Dispatch-Web-Read`). A read of the comment's body answers only once the row says.
+  const bodyPath = "/api/v2/comments/comment-1/body";
+  const statePath = "/api/v1/me/state";
+  const sent: { path: string; read: string | null }[] = [];
+  const bodyAnswers: ((answer: Response) => void)[] = [];
+  answerRequests(
+    http.get(bodyPath, ({ request }) => {
+      sent.push({ path: bodyPath, read: request.headers.get("Dispatch-Web-Read") });
+      const answer = Promise.withResolvers<Response>();
+      bodyAnswers.push(answer.resolve);
+      return answer.promise;
+    }),
+    http.get(statePath, ({ request }) => {
+      sent.push({ path: statePath, read: request.headers.get("Dispatch-Web-Read") });
+      return Response.json({});
+    })
+  );
+  const bodyReads = () => sent.filter(({ path }) => path === bodyPath);
+  // A spy that lets each read of the body go on to the page's own client, so that the row can
+  // take each answer inside `act`.
+  const getCommentBody = spyOn(api, "getCommentBody");
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(createdComment);
+  /** Answers the editor's body read number `index` with `body` under `etag`, and settles once
+   *  that read has, the editor having taken its answer before then. */
+  const answerBodyRead = async (index: number, body: string, etag: string): Promise<void> => {
+    bodyAnswers[index]?.(
+      Response.json(bodyRead(body, undefined, etag).answer, { headers: { ETag: etag } })
+    );
+    const made = getCommentBody.mock.results[index];
+    if (made?.type !== "return") throw new Error(`the editor made no body read ${index}`);
+    await made.value.then(
+      () => undefined,
+      () => undefined
+    );
+  };
+  const { queryClient, rerender, view } = renderComposer({
+    edit: { body: "Original", id: "comment-1" },
+  });
+  let admit: { mockRestore(): void } | undefined;
+  try {
+    await waitFor(() => expect(bodyReads()).toHaveLength(1));
+    // From here the budget hands out no start: a background read waits until it is called off.
+    let starts = 0;
+    admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+      starts += 1;
+      const { promise, reject } = Promise.withResolvers<Admission>();
+      if (signal?.aborted === true) reject(signal.reason);
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    });
+    act(() => {
+      readInBackground(queryClient, () => {
+        void queryClient.prefetchQuery(userStateQuery());
+      });
+    });
+    await waitFor(() =>
+      expect(starts, "the page's own read asked for no start").toBeGreaterThan(0)
+    );
+
+    // The host's list is read again with the comment as another save left it, and the same
+    // editor is given that newer body.
+    rerender({ edit: { body: "Newer words", id: "comment-1" } });
+    await waitFor(() =>
+      expect(bodyReads(), "the read of the newer body never reached the network").toHaveLength(2)
+    );
+    const saveBeforeAnswer = screen.queryByRole("button", { name: "Save" }) !== null;
+    await act(async () => {
+      await answerBodyRead(1, "Newer words", '"4"');
+    });
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
+    const answered = {
+      field: field.value,
+      save: screen.queryByRole("button", { name: "Save" }) !== null,
+    };
+    await act(async () => {
+      await answerBodyRead(0, "Original", '"3"');
+    });
+    expect({
+      afterLetGo: field.value,
+      answered,
+      reads: bodyReads(),
+      saveBeforeAnswer,
+    }).toEqual({
+      afterLetGo: "Newer words",
+      answered: { field: "Newer words", save: true },
+      reads: [
+        { path: bodyPath, read: "interactive" },
+        { path: bodyPath, read: "interactive" },
+      ],
+      saveBeforeAnswer: false,
+    });
+
+    await user.click(field);
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("My edit");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saveCommentBody).toHaveBeenCalledTimes(1));
+    expect({
+      automatic: queryClient.getQueryState(userStateQuery().queryKey)?.fetchStatus,
+      automaticSent: sent.filter(({ path }) => path === statePath),
+      saved: saveCommentBody.mock.calls[0]?.[0],
+    }).toEqual({
+      automatic: "fetching",
+      automaticSent: [],
+      saved: commentBodyRequest("comment-1", { body: "My edit" }, '"4"'),
+    });
+  } finally {
+    await act(async () => {
+      for (const answer of bodyAnswers) {
+        answer(Response.json(bodyRead("Original").answer, { headers: { ETag: '"3"' } }));
+      }
+      view.unmount();
+      queryClient.clear();
+    });
+    admit?.mockRestore();
     getCommentBody.mockRestore();
     saveCommentBody.mockRestore();
   }
@@ -3849,7 +4016,7 @@ test("a refusal belongs to the mark it answered: a newer anchor leaves it behind
       </>
     );
   }
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -3884,7 +4051,7 @@ function HostHolds(): ReactNode {
 }
 
 function renderHostedComposer() {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const invalidated = spyOn(queryClient, "invalidateQueries");
@@ -4457,7 +4624,7 @@ function renderMovingReply() {
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider
         client={
-          new QueryClient({
+          new DispatchQueryClient({
             defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
           })
         }
@@ -4798,7 +4965,7 @@ test("a composer holding a refused send of its own takes no carried draft, even 
   const user = userEvent.setup();
   const intake = createRef<DraftIntake>();
   const owner: ComposerOwner = { issueKey: "CORE-1", kind: "issue" };
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -5052,7 +5219,9 @@ test("a send waits for a pasted picture still uploading, by Send and by Ctrl+Ent
     await user.paste("Look");
     const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
     // user-event's paste carries text, never files.
-    fireEvent.paste(field, { clipboardData: { files: [file] } });
+    await act(async () => {
+      fireEvent.paste(field, { clipboardData: { files: [file] } });
+    });
 
     const send = await screen.findByRole("button", { name: "Uploading file…" });
     expect(send).toHaveAttribute("aria-disabled", "true");
@@ -5138,7 +5307,7 @@ const threadReplyKey: MutationKey = ["conversation-composer", "CORE-1", "thread-
 /** A host that takes its reply composer off the page and puts it back, as a thread collapsing and
  *  opening again does: the composer unmounts and a new one mounts under the same send name. */
 function renderRemountedReply(user: UserEvent) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const invalidated = spyOn(queryClient, "invalidateQueries");
@@ -5265,7 +5434,7 @@ function renderLeavableComposer(mutationKey?: MutationKey) {
   summaryRead.mockImplementation(() =>
     Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such issue" }))
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   function Host(): ReactNode {

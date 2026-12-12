@@ -1,5 +1,5 @@
 import { describe, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the pointer drop drives dnd-kit with mouse presses and moves, which user-event cannot send
@@ -20,7 +20,9 @@ import { pick, pickNamed } from "../../../__tests__/list-picks";
 import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
 import { answerIssuePatches } from "../../../__tests__/send-answers";
-import { api, type WriteBounds } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
+import type { WriteBounds } from "../../../api/client";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type {
   Issue,
   IssueChild,
@@ -118,7 +120,7 @@ const closedChild: IssueDetails = {
 const state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
 function signedIn(): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });

@@ -2,8 +2,8 @@ import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limit
 import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, type RefObject, use, useLayoutEffect, useRef } from "react";
 
-import { api } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import {
   armInboxOpenBound,
   beginNamedPress,
@@ -188,7 +188,7 @@ export function useInboxAskRead(threadId: string) {
   const { open, read } = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.ask);
   const thread = useQuery({
     ...options,
-    queryFn: () => read((press) => api.getAsk(threadId, press)),
+    queryFn: (context) => read((press) => readerOf(context).getAsk(threadId, press)),
   });
   return { open, thread };
 }

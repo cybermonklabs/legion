@@ -20,13 +20,8 @@ import {
   signedInClient,
 } from "../../__tests__/reloaded-write";
 import { answerAskSnoozes, answerAskUnsnoozes } from "../../__tests__/send-answers";
-import {
-  ApiError,
-  api,
-  askSnoozeRequest,
-  askUnsnoozeRequest,
-  NetworkError,
-} from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError, askSnoozeRequest, askUnsnoozeRequest, NetworkError } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";

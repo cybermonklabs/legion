@@ -10,32 +10,38 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   focusManager,
   onlineManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a date an engine reports from a date box's parts, which user-event cannot type into.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
+import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
-import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
+import { jump, onRealTurns, realClock, settle, tick } from "../../__tests__/fake-clock";
 import {
   COMPOSING,
   KEY_CODE_229,
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { answerRequests } from "../../__tests__/network";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { type Admission, backgroundAdmission } from "../../api/background-admission";
+import { ApiError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { whoAmIQuery } from "../../api/queries";
+import { issueCoverageQuery, whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
+import { personWaitsOn, READ_SCOPE_QUIET_MS, readInBackground } from "../../api/read-purpose";
 import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
@@ -192,7 +198,7 @@ function renderPalette({
   entries = ["/"],
   index,
   onClose = () => {},
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: RenderPaletteOptions = {}): { queryClient: QueryClient; unmount: () => void } {
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={index}>
@@ -401,7 +407,7 @@ test("a post's hit whose refetch fails after its edit and delete carries the edi
     if (failing) throw new Error("503");
     return searchAnswer([hit, standing]);
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const feed = correctionFeed(queryClient, { fakeClock: true });
   const view = renderPalette({ control: <EventFeed />, queryClient });
   const option = (result: SearchResult) => document.getElementById(optionId(result));
@@ -1075,7 +1081,7 @@ function PaletteHost(): ReactNode {
 }
 
 function renderPaletteHost(): { queryClient: QueryClient; unmount: () => void } {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -1436,6 +1442,187 @@ test("a background refetch keeps the actions the query starts and the hits walka
     view.queryClient.clear();
   }
 });
+
+// A write resumed after a reload can refresh the whole cache inside `readInBackground`, so a
+// search that has already answered is read again as a background read. That refetch waits for
+// the browser's budget of background starts, here one that hands out none, as where the
+// browser's storage refused it: it can wait as long as the page lives. No arrow promotes it, and
+// the hits on screen are the search's answer, so the arrows walk the whole list, into the More
+// actions, and no background request goes out.
+test("a background refetch of an answered search that waits for a budget handing out none leaves the arrows walking into the More actions", async () => {
+  const user = userOnFakeClock();
+  const ran: string[] = [];
+  const unregister = appKeymap.register("global", [
+    {
+      effect: "moves nothing",
+      id: "close",
+      keys: [],
+      label: "Close issue",
+      run: () => ran.push("close"),
+    },
+    {
+      effect: "moves nothing",
+      id: "report",
+      keys: [],
+      label: "Issue the report",
+      run: () => ran.push("report"),
+    },
+  ]);
+  const hit = issueHit("LEGION-3");
+  const sent: (string | null)[] = [];
+  const answer = ({ request }: { request: Request }) => {
+    sent.push(request.headers.get("Dispatch-Web-Read"));
+    return Response.json(searchAnswer([hit]));
+  };
+  answerRequests(http.get("/api/v1/search", answer), http.get("/api/v1/search/results", answer));
+  let waited = 0;
+  const admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+    waited += 1;
+    const { promise, reject } = Promise.withResolvers<Admission>();
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    return promise;
+  });
+  const view = renderPaletteHost();
+  const report = "search-option-action-global-report";
+
+  try {
+    const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+    await user.clear(input);
+    await user.click(input);
+    await user.paste("issue");
+    // The palette's 150 ms keystroke debounce, which the search for these words waits out.
+    await tick(150);
+    await waitFor(() => expect(optionIds()).toEqual([report, optionId(hit), CLOSE_ROW]));
+    expect(input).toHaveAttribute("aria-activedescendant", report);
+    const asked = [...sent];
+
+    act(() => {
+      void readInBackground(view.queryClient, () =>
+        view.queryClient.refetchQueries({ queryKey: ["search"] })
+      );
+    });
+    await waitFor(() => expect(waited).toBeGreaterThan(0));
+    expect(view.queryClient.isFetching({ queryKey: ["search"] })).toBeGreaterThan(0);
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(hit));
+    await user.keyboard("{ArrowDown}");
+    expect(
+      input,
+      "an arrow stopped short of the More actions while only a background refetch was out"
+    ).toHaveAttribute("aria-activedescendant", CLOSE_ROW);
+    expect(sent, "a background refetch went out past a budget that hands out none").toEqual(asked);
+    expect(asked.every((read) => read !== "background")).toBe(true);
+    expect(ran).toEqual([]);
+  } finally {
+    admit.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// The bar's search the box comes back to before a keystroke's wait ends is still mounted under
+// its own words: typed past and taken back, the answer it holds stands, and no new observer
+// brings it to a person's scope. A background refresh of it can be out then, waiting for a start
+// the budget never hands out: a write resumed after a reload refreshing the cache, an event that
+// corrects a post. Each tier's wait asks for its own search by its key as it ends, so that refresh
+// goes at once as the person's, the keystroke's wait for the keyword search and the pause's wait
+// for the search by meaning, and the page's own unrelated read still waits.
+for (const tier of ["keyword", "meaning"] as const) {
+  test(`read ownership: the ${tier} tier's wait sends its search's refresh already out as the person's when the words come back to it, while admission stays shut`, async () => {
+    const user = userOnFakeClock();
+    const hit = issueHit("LEGION-3");
+    // Each search request, by its words, whether it asked the keyword leg alone, and the read it
+    // named.
+    const sent: { keywords: boolean; q: string | null; read: string | null }[] = [];
+    const answer = ({ request }: { request: Request }) => {
+      const url = new URL(request.url);
+      sent.push({
+        keywords: url.searchParams.get("keywords_only") === "true",
+        q: url.searchParams.get("q"),
+        read: request.headers.get("Dispatch-Web-Read"),
+      });
+      return Response.json(searchAnswer([hit]));
+    };
+    answerRequests(http.get("/api/v1/search", answer), http.get("/api/v1/search/results", answer));
+    let waited = 0;
+    const admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+      waited += 1;
+      const { promise, reject } = Promise.withResolvers<Admission>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    });
+    // An answer stands until something refreshes it, so the box coming back to its words reads
+    // no search of its own.
+    const view = renderPalette({
+      queryClient: new DispatchQueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      }),
+    });
+    const tierSearch = () =>
+      view.queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ["search", "astrolabe"] })
+        .find((query) => {
+          const request = query.queryKey[2] as { keywords_only?: boolean } | undefined;
+          return (request?.keywords_only === true) === (tier === "keyword");
+        });
+
+    try {
+      const input = await searchFor(user, "astrolabe");
+      await tick(MEANING_PAUSE_MS);
+      await waitFor(() =>
+        expect(sent).toEqual([
+          { keywords: true, q: "astrolabe", read: "interactive" },
+          { keywords: false, q: "astrolabe", read: "interactive" },
+        ])
+      );
+      // The scope those waits opened, closed by its quiet wait.
+      await tick(READ_SCOPE_QUIET_MS * 2);
+      sent.length = 0;
+
+      // A letter typed past the words, then the refresh, then the letter taken back, all inside
+      // the keystroke's wait.
+      await user.keyboard("x");
+      const searched = tierSearch();
+      if (searched === undefined) throw new Error(`no ${tier} search of the words is cached`);
+      const asked = waited + 2;
+      act(() => {
+        void readInBackground(view.queryClient, () => {
+          void view.queryClient.prefetchQuery(issueCoverageQuery("LEGION-9"));
+          void view.queryClient.refetchQueries({ exact: true, queryKey: searched.queryKey });
+        });
+      });
+      await onRealTurns(() => waited === asked, "the background reads waiting for a start");
+      await user.keyboard("{Backspace}");
+      expect(input.value).toBe("astrolabe");
+      expect(searched.state.fetchStatus).toBe("fetching");
+      expect(personWaitsOn(view.queryClient, searched)).toBe(false);
+
+      await tick(KEYSTROKE_DEBOUNCE_MS);
+      if (tier === "meaning") {
+        // The keystroke's wait asks for the keyword search alone.
+        expect(personWaitsOn(view.queryClient, searched)).toBe(false);
+        await tick(MEANING_PAUSE_MS - KEYSTROKE_DEBOUNCE_MS);
+      }
+      const unpromoted = `the ${tier} tier's wait sent no refresh of its search as the person's`;
+      await waitFor(() =>
+        expect(sent, unpromoted).toEqual([
+          { keywords: tier === "keyword", q: "astrolabe", read: "interactive" },
+        ])
+      );
+      await waitFor(() => expect(searched.state.fetchStatus).toBe("idle"));
+      expect(optionIds()).toContain(optionId(hit));
+      expect(
+        view.queryClient.getQueryState(issueCoverageQuery("LEGION-9").queryKey)?.fetchStatus
+      ).toBe("fetching");
+    } finally {
+      admit.mockRestore();
+      view.unmount();
+      view.queryClient.clear();
+    }
+  });
+}
 
 test("a query that starts an action's label lists it above the hits, and Enter runs it", async () => {
   const user = userOnFakeClock();
@@ -2635,7 +2822,7 @@ function storedHit(searchId: string, input: SearchOpenedHitInput): Promise<Searc
  *  her login (`Dispatch-Login`) as every write of the page does. That read is held fresh, so the
  *  palette's own read of it sends nothing. */
 function signedInClient(): QueryClient {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
   queryClient.setQueryData(whoAmIQuery().queryKey, {
     event_head: "0",

@@ -1,17 +1,21 @@
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { withoutComments } from "@legion/proof-editor/raw-html";
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 
-import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
+import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import { drawsFailure, drawsLoading } from "../../api/read-failure";
+import { readerOf, requestQueryRead } from "../../api/read-purpose";
+import { useKeptReadError } from "../../api/read-retry";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { useAgents } from "../conversation/useAgents";
 import { readRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
 import { useAgentText } from "./AgentName";
+import { agentsQuery } from "./agent-registry";
 import { withBlock } from "./block-reference";
 import { headRefs } from "./head-refs";
 import { partyOfAddress } from "./party-mention";
@@ -462,6 +466,29 @@ export function useRefPicker({
     ...architectureQuery(componentProject),
     enabled: readsComponents,
   });
+  // The failure the components' read last saw, kept while it is read again: a 404 is an answer.
+  const architectureError = useKeptReadError(
+    architecture,
+    architectureQuery(componentProject).queryKey
+  );
+  // A typed key opens no scope of a person's read (`read-purpose.ts`). The picker's rows wait on
+  // its lists. So the picker asks for each list it starts reading, by its key, in the commit that
+  // starts reading them and before their observers enable them (`requestQueryRead`): each list is
+  // the person's read, and one a background read of the same list has left out - the shell's
+  // registry poll, another control's people, collaborators or components - goes at once as theirs.
+  const queryClient = useQueryClient();
+  useLayoutEffect(() => {
+    if (readsParties) {
+      requestQueryRead(queryClient, agentsQuery().queryKey);
+      requestQueryRead(queryClient, usersQuery().queryKey);
+    }
+    if (readsCollaborators) {
+      requestQueryRead(queryClient, issueCollaboratorsQuery(issueKey).queryKey);
+    }
+    if (readsComponents) {
+      requestQueryRead(queryClient, architectureQuery(componentProject).queryKey);
+    }
+  }, [componentProject, issueKey, queryClient, readsCollaborators, readsComponents, readsParties]);
   // The rows whose source is a list rather than the query: the parties, the people and the
   // components, built once per answer and filtered below. A keystroke changes the query alone,
   // so it re-runs no sort of the live registry and no date of a row it already has.
@@ -585,7 +612,7 @@ export function useRefPicker({
   const openedSession = openedParts?.kind === "documents" ? openedParts.session : undefined;
   const parts = useQuery({
     enabled: openedNode !== undefined,
-    queryFn: () => api.getReferences(openedNode ?? "", { kind: "part_of" }),
+    queryFn: (context) => readerOf(context).getReferences(openedNode ?? "", { kind: "part_of" }),
     queryKey: ["references", "to", openedNode, "part_of"],
   });
   const documents = useQuery({
@@ -626,26 +653,32 @@ export function useRefPicker({
   ) {
     setActiveId(active.id);
   }
+  // A read that stands failed is said to be unreachable while it is read again, not loading
+  // (`drawsFailure`, `drawsLoading`).
   const reads = [
     {
       asked: searching,
-      failed: search.isError,
-      pending: search.isPending || search.isPlaceholderData,
+      failed: drawsFailure(search),
+      pending: drawsLoading(search) || search.isPlaceholderData,
     },
-    { asked: readsCollaborators, failed: collaborators.isError, pending: collaborators.isPending },
-    { asked: readsUsers, failed: users.isError, pending: users.isPending },
+    {
+      asked: readsCollaborators,
+      failed: drawsFailure(collaborators),
+      pending: drawsLoading(collaborators),
+    },
+    { asked: readsUsers, failed: drawsFailure(users), pending: drawsLoading(users) },
     {
       asked: readsComponents,
       // A project with no architecture source answers 404 rather than an empty tree, which is
       // an answer and not a failure (`isSourceNotFound`).
-      failed: architecture.isError && !isSourceNotFound(architecture.error),
-      pending: architecture.isPending,
+      failed: drawsFailure(architecture) && !isSourceNotFound(architectureError),
+      pending: drawsLoading(architecture),
     },
-    { asked: openedNode !== undefined, failed: parts.isError, pending: parts.isPending },
+    { asked: openedNode !== undefined, failed: drawsFailure(parts), pending: drawsLoading(parts) },
     {
       asked: openedSession !== undefined,
-      failed: documents.isError,
-      pending: documents.isPending,
+      failed: drawsFailure(documents),
+      pending: drawsLoading(documents),
     },
   ];
   const waiting =

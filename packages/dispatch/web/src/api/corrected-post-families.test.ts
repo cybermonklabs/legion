@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { ID_AMBIGUOUS } from "@legion/contracts";
 import {
   type FetchStatus,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   type QueryKey,
   QueryObserver,
@@ -23,15 +23,17 @@ import {
   EDITED_AT,
   readAroundAFailedRefetch,
 } from "../__tests__/correction-feed";
+import { onFakeClock, tick } from "../__tests__/fake-clock";
 import { graphNode } from "../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../__tests__/message-fixture";
+import { api } from "../__tests__/shared-api";
 import { sentRequest } from "../__tests__/stop-late-write";
 import { stripComments } from "../__tests__/strip-comments";
 import { heldSends } from "../features/conversation/held-sends";
 import { saveCommentEdit } from "../features/conversation/send-request";
 import { useMarginItems } from "../features/margin/useMarginItems";
 import { replyRow } from "../features/threads/replies-fixture";
-import { ApiError, ambiguousItems, api } from "./client";
+import { ApiError, ambiguousItems, createApiClient, type ReadAdmission } from "./client";
 import {
   CORRECTED_POST_FAMILIES,
   markCorrectedPost,
@@ -41,6 +43,7 @@ import {
 import { useEventFeed } from "./event-feed";
 import { referenceTargetsQuery, whoAmIQuery } from "./queries";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
+import { promoteFetchOut, readerOf, readInBackground } from "./read-purpose";
 import type {
   Artifact,
   CommentWithTrees,
@@ -1273,7 +1276,7 @@ test("every family whose refusal a correction writes has its answers written too
 
 for (const row of ROWS) {
   test(`a delete writes its mark into ${row.family} (${JSON.stringify(row.key)}), and keeps none of the post's words in any field`, () => {
-    const client = new QueryClient();
+    const client = new DispatchQueryClient();
     client.setQueryData(row.key, row.answer);
     expect(JSON.stringify(client.getQueryData(row.key))).toContain(OLD_WORDS);
     markCorrectedPost(client, row.deleted ?? POST_DELETES[row.kind]);
@@ -1288,7 +1291,7 @@ for (const row of ROWS) {
   });
 
   test(`an edit writes its time into ${row.family} (${JSON.stringify(row.key)})`, () => {
-    const client = new QueryClient();
+    const client = new DispatchQueryClient();
     client.setQueryData(row.key, row.answer);
     markCorrectedPost(client, correction(row.kind, POST, true));
     const answer = client.getQueryData(row.key);
@@ -1322,7 +1325,7 @@ test("a delete empties the name of an issue's references row whose node is the p
     },
   ] as const;
   for (const { key, kind, list, read } of reads) {
-    const client = new QueryClient();
+    const client = new DispatchQueryClient();
     client.setQueryData(key, read());
     markCorrectedPost(client, POST_DELETES[kind]);
     const rows = client.getQueryData<IssueReferences>(key)?.[list];
@@ -1366,7 +1369,7 @@ function refusedItems(client: QueryClient): readonly IDCandidate[] | undefined {
 }
 
 test("references to: an edit writes its time, and a delete its mark, into a refusal of an id written short that lists the post, which stays a refusal and keeps none of the post's first line", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   await client
     .fetchQuery({ queryFn: () => Promise.reject(prefixRefusal()), queryKey: PREFIX_READ })
     .catch(() => undefined);
@@ -1406,7 +1409,7 @@ test("references to: an edit writes its time, and a delete its mark, into a refu
 // delete: the refusal it lands can list the post as it stood, so the delete is kept for that read
 // and written into the refusal as it lands, as into an answer such a read lands.
 test("references to: a refusal a read out at the delete lands takes the delete's mark", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const held = Promise.withResolvers<never>();
   const out = client
     .fetchQuery({ queryFn: () => held.promise, queryKey: PREFIX_READ })
@@ -1426,7 +1429,7 @@ test("references to: a refusal a read out at the delete lands takes the delete's
 // beside the read asked again: the cache holds the list as the delete left it while that read is
 // out.
 test("references to: a delete that arrives while a refused prefix is read again marks the refusal, which the cache holds while the read it asks again is out", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // How each read of the prefix asked so far is refused, in the order they were asked.
   const refusals: ((reason: unknown) => void)[] = [];
   const observer = new QueryObserver(client, {
@@ -1469,7 +1472,7 @@ test("references to: a delete writes its mark into an answer a refused prefix re
   const answer = { edges: [], node: graphNode({ id: POST, kind: "comment", text: OLD_WORDS }) };
   const later = Promise.withResolvers<never>();
   let asked = 0;
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(PREFIX_READ, answer);
   const page = new QueryObserver(client, {
     queryFn: () => {
@@ -1519,6 +1522,144 @@ test("references to: a delete writes its mark into an answer a refused prefix re
   }
 });
 
+/** A page's query client whose reads note, as each goes out, what it names itself for
+ *  (`Dispatch-Web-Read`), and are then held unanswered, so each stays out. Its budget of
+ *  background starts hands out none, as where the browser's storage refused it, and counts each
+ *  start a background read waits for. `watch` mounts a read of a query that reads through it. */
+function budgetlessReads() {
+  const sent: (string | null)[] = [];
+  let waited = 0;
+  const admitsNothing: ReadAdmission = {
+    admit: ({ signal }) => {
+      waited += 1;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      (_path, init) => {
+        sent.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+        return Promise.withResolvers<Response>().promise;
+      },
+      undefined,
+      undefined,
+      "initial",
+      admitsNothing
+    ),
+    defaultOptions: { queries: { retry: false } },
+  });
+  const stops: (() => void)[] = [];
+  return {
+    client,
+    done: () => {
+      for (const stop of stops) stop();
+      client.clear();
+    },
+    sent,
+    waited: () => waited,
+    watch: (queryKey: QueryKey, answer: unknown) => {
+      const observer = new QueryObserver(client, {
+        queryFn: (context) =>
+          readerOf(context)
+            .whoAmI()
+            .then(() => answer),
+        queryKey,
+        retryOnMount: false,
+        staleTime: Number.POSITIVE_INFINITY,
+      });
+      stops.push(observer.subscribe(() => {}));
+    },
+  };
+}
+
+// A correction written over a read out gives that read up and asks the query again
+// (`replaceQueryData`), and a person whose read it gave up waits on the read asked again: a
+// Retry, or a press that holds its control through its read. So that read is theirs, past a
+// budget of background starts that hands out none, and so is one asked in place of a background
+// read a person's read has met (`promoteFetchOut`). One the event gave up in place of a
+// background read no person's read has met stays a background read, which waits for that budget.
+test("a correction written over a person's read out asks it again as the person's read, and over a background read out as a background read, past a budget that admits nothing", async () => {
+  await onFakeClock(async () => {
+    const reads = budgetlessReads();
+    const theirs = ["issue-messages", "CORE-1"];
+    const nobodys = ["issue-messages", "CORE-2"];
+    const met = ["issue-messages", "CORE-3"];
+    const read: MessageRead = { message: messageOf(), replies: [] };
+    try {
+      for (const queryKey of [theirs, nobodys, met]) {
+        reads.client.setQueryData(queryKey, [read]);
+        reads.watch(queryKey, [read]);
+      }
+      void reads.client.invalidateQueries({ exact: true, queryKey: theirs });
+      void readInBackground(reads.client, () =>
+        reads.client.invalidateQueries({ exact: true, queryKey: nobodys })
+      );
+      void readInBackground(reads.client, () =>
+        reads.client.invalidateQueries({ exact: true, queryKey: met })
+      );
+      await tick(1_000);
+      const metQuery = reads.client.getQueryCache().find({ exact: true, queryKey: met });
+      if (metQuery === undefined) throw new Error("The cache holds no query of CORE-3's messages.");
+      promoteFetchOut(reads.client, metQuery);
+      await tick(1_000);
+      expect({ sent: reads.sent, waited: reads.waited() }).toEqual({
+        sent: ["interactive", "interactive"],
+        waited: 2,
+      });
+
+      markCorrectedPost(reads.client, correction("message", POST, false));
+      await tick(1_000);
+      expect({ sent: reads.sent, waited: reads.waited() }).toEqual({
+        sent: ["interactive", "interactive", "interactive", "interactive"],
+        waited: 3,
+      });
+    } finally {
+      reads.done();
+    }
+  });
+});
+
+// A refusal's correction gives up a read out of a refused prefix that holds no answer, and asks
+// the prefix again (`correctRefusal`). A person whose read it gave up waits on that read, so it
+// is theirs, past a budget of background starts that hands out none. One given up in place of a
+// background read stays a background read, which waits for that budget.
+test("references to: a delete that gives up a person's read of a refused prefix asks it again as the person's read, and a background read's as a background read, past a budget that admits nothing", async () => {
+  await onFakeClock(async () => {
+    const reads = budgetlessReads();
+    const theirs = PREFIX_READ;
+    const nobodys = ["references", "to", "dispatch://CORE-2/comment/5e6f7a8b"];
+    try {
+      for (const queryKey of [theirs, nobodys]) {
+        await reads.client
+          .fetchQuery({ queryFn: () => Promise.reject(prefixRefusal()), queryKey })
+          .catch(() => undefined);
+        reads.watch(queryKey, undefined);
+      }
+      void reads.client.invalidateQueries({ exact: true, queryKey: theirs });
+      void readInBackground(reads.client, () =>
+        reads.client.invalidateQueries({ exact: true, queryKey: nobodys })
+      );
+      await tick(1_000);
+      expect({ sent: reads.sent, waited: reads.waited() }).toEqual({
+        sent: ["interactive"],
+        waited: 1,
+      });
+
+      markCorrectedPost(reads.client, correction("comment", POST, false));
+      await tick(1_000);
+      expect({ sent: reads.sent, waited: reads.waited() }).toEqual({
+        sent: ["interactive", "interactive"],
+        waited: 2,
+      });
+      expect(refusedItems(reads.client)?.[0]?.deleted_at).toBe(DELETION.deleted_at);
+    } finally {
+      reads.done();
+    }
+  });
+});
+
 // The architect's ruling of 2026-11-20 07:52Z: an answer composed before a correction cannot take
 // the correction's mark out. A read already out when the delete arrives was asked before it, so
 // the feed puts the delete's mark over it (`replaceQueryData`): the read is given up in the same
@@ -1535,7 +1676,7 @@ test("an answer a read out at a delete lands with the post's words keeps the del
     if (reads === 2) return held.promise;
     return Promise.reject(new Error("the read failed"));
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const feed = correctionFeed(client);
   const hook = renderHook(
@@ -1619,7 +1760,7 @@ test("an issue's references read whose refetch fails after a linking comment's d
 test("a correction is kept only while a read out at its arrival is out", async () => {
   const list = ["issue-messages", "CORE-1"];
   const read: MessageRead = { message: messageOf(), replies: [] };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const held = Promise.withResolvers<MessageRead[]>();
   const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
   expect(client.getQueryState(list)?.fetchStatus).toBe("fetching");
@@ -1642,7 +1783,7 @@ test("a kept correction is written into the answer of a read it was kept for, an
   const list = ["issue-messages", "CORE-1"];
   const other = ["issue-messages", "CORE-2"];
   const read: MessageRead = { message: messageOf(), replies: [] };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const held = Promise.withResolvers<MessageRead[]>();
   const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
   markCorrectedPost(client, correction("message", POST, false));
@@ -1752,7 +1893,7 @@ test("a margin action refused after its comment's delete puts back no word of th
 test("an answer that lands carrying a later edit than a kept one keeps its own edit's time", async () => {
   const list = ["issue-messages", "CORE-1"];
   const later = "2026-11-20T00:45:00.5Z";
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData<MessageRead[]>(list, []);
   const held = Promise.withResolvers<MessageRead[]>();
   const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
@@ -1999,7 +2140,7 @@ test("a delete empties a cached event's anchor quote where its own event's is em
   };
   const pinned = ["events", "CORE-1", "margin-pinned", [POST]];
   const quoteAfter = (cached: string, deleted: string) => {
-    const client = new QueryClient();
+    const client = new DispatchQueryClient();
     client.setQueryData(pinned, [
       {
         ...commentEvent,
@@ -2033,7 +2174,7 @@ test("a delete empties a cached event's anchor quote where its own event's is em
 test("a delete empties a cached Inbox thread row's anchor quote where its own event's is empty, and keeps a quote of the document's text", () => {
   const rows = ["me", "replies", "inbox"];
   const rowAfter = (cached: string, deleted: string) => {
-    const client = new QueryClient();
+    const client = new DispatchQueryClient();
     client.setQueryData(rows, {
       limit: 20,
       offset: 0,

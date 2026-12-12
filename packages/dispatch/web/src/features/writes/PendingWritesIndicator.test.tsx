@@ -1,6 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -14,9 +14,11 @@ import {
 } from "../../__tests__/kept-sends-harness";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { answerSends } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import { ApiError, type WriteBounds, type WriteMethod } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -47,7 +49,7 @@ const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names an
 /** The shell's indicator over one app's write queue, which the test drives directly: the rows are
  *  the queue's, whichever surface made them. */
 function mountIndicator(): { client: QueryClient; unmount: () => void } {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -343,7 +345,7 @@ function ShellPage({ elsewhere }: { readonly elsewhere: boolean }): ReactNode {
 /** Mounts `ShellPage` over one app's write queue; answers the queue, what takes `Elsewhere` off
  *  the page, and the unmount. */
 function mountOnPage(): { dropElsewhere: () => void; unmount: () => void; writes: Writes } {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>

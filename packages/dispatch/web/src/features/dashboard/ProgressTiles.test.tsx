@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+
+import { DispatchQueryClient } from "../../api/query-client";
 
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
@@ -35,7 +36,7 @@ async function questionsList(
   const published = publishedNames(new Map(COUNTED.map((ask) => [reference(ask), words(ask)])), {
     cited: new Map(COUNTED.map((ask) => [reference(ask), { author }])),
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>

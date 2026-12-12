@@ -10,6 +10,7 @@ import { Link } from "react-router-dom";
 
 import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
 import { PinButton } from "../../components/PinButton";
@@ -601,7 +602,7 @@ export function AgentConversationPage({
         />
         {paneControls}
       </header>
-      {stored.isError ? (
+      {drawsFailure(stored) ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
           Could not load your messages with this session.
         </p>

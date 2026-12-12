@@ -1,12 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, Comment } from "../../api/types";
 import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -62,6 +63,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
         items: {
           actionFailure: undefined,
           answeredAsksPending: false,
+          answeredAsksRetrying: false,
           arriving: false,
           asksPending: false,
           commentsPending: false,
@@ -135,7 +137,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
   }
 });
 test("a document owner shows the Comments tab and comment composer only", () => {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -169,6 +171,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
           items: {
             actionFailure: undefined,
             answeredAsksPending: false,
+            answeredAsksRetrying: false,
             arriving: false,
             asksPending: false,
             commentsError: false,
@@ -283,7 +286,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
     }) as MediaQueryList) as typeof window.matchMedia;
   let closed = false;
   let sheetClosed = false;
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -312,6 +315,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
             items: {
               actionFailure: undefined,
               answeredAsksPending: false,
+              answeredAsksRetrying: false,
               arriving: false,
               asksPending: false,
               commentsError: false,
@@ -440,7 +444,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
     }) as MediaQueryList) as typeof window.matchMedia;
   const actions: Array<[string, string]> = [];
   const selections: string[] = [];
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -471,6 +475,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
             items: {
               actionFailure: undefined,
               answeredAsksPending: false,
+              answeredAsksRetrying: false,
               arriving: false,
               asksPending: false,
               commentsError: false,
@@ -609,7 +614,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
   });
   const getAsk = mockAskReads([ask]);
   const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -640,6 +645,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                 items: {
                   actionFailure: undefined,
                   answeredAsksPending: false,
+                  answeredAsksRetrying: false,
                   arriving: false,
                   asksPending: false,
                   commentsError: false,

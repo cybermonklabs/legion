@@ -2,16 +2,18 @@ import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
+import { standsFailed } from "../../../api/read-failure";
+import { readerOf } from "../../../api/read-purpose";
+import { useReadRetry } from "../../../api/read-retry";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { pageHeaderControl } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { drawsEdge } from "../../refs/ReferencedBy";
-import { EVENT_FRESH, referencesQuery, standsFailed } from "../../refs/reference-target";
+import { EVENT_FRESH, referencesQuery } from "../../refs/reference-target";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
+import { DetailsErrorLine, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
 import { useMarginDrawer } from "../margin-slot";
@@ -54,17 +56,24 @@ function useIssueItemWords(
 ): ReadonlyMap<string, string> {
   const asks = useQuery({
     enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listIssueAsks(issueKey, "all"),
+    queryFn:
+      issueKey === undefined
+        ? skipToken
+        : (context) => readerOf(context).listIssueAsks(issueKey, "all"),
     queryKey: ["asks", issueKey],
   });
   const comments = useQuery({
     enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listComments(issueKey),
+    queryFn:
+      issueKey === undefined ? skipToken : (context) => readerOf(context).listComments(issueKey),
     queryKey: ["comments", issueKey],
   });
   const messages = useQuery({
     enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listIssueMessages(issueKey),
+    queryFn:
+      issueKey === undefined
+        ? skipToken
+        : (context) => readerOf(context).listIssueMessages(issueKey),
     queryKey: ["issue-messages", issueKey],
   });
   return useMemo(
@@ -142,6 +151,7 @@ export function NodeReferences({
   // the Details drawer, which opens shut.
   const reading = open && (drawer === undefined || drawer.open);
   const query = useQuery({ ...referencesQuery(addressed), enabled: reading });
+  const read = useReadRetry(query, referencesQuery(addressed).queryKey);
   // The issue the focused row is of: a citing node of another issue, or of a project, says
   // which, as the old panel's "Comment · LAY-9" did; a citing item of this issue is named
   // by its words.
@@ -181,8 +191,9 @@ export function NodeReferences({
   // focus would fall to the page with it: it goes back to the list's own control instead, as
   // Unpin in Pinned hands it on (`IssuePins.tsx`). Retry is never disabled while it reads again,
   // since Chromium drops the focus of a focused button that turns disabled to the page, so a read
-  // that fails again leaves the focus on it; it reads busy then, and a press while the list is
-  // read joins that read rather than ending it and sending another (`retryRead`).
+  // that fails again leaves the focus on it; it reads busy while a read the reader waits on is
+  // out, and a press while the list is read joins that read and promotes it rather than ending it
+  // and sending another (`useReadRetry`).
   const retry = useRetryHandOff(() => toggle.current);
   // The failure line stands in place of the loading line while the read stands failed
   // (`standsFailed`).
@@ -217,12 +228,12 @@ export function NodeReferences({
           {failed ? (
             <div className="mt-1">
               <DetailsErrorLine
-                error={query.error}
+                error={read.error}
                 failure={query.errorUpdateCount}
                 message={ANSWER_LINES.references_unreadable}
-                onRetry={retryRead(query)}
+                onRetry={() => void read.retry()}
                 {...retry}
-                retrying={query.isFetching}
+                retrying={read.retrying}
               />
             </div>
           ) : null}

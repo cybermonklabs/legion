@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { type QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
@@ -13,15 +13,19 @@ import {
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
 import { answerSends, type SendAnswers } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import {
   ApiError,
-  api,
+  createApiClient,
   NetworkError,
+  type ReadAdmission,
   RequestTimeoutError,
   type WriteBounds,
   type WriteRequest,
 } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
+import { readerOf } from "../../api/read-purpose";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -38,7 +42,7 @@ import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
 /** A page's query client, signed in: the store stamps every write with this login at its press
  *  and resumes only this login's, as the app's does. */
 function signedIn(login = "alice"): QueryClient {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
   return client;
 }
@@ -1303,6 +1307,233 @@ test("two writes answered 401 at once while the sign-in check is out are each re
       expect(await second).toMatchObject({ status: 401 });
     } finally {
       stop();
+    }
+  });
+});
+
+// A write answered 401 holds its next attempt on the sign-in check it asks for again
+// (`askSignInAgain`), and no write waits for the browser's budget of background starts, so that
+// check is the person's read. Here the budget lets no background read start at all, as where the
+// browser's storage refused it: the check is sent at once and names `interactive`, and the write
+// lands on its next attempt.
+test("a write answered 401 reads the sign-in check again as the person's read, past a budget that admits nothing, and lands", async () => {
+  await onFakeClock(async () => {
+    const checks: (string | null)[] = [];
+    // Each background read waits for a start that never comes, until its read lets it go.
+    const admitsNothing: ReadAdmission = {
+      admit: ({ signal }) => {
+        const { promise, reject } = Promise.withResolvers<never>();
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        return promise;
+      },
+    };
+    const client = new DispatchQueryClient({
+      api: createApiClient(
+        async (_path, init) => {
+          checks.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+          return Response.json({ event_head: "0", kind: "user", login: "alice" });
+        },
+        undefined,
+        undefined,
+        "initial",
+        admitsNothing
+      ),
+      defaultOptions: { mutations: { retry: false } },
+    });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const whoami = new QueryObserver(client, {
+      queryFn: (context) => readerOf(context).whoAmI(),
+      queryKey: ["whoami"],
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    const stop = whoami.subscribe(() => {});
+    const writes = new Writes(client, keptTab().page(), memoryFiles());
+    try {
+      let attempts = 0;
+      let landed: unknown;
+      void statusWrite(writes, () => {
+        attempts += 1;
+        return attempts === 1
+          ? Promise.reject(new ApiError(401, { code: "UNAUTHENTICATED", error: "sign in again" }))
+          : Promise.resolve({ key: "CORE-1" });
+      }).then(
+        (answer) => {
+          landed = answer;
+        },
+        (error: unknown) => {
+          landed = error;
+        }
+      );
+      await tick(5_000);
+      expect({ attempts, checks, landed }).toEqual({
+        attempts: 2,
+        checks: ["interactive"],
+        landed: { key: "CORE-1" },
+      });
+    } finally {
+      stop();
+    }
+  });
+});
+
+/** A page's query client signed in as alice, whose reads note what each names itself for
+ *  (`Dispatch-Web-Read`) as it goes out. Its budget of background starts hands out none, as
+ *  where the browser's storage refused it, and counts each start a background read waits for.
+ *  It holds one mounted read, the sign-in check, which a landing reads again. */
+function budgetlessPage() {
+  const named: (string | null)[] = [];
+  let waited = 0;
+  const admitsNothing: ReadAdmission = {
+    admit: ({ signal }) => {
+      waited += 1;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      async (_path, init) => {
+        named.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+        return Response.json({ event_head: "0", kind: "user", login: "alice" });
+      },
+      undefined,
+      undefined,
+      "initial",
+      admitsNothing
+    ),
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const stop = new QueryObserver(client, {
+    queryFn: (context) => readerOf(context).whoAmI(),
+    queryKey: ["whoami"],
+    staleTime: Number.POSITIVE_INFINITY,
+  }).subscribe(() => {});
+  return { client, named, stop, waited: () => waited };
+}
+
+// A Retry is a person's press, though no press awaits the write it makes again. So what that
+// write's landing reads again is the person's read, which waits for no budget of background
+// starts. A write a reload took up has no press behind it, so what its landing reads again is a
+// background read, which waits for that budget. Here the budget hands out no start at all.
+test("a retried write's landing reads again as the person's past a budget that admits nothing, and a reload's resumed write's as a background read", async () => {
+  await onFakeClock(async () => {
+    const retried = budgetlessPage();
+    const reloaded = budgetlessPage();
+    const tab = keptTab();
+    keptEntry(tab, "kept-1", { status: "sending" });
+    const writes = new Writes(retried.client, keptTab().page(), memoryFiles());
+    const resumed = new Writes(reloaded.client, tab.page(), memoryFiles());
+    const send = spyOn(api, "send").mockResolvedValue({ key: "CORE-1" } as never);
+    try {
+      let refuse = true;
+      void statusWrite(writes, () =>
+        refuse ? Promise.reject(verdict) : Promise.resolve({ key: "CORE-1" })
+      ).catch(() => {});
+      await settle();
+      expect(row(writes)?.status).toBe("refused");
+      refuse = false;
+      writes.retry(row(writes)?.id ?? 0);
+      resumed.resume("alice");
+      await tick(1_000);
+      expect({ resumed: resumed.rows(), retried: writes.rows() }).toEqual({
+        resumed: [],
+        retried: [],
+      });
+      expect({
+        reloaded: { named: reloaded.named, waited: reloaded.waited() },
+        retried: { named: retried.named, waited: retried.waited() },
+      }).toEqual({
+        reloaded: { named: [], waited: 1 },
+        retried: { named: ["interactive"], waited: 0 },
+      });
+    } finally {
+      send.mockRestore();
+      retried.stop();
+      reloaded.stop();
+      writes.clear();
+      resumed.clear();
+      tab.close();
+    }
+  });
+});
+
+/** A landing whose refresh returns completion, as an Inbox composer's read-back does. */
+const readBackWrite = defineWriteKind<null>({
+  kept: (value): value is null => value === null,
+  landed: (client) => client.invalidateQueries({ queryKey: ["whoami"] }),
+  name: "test-read-back",
+  resume: () => attemptOf(patch, async () => ({ key: "CORE-1" })),
+});
+
+test("an async landing shares its read-back while a resumed write waits for background admission and a Retry reads interactively", async () => {
+  await onFakeClock(async () => {
+    const retried = budgetlessPage();
+    const reloaded = budgetlessPage();
+    const tab = keptTab();
+    keptEntry(tab, "kept-read-back", { status: "sending" }, patch, {
+      detail: null,
+      kind: readBackWrite.name,
+    });
+    const writes = new Writes(retried.client, keptTab().page(), memoryFiles());
+    const resumed = new Writes(reloaded.client, tab.page(), memoryFiles());
+    const completion = {
+      reloaded: { present: false, settled: false },
+      retried: { present: false, settled: false },
+    };
+    for (const [store, result] of [
+      [writes, completion.retried],
+      [resumed, completion.reloaded],
+    ] as const) {
+      store.onOutcome((outcome) => {
+        if (outcome.kind !== "landed") return;
+        result.present = outcome.readBack !== undefined;
+        void outcome.readBack?.then(() => {
+          result.settled = true;
+        });
+      });
+    }
+    try {
+      let refuse = true;
+      void writes
+        .run({
+          detail: null,
+          kind: readBackWrite,
+          label: "CORE-1 with read-back",
+          method: "PATCH",
+          presentation: "indicator",
+          write: attemptOf(patch, () =>
+            refuse ? Promise.reject(verdict) : Promise.resolve({ key: "CORE-1" })
+          ),
+        })
+        .catch(() => {});
+      await settle();
+      expect(row(writes)?.status).toBe("refused");
+      refuse = false;
+      writes.retry(row(writes)?.id ?? 0);
+      resumed.resume("alice");
+      await tick(1_000);
+      expect({ completion, reloaded: reloaded.named, retried: retried.named }).toEqual({
+        completion: {
+          reloaded: { present: true, settled: false },
+          retried: { present: true, settled: true },
+        },
+        reloaded: [],
+        retried: ["interactive"],
+      });
+      expect({ reloaded: reloaded.waited(), retried: retried.waited() }).toEqual({
+        reloaded: 1,
+        retried: 0,
+      });
+    } finally {
+      retried.stop();
+      reloaded.stop();
+      retried.client.clear();
+      reloaded.client.clear();
+      writes.clear();
+      resumed.clear();
+      tab.close();
     }
   });
 });

@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import type { LegionRole, LegionStepRole } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
 import { CollaboratorsTab, collaboratorSections } from "./CollaboratorsTab";
 
@@ -67,7 +68,7 @@ function renderTab(
 ) {
   const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(collaborators);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([...agents]);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const tab = <CollaboratorsTab issueKey="CORE-1" />;
   const view = render(
     <MemoryRouter>

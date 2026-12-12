@@ -17,6 +17,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Link } from "react-router-dom";
 
 import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
 import type { IssueSummary, UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { useOpenedGroups } from "../../components/CappedGroup";
@@ -937,10 +938,11 @@ export function IssueBoard({
         <ParentStatusDialog question={question} />
       </>
     );
-  const body = issues.isPending ? (
-    <LoadingSkeleton label="Loading board" />
-  ) : issues.isError ? (
+  const boardFailed = issues.isError || standsFailed(issues);
+  const body = boardFailed ? (
     <p className={textSecondaryOnSurface}>Could not load board.</p>
+  ) : issues.isPending ? (
+    <LoadingSkeleton label="Loading board" />
   ) : (
     <section aria-label="Project board" className="min-w-0" ref={boardRef}>
       {error === undefined ? null : (

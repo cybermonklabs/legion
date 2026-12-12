@@ -1,12 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { projectIssuesQueryKey } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, IssueClaim, IssueSummary } from "../../api/types";
 import { useIssueFilters } from "./issue-filters";
 
@@ -67,7 +68,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
 }
 
 function renderFilters(initialEntry = "/projects/CORE") {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderHook(() => useIssueFilters(), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(

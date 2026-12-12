@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 
 import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -156,6 +157,7 @@ export function IssuePriorityLine({
     ...prioritiesQuery(),
     enabled: open || advances.length > 0,
   });
+  const prioritiesFailed = drawsFailure(priorities);
   const rows = useMemo(() => priorities.data?.priorities ?? [], [priorities.data]);
   const places = useMemo(() => priorityPlaces(rows), [rows]);
   // A priority's order and title, as the picker offers it and the new issue page names it.
@@ -281,7 +283,7 @@ export function IssuePriorityLine({
       chevron={false}
       disabled={disabled}
       emptyMessage={
-        priorities.isPending
+        priorities.isPending && !prioritiesFailed
           ? (page?.ANSWER_LINES.loading_priorities ?? "Loading priorities…")
           : "No priority to choose."
       }
@@ -340,7 +342,7 @@ export function IssuePriorityLine({
   // is a row of Details inside `NoTooltips` or the Advances row of today's issue header's Details.
   const refusals = (
     <>
-      {priorities.isError ? (
+      {prioritiesFailed ? (
         <span
           className={`${page === null ? "max-w-full [overflow-wrap:anywhere] " : ""}text-xs ${failed}`}
           role="alert"

@@ -1,5 +1,4 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -7,8 +6,9 @@ import { type ReactNode, useState } from "react";
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskWithTrees } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
@@ -61,7 +61,7 @@ const plainText: AskTextRenderer = (text) => <p>{text.markdown}</p>;
 /** Draws `node` with the reader signed in as `alice`, a fact the shell's cache already holds, so
  *  nothing is read for it. */
 function draw(node: ReactNode) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -958,7 +958,7 @@ test("after a failed rewrite press, an ask read with a later rewrite shows that 
   const user = userEvent.setup();
   const rewrite = mock(() => Promise.reject(new Error("Quota exceeded")));
   const initial = openAsk();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

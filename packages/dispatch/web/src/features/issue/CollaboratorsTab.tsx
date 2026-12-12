@@ -4,6 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   IssueCollaboratorAgent,
   IssueCollaboratorLegionAgent,
@@ -119,17 +121,18 @@ function Worked({
  */
 export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode {
   const query = useQuery(issueCollaboratorsQuery(issueKey));
-  if (query.isPending) {
-    return <p className={textMutedOnCanvas}>Loading collaborators…</p>;
-  }
-  if (query.isError) {
+  const retry = useReadRetry(query, issueCollaboratorsQuery(issueKey).queryKey);
+  if (query.isError || standsFailed(query)) {
     return (
       <QueryError
         message="Couldn't load who worked this issue."
-        onRetry={() => void query.refetch()}
-        retrying={query.isFetching}
+        onRetry={() => void retry.retry()}
+        retrying={retry.retrying}
       />
     );
+  }
+  if (query.isPending) {
+    return <p className={textMutedOnCanvas}>Loading collaborators…</p>;
   }
   const collaborators = query.data;
   const sections = collaboratorSections(collaborators);

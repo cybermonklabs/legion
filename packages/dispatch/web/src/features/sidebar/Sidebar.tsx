@@ -2,13 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "react-router-dom";
 
-import { api } from "../../api/client";
 import {
   inboxQuery,
   prioritySummaryQuery,
   projectsQuery,
   userAgentStateQuery,
 } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
 import type { AuthenticatedUser } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
@@ -206,7 +207,7 @@ export function Sidebar({
   const inbox = useQuery(inboxQuery());
   const pinned = useQuery({
     queryKey: ["issues", "pinned"],
-    queryFn: () => api.listIssues({ pinned: true }),
+    queryFn: (context) => readerOf(context).listIssues({ pinned: true }),
   });
   const projects = useQuery(projectsQuery());
   // The number beside Priorities (INFRA-2947, R8): the two faults added - the work in flight
@@ -252,6 +253,21 @@ export function Sidebar({
       </button>
     );
 
+  if (
+    inbox.isError ||
+    pinned.isError ||
+    projects.isError ||
+    standsFailed(inbox) ||
+    standsFailed(pinned) ||
+    standsFailed(projects)
+  ) {
+    return (
+      <>
+        {hideControl}
+        <p className={`mt-8 text-sm ${railDangerText}`}>Could not load navigation.</p>
+      </>
+    );
+  }
   if (inbox.isPending || pinned.isPending || projects.isPending) {
     return (
       <>
@@ -262,14 +278,6 @@ export function Sidebar({
         <p className={`mt-8 text-sm ${railMutedText}`} data-inbox-count-pending="">
           Loading navigation…
         </p>
-      </>
-    );
-  }
-  if (inbox.isError || pinned.isError || projects.isError) {
-    return (
-      <>
-        {hideControl}
-        <p className={`mt-8 text-sm ${railDangerText}`}>Could not load navigation.</p>
       </>
     );
   }

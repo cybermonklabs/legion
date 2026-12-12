@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts/github-repository-names";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { onlineManager, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the focus that arms the lazy read of the project list, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -11,12 +11,23 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { rowsAsTyped, serverTakes } from "../../__tests__/repository-rows";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, createApiClient, type ReadAdmission } from "../../api/client";
+import { issueCoverageQuery, projectsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import {
+  openInteractiveScope,
+  READ_SCOPE_QUIET_MS,
+  readInBackground,
+  watchReadGestures,
+} from "../../api/read-purpose";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
@@ -153,7 +164,7 @@ function renderControl(
   if (failFirstRead) {
     listProjects.mockRejectedValueOnce(new Error("the network dropped the read"));
   }
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData<IssueDetails>(detailKey, {
@@ -392,7 +403,7 @@ test("RepoControl sends the clear alone when a repository was typed first", asyn
 // held to the shared table of the server's rule: the pattern checks the value as typed.
 test("RepoControl's pattern, as a browser compiles it, takes exactly the rows the server takes", () => {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -432,7 +443,7 @@ test.each(rowsAsTyped)(
       resolved_repo: stored ?? "acme/widgets",
     });
     const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
     const user = userEvent.setup();
@@ -1138,4 +1149,218 @@ test("RepoControl draws what Dispatch stored once its host is told, when the pic
     unmount();
     patchIssue.mockRestore();
   }
+});
+
+// The project list is read once a reader points at the control. A pointer entering is no press,
+// so no scope of a person's is open then: the read still goes as the person's, whether it is new
+// or a background read already waiting for a start that the budget never hands out.
+for (const entry of ["cold pointer entry", "joining a queued projects read"] as const) {
+  test(`read ownership: RepositoryList lists its suggestion through an interactive read on ${entry} while admission stays shut`, async () => {
+    await onFakeClock(async () => {
+      const sent: { path: string; read: string | null }[] = [];
+      const listed = Promise.withResolvers<Response>();
+      let claims = 0;
+      const admission: ReadAdmission = {
+        admit: ({ signal }) => {
+          claims += 1;
+          const { promise, reject } = Promise.withResolvers<never>();
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          return promise;
+        },
+      };
+      const client = new DispatchQueryClient({
+        api: createApiClient(
+          async (input, init) => {
+            const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+            sent.push({ path: String(input), read });
+            return listed.promise;
+          },
+          undefined,
+          undefined,
+          "initial",
+          admission
+        ),
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+      const view = render(
+        <QueryClientProvider client={client}>
+          <RepoControl
+            issueKey={issue.key}
+            project="CORE"
+            repo={null}
+            resolvedRepo="acme/widgets"
+          />
+        </QueryClientProvider>
+      );
+      const user = userOnFakeClock();
+      try {
+        // An earlier press's scope, closed by its quiet wait.
+        openInteractiveScope(client);
+        await tick(READ_SCOPE_QUIET_MS * 2);
+        expect(client.getQueryState(projectsQuery().queryKey)?.fetchStatus).toBe("idle");
+        const asked = claims + (entry === "joining a queued projects read" ? 2 : 1);
+        act(() => {
+          readInBackground(client, () => {
+            void client.prefetchQuery(issueCoverageQuery("CORE-2"));
+            if (entry === "joining a queued projects read") {
+              void client.prefetchQuery(projectsQuery());
+            }
+          });
+        });
+        await onRealTurns(() => claims === asked, "the background reads waiting for a start");
+        expect(sent).toEqual([]);
+
+        await user.hover(trigger());
+        await tick(0);
+        expect(sent, "pointer entry sent no project list read as the person's").toEqual([
+          { path: "/api/v1/projects", read: "interactive" },
+        ]);
+        await user.click(trigger());
+        await act(async () => {
+          listed.resolve(Response.json(projects));
+        });
+        await tick(100, 25);
+        expect(screen.getByRole("option", { name: "acme/widgets" })).toBeInTheDocument();
+
+        // The list is kept for the session: it opens again from the cache with no further read,
+        // and the read nobody asked for stays the page's own.
+        await user.keyboard("{Escape}");
+        await tick(READ_SCOPE_QUIET_MS * 2);
+        await user.click(trigger());
+        expect(screen.getByRole("option", { name: "acme/widgets" })).toBeInTheDocument();
+        expect(sent).toEqual([{ path: "/api/v1/projects", read: "interactive" }]);
+        expect(client.getQueryState(issueCoverageQuery("CORE-2").queryKey)?.fetchStatus).toBe(
+          "fetching"
+        );
+      } finally {
+        await act(async () => {
+          listed.resolve(Response.json([]));
+          view.unmount();
+          client.clear();
+        });
+      }
+    });
+  });
+}
+
+// Offline, the same reach enables the project list's read, and the network pauses that read's
+// first fetch before its function runs or names a purpose. It is still the read the person
+// reached for once the network returns, after the reach's quiet wait has passed twice over: it
+// goes out at once as the person's, not as a background read waiting for a start that the budget
+// never hands out, while the page's own read still waits.
+test("read ownership: RepositoryList lists its suggestion through an interactive read on offline cold pointer entry once the network returns while admission stays shut", async () => {
+  await onFakeClock(async () => {
+    const sent: { path: string; read: string | null }[] = [];
+    const listed = Promise.withResolvers<Response>();
+    let claims = 0;
+    const admission: ReadAdmission = {
+      admit: ({ signal }) => {
+        claims += 1;
+        const { promise, reject } = Promise.withResolvers<never>();
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        return promise;
+      },
+    };
+    const client = new DispatchQueryClient({
+      api: createApiClient(
+        async (input, init) => {
+          const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+          sent.push({ path: String(input), read });
+          return listed.promise;
+        },
+        undefined,
+        undefined,
+        "initial",
+        admission
+      ),
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    // The page watches presses from before its provider mounts, as `main.tsx` does.
+    const stopWatching = watchReadGestures(client, window);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <RepoControl issueKey={issue.key} project="CORE" repo={null} resolvedRepo="acme/widgets" />
+      </QueryClientProvider>
+    );
+    const user = userOnFakeClock();
+    try {
+      // An earlier press's scope, closed by its quiet wait.
+      openInteractiveScope(client);
+      await tick(READ_SCOPE_QUIET_MS * 2);
+      const target = client
+        .getQueryCache()
+        .find({ exact: true, queryKey: projectsQuery().queryKey });
+      if (target === undefined) throw new Error("the control's project list query is missing");
+      expect(target.state.data).toBeUndefined();
+      expect(target.state.fetchStatus).toBe("idle");
+      expect(target.promise).toBeUndefined();
+      expect(sent).toEqual([]);
+      // The page's own read asks for its start while the network is still up.
+      const asked = claims + 1;
+      act(() => {
+        readInBackground(client, () => {
+          void client.prefetchQuery(issueCoverageQuery("CORE-2"));
+        });
+      });
+      await onRealTurns(() => claims === asked, "the background read waiting for a start");
+      expect(sent).toEqual([]);
+
+      act(() => {
+        window.dispatchEvent(new Event("offline"));
+        onlineManager.setOnline(false);
+      });
+      await user.hover(trigger());
+      await tick(0);
+      // The reach enabled the query's own observer, whose first fetch names no purpose and waits
+      // for the network before its function runs.
+      const out = target.promise;
+      expect(out).toBeDefined();
+      expect(target.state.fetchStatus).toBe("paused");
+      expect(target.state.fetchMeta).toBeNull();
+      await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+      expect(target.promise).toBe(out);
+      expect(target.state.fetchStatus).toBe("paused");
+      expect(sent).toEqual([]);
+      expect(claims).toBe(asked);
+      expect(client.getQueryState(issueCoverageQuery("CORE-2").queryKey)?.fetchStatus).toBe(
+        "fetching"
+      );
+
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+        onlineManager.setOnline(true);
+      });
+      await tick(0);
+      expect(
+        sent,
+        "the offline reach's projects read did not send as the person's once the network returned"
+      ).toEqual([{ path: "/api/v1/projects", read: "interactive" }]);
+      expect(target.promise).toBe(out);
+      await user.click(trigger());
+      await act(async () => {
+        listed.resolve(Response.json(projects));
+      });
+      await tick(100, 25);
+      expect(screen.getByRole("option", { name: "acme/widgets" })).toBeInTheDocument();
+
+      // The list is kept for the session: it opens again from the cache with no further read,
+      // and the read nobody asked for stays the page's own.
+      await user.keyboard("{Escape}");
+      await tick(READ_SCOPE_QUIET_MS * 2);
+      await user.click(trigger());
+      expect(screen.getByRole("option", { name: "acme/widgets" })).toBeInTheDocument();
+      expect(sent).toEqual([{ path: "/api/v1/projects", read: "interactive" }]);
+      expect(client.getQueryState(issueCoverageQuery("CORE-2").queryKey)?.fetchStatus).toBe(
+        "fetching"
+      );
+    } finally {
+      await act(async () => {
+        stopWatching();
+        listed.resolve(Response.json([]));
+        view.unmount();
+        client.clear();
+        onlineManager.setOnline(true);
+      });
+    }
+  });
 });

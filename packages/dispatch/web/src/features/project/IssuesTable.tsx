@@ -2,6 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { userStateQuery } from "../../api/queries";
+import { drawsFailure, standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
   DataTable,
@@ -248,6 +250,7 @@ export function IssuesTable({
   const { attachAbove, boxWidth, responsive } = layout;
   const flags = useIssueFilters();
   const userState = useQuery(userStateQuery());
+  const userStateRetry = useReadRetry(userState, userStateQuery().queryKey);
   const [selection, setSelection] = useState<RowSelectionState>({});
   // The issue the reader marked last - by its own checkbox, or `x` on its row: where the focus
   // goes when the bar goes with it (`returnFocus`, below). A select-all marks no row of the
@@ -281,6 +284,7 @@ export function IssuesTable({
     all,
     allItems,
     ancestry,
+    ancestryRetry,
     doneLoaded,
     epics,
     everyIssue,
@@ -288,8 +292,12 @@ export function IssuesTable({
     listingError,
     missingParents,
   } = useIssueTableItems(listing, { wantsDone, registry });
-  const loading = issues.isPending || userState.isPending;
-  const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
+  // A read that failed holding no answer stands failed while it is read again (`standsFailed`):
+  // the table goes on saying so, and draws no skeleton in its place.
+  const issuesFailed = standsFailed(issues);
+  const stateFailed = drawsFailure(userState);
+  const loading = (issues.isPending && !issuesFailed) || (userState.isPending && !stateFailed);
+  const failed = !loading && (issuesFailed || stateFailed);
   const loaded = !loading && !failed;
   // A listing read in pages draws its first page as soon as it is in, in the server's order,
   // while its whole read is out (`useListingRead`). What waits for that read is `AllInContext`'s
@@ -591,7 +599,7 @@ export function IssuesTable({
   const unreadableAncestors =
     missingParents.length === 0
       ? 0
-      : ancestry.isError
+      : drawsFailure(ancestry)
         ? missingParents.length
         : (ancestry.data?.unreadable.length ?? 0);
   const pageCount = table.getPageCount();
@@ -665,7 +673,7 @@ export function IssuesTable({
                   aria-label={
                     closedMissing ? "Retry loading closed issues" : "Retry loading issues"
                   }
-                  onClick={() => void listingError.refetch()}
+                  onClick={() => void listingError.retry()}
                 >
                   Retry
                 </button>
@@ -676,12 +684,12 @@ export function IssuesTable({
                 Could not load {unreadableAncestors}{" "}
                 {unreadableAncestors === 1 ? "ancestor" : "ancestors"}; affected rows show Unknown
                 epic.{" "}
-                <button type="button" onClick={() => void ancestry.refetch()}>
+                <button type="button" onClick={() => void ancestryRetry.retry()}>
                   Retry loading ancestors
                 </button>
               </p>
             ) : null}
-            {wantsDone && everyIssue.isPending ? (
+            {wantsDone && everyIssue.isPending && !standsFailed(everyIssue) ? (
               <p aria-live="polite" className={textMutedOnCanvas}>
                 Loading closed issues…
               </p>
@@ -795,9 +803,9 @@ export function IssuesTable({
           <button
             type="button"
             onClick={() => {
-              void issues.refetch();
-              void userState.refetch();
-              if (missingParents.length) void ancestry.refetch();
+              void issues.retry();
+              void userStateRetry.retry();
+              if (missingParents.length) void ancestryRetry.retry();
             }}
           >
             Retry loading issues

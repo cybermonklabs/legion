@@ -3,7 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
+import { drawsFailure } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -510,23 +513,25 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   const artifacts = useQuery({
     enabled: issueKey !== undefined,
     queryKey: ["artifacts", issueKey],
-    queryFn: () => {
+    queryFn: (context) => {
       if (issueKey === undefined) {
         throw new Error("Artifact list requires an issue route.");
       }
-      return api.listArtifacts(issueKey);
+      return readerOf(context).listArtifacts(issueKey);
     },
   });
+  const referencesKey = ["issue", issueKey, "references"];
   const references = useQuery({
     enabled: issueKey !== undefined,
-    queryKey: ["issue", issueKey, "references"],
-    queryFn: () => {
+    queryKey: referencesKey,
+    queryFn: (context) => {
       if (issueKey === undefined) {
         throw new Error("Issue references require an issue route.");
       }
-      return api.getIssueReferences(issueKey);
+      return readerOf(context).getIssueReferences(issueKey);
     },
   });
+  const referencesRetry = useReadRetry(references, referencesKey);
   const orderedArtifacts = useMemo(
     () =>
       [...(artifacts.data ?? [])].sort((left, right) => {
@@ -568,11 +573,11 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Open an issue to view its artifacts.</p>
     );
   }
+  if (drawsFailure(artifacts)) {
+    return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
+  }
   if (artifacts.isPending) {
     return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
-  }
-  if (artifacts.isError) {
-    return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
   }
 
   const actions: BarActionProps[] = [
@@ -602,13 +607,14 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         </p>
       )}
       {/* A references read that fails - a read cut at the server's bound among them, which the
-          shared retry policy leaves to this Retry - says so rather than hiding the section. */}
-      {references.isError ? (
+          shared retry policy leaves to this Retry - says so rather than hiding the section, and
+          goes on saying so while it is read again (`standsFailed`). */}
+      {drawsFailure(references) ? (
         <QueryError
-          error={references.error}
-          message={`References unavailable: ${apiErrorMessage(references.error, "the read failed")}`}
-          onRetry={() => void references.refetch()}
-          retrying={references.isFetching}
+          error={referencesRetry.error}
+          message={`References unavailable: ${apiErrorMessage(referencesRetry.error, "the read failed")}`}
+          onRetry={() => void referencesRetry.retry()}
+          retrying={referencesRetry.retrying}
         />
       ) : references.data === undefined ? null : (
         <References references={references.data} />

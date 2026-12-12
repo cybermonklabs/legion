@@ -6,7 +6,7 @@
 
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   useInfiniteQuery,
   useQuery,
@@ -23,9 +23,10 @@ import {
   answerInboxDismisses,
   answerInboxDismissesByType,
 } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -73,7 +74,7 @@ afterEach(() => {
  *  thread read (`seedInbox`). The refetch a landed press triggers is answered from the same
  *  rows. */
 function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

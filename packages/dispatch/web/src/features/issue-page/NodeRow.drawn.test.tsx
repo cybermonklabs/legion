@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -15,7 +15,8 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Agent,
@@ -197,7 +198,7 @@ function renderRow(
     published?: PublishedReferences;
   } = {}
 ) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   if (parties !== undefined) knowParties(queryClient, parties);
   const row = (node: TreeNode, names: PublishedReferences | undefined) => (
     <QueryClientProvider client={queryClient}>
@@ -400,7 +401,7 @@ test("an agent's decision draws the session its entry names as its decider, by t
     state: "live",
     title,
   };
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(agentsQuery().queryKey, [registered]);
   const drawn = (made: Decision) => {
     const id = blockNodeId(SPEC_SLUG, made.block_id);
@@ -1192,7 +1193,7 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
     status: "in_progress",
     title: "Drain the queue",
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const body = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
@@ -1280,7 +1281,7 @@ test("a whole document reads alike in a plain line and a link, and by the page's
     status: "todo",
     title,
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const body = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
@@ -1326,7 +1327,7 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
   const issue = issueDetails();
   // Every read of the page but the names', answered: a decision of the issue ties to the spec,
   // and its words cite it.
-  const reads = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const tie = shaped(spec);
   const made = decision("d1", {
     links: [{ ...tie, to: { ...tie.to, kind: "artifact" } }],
@@ -1397,7 +1398,7 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
     // The row under the page's names, and the same row under none, whose line reads its own.
     const fed = renderRow(row, { body: false, published });
     const own = renderRow(row, { body: false });
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const body = render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
@@ -1721,7 +1722,7 @@ test("a press inside a row does not scroll the page under it, and a key's focus 
     new DOMRect(0, -24, 400, 300)
   );
   const drawn = node({ id: "comment-1", type: "comment" });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const draw = () =>
     render(
       <QueryClientProvider client={queryClient}>
@@ -2368,7 +2369,7 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
     statuses: new Map(),
     unnamed: new Set(),
   };
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   // The reads the page's writer makes (`outline-writer.tsx`), answered before it mounts.
@@ -2434,14 +2435,13 @@ test("the read's names are named as chips once per answer, not once per row", as
     };
     const target = "dispatch://CORE-1/spec#b-r0";
     const text = `It follows ${target}.`;
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const view = render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
           <ReferenceNamesProvider>
             <Named published={published}>
               {Array.from({ length: 20 }, (_unused, at) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: twenty rows of one text.
                 <RowText key={at} markdown={text} tree={readingOf(text)} />
               ))}
             </Named>
@@ -2483,7 +2483,7 @@ test("an ambiguous short reference in a node's words is drawn as written with no
   });
   for (const tree of [readingOf(text), undefined]) {
     const drawn = tree === undefined ? "from the page's parse" : "from their reading";
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const view = render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
@@ -2537,7 +2537,7 @@ test("a node's words name an edited post with its mark, and a deleted one by its
   const unnamed = CONTROL_LABELS.unnamed_author;
   for (const tree of [displayTree(text), undefined]) {
     const drawn = tree === undefined ? "as stored" : "from their reading";
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const view = render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
@@ -2593,7 +2593,7 @@ function drawWordsAt(
   names: ReadonlyMap<string, string>,
   parties: Parties = {}
 ) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   knowParties(queryClient, parties);
   const published = publishedNames(names);
   const view = render(
@@ -3012,7 +3012,7 @@ test("an option's press keeps the focus, and only a waiting question's are in th
     });
   // Each option's words are drawn by the renderer, which reads what they cite through the query
   // client, so the options are drawn under one, as the page draws them.
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const drawOptions = (waiting: boolean) =>
     render(
       <QueryClientProvider client={queryClient}>
@@ -3067,7 +3067,7 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
   const writer = { answer: undefined, pick: () => {} } as unknown as OutlineWriter;
   const drawOptions = (answering: OutlineWriter | undefined, tabStops: boolean) => {
     // The reference names CORE-7, whose summary the cache holds, so it resolves at once.
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(["issue-summary", "CORE-7"], {
       documents: [],
       key: "CORE-7",
@@ -3200,7 +3200,7 @@ function RowOpenedByFocus({ drawn }: { drawn: TreeNode }): ReactNode {
 // never presses twice.
 test("a press on an option of a closed row picks it and opens the row in one", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   for (const key of [
@@ -3290,7 +3290,7 @@ function focusedControls(
   withWriter: boolean,
   ownAnswer = false
 ): { acts: string[]; copy: boolean } {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   for (const key of [
@@ -3433,7 +3433,7 @@ test("a deleted comment's or message's focused row draws no Reply, and still Cop
 // Part G's R16: while a send of the line's own is out, a press that would set the line to
 // something else is refused, as a Reply is, so the line keeps the reply that send answers.
 test("while the line's send is out, Answer, an option, Edit and the issue's Reply keep its reply", () => {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

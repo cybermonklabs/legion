@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -78,7 +78,7 @@ function PagedList({
  *  the list again with other items, and with `names` where it is given, under the same
  *  providers. */
 function drawList(items: readonly WaitingItem[], page: DashboardPage) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const list = (shown: readonly WaitingItem[], names: DashboardNames) => (
     <MemoryRouter>
       <AppProviders client={client}>
@@ -124,7 +124,7 @@ test("a stale approval draws the chip with the version approved and the newer on
     id: document.id,
     kind: "stale",
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>
@@ -231,7 +231,7 @@ test("on today's page an ask withdrawn elsewhere while its answer box holds the 
     issue_key: ISSUE.key,
   } satisfies IssueAskRow;
   const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const page = (items: readonly WaitingItem[]) => (
     <MemoryRouter>
       <AppProviders client={client}>

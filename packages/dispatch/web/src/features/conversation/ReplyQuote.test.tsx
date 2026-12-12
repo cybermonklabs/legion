@@ -1,10 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { ReplyBlock } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { passageItem, ReplyQuote } from "./ReplyQuote";
 
@@ -30,7 +31,7 @@ const passage: ReplyBlock = {
 async function expectQuote(props: ComponentProps<typeof ReplyQuote>, text: string): Promise<void> {
   const view = render(
     <MemoryRouter>
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={new DispatchQueryClient()}>
         <ReplyQuote {...props} />
       </QueryClientProvider>
     </MemoryRouter>
@@ -82,7 +83,7 @@ test("a passage belongs to the item its node names, which can be another reply i
 test("a quote of a deleted parent says so in place of the parent's text", async () => {
   const view = render(
     <MemoryRouter>
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={new DispatchQueryClient()}>
         <ReplyQuote
           author={planner}
           deleted={{ at: "2026-09-09T03:00:00Z", by: { id: "Planner", kind: "user" } }}
@@ -123,7 +124,7 @@ test("a quote of a session's post names its author from the cache and reads no r
   const draw = (agentNames?: "cache") =>
     render(
       <MemoryRouter>
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={new DispatchQueryClient()}>
           <ReplyQuote
             {...(agentNames === undefined ? {} : { agentNames })}
             author={session}

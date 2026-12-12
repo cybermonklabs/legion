@@ -1,7 +1,6 @@
 import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 
-import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
   artifactBlocksQuery,
@@ -11,10 +10,13 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetries } from "../../api/read-retry";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-target";
 import {
   buildIssueTree,
   type DocumentBlocks,
@@ -31,6 +33,7 @@ import {
   blocksUnreadable,
   type FailedRead,
   failedLines,
+  type LineRetry,
   NO_FAILED_READS,
   SOURCE_LINES,
 } from "./tree-read-state";
@@ -114,11 +117,11 @@ export interface NamesFailure {
    *  a new failure, and the line draws its alert again only then. It is no read's own
    *  `errorUpdateCount`. */
   readonly failure: number;
-  /** Asks again each names read that holds no answer under its set of addresses (its own
-   *  `refetch`), and no other read. */
+  /** Asks again each names read that holds no answer under its set of addresses, as the reader's
+   *  read, joining and promoting a fetch of it out (`useReadRetries`), and no other read. */
   readonly retry: () => void;
-  /** Whether one of those reads runs, again or under a new set of addresses (TanStack Query's
-   *  `isFetching`). */
+  /** Whether one of those reads runs as a read the reader waits on, again or under a new set of
+   *  addresses (`useReadRetries`). */
   readonly retrying: boolean;
   /** Whether the line speaks: not where it stands again for a failure it already said. */
   readonly speaks: boolean;
@@ -239,7 +242,7 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
 export const issueCommentsQuery = (key: string) =>
   queryOptions({
     queryKey: ["comments", key],
-    queryFn: () => api.listComments(key),
+    queryFn: (context) => readerOf(context).listComments(key),
   });
 
 /** The issue's messages as the tree reads them (`listIssueMessages`), under the key the feed's
@@ -247,7 +250,7 @@ export const issueCommentsQuery = (key: string) =>
 export const issueMessagesQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue-messages", key],
-    queryFn: () => api.listIssueMessages(key),
+    queryFn: (context) => readerOf(context).listIssueMessages(key),
   });
 
 /**
@@ -282,6 +285,20 @@ export const issueMessagesQuery = (key: string) =>
  */
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;
+  // Each failed line's Retry is the reader's read of that read alone, which joins a fetch of it
+  // out and promotes it (`useReadRetries`). It is made once for each read's observer, whose
+  // `refetch` is one function for as long as the read is observed, so a line that says the same
+  // is the same value. The names line's Retry goes through the same Retries (`namesFailure`).
+  const retries = useReadRetries();
+  const [presses] = useState(() => new WeakMap<object, () => void>());
+  const lineRetry: LineRetry = (queryKey, read) => {
+    let retry = presses.get(read.refetch);
+    if (retry === undefined) {
+      retry = () => void retries.retry(queryKey, read.refetch);
+      presses.set(read.refetch, retry);
+    }
+    return { retry, retrying: retries.retrying(queryKey, read.isFetching) };
+  };
   // Every read here takes `EVENT_FRESH`: events refresh it, and a slot mounted again reads
   // nothing.
   // The page's stage mounts the tree's slot again on every press of a view, so under the app's
@@ -307,6 +324,17 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // hold another set reads again under a key of its own, and only a change under an address the
   // tree already names needs a rule. No rule names `["whoami"]`, which the tree reads with
   // `EVENT_FRESH` too: the reader's login does not change while a page is open.
+  // The six source reads, by the `IssueTreeReads` field each fills, so each answer is paired with
+  // its line (`SOURCE_LINES`) and its key by name.
+  const sources = {
+    coverage: { ...issueCoverageQuery(key), ...EVENT_FRESH },
+    decisions: { ...issueDecisionsQuery(key, true), ...EVENT_FRESH },
+    results: { ...issueResultsQuery(key), ...EVENT_FRESH },
+    asks: { ...issueAsksQuery(key), ...EVENT_FRESH },
+    // The keys the margin, history and focused row's facts read too.
+    comments: { ...issueCommentsQuery(key), ...EVENT_FRESH },
+    messages: { ...issueMessagesQuery(key), ...EVENT_FRESH },
+  };
   // One observer group owns both the model's answers and their compact read state. `combine`
   // shares each projection separately, so failure changes never replace the model's inputs.
   const own = useQueries({
@@ -328,26 +356,28 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
           messages: messages.data,
           results: results.data,
         },
-        failed: failedLines([
-          [coverage, SOURCE_LINES.coverage],
-          [decisions, SOURCE_LINES.decisions],
-          [results, SOURCE_LINES.results],
-          [asks, SOURCE_LINES.asks],
-          [comments, SOURCE_LINES.comments],
-          [messages, SOURCE_LINES.messages],
-        ]),
+        failed: failedLines(
+          [
+            [coverage, sources.coverage.queryKey, SOURCE_LINES.coverage],
+            [decisions, sources.decisions.queryKey, SOURCE_LINES.decisions],
+            [results, sources.results.queryKey, SOURCE_LINES.results],
+            [asks, sources.asks.queryKey, SOURCE_LINES.asks],
+            [comments, sources.comments.queryKey, SOURCE_LINES.comments],
+            [messages, sources.messages.queryKey, SOURCE_LINES.messages],
+          ],
+          lineRetry
+        ),
         held: answers.every((answer) => answer.data !== undefined),
         pending: answers.some((answer) => answer.isPending),
       };
     },
     queries: [
-      { ...issueCoverageQuery(key), ...EVENT_FRESH },
-      { ...issueDecisionsQuery(key, true), ...EVENT_FRESH },
-      { ...issueResultsQuery(key), ...EVENT_FRESH },
-      { ...issueAsksQuery(key), ...EVENT_FRESH },
-      // The keys the margin, history and focused row's facts read too.
-      { ...issueCommentsQuery(key), ...EVENT_FRESH },
-      { ...issueMessagesQuery(key), ...EVENT_FRESH },
+      sources.coverage,
+      sources.decisions,
+      sources.results,
+      sources.asks,
+      sources.comments,
+      sources.messages,
     ],
   });
   // The reader, whose own turn an open question may be (`IssueTreeReads.viewer`): the shell's
@@ -386,8 +416,9 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
             key: blocksKey(id),
             message: blocksUnreadable(issue, id),
           };
-          return [[answer, line] as const];
-        })
+          return [[answer, artifactBlocksQuery(id).queryKey, line] as const];
+        }),
+        lineRetry
       ),
       held: answers.every((answer) => answer.data !== undefined),
       pending: answers.some((answer) => answer.isPending),
@@ -538,14 +569,16 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // which it is not while the gate is shut, so the line stays on the second read's failure
   // meanwhile; once the first read is asked for the address, the line stays on the first read's
   // read of that set, until that read answers. The Retry asks again each names read that holds
-  // no answer under its set, and the line is busy while one of those runs.
+  // no answer under its set, and the line is busy while one of those runs as the reader's read.
   const [{ refusals: failure, speaks, stands }] = useLineRefusals([
     [
       { errorUpdateCount: targets.errorUpdateCount, failing: !targetsAnswered, hash: targetsHash },
       { errorUpdateCount: more.errorUpdateCount, failing: !moreAnswered, hash: moreHash },
     ],
   ]);
-  const retrying = (!targetsAnswered && targets.isFetching) || (!moreAnswered && more.isFetching);
+  const retrying =
+    (!targetsAnswered && retries.retrying(targetsQuery.queryKey, targets.isFetching)) ||
+    (!moreAnswered && retries.retrying(moreQuery.queryKey, more.isFetching));
   const { refetch: refetchTargets } = targets;
   const { refetch: refetchMore } = more;
   const namesFailure = useMemo(
@@ -554,14 +587,26 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
         ? {
             failure,
             retry: () => {
-              if (!targetsAnswered) void refetchTargets();
-              if (!moreAnswered) void refetchMore();
+              if (!targetsAnswered) void retries.retry(targetsQuery.queryKey, refetchTargets);
+              if (!moreAnswered) void retries.retry(moreQuery.queryKey, refetchMore);
             },
             retrying,
             speaks,
           }
         : undefined,
-    [failure, moreAnswered, refetchMore, refetchTargets, retrying, speaks, stands, targetsAnswered]
+    [
+      failure,
+      moreAnswered,
+      moreQuery,
+      refetchMore,
+      refetchTargets,
+      retries,
+      retrying,
+      speaks,
+      stands,
+      targetsAnswered,
+      targetsQuery,
+    ]
   );
   // The same answer every surface of this page would otherwise read one pointer at a time, which
   // a link in a document, in a decision's card or in a comment's preview shows, a row's in-place

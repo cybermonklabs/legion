@@ -5,6 +5,8 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
 import { isLiveQuery } from "../../api/query-refresh";
+import { standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldField } from "../../components/held-press";
@@ -201,21 +203,22 @@ const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
  */
 export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): ReactNode {
   const settings = useQuery({ ...deliverySettingsQuery(), enabled: initial === undefined });
+  const retry = useReadRetry(settings, deliverySettingsQuery().queryKey);
   let record = initial;
   if (record === undefined) {
-    if (settings.isPending) {
-      return <p className={`mt-6 ${textMutedOnCanvas}`}>Loading delivery settings…</p>;
-    }
-    if (settings.isError) {
+    if (settings.isError || standsFailed(settings)) {
       return (
         <div className="mt-6">
           <QueryError
             message={DELIVERY_SETTINGS_NOT_LOADED}
-            onRetry={() => void settings.refetch()}
-            retrying={settings.isFetching}
+            onRetry={() => void retry.retry()}
+            retrying={retry.retrying}
           />
         </div>
       );
+    }
+    if (settings.isPending) {
+      return <p className={`mt-6 ${textMutedOnCanvas}`}>Loading delivery settings…</p>;
     }
     record = settings.data;
   }

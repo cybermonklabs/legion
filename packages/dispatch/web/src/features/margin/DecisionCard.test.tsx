@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -16,7 +16,9 @@ import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answe
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArtifactText,
   AskRead,
@@ -384,7 +386,7 @@ test("a #id in the heading names the question of the decision's document in the 
 // empty link (the reading list's `decision-heading-words`). A paint with no effects run is that
 // state.
 test("before the engine answers, the card is named after its heading as written", () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const html = renderToString(
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -449,7 +451,7 @@ function TwoCopies(): ReactNode {
 // comes from each decision's own document, and the margin reads neither.
 test("Keep on one copy settles the other", async () => {
   const user = userEvent.setup();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(["issue", "CORE-1"], {
     artifacts: [{ id: DOCUMENT_ID, kind: "doc", primary: false, slug: "choices-md" }],

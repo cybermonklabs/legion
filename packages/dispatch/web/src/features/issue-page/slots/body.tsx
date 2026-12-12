@@ -345,9 +345,10 @@ function NotFoundLine({
  * An address's item whose read failed (`unavailable`), named in the page, where the outline
  * would be, with the focus on its heading, as `issue/IssuePage.tsx`'s `ItemLandingFailure` names
  * it, in its words (`ADDRESS_FALLBACK_WORDS`): `heading`, and `message`, its alert's. Its Retry
- * is the new page's failed read's line (`FailedReadLine`): busy while the read runs again
- * (`retrying`) and never disabled, and each failure (`failure`, the failures since the address
- * was followed) draws its alert afresh, so a screen reader says a second failure again.
+ * is the new page's failed read's line (`FailedReadLine`): busy while a read of it the reader
+ * waits on runs (`retrying`) and never disabled, and each failure (`failure`, the failures since
+ * the address was followed) draws its alert afresh, so a screen reader says a second failure
+ * again.
  */
 function ItemReadFailed({
   failure,

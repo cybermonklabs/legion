@@ -1,12 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { createElement, Fragment, type ReactElement, type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Actor } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -72,7 +73,7 @@ const NO_NAMES = lineNamesOf(KEY);
 /** A query client that already holds the reader, alice, as the page's who-am-I read answers her,
  *  and asks for nothing again. */
 function readerClient(): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -354,7 +355,7 @@ test("a list drawn more than 30 s after whoami answered asks for it nothing", ()
     kind: "user",
     login: "alice",
   });
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   client.setQueryData(

@@ -2,6 +2,7 @@ import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts/dispatch-api-constants
 import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
+import { INTERACTIVE_READ } from "../../api/read-purpose";
 import type { HandoffBodies, HandoffBody } from "../../api/types";
 
 /** How long after an answer is drawn the ids it left, and the entries past one request's
@@ -39,8 +40,8 @@ type Standing = "queued" | "out" | "waiting" | "requeued";
  * B), with no DOM in it: the history tells it which handoff entries are within one screen of
  * Details' view (`band`), that the reader scrolled (`scrolled`), that an answer was drawn
  * (`drawn`), that the history landed (`landed`) and that a Retry was pressed (`retry`), and it
- * asks for the bodies by `api.getHandoffBodies`, one request out at a time, each for at most
- * `HANDOFF_BODIES_MAX_IDS` ids.
+ * asks for the bodies by `DispatchApiClient.getHandoffBodies`, one request out at a time, each
+ * for at most `HANDOFF_BODIES_MAX_IDS` ids.
  *
  * It sends nothing before the history's own landing, which can name the handoff an address
  * follows: that id leads the first request. An entry that comes into the band is asked for at
@@ -52,6 +53,10 @@ type Standing = "queued" | "out" | "waiting" | "requeued";
  * the observer reports outside the band is dropped, and asked for at once when it comes back.
  * A failed request fails each id it asked for, and an answer's `null` fails its id; a Retry asks
  * again for every id of that failure still in the band, its own among them.
+ *
+ * Every request is a person's read (`INTERACTIVE_READ`), the one a timer sends `LEFT_WAIT_MS`
+ * after an answer is drawn among them: each id it asks for is of a field drawn open within one
+ * screen of Details' view, which shows its loading line until the body comes.
  *
  * A body is kept in the query cache under `handoffBodyKey` while an entry draws it and for the
  * cache's 5 minutes after (`handoffBodyQuery`), and a version never changes once written, so a
@@ -222,10 +227,13 @@ export class HandoffBodyLoader {
     }
     this.#out = true;
     this.#changed();
-    api.getHandoffBodies(this.#issueKey, ids).then(
-      (answer) => this.#answered(ids, answer),
-      () => this.#refused(ids)
-    );
+    api
+      .reading(INTERACTIVE_READ)
+      .getHandoffBodies(this.#issueKey, ids)
+      .then(
+        (answer) => this.#answered(ids, answer),
+        () => this.#refused(ids)
+      );
   }
 
   #answered(ids: readonly string[], answer: HandoffBodies): void {

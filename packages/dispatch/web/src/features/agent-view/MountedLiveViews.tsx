@@ -22,6 +22,7 @@ import {
   useState,
 } from "react";
 
+import { useReadScopeHold } from "../../api/read-purpose";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import {
   focusVisibleRing,
@@ -50,6 +51,14 @@ import { DEFAULT_PANE_SHARE, MIN_PANE_WIDTH, PANE_GAP, paneWidths } from "./work
 const AgentConversationPage = lazy(() =>
   import("./AgentConversationPage").then((module) => ({ default: module.AgentConversationPage }))
 );
+
+/** What a pane draws while the view's code loads: nothing. A chunk can take longer than a
+ *  scope's quiet wait. So this holds every scope open for the reads the view mounts once it
+ *  comes (`useReadScopeHold`). */
+function LiveViewLoading(): null {
+  useReadScopeHold();
+  return null;
+}
 
 /** The shell mounts the session views beside, rather than inside, the routes. */
 export function LiveViewRoute(): null {
@@ -162,7 +171,7 @@ function LivePane({
       {...{ [PANE_ATTRIBUTE]: pane }}
     >
       <ErrorBoundary region="this live view" resetKey={sessionId}>
-        <Suspense fallback={null}>
+        <Suspense fallback={<LiveViewLoading />}>
           <AgentConversationPage
             front={visible}
             paneControls={

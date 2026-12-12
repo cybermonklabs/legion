@@ -3,6 +3,7 @@ import { type ReactNode, useContext, useState } from "react";
 
 import {
   api,
+  type DispatchApiClient,
   isFollowerNotFound,
   isSubscriberNotFound,
   removedEvenIfGone,
@@ -10,6 +11,9 @@ import {
 } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import { drawsFailure } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -39,11 +43,12 @@ const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
 type AskOwner = Pick<Ask, "artifact_id" | "issue_key">;
 
 /** The topic family an ask's owner routes through: the issue's or the document's, as a press of
- *  the card's Unsubscribe carries it. */
+ *  the card's Unsubscribe carries it. `list` reads its subscribers through `reader`, the client
+ *  the subscribers query's fetch was bound to. */
 interface OwnerSubscription {
   id: string;
   label: string;
-  list: () => Promise<Subscriber[]>;
+  list: (reader: DispatchApiClient) => Promise<Subscriber[]>;
   noun: "issue" | "document";
   remove: (sessionId: string, bounds: WriteBounds) => Promise<void>;
 }
@@ -57,7 +62,7 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
     return {
       id: key,
       label: key,
-      list: () => api.getIssueSubscribers(key),
+      list: (reader) => reader.getIssueSubscribers(key),
       noun: "issue",
       remove: (sessionId, bounds) => api.unsubscribeIssueSession(key, sessionId, bounds),
     };
@@ -67,7 +72,7 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
     return {
       id,
       label: "this document",
-      list: () => api.getArtifactSubscribers(id),
+      list: (reader) => reader.getArtifactSubscribers(id),
       noun: "document",
       remove: (sessionId, bounds) => api.unsubscribeArtifactSession(id, sessionId, bounds),
     };
@@ -271,18 +276,21 @@ export function AskRecipients({
   // fetch is two Envoy listener round trips (interests + sessions), so it is held fresh for a
   // while rather than refetched on every mount and focus; the event feed's invalidation still
   // refreshes it.
+  const subscribersKey = ["subscribers", subscription?.id];
   const subscribersQuery = useQuery({
     enabled: readsSubscribers,
-    queryKey: ["subscribers", subscription?.id],
-    queryFn: () => {
+    queryKey: subscribersKey,
+    queryFn: (context) => {
       if (subscription === undefined) {
         throw new Error("Ask recipients query requires an owner.");
       }
-      return subscription.list();
+      return subscription.list(readerOf(context));
     },
     staleTime: 30_000,
     subscribed,
   });
+  const subscribersRetry = useReadRetry(subscribersQuery, subscribersKey);
+  const subscribersFailed = drawsFailure(subscribersQuery);
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
   // Inside `NoTooltips` no row sets a `title`: a session's id and a wide subscription's reason
@@ -303,7 +311,7 @@ export function AskRecipients({
   // an ask on neither an issue nor a document has no subscribers to read. The sign-in check
   // (`human`) holds back no read in the app, since `AuthGate` (`app.tsx`) draws the dashboard
   // only for a signed-in person.
-  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
+  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersFailed);
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   // Each is a `DELETE`: made again after one that landed, it finds the session off the ask
   // already (`404 FOLLOWER_NOT_FOUND`, `404 SUBSCRIBER_NOT_FOUND`), which is the change done
@@ -368,7 +376,7 @@ export function AskRecipients({
     followers.length === 0 &&
     issueRows.length === 0 &&
     subscribers.length === 0 &&
-    !subscribersQuery.isError
+    !subscribersFailed
   ) {
     return null;
   }
@@ -491,13 +499,13 @@ export function AskRecipients({
           </ul>
         </>
       )}
-      {subscribersQuery.isError ? (
+      {subscribersFailed ? (
         <div className="mt-2">
           <QueryError
-            error={subscribersQuery.error}
+            error={subscribersRetry.error}
             message="Subscribers unavailable — Envoy listener unreachable."
-            onRetry={() => subscribersQuery.refetch()}
-            retrying={subscribersQuery.isFetching}
+            onRetry={() => void subscribersRetry.retry()}
+            retrying={subscribersRetry.retrying}
           />
         </div>
       ) : null}

@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { prioritiesQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -99,6 +101,7 @@ export function PriorityPage(): ReactNode {
 /** The page of the priority `id`: its read, and the priority drawn once the read holds it. */
 function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
+  const retry = useReadRetry(priorities, prioritiesQuery().queryKey);
   // The work under the priority, which its table lists: the table's open read and this one are
   // one read (`useListingRead`), so the page sends its first page and its whole read once.
   const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
@@ -137,16 +140,16 @@ function PriorityView({ id }: { id: string }): ReactNode {
     };
   }, [priorities.data, id]);
 
-  if (priorities.isPending) return <LoadingSkeleton label="Loading the priority" />;
-  if (priorities.isError)
+  if (priorities.isError || standsFailed(priorities))
     return (
       <QueryError
-        error={priorities.error}
+        error={retry.error}
         message="Could not load the priority."
-        onRetry={() => void priorities.refetch()}
-        retrying={priorities.isFetching}
+        onRetry={() => void retry.retry()}
+        retrying={retry.retrying}
       />
     );
+  if (priorities.isPending) return <LoadingSkeleton label="Loading the priority" />;
   if (item === undefined)
     return (
       <EmptyState

@@ -7,16 +7,18 @@ import type {
   MessageThreadPage,
   MessageThreadRow,
 } from "@legion/contracts";
-import { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
+import { type Admission, backgroundAdmission } from "../../../api/background-admission";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
+import { DispatchQueryClient } from "../../../api/query-client";
 import { refreshQueries } from "../../../api/query-refresh";
 import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -40,7 +42,8 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
-import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
+import { commentThreadsQuery } from "./thread-reads";
+import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
  * Live Threads (dispatch://INFRA-5704/spec#b-r-live, R14) over the server's answers captured at
@@ -590,7 +593,7 @@ describe("live updates (R14)", () => {
     // A failed read is asked again at once, so the message lookup stands failed past its retries
     // with no wait.
     const client = signedInAsReader(
-      new QueryClient({
+      new DispatchQueryClient({
         defaultOptions: {
           queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
         },
@@ -786,7 +789,7 @@ describe("live updates (R14)", () => {
   test("a refresh that fails on its second page keeps every row drawn and draws the failed-read line, whose Retry reads the pages again", async () => {
     // A failed read is asked again at once, so the line is drawn with no wait.
     const client = signedInAsReader(
-      new QueryClient({
+      new DispatchQueryClient({
         defaultOptions: {
           queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
         },
@@ -816,6 +819,59 @@ describe("live updates (R14)", () => {
       expect(new Set(rowIds())).toEqual(new Set(paged));
     } finally {
       watch?.stop();
+      drawn.done();
+    }
+  });
+
+  // A press of the control under the rows that needs a route's next page reads that page only
+  // once a read of the route that is out has landed. A refresh an event sent is a background read,
+  // which waits for the browser's budget of background starts. Here that budget hands out none, as
+  // where the browser's storage refused it, so the refresh of All's comments waits until the
+  // press. The press promotes it: it goes at once as the person's read, and the next page follows.
+  test("a press of the control that needs a route's next page while an event's refresh of that route waits for the budget sends that refresh at once as the person's read, and the next page after it", async () => {
+    const drawn = drawAt(threadsAt());
+    const user = userEvent.setup();
+    const reply = commentReply(QUIET, PLANNER, AGENT_REPLY, "A reply while the list is open.");
+    const event = commentEvent(reply, []);
+    const reads: { before: string | null; read: string | null }[] = [];
+    let admit: { mockRestore(): void } | undefined;
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      // From here the budget hands out no start, and each read of All's comments is noted as it
+      // goes, with what it names itself for (`Dispatch-Web-Read`).
+      admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+        const { promise, reject } = Promise.withResolvers<Admission>();
+        if (signal?.aborted === true) reject(signal.reason);
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        return promise;
+      });
+      answerRequests(
+        http.get("/api/v1/issues/:key/comments", ({ request }) => {
+          reads.push({
+            before: new URL(request.url).searchParams.get("before"),
+            read: request.headers.get("Dispatch-Web-Read"),
+          });
+          return undefined;
+        })
+      );
+      drawn.server.comments = commentsWith(QUIET, reply);
+      drawn.server.events = [event, ...EVENTS];
+      deliver(drawn.client, event);
+      await waitFor(() =>
+        expect(
+          drawn.client.getQueryState(commentThreadsQuery(KEY).queryKey)?.fetchStatus,
+          "the event sent no refresh of All's comments"
+        ).toBe("fetching")
+      );
+      expect(reads, "the refresh went with no start").toEqual([]);
+      await user.click(showNext());
+      await waitFor(() => expect(rows().length, "the control drew no next rows").toBe(40));
+      expect(reads).toEqual([
+        { before: null, read: "interactive" },
+        { before: COMMENTS.before, read: "interactive" },
+      ]);
+    } finally {
+      admit?.mockRestore();
       drawn.done();
     }
   });

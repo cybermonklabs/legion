@@ -20,8 +20,9 @@ import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limit
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { api } from "../../api/client";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
+import { drawsFailure, standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
 import type {
   Actor,
   CommentWithTrees,
@@ -401,11 +402,11 @@ function CommentThreadBody({
   );
   const comments = useQuery({
     queryKey: commentsKey,
-    queryFn: () =>
+    queryFn: (context) =>
       timing.read((press) =>
         owner.kind === "issue"
-          ? api.listComments(owner.issueKey, undefined, press)
-          : api.listArtifactComments(owner.artifactId, press)
+          ? readerOf(context).listComments(owner.issueKey, undefined, press)
+          : readerOf(context).listArtifactComments(owner.artifactId, press)
       ),
   });
   useInboxOpenResult(
@@ -417,10 +418,10 @@ function CommentThreadBody({
       : undefined,
     thread.thread_id
   );
-  if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (comments.isError) {
+  if (comments.isError || standsFailed(comments)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
+  if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   const byId = new Map(comments.data.map((comment) => [comment.id, comment]));
   const root = byId.get(thread.thread_id);
   const replies = comments.data
@@ -527,7 +528,8 @@ function MessageThreadBody({
   const timing = useInboxOpenRead(messagesKey, DISPATCH_TIMING_GET_ROUTES.issueMessages);
   const messages = useQuery({
     queryKey: messagesKey,
-    queryFn: () => timing.read((press) => api.listIssueMessages(issueKey, press)),
+    queryFn: (context) =>
+      timing.read((press) => readerOf(context).listIssueMessages(issueKey, press)),
   });
   const read = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
   useInboxOpenResult(
@@ -535,10 +537,10 @@ function MessageThreadBody({
     messages.isSuccess && read !== undefined ? messages.data : undefined,
     thread.thread_id
   );
-  if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (messages.isError) {
+  if (drawsFailure(messages)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
+  if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   const root = read?.message;
   const rootTurn = root === undefined ? undefined : messageTurn(root);
   const replies = (read?.replies ?? []).map((message) => messageTurn(message));
@@ -623,10 +625,10 @@ function AskThreadBody({
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (read.isError) {
+  if (read.isError || standsFailed(read)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
+  if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
       {/* Keyed by the ask: the column draws this body for one ask's thread after another, and
@@ -694,7 +696,8 @@ function AgentThreadBody({
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
   const messages = useQuery({
     ...options,
-    queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
+    queryFn: (context) =>
+      timing.read((press) => readerOf(context).listAgentMessages(sessionId, press)),
   });
   const live = useQuery(agentsQuery());
   const agent = live.data?.find((candidate) => candidate.session_id === sessionId);
@@ -711,10 +714,10 @@ function AgentThreadBody({
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
-  if (messages.isError) {
+  if (drawsFailure(messages)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
+  if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);

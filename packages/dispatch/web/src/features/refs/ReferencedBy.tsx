@@ -3,6 +3,8 @@ import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { pageRowAct } from "../../theme/classes";
@@ -23,7 +25,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
-import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
+import { referencesQuery, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
@@ -458,11 +460,11 @@ export function ReferencedBy({
   reference: string;
   /** Notes the reader's press of Retry for the hand-off of its host (`useFocusHandOff`'s
    *  `pressed`): set as Retry is pressed, and forgotten where the list still reads as failed once
-   *  the read the press sent has ended, since that press then took nothing away. Where it is
-   *  passed, the failure line stands while the list holds no answer and a read of it has failed
-   *  (`standsFailed`), in place of the loading line, as Details' own lines do, so the line stays
-   *  while the read Retry sent is out. The new issue page's Details passes it. Elsewhere the line
-   *  stands while the last read failed. */
+   *  the read the press sent has ended, since that press then took nothing away. The failure
+   *  line stands while the list holds no answer and a read of it has failed (`standsFailed`), in
+   *  place of the loading line, as Details' own lines do, so the line stays while a read of the
+   *  list is out. The new issue page's Details passes it. Elsewhere the line stands too while the
+   *  last read failed over a list it holds. */
   retried?: RefObject<boolean>;
   /** Takes Retry, so the host can hand the focus it holds on as it goes (`useFocusHandOff`). */
   retryRef?: Ref<HTMLButtonElement>;
@@ -474,6 +476,7 @@ export function ReferencedBy({
 }): ReactNode {
   const freshness = useNewIssuePageFreshness();
   const query = useQuery({ ...referencesQuery(reference), ...freshness });
+  const read = useReadRetry(query, referencesQuery(reference).queryKey);
   const edges = listedEdges(query.data?.edges, reference, page);
   const groups = groupBySource(edges ?? []);
   const tokens = LIST_TOKENS[page ? "page" : "app"];
@@ -507,25 +510,24 @@ export function ReferencedBy({
     const card = row?.closest("[data-reference-card]");
     return card?.querySelector(marked) === row ? card : row;
   };
-  // Retry's press. Where the host notes it (`retried`), the press is noted, and forgotten again
+  // Retry's press, the reader's read of the list, which joins a read of it out and promotes it
+  // (`useReadRetry`). Where the host notes it (`retried`), the press is noted, and forgotten again
   // where the read it sent ends failed.
   const retry =
     retried === undefined
-      ? () => void query.refetch()
+      ? () => void read.retry()
       : () => {
           retried.current = true;
-          void query.refetch({ cancelRefetch: false }).then((answer) => {
+          void read.retry().then((answer) => {
             if (answer.isError) retried.current = false;
           });
         };
-  // Where the host notes Retry's press - Details - the line stands while the read stands failed
-  // (`standsFailed`), as Details says each of its own reads failed: a refresh that fails over the
-  // list keeps the list and draws no line over it, and the line stays while Retry's read is out,
-  // so Retry keeps its focus. While the line stands in Details it takes the place of the loading
-  // line, as Details' own lines do while their Retry's read is out. Every other page draws the
-  // line while the last read failed, which is never while the read is pending, so the loading line
-  // there is as before.
-  const failed = retried === undefined ? query.isError : standsFailed(query);
+  // The line stands while the read stands failed (`standsFailed`), as Details says each of its
+  // own reads failed: a refresh that fails over the list keeps the list, and the line stays while
+  // a read of the list is out, so Retry keeps its focus. While the line stands it takes the
+  // place of the loading line. Outside Details a refresh that fails over the list draws the line
+  // too, as it did before.
+  const failed = standsFailed(query) || (retried === undefined && query.isError);
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
@@ -540,11 +542,12 @@ export function ReferencedBy({
       {failed ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
           <span>Referenced by unavailable.</span>
-          {/* Held while a read of the list is out (`heldPress`), never disabled: it keeps the
-              focus and its Tab stop, and a press of it sends nothing then. */}
+          {/* Held while a read of the list the reader waits on is out (`heldPress`), never
+              disabled: it keeps the focus and its Tab stop, and a press of it sends nothing then.
+              A background read leaves it free, and its press promotes that read. */}
           <button
             className={`font-medium underline ${tokens.link}`}
-            {...heldPress(query.isFetching, retry)}
+            {...heldPress(read.retrying, retry)}
             ref={retryRef}
             type="button"
           >

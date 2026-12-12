@@ -21,6 +21,7 @@ import { ApiError, ambiguousItems } from "./client";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
+import { readInPlaceOf, readingAs } from "./read-purpose";
 import type {
   Actor,
   Artifact,
@@ -433,6 +434,13 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  * a new one and clear the read's stale mark. A delete's event carries the delete's time, as every
  * one this server writes does; one that carried none would have no mark to write, and writes
  * nothing.
+ *
+ * Every read this asks again - after an answer written over a read out, or a refusal corrected -
+ * is the event's, which no one pressed for: a background read, unless the read out it gives up is
+ * a person's. That read may be a Retry's, or one a press holds its control through, and the person
+ * then waits on the read asked in its place (`DispatchQueryClient`). So the read asked again takes
+ * the purpose of a read it gives up that is a person's or that a person's read has met
+ * (`readInPlaceOf`).
  */
 export function markCorrectedPost(
   queryClient: QueryClient,
@@ -468,7 +476,9 @@ export function markCorrectedPost(
         queryClient.setQueryData(query.queryKey, marked);
         out.add(query.queryHash);
       } else {
-        replaceQueryData(queryClient, query.queryKey, marked);
+        readingAs(queryClient, readInPlaceOf(queryClient, query), () =>
+          replaceQueryData(queryClient, query.queryKey, marked)
+        );
       }
       continue;
     }
@@ -606,6 +616,8 @@ function correctRefusal(
 ): boolean {
   const { queryKey } = query;
   const { data, errorUpdateCount, fetchStatus } = query.state;
+  // What the read asked again below reads for, taken from the read out before it is given up.
+  const read = readInPlaceOf(queryClient, query);
   const emptied = fetchStatus === "fetching" && data === undefined && errorUpdateCount > 0;
   if (emptied) {
     void queryClient.cancelQueries({ exact: true, queryKey });
@@ -625,7 +637,9 @@ function correctRefusal(
   if (!askAgain) {
     return false;
   }
-  void queryClient.invalidateQueries({ exact: true, queryKey, refetchType: "active" });
+  void readingAs(queryClient, read, () =>
+    queryClient.invalidateQueries({ exact: true, queryKey, refetchType: "active" })
+  );
   // A read that starts on no answer empties the query's error again (`fetchState`).
   if (refusal !== undefined && query.state.error !== refusal) {
     query.setState({ error: refusal });

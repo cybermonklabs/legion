@@ -6,10 +6,11 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
+import { useReadOnReach } from "../../api/read-purpose";
 import type {
   Actor,
   AskRead,
@@ -170,11 +171,16 @@ function ThreadLink({ to }: { to: string }): ReactNode {
 
 /** The agents a reply's mentions offer, from the client's cache of `GET /api/v1/agents`: the read
  *  is enabled only once the reader reaches for the reply control - by focus, pointer or touch -
- *  so drawing it sends none (R8). */
+ *  so drawing it sends none. A pointer that comes to rest on the control opens no scope of a
+ *  person's read (`read-purpose.ts`). So each reach asks for the read before it enables it
+ *  (`useReadOnReach`): it opens a scope and promotes a background read of the list already out -
+ *  the shell poller's, or a refresh of the read an earlier reach enabled - and the read is the
+ *  person's. */
 function useReachedAgents(): { agents: typeof EMPTY_AGENTS; reach: () => void } {
-  const [reached, setReached] = useState(false);
-  const agents = useQuery({ ...agentsQuery(), enabled: reached }).data ?? EMPTY_AGENTS;
-  return { agents, reach: () => setReached(true) };
+  const agentsRead = agentsQuery();
+  const [reached, reach] = useReadOnReach(agentsRead.queryKey);
+  const agents = useQuery({ ...agentsRead, enabled: reached }).data ?? EMPTY_AGENTS;
+  return { agents, reach };
 }
 
 export { useReachedAgents };

@@ -34,19 +34,21 @@ import {
   DISPATCH_TIMING_GET_ROUTES,
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
-  DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
-  type InboxPressRoute,
   type NamedPress,
   timeInboxRead,
   timeNamedWrite,
   type WritePressRoute,
 } from "../lib/browser-timings";
-import { runningBuild } from "./build";
+import {
+  type Admission,
+  type BackgroundAdmission,
+  backgroundAdmission,
+} from "./background-admission";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -64,6 +66,13 @@ import {
   storedRepoParams,
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
+import {
+  attemptOrigin,
+  attemptReadKind,
+  type ReadRequestContext,
+  type WebReadKind,
+  webRequestHeaders,
+} from "./request-context";
 
 import type {
   ArtifactVersionContent,
@@ -186,6 +195,10 @@ export class ApiError extends Error {
    *  apart (`next_step`): a page that names a next step of its own shows it after these words.
    *  The message is the whole refusal, as Dispatch wrote it. Undefined on every other refusal. */
   readonly refusal: string | undefined;
+  /** The path of the request Dispatch refused, without its query: what tells a refusal of one
+   *  route from the same status and code of another (`isReferenceNotFound`). Undefined for a
+   *  refusal made with no request, as the no-route retries' last answer is. */
+  readonly path: string | undefined;
   /** The bound where a `422 MAP_TOO_LARGE` stopped walking the issue tree (`isMapTooLarge`),
    *  which the map says in its place. Undefined on every other refusal. */
   readonly limit: number | undefined;
@@ -193,7 +206,7 @@ export class ApiError extends Error {
    *  nothing about whether the session heard it. This is not Error.cause's exception chain. */
   readonly stopNoAnswerCause: AgentInterruptNoAnswerCause | undefined;
 
-  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
+  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number, path?: string) {
     super(payload.error ?? `Dispatch request failed (${status})`);
     this.name = "ApiError";
     this.code = payload.code;
@@ -205,6 +218,7 @@ export class ApiError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
+    this.path = path;
     this.limit = payload.limit;
     const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
     this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
@@ -456,6 +470,14 @@ export function isSourceNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "SOURCE_NOT_FOUND";
 }
 
+// A reference list's or a block's read (`GET /api/v1/references`) answers this 404 for a node
+// that does not exist - a block its comment's delete or a document's version took away, a
+// removed document - which is the answer a drawn reference shows, so asking again changes
+// nothing. The same code from any other route keeps its retries.
+export function isReferenceNotFound(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.path === "/api/v1/references";
+}
+
 // A document that no longer exists cannot be restored, so its browser-held edits are discarded
 // when the admission read confirms this exact server response. Other 404s remain retryable.
 export function isArtifactNotFound(error: unknown): boolean {
@@ -673,16 +695,19 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
 }
 
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
-// source, an unconfigured credential broker or delivery timeline, a stored document outside
-// Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
-// bound, an issue tree too large to walk, or a GitHub read of a repository without the App
-// installed is definitive or too costly to send again at once; any other failure (dropped
-// connection, a read past its deadline, 5xx, a document holding content this build cannot read
-// yet) is worth a couple of automatic attempts before surfacing a Retry affordance to the user.
+// source, a reference to a node that does not exist, an unconfigured credential broker or delivery
+// timeline, a stored document outside Proof's schema, a stored history that cannot load, a
+// reference closure or a search cut at its bound, an issue tree too large to walk, a GitHub read
+// of a repository without the App installed, or a read made with no read context
+// (`MissingReadContextError`, the code's own mistake) is definitive or too costly to send again at
+// once; any other failure (dropped connection, a read past its deadline, 5xx, a document holding
+// content this build cannot read yet) is worth a couple of automatic attempts before surfacing a
+// Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
+    !isReferenceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
     !isDeliveryNotConfigured(error) &&
     !isDocumentSchemaError(error) &&
@@ -690,7 +715,8 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
     !isMapTooLarge(error) &&
-    !isGitHubTokenUnavailable(error)
+    !isGitHubTokenUnavailable(error) &&
+    !(error instanceof MissingReadContextError)
   );
 }
 
@@ -1042,9 +1068,11 @@ function retryAfterMs(response: Response): number | undefined {
     : undefined;
 }
 
-async function errorFrom(response: Response): Promise<ApiError> {
+/** Dispatch's refusal of the request to `path`, as an `ApiError` naming that path without its
+ *  query. */
+async function errorFrom(response: Response, path: string): Promise<ApiError> {
   const payload = (await response.json().catch(() => ({}))) as ErrorPayload;
-  return new ApiError(response.status, payload, retryAfterMs(response));
+  return new ApiError(response.status, payload, retryAfterMs(response), path.split("?", 1)[0]);
 }
 
 /** The statuses whose response carries no body, which `new Response` refuses one for. */
@@ -1155,24 +1183,138 @@ function watchBody(response: Response, arrived: () => void, quiet?: () => void):
   });
 }
 
+/**
+ * A read made with no read context to name: through a client bound to none that refuses such a
+ * read (`ContextlessReads`), which it does before it sends anything, or by a query function its
+ * query client handed no bound client (`readerOf` in `read-purpose.ts`: a plain `QueryClient`,
+ * which binds none). It is a read the code forgot to give its purpose, never a refusal of
+ * Dispatch's, so no query asks it again (`isRetryableQueryError`).
+ */
+export class MissingReadContextError extends Error {
+  /** The read's path, for a read the client refused; absent for a query function handed none. */
+  readonly path: string | undefined;
+
+  constructor(path?: string) {
+    super(
+      path === undefined
+        ? "this query function was handed no client bound to a read context"
+        : `the read of ${path} names no read context`
+    );
+    this.name = "MissingReadContextError";
+    this.path = path;
+  }
+}
+
+/** What a client bound to no read context does with a read (`DispatchApiClient`): names it
+ *  `initial`, as a client made for a caller's own reads may, or refuses it before it is sent
+ *  (`MissingReadContextError`), as the page's shared client (`api`) does, so a read of the page
+ *  that misses its context shows rather than going out under a purpose it never had. */
+export type ContextlessReads = "initial" | "refuse";
+
+/** What a client asks before each attempt of a background read (`admitted`):
+ *  the browser's one budget of background starts (`background-admission.ts`), which the page's
+ *  client asks through the page's coordinator (`backgroundAdmission`). */
+export type ReadAdmission = Pick<BackgroundAdmission, "admit">;
+
+/** The deadline on Dispatch's silence of one request (`exchange`), as its attempts drive it
+ *  (`answered`). */
+interface SilenceDeadline {
+  /** Starts it over: as an attempt is handed to transport, and as its body goes up (an upload's),
+   *  its answer's headers arrive and each piece of its body does. */
+  readonly arrived: () => void;
+  /** Stops it while an attempt waits for the background budget to let it start: the wait is the
+   *  page's own, and no silence of Dispatch's. */
+  readonly held: () => void;
+}
+
+/**
+ * Waits for the browser's budget to let one attempt of a background read start, with the network
+ * deadline stopped meanwhile. The attempt calls the returned start's `started` once it hands the
+ * request to transport, even if it no longer needs to send. The read's owner is told that the
+ * attempt waits (`ReadOwner.held`), as it is told it went once the attempt is handed to transport
+ * (`ReadOwner.composing`).
+ *
+ * A caller's abort, a query removed from the cache (`ReadOwner.released`), or a fetch TanStack
+ * gave up or replaced with a newer one (`ReadOwner.ended`) ends the wait without sending. A
+ * person's read that meets this fetch promotes it: the wait ends, and the attempt goes as
+ * `interactive` without a start from the budget. A recovery read that a targeted refresh reaches
+ * while it waits is a targeted request from then on (`ReadOwner.targeted`). This uses the
+ * read owner's signals, never TanStack's query function signal, which the query function must
+ * opt in to consuming itself.
+ */
+async function admitted(
+  admission: ReadAdmission,
+  read: Extract<ReadRequestContext, { readonly purpose: "background" }>,
+  signal: AbortSignal | null | undefined,
+  deadline: SilenceDeadline | undefined
+): Promise<Admission | undefined> {
+  const owner = read.query;
+  deadline?.held();
+  owner?.held?.();
+  const ends = [signal, owner?.released, owner?.ended, owner?.promoted].filter(
+    (end): end is AbortSignal => end != null
+  );
+  try {
+    return await admission.admit({
+      origin: attemptOrigin(read),
+      signal: AbortSignal.any(ends),
+      targeted: owner?.targeted,
+    });
+  } catch (error) {
+    if (
+      owner?.promoted.aborted === true &&
+      signal?.aborted !== true &&
+      !owner.released.aborted &&
+      !owner.ended.aborted
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 export class DispatchApiClient {
+  /** The read context every read made through this client names, set only by `reading`. */
+  private readonly readContext?: ReadRequestContext;
+
   /** `upload` is the transport of a multipart form; left out, it goes by `fetchImpl`, which
    *  reports no upload progress, so an upload's deadline then runs from its send. `wait` is how
-   *  a no-route retry waits (`answered`). */
+   *  a no-route retry waits (`answered`). `contextless` is what a read made through this client
+   *  while it is bound to no read context does (`ContextlessReads`). `admission` is what each
+   *  attempt of a background read waits for before it is sent (`admitted`): the page's client
+   *  waits for the browser's budget (`createApiClient`), and a client given none sends such an
+   *  attempt at once. */
   constructor(
     private readonly fetchImpl: FetchImplementation,
     private readonly upload?: UploadImplementation,
-    private readonly wait: Sleep = sleep
+    private readonly wait: Sleep = sleep,
+    private readonly contextless: ContextlessReads = "initial",
+    private readonly admission?: ReadAdmission
   ) {}
+
+  /** A client over this one whose reads name `context`'s purpose. This client is left as it was,
+   *  and so is the new one whatever the caller does with `context` afterwards: the new client
+   *  keeps a frozen copy of it. Its writes name `write`, as every client's do. The new client
+   *  carries nothing of its own but that context: it takes every member from this one, the same
+   *  transports and wait, and the same methods, so what a test puts in place of one of this
+   *  client's methods (`spyOn(api, …)`) answers the bound client's calls of it too. */
+  reading(context: ReadRequestContext): DispatchApiClient {
+    return Object.create(this, {
+      readContext: { value: Object.freeze({ ...context }) },
+    }) as DispatchApiClient;
+  }
 
   /** One request to Dispatch, answered with what `read` makes of its response. It is held to a
    *  deadline on Dispatch's silence - `deadlineMs`, or `REQUEST_DEADLINE_MS` for a GET that names
-   *  none, and none for any other method that names none - that starts over as the request's body
-   *  goes up (an upload's) and as the response's headers arrive. For a body this method reads -
-   *  `read`'s, and a refusal's reason - it starts over as each piece arrives too: a transfer that
-   *  keeps moving goes on however slowly, and one that stops fails as headers that never come do.
-   *  A body the caller reads (`bodyRead` "caller") owns the clock as `response` says. A caller's
-   *  `init.signal` still aborts the request, as itself. */
+   *  none, and none for any other method that names none - that starts as each attempt is handed
+   *  to transport and starts over as the request's body goes up (an upload's) and as the
+   *  response's headers arrive. For a body this method reads - `read`'s, and a refusal's reason -
+   *  it starts over as each piece arrives too: a transfer that keeps moving goes on however
+   *  slowly, and one that stops fails as headers that never come do. A body the caller reads
+   *  (`bodyRead` "caller") owns the clock as `response` says. A background read's wait for the
+   *  budget to let an attempt start (`admitted`) is the page's own and no silence of Dispatch's:
+   *  the deadline does not run through it. A caller's `init.signal` still aborts the request, as
+   *  itself. */
   private async exchange<T>(
     path: string,
     init: RequestInit,
@@ -1182,12 +1324,13 @@ export class DispatchApiClient {
     uploaded?: (loaded: number, total: number) => void,
     bodyRead: "exchange" | "caller" = "exchange"
   ): Promise<T> {
-    const limit =
-      deadlineMs !== undefined
-        ? deadlineMs
-        : (init.method ?? "GET").toUpperCase() === "GET"
-          ? REQUEST_DEADLINE_MS
-          : null;
+    const get = (init.method ?? "GET").toUpperCase() === "GET";
+    // A read with no context to name, through a client that refuses one, fails before it is sent
+    // and before any deadline starts (`ContextlessReads`).
+    if (get && this.readContext === undefined && this.contextless === "refuse") {
+      throw new MissingReadContextError(path);
+    }
+    const limit = deadlineMs !== undefined ? deadlineMs : get ? REQUEST_DEADLINE_MS : null;
     const readAnswer =
       timing === undefined
         ? read
@@ -1205,14 +1348,20 @@ export class DispatchApiClient {
       }
     }
     const deadline = new AbortController();
-    let timer = setTimeout(() => deadline.abort(), limit);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const caller = init.signal ?? undefined;
     const quiet = () => clearTimeout(timer);
-    const arrived = () => {
-      quiet();
-      if (!deadline.signal.aborted && caller?.aborted !== true) {
-        timer = setTimeout(() => deadline.abort(), limit);
-      }
+    const silence: SilenceDeadline = {
+      arrived: () => {
+        quiet();
+        if (!deadline.signal.aborted && caller?.aborted !== true) {
+          timer = setTimeout(() => deadline.abort(), limit);
+        }
+      },
+      held: () => {
+        quiet();
+        timer = undefined;
+      },
     };
     try {
       const signal =
@@ -1221,7 +1370,7 @@ export class DispatchApiClient {
         await this.answered(
           path,
           { ...init, signal },
-          arrived,
+          silence,
           timing,
           uploaded,
           bodyRead === "caller" ? quiet : undefined
@@ -1244,57 +1393,100 @@ export class DispatchApiClient {
 
   /** Dispatch's response to one request, or its refusal as an `ApiError`; a connection that
    *  failed is a `NetworkError`, and says Dispatch cannot be reached on its route - its method
-   *  and path (`unreachable`). `arrived`, for a request held to a deadline, runs as the request's
-   *  body goes up (an upload's), as the response's headers arrive and as each piece arrives of a
-   *  body `exchange` reads, a refusal's included; with `quiet`, a successful body is the caller's
-   *  to read, and `response` says how its clock runs. `uploaded` is told how much of an upload's
-   *  body has gone up. Any answer of Dispatch's own - one below 500, which no gateway gives for a
-   *  Dispatch that is down - says it can be reached on that route (`reachable`), which matters
-   *  only once it could not be.
+   *  and path (`unreachable`). `deadline`, for a request held to one, is started as each attempt
+   *  is handed to transport and started over as the request's body goes up (an upload's), as the
+   *  response's headers arrive and as each piece arrives of a body `exchange` reads, a refusal's
+   *  included, and stopped while an attempt waits for its start (`admitted`); with `quiet`, a
+   *  successful body is the caller's to read, and `response` says how its clock runs. `uploaded`
+   *  is told how much of an upload's body has gone up. Any answer of Dispatch's own - one below
+   *  500, which no gateway gives for a Dispatch that is down - says it can be reached on that
+   *  route (`reachable`), which matters only once it could not be.
+   *
+   *  Each attempt of a background read waits first for the browser's budget of background starts
+   *  to let it start (`admitted`); every other attempt goes at once.
    *
    *  A no-route answer is sent again after each of `NO_ROUTE_RETRY_DELAYS_MS`, with the same
-   *  `init`, so the same body: while a release rolls out, the next attempt may reach the build
-   *  that serves the route. After the last attempt it throws `notOfferedYetError`, whose message
-   *  is `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of `init.signal` during a wait - the
-   *  caller's, or the deadline's - rejects at once with the abort's reason and sends nothing
-   *  more. */
+   *  `init`, so the same body and the same headers but for the read's purpose, which each attempt
+   *  names afresh: while a release rolls out, the next attempt may reach the build that serves the
+   *  route. After the last attempt it throws `notOfferedYetError`, whose message is
+   *  `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of `init.signal` during a wait - the caller's,
+   *  or the deadline's - rejects at once with the abort's reason and sends nothing more. */
   private answered(
     path: string,
     init: RequestInit,
-    arrived?: () => void,
+    deadline?: SilenceDeadline,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
-    // sends it, and no other client's bytes change. It also names the page's build, which
-    // Dispatch writes on the request's log line and grants nothing by; a page with no build names
-    // none.
-    const build = runningBuild();
-    const sent = {
-      credentials: "same-origin",
-      ...init,
-      headers: [
-        ...new Headers(init.headers),
-        ["Dispatch-Trees", "1"],
-        ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
-      ],
-    } satisfies RequestInit;
+    // sends it, and no other client's bytes change. It also names the page's build, its browser,
+    // its tab and what the request is for (`webRequestHeaders`), which Dispatch writes on the
+    // request's log line and grants nothing by, on every attempt: the fetch or the upload, and
+    // each no-route retry of it. A request that is not a GET is a write - every one `send` makes,
+    // and `logout` - and names `write`. A read names the purpose of this client's read context
+    // (`reading`) as each attempt goes, so a background read a person's own read has met since an
+    // earlier attempt names `interactive` from then on (`attemptReadKind`). A client bound to no
+    // context that takes such reads names `initial` (`ContextlessReads`); one that refuses them -
+    // the page's shared client - refused this one in `exchange`, before it got here.
+    const get = (init.method ?? "GET").toUpperCase() === "GET";
+    const arrived = deadline?.arrived;
     const progress = (part?: UploadProgress) => {
       arrived?.();
       if (part !== undefined) uploaded?.(part.loaded, part.total);
     };
-    const attempt = async (): Promise<Response> => {
+    // One attempt, sent once it may start: at once, or, for a background read, once the budget
+    // has handed it its `start`, which is told the attempt was handed to transport however it goes
+    // on from there - every tab's background reads wait until it is - and before the attempt is
+    // answered, since the start holds the next tab's claim only that long.
+    const send = async (start?: Admission): Promise<Response> => {
+      let answering: Promise<Response>;
+      try {
+        // The query or its caller can let go after admission resolves but before this
+        // continuation runs, and TanStack can give the fetch up or replace it then (`ended`):
+        // its answer would be dropped. The unused start is still released by the finally below.
+        init.signal?.throwIfAborted();
+        if (get && this.readContext?.purpose === "background") {
+          this.readContext.query?.released.throwIfAborted();
+          this.readContext.query?.ended.throwIfAborted();
+        }
+        const kind: WebReadKind = !get
+          ? "write"
+          : this.readContext === undefined
+            ? "initial"
+            : attemptReadKind(this.readContext);
+        // An attempt timed for a press names the timing opt-in (`timing`), as each attempt goes.
+        const timed = timing?.attempt();
+        const sent = {
+          credentials: "same-origin",
+          ...init,
+          headers: [
+            ...new Headers(init.headers),
+            ["Dispatch-Trees", "1"],
+            ...webRequestHeaders(kind),
+            ...(timed === undefined ? [] : [timed]),
+          ],
+        } satisfies RequestInit;
+        // From here part of the fetch's answer is composed (`ReadOwner.composing`).
+        if (get) this.readContext?.query?.composing();
+        arrived?.();
+        try {
+          answering =
+            sent.body instanceof FormData && this.upload !== undefined
+              ? this.upload(path, sent, progress)
+              : this.fetchImpl(path, sent);
+        } catch (error) {
+          // A transport may throw before returning a promise. Use the same failure path as a
+          // rejected transport promise, without adding a promise turn to successful requests.
+          answering = Promise.reject(error);
+        }
+      } finally {
+        start?.started();
+      }
       let answer: Response;
       try {
-        const header = timing?.attempt();
-        const outgoing: RequestInit =
-          header === undefined ? sent : { ...sent, headers: [...sent.headers, header] };
-        answer =
-          outgoing.body instanceof FormData && this.upload !== undefined
-            ? await this.upload(path, outgoing, progress)
-            : await this.fetchImpl(path, outgoing);
+        answer = await answering;
       } catch (error) {
         // An abort is the deadline's or the caller's (`exchange`), never the network's.
         if (init.signal?.aborted === true) throw error;
@@ -1306,9 +1498,19 @@ export class DispatchApiClient {
       arrived?.();
       const response =
         arrived === undefined ? answer : watchBody(answer, arrived, answer.ok ? quiet : undefined);
-      if (!response.ok) throw await errorFrom(response);
+      if (!response.ok) throw await errorFrom(response, path);
       return response;
     };
+    // A write, every read but a background one, and a background read a person's read has met
+    // since an earlier attempt (`ReadOwner.promoted`), which is theirs now, go as they are asked;
+    // so does every attempt through a client with no admission to ask.
+    const attempt = (): Promise<Response> =>
+      get &&
+      this.admission !== undefined &&
+      this.readContext?.purpose === "background" &&
+      this.readContext.query?.promoted.aborted !== true
+        ? admitted(this.admission, this.readContext, init.signal, deadline).then(send)
+        : send();
     return retryNoRoute(attempt, isNoRoute, {
       exhausted: notOfferedYetError,
       signal: init.signal,
@@ -1337,8 +1539,19 @@ export class DispatchApiClient {
     );
   }
 
-  private json<T>(path: string, init: RequestInit = {}, deadlineMs?: number | null): Promise<T> {
-    return this.exchange(path, init, deadlineMs, (response) => response.json() as Promise<T>);
+  private json<T>(
+    path: string,
+    init: RequestInit = {},
+    deadlineMs?: number | null,
+    timing?: BrowserRequestTiming
+  ): Promise<T> {
+    return this.exchange(
+      path,
+      init,
+      deadlineMs,
+      (response) => response.json() as Promise<T>,
+      timing
+    );
   }
 
   /**
@@ -1424,31 +1637,21 @@ export class DispatchApiClient {
    *  shaped read, so the trees are part of the body the document holds. A read states a response
    *  shape of its own only where the document cannot hold it, each saying beside it what that
    *  is: `getIssueEvents` and `listIssueAskThreads`, which go through `json` with `routeUrl`, and
-   *  `getIssueReferences`, which a build older than the document answers with less. */
+   *  `getIssueReferences`, which a build older than the document answers with less. `timing`
+   *  times each attempt of an Inbox open's own read for the open's press (`timeInboxRead`): the
+   *  reading pane opts in only for a cold read it started in response to a row press. */
   private async read<P extends PathsOf<"get">>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query?: QueryParams<Op<P, "get">>,
     init: RequestInit = {},
-    deadlineMs?: number | null
+    deadlineMs?: number | null,
+    timing?: BrowserRequestTiming
   ): Promise<Json200<Op<P, "get">>> {
-    return this.json<Json200<Op<P, "get">>>(routeUrl(pattern, params, query), init, deadlineMs);
-  }
-
-  /** The reading pane opts in only for a cold read it started in response to a row press. */
-  #inboxRead<P extends InboxPressRoute>(
-    pattern: P,
-    params: PathParams<Op<P, "get">>,
-    query: QueryParams<Op<P, "get">> | undefined,
-    press: NamedPress | undefined
-  ): Promise<Json200<Op<P, "get">>> {
-    const timing = timeInboxRead(pattern, press);
-    if (timing === undefined) return this.read(pattern, params, query);
-    return this.exchange(
+    return this.json<Json200<Op<P, "get">>>(
       routeUrl(pattern, params, query),
-      {},
-      undefined,
-      (response) => response.json() as Promise<Json200<Op<P, "get">>>,
+      init,
+      deadlineMs,
       timing
     );
   }
@@ -1923,7 +2126,8 @@ export class DispatchApiClient {
   }
 
   getAsk(id: string, press?: NamedPress) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
+    const route = DISPATCH_TIMING_GET_ROUTES.ask;
+    return this.read(route, { id }, undefined, {}, undefined, timeInboxRead(route, press));
   }
 
   /** `GET /api/v1/me/answers`: the signed-in person's answers and ask replies, newest first,
@@ -1979,12 +2183,9 @@ export class DispatchApiClient {
     artifact?: string,
     press?: NamedPress
   ): Promise<CommentWithTrees[]> {
-    const answer = await this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueComments,
-      { key },
-      { artifact },
-      press
-    );
+    const route = DISPATCH_TIMING_GET_ROUTES.issueComments;
+    const timing = timeInboxRead(route, press);
+    const answer = await this.read(route, { key }, { artifact }, {}, undefined, timing);
     // The route pages only under `order=activity`, never sent here; a page reads as its rows.
     return Array.isArray(answer)
       ? answer
@@ -2122,12 +2323,9 @@ export class DispatchApiClient {
   }
 
   listAgentMessages(sessionID: string, press?: NamedPress) {
-    return this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.live,
-      { session_id: sessionID },
-      undefined,
-      press
-    );
+    const route = DISPATCH_TIMING_GET_ROUTES.live;
+    const timing = timeInboxRead(route, press);
+    return this.read(route, { session_id: sessionID }, undefined, {}, undefined, timing);
   }
 
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
@@ -2170,12 +2368,9 @@ export class DispatchApiClient {
   /** `GET /api/v1/issues/{key}/messages`: every root message of the issue, oldest first, each
    *  with its deliveries and its replies. */
   async listIssueMessages(key: string, press?: NamedPress): Promise<MessageRead[]> {
-    const answer = await this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueMessages,
-      { key },
-      undefined,
-      press
-    );
+    const route = DISPATCH_TIMING_GET_ROUTES.issueMessages;
+    const timing = timeInboxRead(route, press);
+    const answer = await this.read(route, { key }, undefined, {}, undefined, timing);
     // The route pages only under `order=activity`, never sent here; a page reads as its rows.
     return Array.isArray(answer) ? answer : (answer.threads ?? []);
   }
@@ -2425,7 +2620,8 @@ export class DispatchApiClient {
   }
 
   listArtifactComments(id: string, press?: NamedPress) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.artifactComments, { id }, undefined, press);
+    const route = DISPATCH_TIMING_GET_ROUTES.artifactComments;
+    return this.read(route, { id }, undefined, {}, undefined, timeInboxRead(route, press));
   }
 
   createArtifactComment(
@@ -2754,15 +2950,49 @@ export class DispatchApiClient {
 
 /** A client over `fetchImpl`. The page's own (`api`) sends its uploads through `XMLHttpRequest`
  *  (`xhrUpload`), so their progress counts against the silence deadline; one given a `fetchImpl`
- *  of its own sends them through it unless it is given an `upload` too. */
+ *  of its own sends them through it unless it is given an `upload` too. Likewise the page's own
+ *  starts each attempt of a background read only once the browser's budget of background starts
+ *  lets it (`backgroundAdmission`), and one given a `fetchImpl` of its own starts them at once
+ *  unless it is given an `admission` too. `contextless` is what a read through it bound to no read
+ *  context does (`ContextlessReads`): named `initial`, as a client made for a caller's own reads
+ *  names it, or refused before it is sent, as the page's shared client refuses it. */
 export function createApiClient(
   fetchImpl?: FetchImplementation,
   upload?: UploadImplementation,
-  wait: Sleep = sleep
+  wait: Sleep = sleep,
+  contextless: ContextlessReads = "initial",
+  admission?: ReadAdmission
 ): DispatchApiClient {
   return fetchImpl === undefined
-    ? new DispatchApiClient((...args) => fetch(...args), upload ?? xhrUpload(), wait)
-    : new DispatchApiClient(fetchImpl, upload, wait);
+    ? new DispatchApiClient(
+        (...args) => fetch(...args),
+        upload ?? xhrUpload(),
+        wait,
+        contextless,
+        admission ?? backgroundAdmission
+      )
+    : new DispatchApiClient(fetchImpl, upload, wait, contextless, admission);
 }
 
-export const api = createApiClient();
+/** The names of the members of `DispatchApiClient` that write: `send`, the one path every write
+ *  takes, and each method that takes the write's bounds (`WriteBounds`), which every write takes
+ *  and no read does. A method added later sorts itself by that parameter. */
+type WriteMember = {
+  [K in keyof DispatchApiClient]: DispatchApiClient[K] extends (...args: infer A) => unknown
+    ? [Extract<A[number], WriteBounds>] extends [never]
+      ? never
+      : K
+    : never;
+}[keyof DispatchApiClient];
+
+/** The page's shared client as the page holds it: its writes, `logout`, and `reading`, which
+ *  answers a client over the same transports bound to a read's context. It names no read: every
+ *  read of the page goes through a client bound to what the read is for - the one its query's
+ *  fetch was handed (`readerOf` in `read-purpose.ts`), or one bound by `reading` where a read
+ *  starts outside a query - so a read that misses its purpose does not compile. */
+export type WriteOnlyApiClient = Pick<DispatchApiClient, WriteMember | "logout" | "reading">;
+
+/** The page's one client. Its type names no read (`WriteOnlyApiClient`), and a read made through
+ *  it all the same - a cast, a member looked up by name - is refused before it is sent
+ *  (`MissingReadContextError`), rather than going out under a purpose it never had. */
+export const api: WriteOnlyApiClient = createApiClient(undefined, undefined, sleep, "refuse");

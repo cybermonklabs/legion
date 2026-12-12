@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -19,6 +19,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
@@ -31,14 +32,18 @@ import {
 } from "../../__tests__/intersection-observer";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { type Admission, backgroundAdmission } from "../../api/background-admission";
+import { ApiError } from "../../api/client";
 import type { EventPages } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
+import { openInteractiveScope } from "../../api/read-purpose";
 import type {
   Artifact,
   Comment,
@@ -254,7 +259,7 @@ test("an event arriving while the reader is in the history leaves their entry wh
     Array.from({ length: 12 }, (_, index) => claim(12 - index))
   );
   const layout = installRowLayout();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
@@ -315,7 +320,7 @@ test("an event arriving just after midnight leaves the entry the reader reads wh
     Array.from({ length: 12 }, (_, index) => claim(12 - index))
   );
   const layout = installRowLayout();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
@@ -403,7 +408,7 @@ test("a reader on one of two threads whose events are unread keeps their entry w
     { messages: [agentMessage("m-older", 200), agentMessage("m-newer", 100)] }
   );
   const layout = installRowLayout();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
@@ -459,7 +464,7 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
   const { restore: restoreReads } = stubHistoryReads([], {
     messages: [agentMessage("m-turn", 60)],
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
@@ -717,7 +722,7 @@ function drawHistory(
   queryClient: QueryClient;
   unmount: () => void;
 } {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
@@ -1268,6 +1273,454 @@ test("the address of a turn whose thread is the oldest entry read, an older page
   } finally {
     unmount?.();
     restoreReads();
+  }
+});
+
+/** A read of a page of the log the history sent, as it went out: the `before` it named, null for
+ *  the log's first page, and what it named itself for (`Dispatch-Web-Read`). */
+interface NamedLogRead {
+  readonly before: string | null;
+  readonly read: string | null;
+}
+
+/** The key of `nameLogReads`' `held` that names the log's first page, which a read asks for with
+ *  no `before`. */
+const FIRST_PAGE = "first";
+
+/**
+ * The history's reads stubbed as `stubHistoryReads` stubs them, but for the log's, which reach
+ * `fetch` through the page's client here rather than a stub of it: so each names what it is for
+ * (`Dispatch-Web-Read`), and a background one waits for the browser's budget of background starts
+ * before it goes. The log answers `pages`, newest first: the first with no `before`, each next one
+ * with `before` the last sequence of the page above it. The answer to a read whose `before`
+ * `held` names waits for the promise it names there, and the answer to a read of the first page
+ * for the one it names `FIRST_PAGE`, each once the read is counted. The read of the first event
+ * past the read mark (`after`) answers none, and the issue's messages read `messages`. Returns
+ * each read of a page of the log as it went (`NamedLogRead`), and what restores the stubs.
+ */
+function nameLogReads(
+  pages: readonly (readonly DispatchEvent[])[],
+  messages: readonly MessageRead[] = [],
+  held: Readonly<Record<string, Promise<void>>> = {}
+): { reads: NamedLogRead[]; restore: () => void } {
+  const reads: NamedLogRead[] = [];
+  answerRequests(
+    http.get(`/api/v1/issues/${KEY}/events`, async ({ request }) => {
+      const { searchParams } = new URL(request.url);
+      if (searchParams.has("after")) return Response.json([]);
+      const before = searchParams.get("before");
+      reads.push({ before, read: request.headers.get("Dispatch-Web-Read") });
+      if (before !== null) await held[before];
+      else if (FIRST_PAGE in held) await held[FIRST_PAGE];
+      const at =
+        before === null ? 0 : pages.findIndex((page) => `${page.at(-1)?.seq}` === before) + 1;
+      return Response.json(pages[at] ?? []);
+    })
+  );
+  const stubs = [
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueMessages").mockResolvedValue([...messages]),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+  ];
+  return {
+    reads,
+    restore: () => {
+      for (const stub of stubs) stub.mockRestore();
+    },
+  };
+}
+
+/** The browser's budget of background starts with no start to hand out until the case grants one
+ *  (`grant`, to the oldest request waiting): each background read of the page waits for it, and
+ *  leaves it as its read lets go (the signal it asked with aborts), as the page's does. `asked`
+ *  counts the reads that asked it for a start. */
+function holdBackgroundStarts(): {
+  asked: () => number;
+  grant: () => void;
+  restore: () => void;
+  waiting: () => number;
+} {
+  const waiting: ((start: Admission) => void)[] = [];
+  const admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+    if (signal?.aborted === true) return Promise.reject(signal.reason);
+    const { promise, reject, resolve } = Promise.withResolvers<Admission>();
+    waiting.push(resolve);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        const at = waiting.indexOf(resolve);
+        if (at !== -1) waiting.splice(at, 1);
+        reject(signal.reason);
+      },
+      { once: true }
+    );
+    return promise;
+  });
+  return {
+    asked: () => admit.mock.calls.length,
+    grant: () => waiting.shift()?.({ started: () => undefined }),
+    restore: () => admit.mockRestore(),
+    waiting: () => waiting.length,
+  };
+}
+
+// The history reads the log on for the thread of the turn an address names, which the reader's
+// navigation asked for: each page it reads for that thread is the person's read, which waits for
+// no budget. The log's first page, read as the history mounts with no scope open, is the page's
+// own, a background read.
+test("the page the history reads on to for the thread of the turn an address names is the person's read", async () => {
+  const firstPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 1));
+  const olderPage = [claimAgo(10, 3600), claimAgo(9, 3601)];
+  const { reads, restore } = nameLogReads([firstPage, olderPage], [agentMessage("m-old", 1800)]);
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory("m-old").unmount;
+    await waitFor(
+      () =>
+        expect(
+          document.querySelector('[data-history-item="m-old"]')?.getAttribute("aria-current"),
+          "the address of a turn older than the log's first page marks nothing"
+        ).toBe("true"),
+      { timeout: 5000 }
+    );
+    expect(reads).toEqual([
+      { before: null, read: "background" },
+      { before: "201", read: "interactive" },
+    ]);
+  } finally {
+    unmount?.();
+    restore();
+  }
+});
+
+// A press of Show more that needs two older pages of the log before it can draw its next 20
+// entries reads the first itself, and the history reads on for the second while the press waits
+// for its entries (`asked`). Both are the person's reads.
+test("each page a press of Show more reads before it draws, its own and the one the history reads on to for it, is the person's read", async () => {
+  const firstPage = pageOf(PAGE_SIZE + 1, 600);
+  // Three entries, then events the history leaves out: too few for the press, an older page left.
+  const secondPage = pageOf(3, 400, 201);
+  const lastPage = Array.from({ length: 30 }, (_, index) => claimAgo(200 - index, 401 + index));
+  const { reads, restore } = nameLogReads([firstPage, secondPage, lastPage]);
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    await userEvent.click(await screen.findByRole("button", { name: SHOW_MORE }));
+    await waitFor(() =>
+      expect(
+        drawnEntries(),
+        "the press did not draw the next 20 once the pages it needed landed"
+      ).toHaveLength(2 * PAGE_SIZE)
+    );
+    expect(reads).toEqual([
+      { before: null, read: "background" },
+      { before: "401", read: "interactive" },
+      { before: "201", read: "interactive" },
+    ]);
+  } finally {
+    unmount?.();
+    restore();
+  }
+});
+
+/** Refreshes what an event of the issue names, the log among it, as the event feed does, two
+ *  seconds on: the held `Date` never lets the refresh scheduler's second between two reads of one
+ *  query pass on its own. The scheduler's refetch of the log is a background read. */
+function eventNamesLog(queryClient: QueryClient): void {
+  setSystemTime(new Date(NOON.getTime() + 2_000));
+  act(() => refreshQueries(queryClient, eventRefreshTargets(claim(700), "alice")));
+}
+
+/** Holds the answer to the read of the issue's comments, which `nameLogReads` stubs with none,
+ *  until the case resolves what it returns. Until that read answers, the history reads on for no
+ *  page (`settled`). A page of the log that lands while a refetch of the log is owed is drawn by
+ *  React and refetched by the refresh scheduler in tasks of their own, in either order. Holding
+ *  this read makes the refetch start before the history reads on. */
+function holdComments(): ReturnType<typeof Promise.withResolvers<void>> {
+  const answered = Promise.withResolvers<void>();
+  (api.listComments as unknown as Mock<typeof api.listComments>).mockImplementation(async () => {
+    await answered.promise;
+    return [];
+  });
+  return answered;
+}
+
+// A refetch of the log that a live event sent is a background read: it waits for the browser's
+// budget of background starts. A press of Show more made while it waits reads the next page as
+// `fetchNextPage` does by default, which ends that refetch rather than waiting for it: the page
+// goes at once, with no start of the budget's, and names `interactive`. Here the log's first page
+// holds one entry more than the history draws at once, which draws the list and Show more under
+// it.
+test("a press of Show more made while an event's refetch of the log waits for the budget sends its next page at once as the person's read", async () => {
+  const starts = holdBackgroundStarts();
+  const firstPage = pageOf(PAGE_SIZE + 1, 600);
+  const olderPage = Array.from({ length: 30 }, (_, index) => claimAgo(400 - index, 300 + index));
+  const { reads, restore } = nameLogReads([firstPage, olderPage]);
+  let unmount: (() => void) | undefined;
+
+  try {
+    // The read mark is the issue's newest event, so nothing past it is read.
+    const drawn = drawHistory(undefined, { visitMark: 100000 });
+    unmount = drawn.unmount;
+    const { queryClient } = drawn;
+    // The log's first page, read as the history mounts with no scope open, waits as well.
+    await waitFor(() => expect(starts.waiting()).toBe(1));
+    starts.grant();
+    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    eventNamesLog(queryClient);
+    await waitFor(() =>
+      expect({ reads: reads.length, waiting: starts.waiting() }).toEqual({ reads: 1, waiting: 1 })
+    );
+    expect(queryClient.getQueryState(HISTORY_LOG)?.fetchStatus).toBe("fetching");
+
+    await userEvent.click(more);
+    await waitFor(() => expect(reads).toHaveLength(2));
+    expect({ reads, waiting: starts.waiting() }).toEqual({
+      reads: [
+        { before: null, read: "background" },
+        { before: "401", read: "interactive" },
+      ],
+      waiting: 0,
+    });
+    await waitFor(() => expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE));
+  } finally {
+    unmount?.();
+    restore();
+    starts.restore();
+  }
+});
+
+// A refetch of the log that a live event sent waits for the browser's budget of background
+// starts. An address followed meanwhile that names a turn of a thread on an older page wants that
+// thread at once, and its reading on would start only once the waiting refetch lands. So the
+// history promotes that refetch (`promoteFetchOut`): it goes at once, with no start of the
+// budget's, and names `interactive`, and the older page follows it.
+test("an address naming a turn on an older page while an event's refetch of the log waits for the budget sends that refetch at once as the person's read", async () => {
+  const starts = holdBackgroundStarts();
+  const firstPage = pageOf(PAGE_SIZE + 1, 600);
+  const olderPage = [claimAgo(10, 3600), claimAgo(9, 3601)];
+  const { reads, restore } = nameLogReads([firstPage, olderPage], [agentMessage("m-old", 1800)]);
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["agents"], []);
+  // The issue names no newest event, so nothing past the read mark is read.
+  const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
+  const at = (item: AddressedTurn | undefined) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <HeldHistory
+          activityFollowing={undefined}
+          issue={issue}
+          item={item}
+          state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+          visitMark={99999}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  let view: RenderResult | undefined;
+
+  try {
+    view = render(at(undefined));
+    // The log's first page, read as the history mounts with no scope open, waits as well.
+    await waitFor(() => expect(starts.waiting()).toBe(1));
+    starts.grant();
+    await screen.findByRole("button", { name: SHOW_MORE });
+    eventNamesLog(queryClient);
+    await waitFor(() =>
+      expect({ reads: reads.length, waiting: starts.waiting() }).toEqual({ reads: 1, waiting: 1 })
+    );
+    expect(queryClient.getQueryState(HISTORY_LOG)?.fetchStatus).toBe("fetching");
+
+    view.rerender(at({ following: FOLLOWING, id: "m-old" }));
+    await waitFor(() => expect(reads).toHaveLength(3));
+    expect({ reads, waiting: starts.waiting() }).toEqual({
+      reads: [
+        { before: null, read: "background" },
+        { before: null, read: "interactive" },
+        { before: "401", read: "interactive" },
+      ],
+      waiting: 0,
+    });
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-history-item="m-old"]')?.getAttribute("aria-current"),
+        "the address of a turn on the older page marks nothing"
+      ).toBe("true")
+    );
+  } finally {
+    view?.unmount();
+    restore();
+    starts.restore();
+  }
+});
+
+// The history's first entries wait under the loading line while it reads on for them, and the
+// person who opened Details waits on that line: each page it reads on to for them is the person's
+// read, which never asks the browser's budget of background starts for one. Here that budget hands
+// out none, as where the browser's storage refused it, and a press opened Details, so the log's
+// first page is the person's read too. That page holds too few entries to draw: the history reads
+// the next page at once, naming `interactive`, and draws its list.
+test("with a budget of background starts that hands out none, a log whose first page holds too few entries reads its next page as the person's read and draws its list", async () => {
+  const starts = holdBackgroundStarts();
+  const firstPage = pageOf(PAGE_SIZE, 600);
+  const olderPage = Array.from({ length: 30 }, (_, index) => claimAgo(400 - index, 300 + index));
+  const { reads, restore } = nameLogReads([firstPage, olderPage]);
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["agents"], []);
+  // The issue names no newest event, so nothing past the read mark is read.
+  const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
+  let unmount: (() => void) | undefined;
+
+  try {
+    openInteractiveScope(queryClient);
+    unmount = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <HeldHistory
+            activityFollowing={undefined}
+            issue={issue}
+            item={undefined}
+            state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+            visitMark={99999}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    ).unmount;
+    await screen.findByRole("list", { name: CONTROL_LABELS.history_list });
+    expect(drawnEntries()).toHaveLength(PAGE_SIZE);
+    expect({ asked: starts.asked(), reads, waiting: starts.waiting() }).toEqual({
+      asked: 0,
+      reads: [
+        { before: null, read: "interactive" },
+        { before: "401", read: "interactive" },
+      ],
+      waiting: 0,
+    });
+  } finally {
+    unmount?.();
+    restore();
+    starts.restore();
+  }
+});
+
+// A press of Show more that needs two older pages of the log reads the first itself, and the
+// history reads on for the second once that one lands. A live event that names the log while the
+// first is out owes the log a refetch, which the refresh scheduler starts as that page lands. It is
+// a background read, which waits for the browser's budget of background starts. Here it starts
+// before the history reads on (`holdComments`). The history reads on only once it has landed, so
+// the history promotes it while the press waits for its pages: it goes at once, with no start of
+// the budget's, and names `interactive`, and the press's second page follows it.
+test("a press of Show more that needs two pages promotes the refetch an event sent while its first page was out, and reads its second page after it", async () => {
+  const starts = holdBackgroundStarts();
+  const firstPage = pageOf(PAGE_SIZE + 1, 600);
+  // Three entries, then events the history leaves out: too few for the press, an older page left.
+  const secondPage = pageOf(3, 400, 201);
+  const lastPage = Array.from({ length: 30 }, (_, index) => claimAgo(200 - index, 401 + index));
+  const pressed = Promise.withResolvers<void>();
+  const { reads, restore } = nameLogReads([firstPage, secondPage, lastPage], [], {
+    "401": pressed.promise,
+  });
+  const comments = holdComments();
+  let unmount: (() => void) | undefined;
+
+  try {
+    // The read mark is the issue's newest event, so nothing past it is read.
+    const drawn = drawHistory(undefined, { visitMark: 100000 });
+    unmount = drawn.unmount;
+    // The log's first page, read as the history mounts with no scope open, waits as well.
+    await waitFor(() => expect(starts.waiting()).toBe(1));
+    starts.grant();
+    await userEvent.click(await screen.findByRole("button", { name: SHOW_MORE }));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    eventNamesLog(drawn.queryClient);
+    pressed.resolve();
+    await waitFor(() =>
+      expect(reads, "the refetch of both pages held went with no start").toHaveLength(4)
+    );
+    comments.resolve();
+    await waitFor(() =>
+      expect(
+        drawnEntries(),
+        "the press did not draw the next 20 once the pages it needed landed"
+      ).toHaveLength(2 * PAGE_SIZE)
+    );
+    expect({ reads, waiting: starts.waiting() }).toEqual({
+      reads: [
+        { before: null, read: "background" },
+        { before: "401", read: "interactive" },
+        { before: null, read: "interactive" },
+        { before: "401", read: "interactive" },
+        { before: "201", read: "interactive" },
+      ],
+      waiting: 0,
+    });
+  } finally {
+    pressed.resolve();
+    comments.resolve();
+    unmount?.();
+    restore();
+    starts.restore();
+  }
+});
+
+// The history's first entries wait under the loading line while it reads on for them. A live
+// event that names the log once the page's client has handed the read of its first page to
+// transport, its request at the server and its answer still held there, owes the log a refetch:
+// that read began to compose its answer before the event (`ReadOwner.composing`). The refresh
+// scheduler starts the refetch as that page lands. A read that still waits for its start has
+// composed nothing, so it pays the event itself and no refetch follows it. The refetch is a
+// background read, which waits for the browser's budget of background starts. Here it starts
+// before the history reads on (`holdComments`). The history reads on only once it has landed, so
+// the history promotes it while its first entries wait: it goes at once, with no start of the
+// budget's, and names `interactive`, and the next page follows it.
+test("the refetch an event sent while the log's first page was out goes at once as the person's read while the first entries wait for the next page", async () => {
+  const starts = holdBackgroundStarts();
+  const firstPage = pageOf(PAGE_SIZE, 600);
+  const olderPage = Array.from({ length: 30 }, (_, index) => claimAgo(400 - index, 300 + index));
+  const firstAnswer = Promise.withResolvers<void>();
+  const { reads, restore } = nameLogReads([firstPage, olderPage], [], {
+    [FIRST_PAGE]: firstAnswer.promise,
+  });
+  const comments = holdComments();
+  let unmount: (() => void) | undefined;
+
+  try {
+    // The read mark is the issue's newest event, so nothing past it is read.
+    const drawn = drawHistory(undefined, { visitMark: 100000 });
+    unmount = drawn.unmount;
+    // The log's first page, read as the history mounts with no scope open, waits as well.
+    await waitFor(() => expect(starts.waiting()).toBe(1));
+    starts.grant();
+    // Started, the read goes to transport: its request reaches the server, whose answer waits.
+    await waitFor(() => expect(reads).toHaveLength(1));
+    eventNamesLog(drawn.queryClient);
+    firstAnswer.resolve();
+    await waitFor(() =>
+      expect(reads, "the refetch of the page held went with no start").toHaveLength(2)
+    );
+    comments.resolve();
+    await screen.findByRole("list", { name: CONTROL_LABELS.history_list });
+    expect(drawnEntries()).toHaveLength(PAGE_SIZE);
+    expect({ reads, waiting: starts.waiting() }).toEqual({
+      reads: [
+        { before: null, read: "background" },
+        { before: null, read: "interactive" },
+        { before: "401", read: "interactive" },
+      ],
+      waiting: 0,
+    });
+  } finally {
+    firstAnswer.resolve();
+    comments.resolve();
+    unmount?.();
+    restore();
+    starts.restore();
   }
 });
 
@@ -1836,6 +2289,72 @@ test("a first read of the log that failed keeps its line and its Retry, with the
   }
 });
 
+// A first read of the log that failed holds no page. An event then names the log, and the
+// refresh scheduler's refetch of it is a background read, which waits for the browser's budget of
+// background starts. TanStack sets the log back to pending, its error cleared, as that fetch
+// starts. The line stays, and its Retry does not read busy, since no read the reader waits on is
+// out. A press of Retry promotes the waiting refetch: it goes at once as the person's read, with
+// no start of the budget's, and the history draws the log it answers.
+test("a first read of the log that failed keeps its line and a free Retry while an event's refetch waits for the budget, and Retry sends that refetch at once as the person's read", async () => {
+  const starts = holdBackgroundStarts();
+  const { restore } = nameLogReads([]);
+  const reads: NamedLogRead[] = [];
+  let failing = true;
+  answerRequests(
+    http.get(`/api/v1/issues/${KEY}/events`, ({ request }) => {
+      const { searchParams } = new URL(request.url);
+      if (searchParams.has("after")) return Response.json([]);
+      reads.push({
+        before: searchParams.get("before"),
+        read: request.headers.get("Dispatch-Web-Read"),
+      });
+      return failing
+        ? Response.json({ code: "DATABASE_BUSY", error: "the database is busy" }, { status: 503 })
+        : Response.json(Array.from({ length: 3 }, (_, index) => claimAgo(3 - index, index + 1)));
+    })
+  );
+  let unmount: (() => void) | undefined;
+
+  try {
+    const drawn = drawHistory(undefined, { visitMark: 100000 });
+    unmount = drawn.unmount;
+    // The log's first page, read as the history mounts with no scope open, waits as well.
+    await waitFor(() => expect(starts.waiting()).toBe(1));
+    starts.grant();
+    expect(await screen.findByRole("alert")).toHaveTextContent(ANSWER_LINES.history_unreadable);
+    failing = false;
+    eventNamesLog(drawn.queryClient);
+    await waitFor(() => expect(starts.waiting()).toBe(1));
+    expect(drawn.queryClient.getQueryState(HISTORY_LOG)?.fetchStatus).toBe("fetching");
+    expect(
+      screen.getByRole("alert"),
+      "the refetch waiting for the budget took the failure away"
+    ).toHaveTextContent(ANSWER_LINES.history_unreadable);
+    expect(
+      screen.queryByText(ANSWER_LINES.loading_history),
+      "the history says it is loading while a background refetch of the failed log waits"
+    ).toBeNull();
+    const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
+    expect(retry, "Retry reads busy while only a background refetch is out").not.toHaveAttribute(
+      "aria-busy"
+    );
+
+    await userEvent.click(retry);
+    await waitFor(() => expect(drawnEntries()).toHaveLength(3));
+    expect({ reads, waiting: starts.waiting() }).toEqual({
+      reads: [
+        { before: null, read: "background" },
+        { before: null, read: "interactive" },
+      ],
+      waiting: 0,
+    });
+  } finally {
+    unmount?.();
+    restore();
+    starts.restore();
+  }
+});
+
 // Show more is not disabled while its page is read either: Chromium would drop its focus to
 // the page (`chromium-focus-fixup.ts`). A keyboard reader stays on it while the page is out, and
 // once the page lands with older pages still left, Show more draws the next 20 entries, the one
@@ -2106,10 +2625,6 @@ test("two presses of the next page's Retry before a render read that page once, 
   }
 });
 
-// A live event refetches the log, often on a busy issue. A press of Show more made while that
-// refetch was out joined it, since `cancelRefetch: false` joins whatever read of the log is out,
-// and read no page. Only the reader's own read of the next page takes a press made meanwhile, so
-// a press while a refetch is out reads the next page.
 test("Show more pressed while a refetch of the log is out reads the next page", async () => {
   const firstPage = pageOf(PAGE_SIZE + 1, 600);
   const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
@@ -2120,6 +2635,7 @@ test("Show more pressed while a refetch of the log is out reads the next page", 
   // The refetch is held out until the case ends.
   const refetched = Promise.withResolvers<DispatchEvent[]>();
   let unmount: (() => void) | undefined;
+  let invalidation: Promise<void> | undefined;
 
   try {
     const drawn = drawHistory(undefined);
@@ -2128,7 +2644,11 @@ test("Show more pressed while a refetch of the log is out reads the next page", 
     const more = await screen.findByRole("button", { name: SHOW_MORE });
     readFirst = () => refetched.promise;
     act(() => {
-      void drawn.queryClient.invalidateQueries({ queryKey: ["events", KEY] });
+      invalidation = drawn.queryClient.invalidateQueries({ queryKey: ["events", KEY] });
+      void invalidation.then(
+        () => undefined,
+        () => undefined
+      );
     });
     await waitFor(() => expect(fetchStatus()).toBe("fetching"));
 
@@ -2143,9 +2663,15 @@ test("Show more pressed while a refetch of the log is out reads the next page", 
       ).not.toBeNull()
     );
   } finally {
-    refetched.resolve([...firstPage]);
-    unmount?.();
-    restoreReads();
+    try {
+      await act(async () => {
+        refetched.resolve([...firstPage]);
+        await invalidation;
+      });
+    } finally {
+      unmount?.();
+      restoreReads();
+    }
   }
 });
 
@@ -3002,7 +3528,7 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
   const scrolls = spyOn(window, "scrollBy").mockImplementation(() => {});
   const landings = () =>
     scrolls.mock.calls.filter(([x, y]) => x === 0 && y === 2050 - window.innerHeight / 2).length;
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
@@ -3690,7 +4216,7 @@ test("a turn its author edited reads edited after its author, and a turn its aut
       },
     ],
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
@@ -4859,7 +5385,7 @@ describe("the history is the issue's one timeline", () => {
       ...handoffRecord("Pass"),
       id,
     }));
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     queryClient.setQueryData(["agents"], []);
@@ -4966,7 +5492,7 @@ describe("the history is the issue's one timeline", () => {
   test("T6: no Steps section is drawn", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     stepsRead().mockResolvedValue(stepsOf([...Object.values(defaultRuns)]));
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     queryClient.setQueryData(["agents"], []);
@@ -5655,7 +6181,7 @@ function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1
   const placed = spyOn(readersPlace, "placeInView").mockImplementation((element) => {
     landed.push(element);
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);

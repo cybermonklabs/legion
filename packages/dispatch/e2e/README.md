@@ -11,8 +11,8 @@ its `globalSetup`, starts one stack per worker (`e2e/harness-pool.ts`:
 the fakes, then `e2e/run-server.sh`, then the
 plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
-showed that it passed. A run of one stack writes none, since that stack's
-servers write to the run's own stderr.
+showed that it passed.
+Each stack also keeps its server's complete `dispatch: request` lines for browser measurements, including a one-stack run whose ordinary output stays on stderr.
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
@@ -471,6 +471,20 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
+`admissionClaims` (`e2e/background-read-fixture.ts`) reuses one native Web Worker per document.
+Repeated observations use `Worker.evaluate` to avoid page DOM snapshots while reading fresh native held and pending admission claims.
+Each reading is a message from the worker to its page, whose main thread runs the lock query between its tasks and posts the held and queued lists back.
+A tab ends one claim and requests the next within one task, so this query never falls between the two; a query on the worker's own thread could, and would count no claim.
+The parity row in `e2e/background-read-observer.e2e.ts` compares worker and page lock lists,
+including client IDs and queued claims, across two pages and checks disposal, reload and close.
+
+In `e2e/question-map-load.e2e.ts`, `openWindow` delegates to `pauseAfterInterval`,
+which leaves the installed clock held at least `SETTLE_MS` past fetches before its entry reading.
+If the target passes between protocol calls, pinned Playwright 1.64.1 pauses before refusing it;
+the helper rereads that already-held clock and makes one fresh `pauseAt(held + SETTLE_MS)` call.
+Only that past-target error permits the reattempt; other errors and a failed second pause propagate.
+Timers fired during the advance can start new fetches, which `settleReads` accounts for afterward.
+
 The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.ts` each attach `table-controls coverage`: a JSON record of every check the row completed, each by its page, its size, the state or act it read, and the check (`e2e/table-controls-coverage.ts`).
 `k-one-row` and `k-no-growth` open each page once at each size for the checks they make on it, `k-one-row` reading the header line of the Inbox and of its drawer on that visit, but where a state needs a page of its own: both open the priorities page's two fault tabs, and `k-no-growth` reads the priority page under two narrowings, a word in its search box and its Unclaimed flag, each with its own acts on a page opened afresh.
 `e2e/__tests__/fixtures/table-controls-base-inventory.tsv` lists the checks those rows ran in `stub` and `stub-phone` at the commit its header names, read from that commit's code, with a fork wherever the page decides which checks follow: the bar's layout, narrow under 640 px, and whether its chips line draws a `+N more`.
@@ -638,6 +652,10 @@ Run the placement spec alone against an already-built dashboard and real stack:
 bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 e2e/block-places.e2e.ts
 ```
 
+`chromium-alone` also runs `e2e/background-read-budget.e2e.ts`.
+It measures one browser's background starts across one and ten tabs from the server's `started_at`, and checks foreground latency and refresh debt while admission waits.
+Run it with `bun run e2e -- --project=chromium-alone e2e/background-read-budget.e2e.ts --workers=1`.
+The row refuses a run with more than one worker and is not tagged `@pr`.
 The Inbox's separate timing row measures its Dismissed view:
 `e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
 threads: at most 1.25 times the median with 250, from eleven loads of each.
@@ -1453,6 +1471,8 @@ it reads (the CDP `TaskDuration` metric).
 `block-places.e2e.ts` also runs only in `chromium-alone`, since it profiles placement work with CDP.
 `inbox-dismissed-timing.e2e.ts` also runs only in `chromium-alone`; the focus and row-count
 proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
+`clockSpecNames` in `e2e/configurations.ts` registers these clock files, including `background-read-budget.e2e.ts` and `inbox-dismissed-timing.e2e.ts`.
+Its `clockSpecPattern` selects them for `chromium-alone` and excludes them from `chromium`, `iphone`, `webkit` and `firefox`, so a clock file joins both selection and exclusion through that one list.
 The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and

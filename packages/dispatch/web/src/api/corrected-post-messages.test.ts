@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 
 import { correction, DELETION, EDITED_AT } from "../__tests__/correction-feed";
 import { messageCorrectionFields } from "../__tests__/message-fixture";
 import { markCorrectedPost } from "./corrected-post";
+import { DispatchQueryClient } from "./query-client";
 import type { MessageRead, MessageWithTrees } from "./types";
 
 // R2 and R3 of dispatch://INFRA-1523, and the architect's ruling 4 of 2026-11-19 22:21Z: a read a
@@ -37,7 +38,7 @@ const PINNED = ["issue-messages", "CORE-1", "margin-pinned", [MESSAGE]];
 
 /** A page's cache holding the message in the issue's list and in the margin's pinned copy. */
 function cached(): QueryClient {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   const read = { message, replies: [] } as unknown as MessageRead;
   client.setQueryData(LIST, [read]);
   client.setQueryData(PINNED, [read]);

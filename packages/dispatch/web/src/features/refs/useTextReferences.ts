@@ -9,8 +9,10 @@ import {
   issueSummaryQuery,
   questionReferences,
   REFERENCE_READ,
+  ReadReach,
   referencesQuery,
   resolvedPrefixItems,
+  usePromotedOnReach,
   useQuestionMap,
 } from "./reference-target";
 import {
@@ -65,14 +67,20 @@ export interface TextReferences extends ReferenceLinking {
  * `text` is a body's markdown, or the distinct candidates a document editor's own reader found,
  * which are read one by one rather than joined into a text (`readTextCandidates`).
  *
+ * Each read it makes is promoted on a change of `reach` (`usePromotedOnReach`): the caller's own
+ * reach where it names one, a draft's settled text, else the card's it is drawn in (`ReadReach`).
+ *
  * A body that writes no key, no `#id` and no prefix - almost every body - starts no query at all
  * and is read once. A body drawn under a hold (`ReferenceReadsHeld`) asks none of its queries
  * until the hold ends: it links what the cache already answers, and the rest as the words stand.
  */
 export function useTextReferences(
   text: string | readonly string[],
-  source?: TextSource
+  source?: TextSource,
+  reach?: object
 ): TextReferences {
+  const card = useContext(ReadReach);
+  const reached = reach ?? card;
   const origins = dispatchOrigins();
   // The first reading: it resolves every `dispatch://` reference and dashboard address on its
   // own, and says which keys, question and prefixes the rest waits on. It is read again when the
@@ -91,8 +99,13 @@ export function useTextReferences(
   // `combine` is held to its last answer by structural sharing, so these keep one identity
   // while the set of issues that exist is unchanged, however often the queries report.
   const subscribed = !useContext(ReferenceReadsHeld);
+  const summaryReads = keys.map((key) => ({
+    ...issueSummaryQuery(key),
+    ...REFERENCE_READ,
+    retry: false,
+  }));
   const issues = useQueries({
-    queries: keys.map((key) => ({ ...issueSummaryQuery(key), ...REFERENCE_READ, retry: false })),
+    queries: summaryReads,
     combine: (summaries): readonly string[] =>
       keys.filter((_, index) => summaries[index]?.isSuccess === true),
     subscribed,
@@ -102,15 +115,16 @@ export function useTextReferences(
   // names the record its text is can: the route answers for a source, not for a page. The map
   // drawn is the one read of the document that source belongs to (`useQuestionMap`). A `#id`
   // typed after the text mounted is such a read made late (`useReferenceQuery`).
-  const questionMap = useQuestionMap(source, questions);
+  const questionMap = useQuestionMap(source, questions, reached);
   const askedQuestions = useMemo(() => questionReferences(questionMap) ?? NO_MAP, [questionMap]);
 
+  const prefixReads = prefixes.map((reference) => ({
+    ...referencesQuery(reference),
+    ...REFERENCE_READ,
+    retry: false,
+  }));
   const items = useQueries({
-    queries: prefixes.map((reference) => ({
-      ...referencesQuery(reference),
-      ...REFERENCE_READ,
-      retry: false,
-    })),
+    queries: prefixReads,
     combine: (resolutions): Readonly<Record<string, string>> => {
       const resolved: Record<string, string> = {};
       for (const answer of resolutions) {
@@ -120,6 +134,7 @@ export function useTextReferences(
     },
     subscribed,
   });
+  usePromotedOnReach(reached, [...summaryReads, ...prefixReads]);
 
   const facts = useMemo(
     () => ({ issues, items, origins, questions: askedQuestions }),

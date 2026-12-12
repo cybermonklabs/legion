@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { jump, realClock, tick } from "../../../__tests__/fake-clock";
-import { ApiError, api, NetworkError } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
+import { ApiError, createApiClient, NetworkError, type ReadAdmission } from "../../../api/client";
 import { routeUrl } from "../../../api/paths";
-import { queryRetry, queryRetryDelay } from "../../../api/query-client";
+import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../../api/query-client";
+import { openPageLoadScope, personWaitsOn, readInBackground } from "../../../api/read-purpose";
 import type { AskRead, CommentRead, MessageRead } from "../../../api/types";
 import { askQuery, useReferenceQuery } from "../../refs/reference-target";
 import askBody from "./fixtures/ask.json";
@@ -109,7 +111,7 @@ function lookUp(
   pages: Pages = { held: false },
   beside: () => unknown = () => undefined
 ): RenderHookResult<ThreadLookup, Pages> {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
   });
   drawnClient = client;
@@ -605,6 +607,98 @@ test("a failed read is forgotten once while a page holds the id, so a reference 
     "the failing route was read again and again while a page held the id"
   ).toEqual(Array(6).fill(ASK_ID));
   expect(view.result.current.kind).toBe("held");
+});
+
+// The ask and comment keys are shared with a reference's enabled read (`useReferenceTarget`), so
+// an event's refresh reads a lookup that stands failed again, though the lookup's own read is no
+// longer enabled. That refresh is a background read, which waits for the browser's budget of
+// background starts, here one that admits nothing. The failed read keeps its line meanwhile, with
+// a Retry no person's read makes busy, and a press of that Retry sends the refresh at once as the
+// person's read.
+test("a failed lookup keeps its line while a refresh of its shared key waits for a budget that admits nothing, and Retry sends that refresh at once as the person's read", async () => {
+  jest.useFakeTimers();
+  const sent: (string | null)[] = [];
+  let waited = 0;
+  let answering = false;
+  const admission: ReadAdmission = {
+    admit: ({ signal }) => {
+      waited += 1;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      async (input, init) => {
+        const path = String(input);
+        if (path.includes("/api/v1/comments/")) {
+          return Response.json(comment404Body, { status: 404 });
+        }
+        if (path.includes("/api/v1/messages/")) {
+          return Response.json(message404Body, { status: 404 });
+        }
+        sent.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+        return answering ? Response.json(ASK) : Response.json(ask404Body, { status: 503 });
+      },
+      undefined,
+      undefined,
+      "initial",
+      admission
+    ),
+    defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
+  });
+  drawnClient = client;
+  // The page's first load reads the lookups and the reference as its own, waiting for no budget.
+  openPageLoadScope(client);
+  view = renderHook<ThreadLookup, Pages>(
+    (now) => {
+      useReferenceQuery(askQuery(ASK_ID));
+      return useThreadLookup(KEY, ASK_ID, now.held);
+    },
+    {
+      initialProps: { held: false },
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    }
+  );
+  await jump(0);
+  // The ask route's 503 is asked again twice before the read stands failed.
+  await tick(2_000);
+  expect(view.result.current.kind).toBe("failed");
+  expect(sent).toEqual(["initial", "initial", "initial"]);
+  const queryKey = askQuery(ASK_ID).queryKey;
+  act(() => {
+    void readInBackground(client, () => client.refetchQueries({ exact: true, queryKey }));
+  });
+  await jump(0);
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  if (query === undefined) throw new Error("the ask lookup's query is missing");
+  expect({ fetchStatus: query.state.fetchStatus, sent, waited }).toEqual({
+    fetchStatus: "fetching",
+    sent: ["initial", "initial", "initial"],
+    waited: 1,
+  });
+  expect(
+    view.result.current.kind,
+    "the failed read went while a refresh of its key waited for the budget"
+  ).toBe("failed");
+  expect(personWaitsOn(client, query), "the refresh made the failed read's Retry busy").toBe(false);
+  await tick(5_000);
+  expect(view.result.current.kind, "the failed read went while the refresh still waited").toBe(
+    "failed"
+  );
+  answering = true;
+  const failed = view.result.current;
+  act(() => {
+    if (failed.kind === "failed") failed.retry();
+  });
+  await jump(0);
+  expect({ sent, waited }).toEqual({
+    sent: ["initial", "initial", "initial", "interactive"],
+    waited: 1,
+  });
+  expect(recordOf(view.result.current)).toBe(ASK_ID);
 });
 
 test("a route that loses its connection draws the failed read with Retry", async () => {

@@ -22,6 +22,7 @@ import {
 } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import { drawsFailure } from "../../api/read-failure";
 import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
 import { ControlRow } from "../../components/ControlRow";
@@ -408,10 +409,10 @@ function AgentMessageList({
       if (next !== null) storeAgentState(queryClient, agent.session_id, next);
     },
   });
-  if (messages.isPending || agentState.isPending) return null;
-  if (messages.isError || agentState.isError) {
+  if ([messages, agentState].some(drawsFailure)) {
     return <p className={`mt-3 text-sm ${dangerText}`}>{CONVERSATION_NOT_LOADED}</p>;
   }
+  if (messages.isPending || agentState.isPending) return null;
   if (all.length === 0) return null;
   const row = (read: MessageRead) => (
     <AgentTargetedMessage

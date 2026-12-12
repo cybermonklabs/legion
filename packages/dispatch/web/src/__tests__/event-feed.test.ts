@@ -1,9 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
-import { api } from "../api/client";
 import { subscribeReload } from "../api/event-compatibility";
 import {
   markAskThreadsSeededByAnInFlightInbox,
@@ -34,6 +33,7 @@ import {
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
+import { DispatchQueryClient } from "../api/query-client";
 import { refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
@@ -48,6 +48,7 @@ import {
   issueSummaryQuery,
   messageQuery,
 } from "../features/refs/reference-target";
+import { api } from "./shared-api";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -125,6 +126,13 @@ const READS = {
     data: [{ from: 0, id: "intro", to: 4, type: "paragraph" }],
     key: ["artifact", "artifact-1", "blocks"],
   },
+  docComments: { key: ["artifact", "artifact-1", "comments"] },
+  // The same document's own read and its live text, as its page reads them (`ProofDocument`).
+  docDocument: { key: ["artifact", "artifact-1"] },
+  docText: { key: ["artifact", "artifact-1", "text"] },
+  // Their combined read serves useBlockQuestion (`features/inbox/block-question.ts`).
+  docTextWithBlocks: { key: ["artifact", "artifact-1", "text-with-blocks"] },
+  docVersion: { key: ["artifact", "artifact-1", "version", 1] },
   docSummary: { data: { id: "artifact-1" }, key: documentSummaryQuery("CORE", "plan-md").queryKey },
   documentPage: { data: { id: "artifact-1" }, key: ["artifact-ref", "CORE/plan-md"] },
   documentPanel: {
@@ -310,6 +318,8 @@ const READS = {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-9"],
   },
+  // CORE-9's references tab, the read that lists what links into CORE-9's own content.
+  unrelatedReferencesTab: { key: ["issue", "CORE-9", "references"] },
   userState: { key: userStateQuery().queryKey },
 } satisfies Record<string, { data?: unknown; key: QueryKey }>;
 
@@ -393,7 +403,7 @@ function refreshedReads(event: DispatchEvent, page: Partial<PageOptions> = {}): 
     treeLists: "component",
     ...page,
   };
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   const names = Object.keys(READS) as ReadName[];
   for (const name of names) {
     queryClient.setQueryData(READS[name].key, dataFor(name, options));
@@ -987,6 +997,62 @@ const rules: Record<string, Rule> = {
     refreshes: ["unrelatedDetail", "unrelatedPanel"],
     spares: ["issuePanel", "parentPanel", "inbox"],
   },
+  // `refs.CountedChanges` names an issue whose own content a write changed with `issue_key` equal
+  // to its key: its detail counts that content's backlinks and its references tab lists them, but
+  // its own panel lists only the edges into the issue itself, which the write left alone.
+  "an issue named only as the owner of changed content refreshes its count and its references, and not its own panel":
+    {
+      event: event("message.created", {
+        id: "message-2",
+        references_changed: [{ id: "CORE-9", issue_key: "CORE-9", kind: "issue" }],
+      }),
+      refreshes: ["unrelatedDetail", "unrelatedReferencesTab"],
+      spares: ["unrelatedPanel", "issuePanel"],
+    },
+  "an issue named directly refreshes its count, its references and its own panel": {
+    event: event("message.created", {
+      id: "message-2",
+      references_changed: [{ id: "CORE-9", kind: "issue" }],
+    }),
+    refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["issuePanel"],
+  },
+  "an issue named directly beside a block of its own document refreshes its own panel too": {
+    event: event("message.created", {
+      id: "message-2",
+      references_changed: [
+        {
+          artifact_id: "artifact-9",
+          id: "CORE-9/spec#intro",
+          kind: "block",
+          ref: "dispatch://CORE-9/spec#b-intro",
+        },
+        { id: "CORE-9", kind: "issue" },
+      ],
+    }),
+    refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["issuePanel"],
+  },
+  "an issue key that is not the issue's own is no owner's mark, and the issue's own panel refreshes":
+    {
+      event: event("message.created", {
+        id: "message-2",
+        references_changed: [{ id: "CORE-9", issue_key: "CORE-1", kind: "issue" }],
+      }),
+      refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+      spares: ["issuePanel"],
+    },
+  "an unmarked entry of an issue beside its owner's mark refreshes the issue's own panel": {
+    event: event("message.created", {
+      id: "message-2",
+      references_changed: [
+        { id: "CORE-9", issue_key: "CORE-9", kind: "issue" },
+        { id: "CORE-9", kind: "issue" },
+      ],
+    }),
+    refreshes: ["unrelatedDetail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["issuePanel"],
+  },
   "a citation of an ask refreshes its reads, its Inbox row and its panel": {
     event: event("message.created", {
       id: "message-2",
@@ -1286,6 +1352,20 @@ const rules: Record<string, Rule> = {
     refreshes: ["commentBlock", "commentBlockPinned"],
     spares: ["otherCommentBlock", "messageBlock"],
   },
+  // An edit writes the comment and its thread's margin record, and no row, version, review, ask
+  // or tree of the document (the server's editCommentAs): the document's own read by id and by
+  // slug, its text, its blocks or their combined read answer as they did.
+  // Its ask list, whose threads hold the comment, reads again.
+  "an edit of a comment a project document owns reads its ask list again, and not the document, its text, its blocks or their combined read":
+    {
+      event: event(
+        "comment.edited",
+        { anchor: { artifact_id: "artifact-1" }, ask_id: null, id: "comment-1" },
+        documentOwner
+      ),
+      refreshes: ["docAsks", "docComments", "docVersion", "documentPanel", "comment"],
+      spares: ["docDocument", "documentPage", "docText", "docBlocks", "docTextWithBlocks"],
+    },
   "a resolution of a comment leaves the reads of its blocks alone": {
     event: event("comment.resolved", { anchor: null, ask_id: null, id: "comment-1" }),
     refreshes: ["comment"],
@@ -1765,7 +1845,7 @@ test.each([
 ] as const)(
   "a withdrawal of %s refreshes the stopped session and each conversation holding the message",
   (_name, issueKey, target, ownerRead, isReply) => {
-    const queryClient = new QueryClient();
+    const queryClient = new DispatchQueryClient();
     const stopped = agentMessagesQuery("planner").queryKey;
     const reviewer = agentMessagesQuery("reviewer").queryKey;
     const root = { id: "message-1", target: "session:reviewer" };
@@ -2169,7 +2249,7 @@ test("a priority.updated of a deleted priority refetches no issue read that does
 // infinite read of that one page: a delete reads another priority's first page again where a row
 // of it advances the deleted priority, and spares it where none does.
 test("a priority.updated of a deleted priority refreshes a listing's first page that holds an issue advancing it", () => {
-  const queryClient = new QueryClient();
+  const queryClient = new DispatchQueryClient();
   const row = (key: string, ...advances: string[]) => ({
     advances: advances.map((id) => ({ id, inherited: false })),
     key,
@@ -2211,7 +2291,7 @@ test("a project.controller_changed refreshes no reads and needs no artifact", ()
 });
 
 test("references.published refreshes nothing and requests no reload", () => {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   let receive: EventsHandlers["onEvent"] | undefined;
   const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
     (handlers) => {
@@ -2444,7 +2524,7 @@ test.each(
 );
 
 test("a feed event prepends a newer event to the loaded log page", () => {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   client.setQueryData(["events", "CORE-1"], {
     pageParams: [null],
     pages: [[event("message.created", {}, { id: 7, seq: 7 })]],
@@ -2491,7 +2571,7 @@ function cacheThread(client: QueryClient, id: string, issueKey: string | null): 
 }
 
 function refreshedThreads(incoming: DispatchEvent): string[] {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   cacheThread(client, "ask-1", "CORE-1");
   cacheThread(client, "ask-2", "CORE-2");
   cacheThread(client, "ask-doc", null);
@@ -2542,7 +2622,7 @@ test("a write that moves neither the claimant nor the route refreshes no ask thr
 });
 
 test("a thread on its first load is judged on the response that lands: refreshed on the claimed issue, left alone elsewhere", async () => {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   const onIssue = Promise.withResolvers<AskRead>();
   const elsewhere = Promise.withResolvers<AskRead>();
   // Neither ask is read yet, so the cache cannot tell their issues when the claim arrives.
@@ -2573,7 +2653,7 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
   const rows = [onIssue, sibling, elsewhere];
   const inFlight = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockImplementationOnce(() => inFlight.promise);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const inboxKey = inboxQuery().queryKey;
   const reads: string[] = [];

@@ -20,7 +20,7 @@ import {
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerThreadReads } from "../../../__tests__/send-answers";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";

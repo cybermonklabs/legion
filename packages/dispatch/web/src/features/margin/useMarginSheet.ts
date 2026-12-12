@@ -5,6 +5,8 @@ import { NavigationType, useLocation, useNavigationType } from "react-router-dom
 
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import type { Ask } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { composerNameOf } from "../conversation/composer-names";
@@ -201,6 +203,8 @@ export function useMarginSheet(
   }, [sheetReplySendingNow]);
   const marginRef = useRef<HTMLElement>(null);
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
+  const issueRetry = useReadRetry(issue, issueQuery(issueKey).queryKey);
+  const issueFailed = drawsFailure(issue);
   const viewer = useQuery(whoAmIQuery());
   const visibleArtifact =
     documentRoute === undefined
@@ -277,6 +281,7 @@ export function useMarginSheet(
   const {
     actionFailure,
     answeredAsksPending,
+    answeredAsksRetrying,
     asksPending,
     commentsError,
     commentsPending,
@@ -780,7 +785,7 @@ export function useMarginSheet(
       onRetryAction: retryItem,
       onRetryAnsweredAsk: retryAnsweredAsk,
       onRetryComments: retryComments,
-      onRetryIssue: () => void issue.refetch(),
+      onRetryIssue: () => void issueRetry.retry(),
       onToggleResolved: () => setShowResolved((current) => !current),
       onToggleThread,
     },
@@ -788,6 +793,7 @@ export function useMarginSheet(
     items: {
       actionFailure,
       answeredAsksPending,
+      answeredAsksRetrying,
       arriving,
       asksPending,
       commentsError,
@@ -797,9 +803,9 @@ export function useMarginSheet(
       keptDrafts,
       marginRef,
       isClosed,
-      issueError: issue.isError,
+      issueError: issueFailed,
       owner,
-      issuePending: issue.isPending,
+      issuePending: issue.isPending && !issueFailed,
       needsYou,
       onSelectCard,
       openAskCount,

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -35,7 +36,10 @@ import (
 // (clock.DeadlineAt(testwait.GiveUpAt(t))).
 //
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
-// every answer the process writes.
+// every answer the process writes, and accesslog.ServedBy, outermost, hands commit, the commit the
+// process registers in its server_processes row (processes.Instance.Commit), to every request's
+// line as server_commit: a route's line and the line of a request the router refuses before any
+// route reads it (accesslog.Refused) alike. An unstamped build's "" names none.
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
@@ -45,7 +49,7 @@ func dispatchHandler(handler http.Handler, registry *metrics.Registry, database 
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads)
-	return refuseContentSniffing(routes.ServiceDescLink(mux))
+	return accesslog.ServedBy(commit, refuseContentSniffing(routes.ServiceDescLink(mux)))
 }
 
 func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,

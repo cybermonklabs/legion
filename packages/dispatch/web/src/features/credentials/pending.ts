@@ -6,7 +6,8 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf, readInBackground } from "../../api/read-purpose";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 
 /** How long a credential request may sit unseen on an open tab before the poll below notices it:
@@ -37,7 +38,7 @@ export const credentialPendingQuery = () =>
   queryOptions({
     enabled: holdsList,
     queryKey: ["credential-pending"],
-    queryFn: () => api.getCredentialPending(),
+    queryFn: (context) => readerOf(context).getCredentialPending(),
     refetchInterval: (query) => (holdsList(query) ? CREDENTIAL_POLL_INTERVAL_MS : false),
   });
 
@@ -45,19 +46,20 @@ export const credentialPendingQuery = () =>
  *  opens, which no restart causes (`api/live-socket.ts`) - is the one moment the server may have
  *  restarted, perhaps with a broker configured, so it asks a held `null` again. The fetch runs
  *  over the held answer, so the list stays listed and empty while it is out and nothing blinks; a
- *  list that comes back makes the query an ordinary one that every refresh refetches. */
+ *  list that comes back makes the query an ordinary one that every refresh refetches. The feed
+ *  asks it on its own, so it is a background read (`readInBackground`). */
 export function reaskHeldCredentialList(queryClient: QueryClient): void {
   const query = credentialPendingQuery();
   if (queryClient.getQueryData(query.queryKey) !== null) return;
-  void queryClient.prefetchQuery({ ...query, staleTime: 0 });
+  void readInBackground(queryClient, () => queryClient.prefetchQuery({ ...query, staleTime: 0 }));
 }
 
 /** What the Inbox knows about the credential requests waiting on the viewer. `listed` carries the
  *  list, empty where the broker is not configured (a deployment without one has none); while the
  *  list is `loading`, `requests` is empty and the Inbox claims nothing about them. `failed` means
- *  no list has ever loaded; a poll that fails after a list already loaded keeps reporting that
- *  list as `listed` rather than blanking it, since TanStack keeps the last good `data` on a
- *  refetch error and only clears it on the query's first, still-`isLoadingError`, attempt. */
+ *  no list is held and a read of it has failed (`standsFailed`).
+ *  A poll keeps reporting that failure while it waits for its answer.
+ *  A poll that fails over a held list keeps reporting that list as `listed`. */
 export interface CredentialRequests {
   requests: readonly CredentialPendingRow[];
   status: "failed" | "listed" | "loading";
@@ -76,10 +78,10 @@ export function useCredentialRequests(): CredentialRequests {
 export function credentialRequestsOf(
   pending: Pick<
     UseQueryResult<CredentialPendingResponse | null>,
-    "data" | "isLoadingError" | "isPending"
+    "data" | "errorUpdateCount" | "isPending"
   >
 ): CredentialRequests {
+  if (standsFailed(pending)) return { requests: [], status: "failed" };
   if (pending.isPending) return { requests: [], status: "loading" };
-  if (pending.isLoadingError) return { requests: [], status: "failed" };
   return { requests: pending.data?.pending ?? [], status: "listed" };
 }

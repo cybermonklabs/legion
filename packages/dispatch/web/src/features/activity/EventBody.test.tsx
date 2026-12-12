@@ -1,10 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { AskAnswer, DispatchEvent, DisplayTree } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { EventBody, EventEditedMark } from "./EventBody";
@@ -341,7 +342,7 @@ test("EventBody names how an ask was resolved: a withdrawal by the close, a retr
   };
   // A session actor renders through `AgentName`, which links to its live page and reads the
   // agent registry.
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   const view = render(<EventBody event={withdrawn} />, {
     wrapper: ({ children }) => (
       <MemoryRouter>

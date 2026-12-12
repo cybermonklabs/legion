@@ -7,7 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { plannerAgent } from "../../../__tests__/search-fixture";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import type { Message } from "../../../api/types";
 import { agentsQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";

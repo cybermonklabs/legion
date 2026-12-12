@@ -4,6 +4,8 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
 import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -70,6 +72,8 @@ export function ArchitectureSourcesSection(): ReactNode {
   const submitGuard = useSubmitGuard();
   const sources = useQuery(architectureSourcesQuery());
   const projects = useQuery(projectsQuery());
+  const sourcesRetry = useReadRetry(sources, architectureSourcesQuery().queryKey);
+  const sourcesFailed = drawsFailure(sources);
   // The form shows a refused save beside the repository it was refused over.
   const saveSource = useKeyedWrite({
     inline: true,
@@ -154,15 +158,15 @@ export function ArchitectureSourcesSection(): ReactNode {
         repository the project already has changes its branch.
       </p>
 
-      {sources.isPending || projects.isPending ? (
+      {(sources.isPending && !sourcesFailed) || projects.isPending ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading architecture sources…</p>
       ) : null}
-      {sources.isError ? (
+      {sourcesFailed ? (
         <div className="mt-6">
           <QueryError
             message="Couldn't load architecture sources."
-            onRetry={() => void sources.refetch()}
-            retrying={sources.isFetching}
+            onRetry={() => void sourcesRetry.retry()}
+            retrying={sourcesRetry.retrying}
           />
         </div>
       ) : null}

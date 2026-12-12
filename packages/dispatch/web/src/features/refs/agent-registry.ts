@@ -9,7 +9,8 @@ import {
 } from "@tanstack/react-query";
 import { useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 
-import { api, isAgentListRefilling } from "../../api/client";
+import { isAgentListRefilling } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type { Agent } from "../../api/types";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 
@@ -59,7 +60,7 @@ export function agentRegistryPollMs(): number {
 export const agentsQuery = () =>
   queryOptions({
     queryKey: ["agents"],
-    queryFn: () => api.listAgents(),
+    queryFn: (context) => readerOf(context).listAgents(),
     staleTime: 10_000,
   });
 

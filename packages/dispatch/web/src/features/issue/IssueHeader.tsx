@@ -14,6 +14,9 @@ import {
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { drawsFailure } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   Artifact,
   ExternalLink,
@@ -168,13 +171,16 @@ export function IssueHeader({
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const [referencesOpen, setReferencesOpen] = useState(false);
   const agentText = useAgentText();
+  const subscribersKey = ["subscribers", issue.key];
   const subscribers = useQuery({
-    queryKey: ["subscribers", issue.key],
-    queryFn: () => api.getIssueSubscribers(issue.key),
+    queryKey: subscribersKey,
+    queryFn: (context) => readerOf(context).getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
+  const subscribersRetry = useReadRetry(subscribers, subscribersKey);
+  const subscribersFailed = drawsFailure(subscribers);
+  const subscriberList = subscribersFailed ? [] : (subscribers.data ?? []);
   // The count is a claim about who is subscribed, so only a read that answered makes it.
-  const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
+  const subscribersCounted = !subscribersFailed && subscribers.data !== undefined;
   // Every write here names `write` before its callbacks: its answer and its variables are what
   // the callbacks below read.
   const unsubscribe = useKeyedWrite({
@@ -888,12 +894,12 @@ export function IssueHeader({
               : "Saving…"}
         </span>
       ) : null}
-      {subscribers.isError ? (
+      {subscribersFailed ? (
         <QueryError
-          error={subscribers.error}
+          error={subscribersRetry.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
-          onRetry={() => subscribers.refetch()}
-          retrying={subscribers.isFetching}
+          onRetry={() => void subscribersRetry.retry()}
+          retrying={subscribersRetry.retrying}
         />
       ) : null}
       {updateState.isError ? (

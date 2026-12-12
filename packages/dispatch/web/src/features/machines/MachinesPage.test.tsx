@@ -1,9 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, TmuxPlace } from "../../api/types";
 import { MachinesPage } from "./MachinesPage";
 
@@ -39,7 +40,7 @@ function session(sessionId: string, host: string, place?: TmuxPlace): Agent {
 }
 
 function renderMachines() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <MemoryRouter initialEntries={["/machines"]}>
       <QueryClientProvider client={client}>
