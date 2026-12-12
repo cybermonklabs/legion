@@ -1,0 +1,8 @@
+kind: Added
+body: |
+    The proof-frontier service can read Dispatch issue events for the start page. Its grant allows consumer info, pull, and acknowledgement only for the exact Dispatch durable of each listed project. The service entry requires 1–16 distinct uppercase project keys.
+
+    Dispatch now publishes issue events on project-keyed subjects as well as key-only subjects. Both copies carry the same event ID, so hosts that follow both show each event once.
+time: 2026-12-02T22:31:14.001407135Z
+custom:
+    Issue: pr6873

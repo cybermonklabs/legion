@@ -678,14 +678,14 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 		// burst is whether the load also runs as a single-issue burst.
 		burst bool
 	}{
-		// Each event's issue topic, and the replies' author topic.
-		{"messages", seedThroughputBacklog, func(count int) int { return count + count/2 }, func(count int) int { return count }, true},
-		// Each comment reply's issue topic, its claimant's topic and its document writer's; each
-		// message's issue topic, and the message replies' author topic.
-		{"comment replies", seedCommentReplyBacklog, func(count int) int { return 3*count/2 + count/2 + count/4 }, func(count int) int { return count / 2 }, false},
-		// Each comment's issue topic and its primary document writer's; each reply's thread
-		// replier's.
-		{"unclaimed comments", seedUnclaimedCommentBacklog, func(count int) int { return 2*count + count/2 }, func(int) int { return 0 }, false},
+		// Both issue subjects for each event, and the replies' author topic.
+		{"messages", seedThroughputBacklog, func(count int) int { return 2*count + count/2 }, func(count int) int { return count }, true},
+		// Both issue subjects for each event, the claimant and document writer for each comment
+		// reply, and the author for each message reply.
+		{"comment replies", seedCommentReplyBacklog, func(count int) int { return 3*count + count/4 }, func(count int) int { return count / 2 }, false},
+		// Both issue subjects and the primary document writer for each comment, and the thread
+		// replier for each reply.
+		{"unclaimed comments", seedUnclaimedCommentBacklog, func(count int) int { return 3*count + count/2 }, func(int) int { return 0 }, false},
 	} {
 		// Each case has its own database and NATS server. Run them beside
 		// one another so each still has real concurrent work around its drain.
@@ -775,8 +775,8 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 							}
 						}
 					}
-					if ownerSubjects != issues {
-						t.Fatalf("the stream holds %d issue subjects, want %d", ownerSubjects, issues)
+					if ownerSubjects != 2*issues {
+						t.Fatalf("the stream holds %d issue subjects, want %d", ownerSubjects, 2*issues)
 					}
 					// Each event is marked published once the stream acknowledged its sends, and the
 					// holder is handed its forward on a connection of its own, which can take the

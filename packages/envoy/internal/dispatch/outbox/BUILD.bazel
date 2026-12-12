@@ -80,6 +80,7 @@ go_test(
         "fallback_fence_test.go",
         "held_copies_test.go",
         "held_role_lane_bound_test.go",
+        "issue_subject_test.go",
         "late_mention_delivery_test.go",
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
