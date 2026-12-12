@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -496,9 +497,24 @@ func scheduleTraces(t *testing.T, root string, chains []chainSchedule) map[strin
 		}
 		t.Chdir(temp)
 		quint := modelreplay.Quint(t)
-		for _, chain := range chains {
+		// The drivers' Quint runs take most of the replay's time, so they run side by side, at most
+		// two at once, which the CI runner fits; the checks below then read their traces in chain
+		// order. A run that fails marks the test failed and ends its own goroutine (QuintRunner.Run
+		// calls t.Fatalf), so the check of its chain then fails on the missing trace.
+		runs := make([][]modelreplay.Trace, len(chains))
+		slots := make(chan struct{}, 2)
+		var running sync.WaitGroup
+		for i, chain := range chains {
 			opts := modelreplay.RunOptions{Main: schedulesMain, Module: driverName(chain.name), Seed: "0x1", Traces: 1, Samples: 1, Steps: len(chain.steps)}
-			got := quint.Run(t, opts)
+			running.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				runs[i] = quint.Run(t, opts)
+			})
+		}
+		running.Wait()
+		for i, chain := range chains {
+			got := runs[i]
 			if len(got) != 1 {
 				t.Fatalf("%s: read %d traces, want 1", chain.name, len(got))
 			}
