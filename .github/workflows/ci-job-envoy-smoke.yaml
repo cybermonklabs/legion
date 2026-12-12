@@ -74,7 +74,7 @@ jobs:
       # go-envoy-smoke holds what this job's host go builds in the root go.work workspace: the
       # static systemroots probe (rdsbundle_test.go) and envoy-infra's provider plugin
       # (pulumitest.Plugin and the schema check step). smoke_test and host_test themselves are
-      # rules_go targets, which Bazel's disk cache holds.
+      # rules_go targets, which the Bazel remote cache holds.
       # .github/workflows/ci-caches.yaml fills it again on every push to main.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -110,7 +110,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-smoke
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}

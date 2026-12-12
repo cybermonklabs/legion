@@ -359,12 +359,12 @@ mode writes (each `PUSH_WORKFLOWS` workflow for `write`, the filters and their `
 `.github/scripts/check-ci-filters.sh` (its header gives the recipe for a machine whose go is a
 bootstrap).
 
-## Caches: the router's jobs write only a pull request's Bazel disk cache
+## Caches: the router's jobs write no Actions cache entry
 
-No step of a `ci.yaml` job saves an Actions cache entry; four actions its jobs call can: setup-bazel,
-on a pull request from this repository, saves the job's Bazel disk cache in that pull request's
-scope, and ci.yaml's bazel-disk-superseded deletes the entries its newer pushes supersede; the
-other three in a dispatched run alone (setup-bun on main, architecture-check, spec-check). dispatch-two-builds
+No step of a `ci.yaml` job saves an Actions cache entry; three actions its jobs call can, in a
+dispatched run alone (setup-bun on main, architecture-check, spec-check). setup-bazel restores the
+shared Bazel repository cache and saves nothing: a job that builds or tests keeps its builds and
+test results in the Bazel remote cache in S3, and no Bazel disk cache exists. dispatch-two-builds
 saved its two earlier Dispatch builds in its runs' own refs until 2026-11-23, when 25 such entries
 held 12.2 GB of the repository's 25 GB and no later run read most of them; ci-caches.yaml's
 `dispatch-builds` job now fills them on main. A pull request's entries are scoped to its ref,

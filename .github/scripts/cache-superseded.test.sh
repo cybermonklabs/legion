@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Harness for .github/scripts/cache-superseded.sh: commit-batch mode over shared per-platform
-# repository caches (bazel-repository-<os>-<arch>) and per-job disk caches
-# (bazel-disk-<os>-<arch>-[<job>]), and build mode over the Dispatch builds' keys
+# Harness for .github/scripts/cache-superseded.sh: commit mode over the shared per-platform
+# repository caches (bazel-repository-<os>-<arch>), and build mode over the Dispatch builds' keys
 # (dispatch-<build>-build-<os>-<arch>-<hash>-<commit>), using a stand-in gh on PATH.
 # Build cases cover main's head and the order of build commits, not creation order alone.
 #
@@ -67,7 +66,7 @@ SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 OLD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 NEW="cccccccccccccccccccccccccccccccccccccccc"
 
-echo "case: commit-batch keeps one shared repository entry per platform and deletes older ones"
+echo "case: commit keeps its platform's new repository entry and deletes that platform's older ones"
 # Entries are ordered newest-first, as GitHub returns for --sort created_at --order desc.
 caches=$(cat <<JSON
 [
@@ -77,28 +76,21 @@ caches=$(cat <<JSON
   {"id": 103, "key": "bazel-repository-Linux-X64-[daemon-go]-$OLD", "ref": "refs/heads/main"},
   {"id": 104, "key": "bazel-repository-Linux-X64-$OLD", "ref": "refs/heads/other"},
   {"id": 201, "key": "bazel-repository-Linux-ARM64-$SHA", "ref": "refs/heads/main"},
-  {"id": 202, "key": "bazel-repository-Linux-ARM64-$OLD", "ref": "refs/heads/main"},
-  {"id": 301, "key": "bazel-disk-Linux-X64-[envoy-go]-$SHA", "ref": "refs/heads/main"},
-  {"id": 302, "key": "bazel-disk-Linux-X64-[envoy-go]-$OLD", "ref": "refs/heads/main"},
-  {"id": 303, "key": "bazel-disk-Linux-X64-[envoy-go-race]-$OLD", "ref": "refs/heads/main"}
+  {"id": 202, "key": "bazel-repository-Linux-ARM64-$OLD", "ref": "refs/heads/main"}
 ]
 JSON
 )
-bases=$(printf '%s\n' \
-  "bazel-repository-Linux-X64" \
-  "bazel-repository-Linux-ARM64" \
-  "bazel-disk-Linux-X64-[envoy-go]")
-REF=refs/heads/main SHA=$SHA run_superseded "$caches" "$bases" commit-batch bazel-
+REF=refs/heads/main SHA=$SHA KEEP="bazel-repository-Linux-X64-$SHA" \
+  run_superseded "$caches" "" commit bazel-repository-Linux-X64
 check "exits 0" "$(is "$status" 0)"
-check "deletes older shared X64, legacy per-job X64, older shared ARM64, and older envoy-go disk" \
-  "$(is "$deleted" "102 103 202 302")"
+check "deletes older shared X64 and legacy per-job X64" "$(is "$deleted" "102 103")"
 check "keeps newer concurrent X64 entry (100)" "$(is "$(contains " $deleted " ' 100 ')" false)"
-check "keeps kept entries (101, 201, 301)" \
-  "$(is "$(contains " $deleted " ' 101 \| 201 \| 301 ')" false)"
+check "keeps the kept entry (101)" "$(is "$(contains " $deleted " ' 101 ')" false)"
 check "keeps other ref entry (104)" "$(is "$(contains " $deleted " ' 104 ')" false)"
-check "does not touch envoy-go-race disk entry (303)" "$(is "$(contains " $deleted " ' 303 ')" false)"
+check "keeps the other platform's entries (201, 202)" \
+  "$(is "$(contains " $deleted " ' 201 \| 202 ')" false)"
 
-echo "case: missing new shared entry for one platform keeps its old entries while superseding the other"
+echo "case: a platform whose new entry is missing keeps its old entries"
 caches_partial=$(cat <<JSON
 [
   {"id": 101, "key": "bazel-repository-Linux-X64-$SHA", "ref": "refs/heads/main"},
@@ -107,12 +99,19 @@ caches_partial=$(cat <<JSON
 ]
 JSON
 )
-bases_two=$(printf '%s\n' "bazel-repository-Linux-X64" "bazel-repository-Linux-ARM64")
-REF=refs/heads/main SHA=$SHA run_superseded "$caches_partial" "$bases_two" commit-batch bazel-
+REF=refs/heads/main SHA=$SHA KEEP="bazel-repository-Linux-ARM64-$SHA" \
+  run_superseded "$caches_partial" "" commit bazel-repository-Linux-ARM64
 check "exits 0" "$(is "$status" 0)"
-check "deletes only X64's superseded entry (102), not ARM64's (202)" "$(is "$deleted" "102")"
+check "deletes nothing of ARM64's (202) or X64's (102)" "$(is "$deleted" "")"
 check "warns that ARM64's new entry is missing" \
   "$(contains "$out" '::warning::the new bazel-repository-Linux-ARM64 entry is not among this ref')"
+
+echo "case: a kept key that does not end in this run's commit deletes nothing"
+REF=refs/heads/main SHA=$SHA KEEP="bazel-repository-Linux-X64-$OLD" \
+  run_superseded "$caches" "" commit bazel-repository-Linux-X64
+check "exits 1" "$(is "$status" 1)"
+check "deletes nothing" "$(is "$deleted" "")"
+check "names the refusal" "$(contains "$out" "does not end in this run's commit")"
 
 echo "case: non-numeric id from gh cache list is refused"
 caches_bad=$(cat <<JSON
@@ -122,7 +121,8 @@ caches_bad=$(cat <<JSON
 ]
 JSON
 )
-REF=refs/heads/main SHA=$SHA run_superseded "$caches_bad" "bazel-repository-Linux-X64" commit-batch bazel-
+REF=refs/heads/main SHA=$SHA KEEP="bazel-repository-Linux-X64-$SHA" \
+  run_superseded "$caches_bad" "" commit bazel-repository-Linux-X64
 check "exits 1" "$(is "$status" 1)"
 check "deletes nothing" "$(is "$deleted" "")"
 check "names the refusal" "$(contains "$out" 'id that is not a number')"

@@ -46,8 +46,8 @@ name: CI job text-checks
 # reached targets beside each other, so no step here queues through .github/scripts/harness-pool.sh
 # (.github/ci-notes/ci-job-text-checks.md#why-no-step-of-the-job-runs-in-the-harness-pool).
 #
-# setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and the disk
-# cache its bazel job fills for this job's units (bazel/cache-fill.sh), and setup-go caches nothing
+# setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and reads
+# and writes the remote cache, and setup-go caches nothing
 # (`cache: false`), as in every job of ci.yaml. The host go that the daemon's no-sandbox tests run
 # reads go-daemon, restored in a step of its own below, as typecheck reads it.
 #
@@ -136,7 +136,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: text-checks
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}

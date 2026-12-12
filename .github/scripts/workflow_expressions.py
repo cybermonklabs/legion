@@ -218,10 +218,10 @@ def resolved_matrix(matrix, evaluator):
 
 
 class Evaluator:
-    def __init__(self, context, *, failure=False, cancelled=False):
+    def __init__(self, context):
         self.context = context
-        self.status = {"always": True, "success": not (failure or cancelled), "failure": failure,
-                       "cancelled": cancelled}
+        # The status functions read as they do while every earlier step has succeeded.
+        self.status = {"always": True, "success": True, "failure": False, "cancelled": False}
 
     def evaluate(self, text):
         self.items, self.at = tokens(text), 0
