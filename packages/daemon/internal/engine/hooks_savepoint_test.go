@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -40,5 +41,52 @@ func TestBeforeNextHookOfRolledBackJoinedTaskDoesNotRun(t *testing.T) {
 	}
 	if ran.Load() {
 		t.Fatal("the joined task rolled back, but its before-next hook ran at the outer commit")
+	}
+}
+
+// Savepoint rollback discards only the hook registered in that savepoint, not hooks registered
+// before or after it. Both typed savepoints and nested pool writes use the transaction's scope.
+func TestBeforeNextHooksFollowSavepointRollback(t *testing.T) {
+	t.Parallel()
+	for _, nested := range []bool{false, true} {
+		name := "typed savepoint"
+		if nested {
+			name = "nested write"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := storeRig(t, "")
+			e := newEngine(t, engine.Config{Pool: st.PG()})
+			key := engine.Tree("A")
+			rejected := errors.New("discard this savepoint")
+			var hooks []string
+			_, err := e.Submit(context.Background(), engine.Task{
+				Name: "outer", Keys: []engine.Key{key}, Root: engine.TreeRoot("A"),
+				Open: engine.Write(st.PG(), func(ctx context.Context, tx pg.Tx, _ engine.Turn) (engine.Outcome, error) {
+					engine.OnCommitBeforeNext(ctx, func() { hooks = append(hooks, "before") })
+					inside := func(ctx context.Context, _ pg.Tx) error {
+						engine.OnCommitBeforeNext(ctx, func() { hooks = append(hooks, "rolled back") })
+						return rejected
+					}
+					var err error
+					if nested {
+						err = st.PG().Write(ctx, inside)
+					} else {
+						err = tx.Savepoint(ctx, inside)
+					}
+					if !errors.Is(err, rejected) {
+						return engine.Outcome{}, fmt.Errorf("savepoint returned %v, want %w", err, rejected)
+					}
+					engine.OnCommitBeforeNext(ctx, func() { hooks = append(hooks, "after") })
+					return engine.Outcome{}, nil
+				}),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(hooks, []string{"before", "after"}) {
+				t.Fatalf("committed hooks %v, want [before after]", hooks)
+			}
+		})
 	}
 }
