@@ -16,6 +16,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import {
@@ -26,6 +27,10 @@ import {
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const directories = temporaryDirectories("cli-transpiler-cache");
+/** The command's own directory, which holds the `dispatch.ts` Bun runs: a module path, so it is
+ *  made under `bunModuleRoot()` (`docs/testing/bun-tests.md`). Its HOMEs stay under
+ *  `directories`. */
+const moduleDirectories = temporaryDirectories("cli-transpiler-cache", { root: bunModuleRoot() });
 
 /** The length of the command's source before and after the edit: far over the 4 KB from which Bun
  *  caches a file, and the same both times, so only the content tells the two sources apart. */
@@ -68,7 +73,7 @@ function start(command: string, home: string, label: string, runEnv: NodeJS.Proc
 test(
   "a second start of the command under another HOME runs its edited source through the run's one transpiler cache, and the run's cleanup removes the cache and its variable",
   async () => {
-    const command = join(directories("command"), "dispatch.ts");
+    const command = join(moduleDirectories("command"), "dispatch.ts");
     const firstHome = directories("first-home");
     const secondHome = directories("second-home");
     const runEnv: NodeJS.ProcessEnv = {};
