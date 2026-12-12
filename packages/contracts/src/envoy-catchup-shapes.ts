@@ -46,7 +46,7 @@ export type CatchupFieldType =
   | { readonly of: "random_id" }
   /** A SHA-256 digest as 64 lowercase hexadecimal characters (`isDigestHex`). */
   | { readonly of: "digest" }
-  /** A session id of the native path (`isEnvoySessionId`). */
+  /** A session id of the native path (`isNativeSessionId`). */
   | { readonly of: "session" }
   /** A context id (`isContextId`). */
   | { readonly of: "context" }

@@ -58,7 +58,7 @@ import {
 import {
   ENVOY_SESSION_MAILBOX_PREFIX,
   isContextId,
-  isEnvoySessionId,
+  isNativeSessionId,
   isSubjectToken,
   roleMailboxSubject,
 } from "./envoy-native-subjects";
@@ -585,7 +585,7 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown): unkn
     case "digest":
       return text(isDigestHex, "a digest of 64 lowercase hexadecimal characters");
     case "session":
-      return text(isEnvoySessionId, "a session id");
+      return text(isNativeSessionId, "a session id of the native path");
     case "context":
       return text(isContextId, "a context id");
     case "stream_id":
@@ -997,7 +997,7 @@ export function decodeCatchupAuthorityParts(
   parts: readonly Uint8Array[]
 ): CatchupAuthority {
   const what = "CatchupAuthorityParts";
-  if (!isEnvoySessionId(sid)) fail(what, "not a session id of the native path");
+  if (!isNativeSessionId(sid)) fail(what, "not a session id of the native path");
   if (!isContextId(ctx)) fail(what, "not a context id");
   if (parts.length === 0) fail(what, "no part");
   for (const [i, part] of parts.entries()) {

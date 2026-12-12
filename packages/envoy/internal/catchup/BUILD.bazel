@@ -82,6 +82,7 @@ go_test(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/senderbudget",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/verify",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
