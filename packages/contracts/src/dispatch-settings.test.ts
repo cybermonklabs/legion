@@ -230,60 +230,40 @@ test("new-issue write schema requires non-null label and session strings", () =>
   }
 });
 
-// `dispatch config set` sends an object setting's declared fields and nothing else, so the
-// declaration must name every member its write route's body takes beside the writer.
-test("an object setting declares the members its write body takes beside actor, in v1 and v2", () => {
-  type Doc = {
-    paths: Record<
+type SchemaRef = { $ref?: string; anyOf?: SchemaRef[]; properties?: Record<string, unknown> };
+type SettingsOpenApi = {
+  paths: Record<
+    string,
+    Record<
       string,
-      Record<string, { requestBody?: { content: Record<string, { schema: { $ref?: string } }> } }>
-    >;
-    components: { schemas: Record<string, { properties?: Record<string, unknown> }> };
-  };
-  for (const [file, prefix] of [
-    ["dispatch-openapi.json", "/api/v1"],
-    ["dispatch-openapi-v2.json", "/api/v2"],
-  ] as const) {
-    const doc = JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as Doc;
-    const members = (path: string) => {
-      const ref = doc.paths[path]?.put?.requestBody?.content["application/json"]?.schema.$ref;
-      const schema = doc.components.schemas[(ref ?? "").replace("#/components/schemas/", "")];
-      return Object.keys(schema?.properties ?? {})
-        .filter((member) => member !== "actor")
-        .sort();
-    };
-    for (const [name, entry] of Object.entries(DISPATCH_SETTINGS)) {
-      if (entry.shape !== "object") continue;
-      expect(members(`${prefix}${entry.write}`), `${name} in ${file}`).toEqual(
-        [...entry.fields].sort()
-      );
-    }
-    // A route the reader cannot find answers no members, so a declaration can never match it.
-    expect(members(`${prefix}/settings/nonexistent`)).toEqual([]);
-  }
-});
+      {
+        responses?: Record<string, { content?: Record<string, { schema: SchemaRef }> }>;
+        requestBody?: { content: Record<string, { schema: SchemaRef }> };
+      }
+    >
+  >;
+  components: { schemas: Record<string, SchemaRef> };
+};
 
-test("object setting read-only fields match the read schema in v1 and v2", () => {
-  type Schema = { $ref?: string; anyOf?: Schema[]; properties?: Record<string, unknown> };
-  type Operation = {
-    responses?: Record<string, { content?: Record<string, { schema: Schema }> }>;
-    requestBody?: { content: Record<string, { schema: Schema }> };
-  };
+/** The member names of a JSON schema reference, or of the first referenced `anyOf` member. */
+function schemaMembers(doc: SettingsOpenApi, schema: SchemaRef | undefined, label: string) {
+  const ref = schema?.$ref ?? schema?.anyOf?.find((part) => part.$ref)?.$ref;
+  expect(ref, `${label}: schema reference`).toBeDefined();
+  const resolved = doc.components.schemas[(ref ?? "").replace("#/components/schemas/", "")];
+  expect(resolved?.properties, `${label}: schema properties`).toBeDefined();
+  return Object.keys(resolved?.properties ?? {});
+}
+
+// `dispatch config set` accepts an object setting's read answer, drops its server-owned members,
+// and sends only the members its write route declares beside the writer.
+test("object settings declare their write and read-only members in v1 and v2", () => {
   for (const [file, prefix] of [
     ["dispatch-openapi.json", "/api/v1"],
     ["dispatch-openapi-v2.json", "/api/v2"],
   ] as const) {
-    const doc = JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as {
-      paths: Record<string, Record<string, Operation>>;
-      components: { schemas: Record<string, Schema> };
-    };
-    const members = (schema: Schema | undefined): string[] => {
-      const ref = schema?.$ref ?? schema?.anyOf?.find((part) => part.$ref)?.$ref;
-      expect(ref).toBeDefined();
-      const resolved = doc.components.schemas[(ref ?? "").replace("#/components/schemas/", "")];
-      expect(resolved?.properties).toBeDefined();
-      return Object.keys(resolved?.properties ?? {});
-    };
+    const doc = JSON.parse(
+      openAPISource(resolve(import.meta.dir, "../schemas", file))
+    ) as SettingsOpenApi;
     for (const [name, entry] of Object.entries(DISPATCH_SETTINGS)) {
       if (entry.shape !== "object") continue;
       const read =
@@ -291,12 +271,16 @@ test("object setting read-only fields match the read schema in v1 and v2", () =>
           ?.schema;
       const write =
         doc.paths[`${prefix}${entry.write}`]?.put?.requestBody?.content["application/json"]?.schema;
-      const writeFields = members(write);
+      const writeMembers = schemaMembers(doc, write, `${name} write in ${file}`);
       expect(
-        members(read)
-          .filter((field) => !writeFields.includes(field) && field !== "write_recipients")
+        writeMembers.filter((member) => member !== "actor").sort(),
+        `${name} write in ${file}`
+      ).toEqual([...entry.fields].sort());
+      expect(
+        schemaMembers(doc, read, `${name} read in ${file}`)
+          .filter((member) => !writeMembers.includes(member) && member !== "write_recipients")
           .sort(),
-        `${name} in ${file}`
+        `${name} read in ${file}`
       ).toEqual([...entry.readOnlyFields].sort());
     }
   }
