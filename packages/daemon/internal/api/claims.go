@@ -31,10 +31,10 @@ const maxRequestBytes = 1 << 20
 type Supervisor interface {
 	// Machine is the claim's machine, if the daemon supervises the claim.
 	Machine(token claim.Token) (*supervise.Machine, bool)
-	// Create stores c — a new claim, queued — with its role prompt and starts supervising it,
-	// reporting true. A claim the daemon already supervises is returned as it is, with false:
-	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
-	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
+	// MachineOf pins the supervised or stored claim until release is called.
+	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
+	// Create pins an existing claim or admits a new one. The caller releases the pin.
+	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error)
 	// ShownClaims is the live claims and retired claims of open or lingering trees.
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	// ShownClaimsPage is a keyset page of the same claims.
@@ -99,15 +99,31 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
 	if !supervised {
+		c, found, err := s.supervisor.ClaimOfProject(r.Context(), launch.Claim)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read a registration's claim")
+			s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not read the claim")
+			return
+		}
+		if found && c.State == supervise.StateRetired {
+			if c.Role == claim.RoleController && !s.controllerLaunched {
+				s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
+				return
+			}
+			if c.Role != claim.RoleController && s.refusedDeploymentRole(w, r, c, launch, req.PluginContract) {
+				return
+			}
+			if refusal, retired := supervise.RetiredRegistrationRefusal(&c, launch.Generation, req.SessionID); retired {
+				s.claimFailure(w, r, "register", launch.Claim, refusal)
+				return
+			}
+		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
 	if m.Claim().Role == claim.RoleController {
 		if !s.controllerLaunched {
-			s.log.Warn("api: refused a launched controller's registration: this daemon leaves the controller to its operator",
-				"claim", launch.Claim, "generation", launch.Generation, "session", req.SessionID)
-			s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-				"%s is a launch of the daemon's own controller, and this daemon leaves the controller to its operator (controller: operator)", launch.Claim))
+			s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
 			return
 		}
 		s.registerLaunchedController(w, r, req, launch, m)
@@ -150,6 +166,13 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		PromptAgents: s.promptAgentsList(),
 		Replaces:     replacedSession(c, req.SessionID),
 	})
+}
+
+func (s *server) refuseOperatorControllerLaunch(w http.ResponseWriter, r *http.Request, launch BootToken, session string) {
+	s.log.Warn("api: refused a launched controller's registration: this daemon leaves the controller to its operator",
+		"claim", launch.Claim, "generation", launch.Generation, "session", session)
+	s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
+		"%s is a launch of the daemon's own controller, and this daemon leaves the controller to its operator (controller: operator)", launch.Claim))
 }
 
 // refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of
@@ -436,17 +459,39 @@ func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, 
 		return "", nil, false
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
-	if !known || launch.Stale || !supervised {
+	if !known || launch.Stale {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return "", nil, false
 	}
+	if !supervised {
+		c, found, err := s.supervisor.ClaimOfProject(r.Context(), launch.Claim)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read a turn outcome's claim")
+			s.refuse(w, r, http.StatusInternalServerError, "turn outcome failed: the daemon could not read the claim")
+			return "", nil, false
+		}
+		if !found || c.State != supervise.StateRetired {
+			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+			return "", nil, false
+		}
+		if generation != launch.Generation {
+			s.refuseStaleTurnOutcome(w, r, launch, generation)
+			return "", nil, false
+		}
+		s.claimFailure(w, r, "turn outcome", launch.Claim, supervise.RetiredTurnOutcomeRefusal(&c))
+		return "", nil, false
+	}
 	if generation != launch.Generation {
-		s.log.Warn("api: refused a turn outcome reported for another generation", "claim", launch.Claim,
-			"launch", launch.Generation, "reported", generation)
-		s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
+		s.refuseStaleTurnOutcome(w, r, launch, generation)
 		return "", nil, false
 	}
 	return launch.Claim, m, true
+}
+
+func (s *server) refuseStaleTurnOutcome(w http.ResponseWriter, r *http.Request, launch BootToken, generation uint64) {
+	s.log.Warn("api: refused a turn outcome reported for another generation", "claim", launch.Claim,
+		"launch", launch.Generation, "reported", generation)
+	s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
 }
 
 // turnOutcomeBySecret is the claim the body names, authenticated by the secret its registration

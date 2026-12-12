@@ -1471,7 +1471,7 @@ func TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake(t *testing.T) {
 // delivered.
 func startedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
 	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
 		Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the %s's claim: %v", role, err)
@@ -1871,7 +1871,7 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, Generation: 1,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, Generation: 1,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1911,7 +1911,7 @@ func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -1964,7 +1964,7 @@ func TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2044,7 +2044,7 @@ func TestAResumeStartDeliversItsTaskUnlessTheClaimHoldsTheOneItResumes(t *testin
 			}
 			held := tc.claim
 			held.Token, held.Project, held.Tree, held.Issue, held.Role = token, "legion", issue.Tree, issue.Key, claim.RoleImplementer
-			if _, _, err := sup.Create(ctx, held, ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, ctx, held, ""); err != nil {
 				t.Fatal(err)
 			}
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir()}
@@ -2090,7 +2090,7 @@ func TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore(t *testing.T)
 			if tc.state == supervise.StateFailed {
 				held.Budgets = supervise.Budgets{Deaths: 3}
 			}
-			machine, _, err := sup.Create(ctx, held, "")
+			machine, _, err := createPinnedForTest(t, sup, ctx, held, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2123,7 +2123,7 @@ func TestAResumeStartHoldsBackItsTaskForTheTurnTheClaimIsWorking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 		State: supervise.StateWorking, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
 		Pending: &supervise.Delivery{ID: "outbox:30", Task: "Run the retro.", Generation: 1, Phase: phase.Retro, ConfirmedAt: time.Now().Add(-time.Minute)}}, "")
 	if err != nil {
@@ -2205,7 +2205,7 @@ func TestAnEarlierLingersRowsActOnNothingInALaterLinger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2295,7 +2295,7 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2363,7 +2363,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 	// The held implementer: its launch budget spent, its session kept, and the task it was started
 	// with still pending.
-	machine, _, err := sup.Create(ctx, supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
 		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing.", QueuedAt: time.Now()},
@@ -2697,7 +2697,7 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 		t.Fatalf("claim token: %v", err)
 	}
 	runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")})
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -3462,7 +3462,7 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 // workspaces; admission re-admits the root, and the architect's start must provision the workspace
 // again and relaunch the kept session. Before, the start met a retired claim and finished having
 // done nothing: the tree held a slot, in_progress, with no architect.
-func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
+func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -3473,12 +3473,14 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	// takes its closed shape only afterwards.
 	putOutboxIssue(t, pool, records, root)
 	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	trees := outboxTreeStore(t, pool, root.Key)
+	sup.store, sup.deps.Store = trees, trees
 	provisioned, removed := 0, 0
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	runner := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		pool:            pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger(),
@@ -3515,6 +3517,10 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	if got := machine.Claim().State; got != supervise.StateRetired || removed != 1 {
 		t.Fatalf("after linger expiry the architect is %s with %d workspace removals, want retired and one", got, removed)
 	}
+	machine.Wait()
+	if _, held := sup.Machine(token); held {
+		t.Fatalf("the retired architect %s still has a machine", token)
+	}
 
 	// The human sets the closed root back to todo.
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
@@ -3528,7 +3534,11 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 			t.Fatalf("run the re-admission effects: %v", err)
 		}
 	}
-	got := machine.Claim()
+	restarted, held := sup.Machine(token)
+	if !held || restarted == machine {
+		t.Fatalf("re-admission did not rebuild the evicted architect %s", token)
+	}
+	got := restarted.Claim()
 	if got.State != supervise.StateLaunching || provisioned != 2 {
 		t.Fatalf("re-admitted architect is %s after %d provisions, want launching on a provisioned workspace", got.State, provisioned)
 	}
@@ -3536,6 +3546,7 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != "/tmp/architect.jsonl" {
 		t.Fatalf("resume calls = %+v, want the kept session relaunched once", resumes)
 	}
+	t.Run("mid-phase member roles", checkReopenedMembers)
 }
 
 // A tree's workspace removal serves the generation whose linger expired. One still waiting out its

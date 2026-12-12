@@ -397,7 +397,7 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	machines := map[claim.Agent]*supervise.Machine{}
 	for i, agent := range []claim.Agent{"p", "q"} {
 		role := map[claim.Agent]claim.Role{"p": "checker", "q": "critic"}[agent]
-		machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
+		machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 			Role: role, State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(agent), SessionFile: "/tmp/" + string(agent) + ".jsonl",
 			GivenEntry: 1}, "")
 		if err != nil {

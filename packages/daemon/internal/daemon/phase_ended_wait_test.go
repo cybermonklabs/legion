@@ -232,7 +232,7 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
 			runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)
-			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
 				State: state}, ""); err != nil {
 				t.Fatalf("create the %s tester's claim: %v", state, err)

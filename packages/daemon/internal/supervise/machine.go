@@ -204,6 +204,8 @@ type Claim struct {
 	// TreeEpoch is the durable lifecycle epoch this claim bound to before its first persistence.
 	// A cleanup reservation closes that epoch before a later claim/launch can write or run.
 	TreeEpoch uint64
+	// WakePlace is the stopped launch's saved pacing position, if it has one.
+	WakePlace *wakepace.SavedPlace `json:"-"`
 	// Session and SessionFile are the agent's reported session id and absolute transcript path.
 	Session     string
 	SessionFile string
@@ -1842,7 +1844,7 @@ const defaultClaimAcquire = 30 * time.Second
 
 // claimWrite is Deps.Timeouts.ClaimWrite, or defaultClaimWrite when it names none. It is a
 // fallback rather than a check, so a Deps built without it still writes under the deadline.
-func (d Deps) claimWrite() time.Duration {
+func (d *Deps) claimWrite() time.Duration {
 	if d.Timeouts.ClaimWrite <= 0 {
 		return defaultClaimWrite
 	}
@@ -1948,14 +1950,20 @@ var ErrNoSuchDelivery = errors.New("the claim holds no such delivery")
 // cannot be imported back.
 var ErrOtherDelivery = errors.New("the claim's row holds another delivery")
 
+// ErrEvicted means the retired machine is no longer allowed to make decisions.
+var ErrEvicted = errors.New("the retired claim machine was evicted")
+
 // Machine is one claim's decision owner.
 type Machine struct {
-	mu             sync.Mutex
-	ctx            context.Context
-	deps           Deps
-	log            *slog.Logger
-	claim          Claim
-	onDurableState func(Claim, ClaimState)
+	mu              sync.Mutex
+	ctx             context.Context
+	deps            Deps
+	log             *slog.Logger
+	claim           Claim
+	onDurableState  func(Claim, ClaimState)
+	evicted         atomic.Bool
+	evictionWaiting atomic.Bool
+	onQuiescent     func(*Machine)
 
 	// keptPlace is the position a controller's or operator's suspension or stop kept for this
 	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
@@ -2675,6 +2683,13 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c, doubtEventRestart)
+	if c.WakePlace != nil && deps.WakePace.Pacer != nil {
+		var err error
+		m.keptPlace, err = deps.WakePace.Pacer.Restore(*c.WakePlace)
+		if err != nil {
+			return nil, fmt.Errorf("restore claim %s wake position: %w", c.Token, err)
+		}
+	}
 	return m, nil
 }
 
@@ -2869,6 +2884,9 @@ func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan st
 // joined to whatever else the decision returned. While that read is owed, having failed, no event
 // is decided at all (awaitRead).
 func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}) (err error) {
+	if m.evicted.Load() {
+		return ErrEvicted
+	}
 	// An event is a far side's or an agent's words — a session id, a task, an update round's id
 	// and reasons, a worker's head — and the claim keeps each text as the store keeps it, so the
 	// claim in memory, the store and a restart agree. So the event is given through the store's
@@ -2888,6 +2906,10 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 	}
 	m.mu.Lock()
+	if m.evicted.Load() {
+		m.mu.Unlock()
+		return ErrEvicted
+	}
 	defer m.unlock()
 	if read != nil {
 		defer read()
@@ -3882,6 +3904,11 @@ func (m *Machine) stoppingProcess() func() {
 // secrets.go. It is that rule a section added later has to keep, rather than this list of the
 // sections there are now.
 func (m *Machine) unlock() {
+	if m.evicted.Load() {
+		m.section = ""
+		m.mu.Unlock()
+		return
+	}
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())
 	}
@@ -3897,7 +3924,72 @@ func (m *Machine) unlock() {
 	}
 	m.decide(nil)
 	m.section = ""
+	callback := m.quiescentLocked()
 	m.mu.Unlock()
+	if callback != nil {
+		callback(m)
+	}
+}
+
+// evictableLocked is whether the machine may leave the supervisor: retired, owing no write, saving
+// nothing, owing no reread and running no goroutine. The caller holds mu.
+func (m *Machine) evictableLocked() bool {
+	return m.claim.State == StateRetired && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+}
+
+func (m *Machine) quiescentLocked() func(*Machine) {
+	if !m.evicted.Load() && m.evictableLocked() {
+		return m.onQuiescent
+	}
+	return nil
+}
+
+func (m *Machine) finishGoroutine() {
+	m.mu.Lock()
+	m.goroutines--
+	m.idle.Broadcast()
+	callback := m.quiescentLocked()
+	m.mu.Unlock()
+	if callback != nil {
+		callback(m)
+	}
+}
+
+// OnQuiescent installs the callback invoked after an eligible retired decision releases its lock.
+func (m *Machine) OnQuiescent(callback func(*Machine)) {
+	m.mu.Lock()
+	m.onQuiescent = callback
+	m.mu.Unlock()
+}
+
+// Evict refuses while the machine is live, deciding, or still owes a durable write.
+func (m *Machine) Evict() bool {
+	if !m.mu.TryLock() {
+		if m.Published().State == StateRetired && m.evictionWaiting.CompareAndSwap(false, true) {
+			go m.retryEvictionAfterUnlock()
+		}
+		return false
+	}
+	defer m.mu.Unlock()
+	if m.evicted.Load() {
+		return true
+	}
+	if !m.evictableLocked() {
+		return false
+	}
+	m.evicted.Store(true)
+	return true
+}
+
+// A read-only lock holder does not run unlock, so retry once that holder exits.
+func (m *Machine) retryEvictionAfterUnlock() {
+	m.mu.Lock()
+	callback := m.quiescentLocked()
+	m.evictionWaiting.Store(false)
+	m.mu.Unlock()
+	if callback != nil {
+		callback(m)
+	}
 }
 
 // OnDurableState installs the daemon callback for the durable transitions it acts on: ready,
@@ -4257,15 +4349,47 @@ func (m *Machine) keepStarted(started *runtime.StartedAt) {
 // registrationDeadline), except the two ends that name an outcome the policy charges nothing
 // (endOutcome).
 func (m *Machine) fenceRequest(request string, generation uint64, session string) (bool, error) {
-	if generation != m.claim.Generation {
+	return fenceClaimRequest(&m.claim, request, generation, session)
+}
+
+func fenceClaimRequest(c *Claim, request string, generation uint64, session string) (bool, error) {
+	if generation != c.Generation {
 		return false, fmt.Errorf("%s for %s at generation %d, the claim is at %d: %w",
-			request, m.claim.Token, generation, m.claim.Generation, claim.StaleGeneration)
+			request, c.Token, generation, c.Generation, claim.StaleGeneration)
 	}
-	if m.claim.Session != "" && !m.claim.HoldsSession(session) {
+	if c.Session != "" && !c.HoldsSession(session) {
 		return false, fmt.Errorf("%s for %s as session %q, the claim resumes %q: %w",
-			request, m.claim.Token, session, m.claim.Session, claim.SameAgentRefusal)
+			request, c.Token, session, c.Session, claim.SameAgentRefusal)
 	}
 	return true, nil
+}
+
+// RetiredRegistrationRefusal answers what the machine would refuse for a retired claim.
+// The bool is false for a claim that is not retired.
+func RetiredRegistrationRefusal(c *Claim, generation uint64, session string) (error, bool) {
+	if c.State != StateRetired {
+		return nil, false
+	}
+	if pass, err := fenceClaimRequest(c, "register", generation, session); !pass {
+		return err, true
+	}
+	return retiredRequestRefusal(c, onRegister, "register"), true
+}
+
+// RetiredTurnOutcomeRefusal answers what the machine would refuse for a retired claim.
+func RetiredTurnOutcomeRefusal(c *Claim) error {
+	if c.State != StateRetired {
+		return errors.New("the claim is not retired")
+	}
+	return retiredRequestRefusal(c, onTurnOutcome, "turn outcome")
+}
+
+func retiredRequestRefusal(c *Claim, kind eventKind, request string) error {
+	r, ok := table[key{StateRetired, kind}]
+	if !ok || r.ignore == "" {
+		return fmt.Errorf("the retired %s request has no refusal in the transition table", request)
+	}
+	return &RefusedError{State: c.State, Request: request, Reason: r.ignore}
 }
 
 // markRollEdge is the roll edge of dispatch://INFRA-4108 R1, for a registration the fence refused
@@ -6949,10 +7073,14 @@ func cutByBound(ctx context.Context, err error) bool {
 // by the claim-write bound (Deps.BoundWrite, Timeouts.ClaimWrite). With no BoundWrite the whole call
 // is bounded by the claim-write bound, which is right for a store that queues for no connection.
 func (m *Machine) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
-	if m.deps.BoundWrite == nil {
-		return context.WithTimeout(ctx, m.deps.claimWrite())
+	return boundClaimWrite(ctx, &m.deps)
+}
+
+func boundClaimWrite(ctx context.Context, deps *Deps) (context.Context, context.CancelFunc) {
+	if deps.BoundWrite == nil {
+		return context.WithTimeout(ctx, deps.claimWrite())
 	}
-	return m.deps.BoundWrite(ctx, defaultClaimAcquire, m.deps.claimWrite())
+	return deps.BoundWrite(ctx, defaultClaimAcquire, deps.claimWrite())
 }
 
 // putClaim writes the claim alone, under the claim-write deadline, and marks nothing owed and
@@ -7337,7 +7465,11 @@ func (m *Machine) stored() Claim {
 	if enrollment, _ := NormalizeClaim(&m.claim); enrollment != nil {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
-	return StoredClaim(m.claim)
+	c := StoredClaim(m.claim)
+	if m.deps.WakePace.Pacer != nil {
+		c.WakePlace = m.keptPlace.Save()
+	}
+	return c
 }
 
 // HoldsCapability says whether a claim in state has a registered agent with a running process.
@@ -7496,6 +7628,10 @@ func copyClaim(c Claim) Claim {
 	c.Locator = cloneLocator(c.Locator)
 	c.AwaitsPod = cloneLocator(c.AwaitsPod)
 	c.RegisteredPods = c.RegisteredPods.clone()
+	if c.WakePlace != nil {
+		place := *c.WakePlace
+		c.WakePlace = &place
+	}
 	if c.WorkingRepository != nil {
 		repo := *c.WorkingRepository
 		c.WorkingRepository = &repo

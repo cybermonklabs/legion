@@ -427,8 +427,16 @@ func (c retriedClaims) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return m, ok
 }
 
-func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ string) (*supervise.Machine, bool, error) {
-	return nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
+func (c retriedClaims) MachineOf(_ context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := c.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {}, true, nil
+}
+
+func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ string) (*supervise.Machine, func(), bool, error) {
+	return nil, nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
 }
 
 // The claims reads, each the store's own with retriedProject in SQL, as the daemon's supervisor

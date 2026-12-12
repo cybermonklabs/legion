@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -20,7 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // at is a time Postgres stores exactly: timestamptz keeps microseconds.
@@ -124,8 +127,8 @@ func sameClaim(t *testing.T, got, want supervise.Claim) {
 
 // everyStoredClaim reads every claim the store holds, of every project, with its pending delivery,
 // in token order, as the boot reads each claim (claimSelect, scanClaim): what a test reads back
-// after it writes. The daemon itself never reads every row of claims (EveryClaimOfProject and the
-// keyed reads beside it), so this read lives in the tests alone.
+// after it writes. The daemon itself never reads every row of claims, nor every claim of a project
+// (projectClaimsForTest), so this read lives in the tests alone.
 func everyStoredClaim(ctx context.Context, s *Store) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read every stored claim", func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return queryClaims(ctx, tx, claimSelect+" order by c.token")
@@ -605,6 +608,79 @@ func TestPutClaimOverwritesTheClaimItNames(t *testing.T) {
 	}
 
 	sameClaim(t, onlyClaim(t, store), second)
+}
+
+// A claim's wake place round-trips through this release's writes, whatever state they move the
+// claim through, and a store opened again after a restart reads it back. A write of the release
+// before the column moves the claim's state or generation and leaves wake_place as it stands:
+// the read then drops the position that write made stale, though the column still holds it.
+func TestAClaimsWakePlaceSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	place := wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2), Joined: 1}
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.State = supervise.StateRetired
+	want.WakePlace = &place
+	if err := st.PutClaim(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, st), want)
+	want.State, want.Generation = supervise.StateQueued, want.Generation+1
+	if err := st.PutClaim(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, st), want)
+	restarted := secondStore(t, st, func(*pgxpool.Config) {})
+	sameClaim(t, onlyClaim(t, restarted), want)
+
+	stale := func(name, statement string) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, statement, string(want.Token)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var held bool
+		if err := st.Pool().QueryRow(ctx, "select wake_place is not null from claims where token = $1", string(want.Token)).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			t.Fatalf("%s cleared wake_place; the case needs the stale position still stored", name)
+		}
+		sameClaim(t, onlyClaim(t, restarted), want)
+	}
+	// Each statement is what a write of the release before the column does to these columns.
+	want.State, want.WakePlace = supervise.StateRetired, nil
+	stale("the old release's state write", "update claims set state = 'retired' where token = $1")
+	want.State, want.WakePlace = supervise.StateQueued, &place
+	if err := st.PutClaim(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, restarted), want)
+	want.Generation, want.WakePlace = want.Generation+1, nil
+	stale("the old release's launch write", "update claims set generation = generation + 1 where token = $1")
+}
+
+func TestWakePlaceMigrationRollsBackAndForwards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	c.WakePlace = &wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2)}
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	back, err := migrations.WayBack(20261212070919)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, st, back)
+	execAll(t, st, "update claims set session = 'old-release-session'")
+	applied, err := st.Migrate(ctx)
+	if err != nil || applied != 1 {
+		t.Fatalf("roll forward applied %d migrations, err %v; want one", applied, err)
+	}
+	c.Session, c.WakePlace = "old-release-session", nil
+	sameClaim(t, onlyClaim(t, st), c)
 }
 
 // A claim's plugin contract and the daemon contract its last stale relaunch was made for are
@@ -1289,7 +1365,7 @@ func TestClaimByBootTokenHashFindsTheClaimCarryingIt(t *testing.T) {
 }
 
 // The read of one claim after a refused claim write (ReadClaim) answers the row as a daemon start
-// reads it (EveryClaimOfProject): the claim with its pending delivery where it holds one, the
+// reads it (LiveClaims, claimSelect): the claim with its pending delivery where it holds one, the
 // claim alone where it holds none, and no row, with no error, for a token no claim carries.
 func TestReadClaimAnswersTheRowAndItsDelivery(t *testing.T) {
 	t.Parallel()

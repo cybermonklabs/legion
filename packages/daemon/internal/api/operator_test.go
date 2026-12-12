@@ -1297,10 +1297,11 @@ func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.
 	}
 }
 
-// A claim of the tree the daemon supervises no machine for cannot be stopped, so the close does not
-// answer 200 over it: it is named with that reason, and with the restart that makes it stoppable,
-// since the stop route answers 404 for it, beside the closed root.
-func TestTheOperatorsCloseNamesAClaimItSupervisesNoMachineFor(t *testing.T) {
+// A claim of the tree that the supervisor's MachineOf cannot find, live or stored, cannot be
+// stopped, so the close does not answer 200 over it: it is named with that reason beside the
+// closed root. The supervisor rebuilds the machine of any claim the store still holds, so the claim
+// this finds no machine for is one the store no longer holds.
+func TestTheOperatorsCloseNamesAClaimItCannotFindToStop(t *testing.T) {
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	worker := spawnBody()
@@ -1315,7 +1316,7 @@ func TestTheOperatorsCloseNamesAClaimItSupervisesNoMachineFor(t *testing.T) {
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("close = %d, want 500; body %s", recorder.Code, recorder.Body)
 	}
-	for _, want := range []string{"legion-legion-legion-209-implementer (the daemon supervises no machine for it", "until the daemon restarts"} {
+	for _, want := range []string{"legion-legion-legion-209-implementer (the claim is no longer stored)", "Stop each now with legion claims stop"} {
 		if !strings.Contains(recorder.Body.String(), want) {
 			t.Errorf("the refusal %s does not say %q", recorder.Body, want)
 		}

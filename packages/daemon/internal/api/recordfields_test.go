@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // operatorServedUnder names, for each claim field the operator route serves under a key that is
@@ -95,7 +96,8 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 	current := supervise.Claim{
 		Token: token, Project: "OTHER", Tree: "LEGION-500", Issue: "LEGION-500", Role: claim.RoleImplementer,
 		Generation: 3, TreeEpoch: 2,
-		Session: "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
+		WakePlace: &wakepace.SavedPlace{Boot: 4, Sequence: 9, Queue: wakepace.Second, JoinedAt: queuedAt, Joined: 1},
+		Session:   "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
 		ServingGeneration: 2, GivenEntry: 7, ServedEntry: 6,
 		Handshake:        supervise.EntryHandshake{Entry: 7, Generation: 3, QueuedAt: queuedAt, ConfirmedAt: openedAt},
 		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt},

@@ -99,10 +99,10 @@ func TestEveryClaimOfAProjectIsOneStatementThroughItsIndex(t *testing.T) {
 	f := newPlanFixture(t, pgplan.ProjectFixture)
 	want := projectTokens(t, f.st, "legion", "token")
 	reads := map[string]func(project string) ([]supervise.Claim, error){
-		"EveryClaimOfProject": func(project string) ([]supervise.Claim, error) { return f.st.EveryClaimOfProject(ctx, project) },
-		"EveryClaimOfProjectTx": func(project string) (claims []supervise.Claim, err error) {
+		"projectClaimsForTest": func(project string) ([]supervise.Claim, error) { return f.st.projectClaimsForTest(ctx, project) },
+		"projectClaimsTxForTest": func(project string) (claims []supervise.Claim, err error) {
 			err = f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				claims, err = f.st.EveryClaimOfProjectTx(ctx, tx, project)
+				claims, err = projectClaimsTxForTest(ctx, tx, project)
 				return err
 			})
 			return claims, err
@@ -139,10 +139,10 @@ func TestEveryClaimOfAProjectIsOneStatementThroughItsIndex(t *testing.T) {
 	one := newPlanFixture(t, pgplan.ProjectFixture, `delete from claims where project <> 'legion' and token <> 'legion-other-other-1-implementer'`,
 		"analyze claims")
 	for name, read := range map[string]func() ([]supervise.Claim, error){
-		"EveryClaimOfProject": func() ([]supervise.Claim, error) { return one.st.EveryClaimOfProject(ctx, "legion") },
-		"EveryClaimOfProjectTx": func() (claims []supervise.Claim, err error) {
+		"projectClaimsForTest": func() ([]supervise.Claim, error) { return one.st.projectClaimsForTest(ctx, "legion") },
+		"projectClaimsTxForTest": func() (claims []supervise.Claim, err error) {
 			err = one.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				claims, err = one.st.EveryClaimOfProjectTx(ctx, tx, "legion")
+				claims, err = projectClaimsTxForTest(ctx, tx, "legion")
 				return err
 			})
 			return claims, err
@@ -315,6 +315,24 @@ func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
 	}
 }
 
+func TestLegacySandboxCensusIgnoresRetiredClaims(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := migratedStoreTemplate.Clone(t, "legion_store_retired_legacy")
+	seedDatabase(t, dsn, legacySeed)
+	st := meteredStore(t, dsn, pgplan.New(t, "claims"))
+	legacy, err := st.HasLegacySandboxClaims(ctx, "legion")
+	if err != nil || !legacy {
+		t.Fatalf("live legacy locator: found=%t err=%v, want true", legacy, err)
+	}
+	seedDatabase(t, dsn, `update claims set state = 'retired'
+		where token = 'legion-legion-legion-7-implementer'`)
+	legacy, err = st.HasLegacySandboxClaims(ctx, "legion")
+	if err != nil || legacy {
+		t.Fatalf("retired legacy locator: found=%t err=%v, want false", legacy, err)
+	}
+}
+
 // retiredDisagreements is how many claims hold a retired that is not state = 'retired'.
 func retiredDisagreements(t *testing.T, st *Store) int {
 	t.Helper()
@@ -418,7 +436,7 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 	migrateThrough(t, st, claimsReadsVersion)
 	meter := pgplan.New(t, "claims")
 	read := meteredStore(t, dsn, meter)
-	claims, err := read.EveryClaimOfProject(ctx, project)
+	claims, err := read.projectClaimsForTest(ctx, project)
 	if err != nil {
 		t.Fatal(err)
 	}

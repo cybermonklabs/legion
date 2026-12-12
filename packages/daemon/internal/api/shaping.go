@@ -486,7 +486,7 @@ func movedAt(moved []bool, rows, place int) []bool {
 //
 // The claims a caller's contract was read from are the state's own snapshot's, because the body
 // is: a claim and the state it was projected into cannot come from two moments
-// (store.Store.EveryClaimOfProjectTx).
+// (store.Store.ShownClaimsTx).
 // A state whose claims the source could not read is no state at all — its claim views are built
 // from them — so the route refuses it before this runs, and no readable state is left whose
 // caller's contract is unknown.

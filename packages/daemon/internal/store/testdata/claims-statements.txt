@@ -35,7 +35,7 @@ internal/record Postgres.UnclaimedKept 1 same token
 internal/record agentNow 1 same token
 internal/record parkedDecisions 1 same token
 internal/record readRoleClaims 1 same token
-internal/store ClaimTx 1 same token
+internal/store ClaimTx 1 changed token
 internal/store IssueHasLiveRoleTx 1 same issue
 internal/store MarkClaimMessageTx 1 same token
 internal/store PodRecords.ClaimBySession 1 changed session
@@ -45,7 +45,7 @@ internal/store PodRecords.ClaimInReleaseByToken 1 same token
 internal/store ReleasedClaimsOf 1 same issue
 internal/store StoppingPauseTx 1 same issue
 internal/store Store.ClaimActivity 1 same token
-internal/store Store.ClaimByBootTokenHash 1 same boot-hash
+internal/store Store.ClaimByBootTokenHash 1 changed boot-hash
 internal/store Store.ClaimIssue 1 same token
 internal/store Store.ClaimOfProjectTx 1 changed token
 internal/store Store.ClaimRole 1 same token
@@ -54,9 +54,8 @@ internal/store Store.ClaimStep 1 same token
 internal/store Store.ClaimUnretired 1 same token
 internal/store Store.ConfirmPodRelease 1 same issue
 internal/store Store.EndLivePausePodHold 1 same issue
-internal/store Store.EveryClaimOfProjectTx 1 changed project
 internal/store Store.GrantClaim 1 changed issue
-internal/store Store.HasLegacySandboxClaims 1 same boot-database
+internal/store Store.HasLegacySandboxClaims 1 changed live
 internal/store Store.IdlePods 1 changed live
 internal/store Store.IssueClaimsTx 1 changed issue
 internal/store Store.IssueReleaseStop 1 same issue
@@ -73,7 +72,7 @@ internal/store Store.PausePodHoldOf 1 same issue
 internal/store Store.PausePodHoldsSince 1 same issue-probe
 internal/store Store.PutClaimActivity 1 same token
 internal/store Store.PutClaimStep 1 same token
-internal/store Store.ReadClaim 1 same token
+internal/store Store.ReadClaim 1 changed token
 internal/store Store.RecordClaimsTx 1 changed live
 internal/store Store.ReleasedOwnersWithNoBackstop 1 changed live
 internal/store Store.ShownClaimsPage 1 changed shown
@@ -99,7 +98,7 @@ internal/store markClaimSignOffTx 1 same token
 internal/store pendingTreeClaims 1 changed tree-live
 internal/store putBackARetakenConfirmation 1 same token
 internal/store readIdleView 1 same issue
-internal/store readIdleView 2 same issue
+internal/store readIdleView 2 changed issue
 internal/store readIdleView 3 same issue
 internal/store readIdleView 4 same issue
 internal/store readReleaseMark 1 same token

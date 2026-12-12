@@ -144,7 +144,7 @@ func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bo
 func architectClaim(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState) claim.Token {
 	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect, State: state,
 	}, ""); err != nil {
 		t.Fatalf("create the architect claim of %s: %v", issue, err)

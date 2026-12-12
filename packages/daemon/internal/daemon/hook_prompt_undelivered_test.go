@@ -128,7 +128,7 @@ func restartedHookRunner(t *testing.T, pool *store.Pool, publisher outboxNotices
 // the role again.
 func failedClaim(t *testing.T, sup *supervisor, role claim.Role) {
 	t.Helper()
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateFailed}, ""); err != nil {
 		t.Fatalf("create the failed %s's claim: %v", role, err)
@@ -216,7 +216,7 @@ func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *te
 	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
 		t.Run(string(state), func(t *testing.T) {
 			runner, sup, pool, _, _ := unheldHookRunner(t)
-			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
 				State: state}, ""); err != nil {
 				t.Fatalf("create the %s implementer's claim: %v", state, err)

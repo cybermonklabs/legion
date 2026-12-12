@@ -278,7 +278,7 @@ func (r *priorityWakeRig) retiredMerger(key string) claim.Token {
 	c := liveClaim(r.issue, token, r.sup.deps.PluginContract)
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", key, key, claim.RoleMerger
 	c.State, c.ServingGeneration, c.Locator = supervise.StateRetired, 1, nil
-	m, created, err := r.sup.Create(r.t.Context(), c, "")
+	m, created, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c, "")
 	if err != nil {
 		r.t.Fatalf("record the retired merger of %s: %v", key, err)
 	}

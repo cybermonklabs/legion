@@ -380,6 +380,10 @@ type overrides struct {
 	// through (pause_rig_test.go). A daemon with no workflow hands nothing. nil, in production, is
 	// nothing.
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+	// bootSupervisor exposes the boot's supervisor to tests, including without a workflow.
+	bootSupervisor func(*supervisor)
+	// keepRetiredMachines disables eviction for parity tests.
+	keepRetiredMachines bool
 	// streamWaitBegan runs, naming the claim, once an agent's request has queued its mark on the
 	// worker stream and begins to wait for the claim's machine to handle what the stream read
 	// before it (supervision.awaitStreamWithin); nil, in production, is nothing. It is the seam a
@@ -845,6 +849,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
+	s.supervisor.keepRetiredMachines = o.keepRetiredMachines
+	if o.bootSupervisor != nil {
+		o.bootSupervisor(s.supervisor)
+	}
 	// The Sandbox runtime's launches read the update round over a pod they would keep, record what
 	// a launch's own replacement of an issue pod is about to take, and tell what it took, through
 	// the supervision, which exists only now; the runtime was built inside openSupervision before
@@ -1009,6 +1017,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// The boot is named on the hold's session, as a daemon with the workflow names its boot once
 		// it recorded it, so a second daemon of the project is refused naming it.
 		hold.nameBoot(ctx, bootID)
+	}
+	if wakePacer != nil {
+		wakePacer.SetBoot(bootID)
 	}
 	// From here every way the daemon ends halts supervision before anything waits: the signal, at
 	// once, serve's end, or a start that failed. The signal also ends the boot's own steps: those on
@@ -2772,11 +2783,8 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // supervisor holds for its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
-	// The boot builds a machine for every claim of the project, retired ones too, so an operator's
-	// retry of a retired claim, and an outbox start of a retired role, find its machine after a
-	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
-	// whatever the project's size.
-	claims, err := st.EveryClaimOfProject(boot, p.project)
+	// Retired claims are loaded on demand when a caller needs their machines.
+	claims, err := st.LiveClaims(boot, p.project)
 	if err != nil {
 		return nil, err
 	}

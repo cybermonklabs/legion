@@ -750,7 +750,7 @@ func storedFrom(d *supervise.Delivery) newsModelStored {
 // it once and hand the map to every reader of it (lagging, standing).
 func (m *newsModel) storedClaims() ([]supervise.Claim, map[claim.Token]*supervise.Delivery) {
 	m.t.Helper()
-	claims, err := m.claims.EveryClaimOfProject(m.r.ctx, "legion")
+	claims, err := snapshotClaims(m.r.ctx, m.claims.Store, "legion")
 	if err != nil {
 		m.fail("read the stored claims: %v", err)
 	}

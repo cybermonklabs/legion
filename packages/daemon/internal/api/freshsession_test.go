@@ -959,7 +959,7 @@ func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := claim.ControllerToken(testProject)
-			m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+			m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 				Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
 				Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
 				Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",

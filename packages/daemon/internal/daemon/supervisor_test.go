@@ -616,7 +616,7 @@ func (r *issueRig) ready(role claim.Role, conn runtime.Conn) (claim.Token, *supe
 	if err != nil {
 		r.t.Fatalf("the token of %s: %v", role, err)
 	}
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
 		Issue: "LEGION-209", Role: role, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create %s: %v", token, err)
@@ -890,7 +890,7 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 	created := map[claim.Token]*supervise.Machine{}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		token := mustClaimToken(t, "LEGION-208", role)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 			Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatalf("create %s: %v", token, err)
@@ -922,7 +922,7 @@ func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 	create := func(i int) *supervise.Machine {
 		issue := fmt.Sprintf("LEGION-%d", 300+i)
 		token := mustClaimToken(t, issue, claim.RoleImplementer)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
 			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Errorf("create %s: %v", token, err)

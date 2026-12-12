@@ -99,7 +99,7 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	} else if state == supervise.StateQueued || state == supervise.StateLaunching {
 		c.Locator = nil
 	}
-	if _, _, err := r.sup.Create(r.t.Context(), c, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c, ""); err != nil {
 		r.t.Fatal(err)
 	}
 	return c
@@ -382,7 +382,7 @@ func TestARetriedMessageStartAfterATurnMarksNothingThatStands(t *testing.T) {
 	if err := r.runner.execute(t.Context(), row); err != nil {
 		t.Fatalf("run the start row again: %v", err)
 	}
-	claims, err := r.st.EveryClaimOfProject(t.Context(), "legion")
+	claims, err := snapshotClaims(t.Context(), r.st, "legion")
 	if err != nil {
 		t.Fatal(err)
 	}

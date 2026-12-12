@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A root's architect holds a row of the phases record carrying the entry its work stands at,
@@ -101,7 +102,7 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIs(t *testing.T) 
 
 	// The entry its worker took is the claim's own record of the turn that confirmed that task,
 	// and it is read back for the architect as for the tester.
-	claims, err := st.EveryClaimOfProject(ctx, issue.Project)
+	claims, err := testpg.ClaimSnapshot(ctx, st, issue.Project)
 	must(t, err)
 	served := map[claim.Token]supervise.Claim{}
 	for _, held := range claims {

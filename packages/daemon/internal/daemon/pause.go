@@ -730,10 +730,14 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
-	machine, found := r.supervisor.Machine(token)
+	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
+	if err != nil {
+		return fmt.Errorf("read claim %s for pause %d: %w", token, held.ID, err)
+	}
 	if !found {
 		return r.endPauseStop(ctx, row, issue, held, token, store.PauseStopFailed, "the daemon supervises no claim of the role")
 	}
+	defer release()
 	// The read before the stop is claimToStop's. The read after it is the published view
 	// (supervise.Machine.View), which never waits: what the stop's own decision left.
 	if _, stoppable := claimToStop(machine); !stoppable {

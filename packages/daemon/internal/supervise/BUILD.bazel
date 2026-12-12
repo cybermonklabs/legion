@@ -89,6 +89,7 @@ go_test(
         "design_news_test.go",
         "displaced_test.go",
         "endedwork_test.go",
+        "eviction_test.go",
         "failurecause_test.go",
         "freshrun_test.go",
         "gate_test.go",

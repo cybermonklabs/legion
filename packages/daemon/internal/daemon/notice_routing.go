@@ -312,22 +312,42 @@ func holdsRole(held supervise.ClaimView) bool {
 	return supervise.HoldsRole(held.State, held.SuspendedBy) && !held.Stopping
 }
 
-// supervisedClaim is token's claim as this daemon supervises it, or the zero view, whose state is
-// "", when it does not supervise it. It is the machine's View, which never waits on a decision in
-// flight: the outbox runs one row at a time, and an architect's relaunch can hold its machine for
-// minutes while the runtime waits out its pods. It finds the machine without the supervisor's lock
-// (supervisor.supervisedMachine), so it never waits on a supervisor.Create either, which holds that
-// lock while its admission waits on the fact lock (intake.SerializeFacts). Two of its readers hold
-// the fact lock, and would wait on such a Create until PostgreSQL ended their transaction: the end
-// of a conflict notice (conflictRoleMessage) and the end of a merge-forward ask
-// (endMergeForwardAsk). Its other readers hold no fact lock, and would wait out the Create's store
-// write.
+// supervisedClaim returns the supervised machine's published view, or the zero view.
+// Callers that must distinguish an evicted claim use heldClaim.
 func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {
 	machine, ok := r.supervisor.supervisedMachine(token)
 	if !ok {
 		return supervise.ClaimView{}
 	}
 	return machine.View()
+}
+
+// heldClaim reads a supervised view, or the stored view when its machine was evicted.
+func (r *outbox) heldClaim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.ClaimView, error) {
+	if r.supervisor == nil {
+		return supervise.ClaimView{}, nil
+	}
+	if machine, ok := r.supervisor.supervisedMachine(token); ok {
+		return machine.View(), nil
+	}
+	if r.supervisor.store == nil {
+		return supervise.ClaimView{}, nil
+	}
+	var c supervise.Claim
+	var found bool
+	var err error
+	if tx == nil {
+		c, found, err = r.supervisor.store.ClaimOfProject(ctx, r.project, token)
+	} else {
+		c, found, err = r.supervisor.store.ClaimOfProjectTx(ctx, tx, r.project, token)
+	}
+	if err != nil {
+		return supervise.ClaimView{}, fmt.Errorf("read held claim %s: %w", token, err)
+	}
+	if !found {
+		return supervise.ClaimView{}, nil
+	}
+	return supervise.ClaimView{Claim: c}, nil
 }
 
 // claimState is the state of token's claim, or "" when this daemon does not supervise it.

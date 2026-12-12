@@ -414,8 +414,7 @@ func fixtureRows(t *testing.T) []planRow {
 			_, _, err := f.st.GrantClaim(ctx, "legion", planIssue, planTree, "ses-32")
 			return err
 		}),
-		one("internal/store Store.HasLegacySandboxClaims 1",
-			pgplan.Bound{SeqRows: planTable, Scans: []pgplan.Scan{{Index: "claims_project", Key: []string{"project"}, Rows: pgplan.FixtureLegion + 6}}},
+		one("internal/store Store.HasLegacySandboxClaims 1", liveOf(planLive),
 			func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.HasLegacySandboxClaims(ctx, "legion")
 				return err
@@ -653,16 +652,6 @@ func projectRows() []planRow {
 		one("internal/store Store.ShownClaimsTx 1", shown, func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
 			return err
-		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.EveryClaimOfProject(ctx, "legion")
-			return err
-		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := f.st.EveryClaimOfProjectTx(ctx, tx, "legion")
-				return err
-			})
 		}),
 		one("internal/store recordedNames 1", shown, func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

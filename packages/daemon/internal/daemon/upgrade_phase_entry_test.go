@@ -654,15 +654,14 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	upgradeRollForwardSweepsTheLostTask(t, st, w, root)
 }
 
-// claimsByToken is every claim the store holds, read with this release's own claim read
-// (store.Store.EveryClaimOfProject, claimSelect).
+// claimsByToken reads the test fixture's claim history and indexes it by token.
 func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Claim {
 	t.Helper()
 	project, err := claim.ProjectToken(upgradeProject)
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims, err := st.EveryClaimOfProject(context.Background(), project)
+	claims, err := snapshotClaims(context.Background(), st, project)
 	if err != nil {
 		t.Fatalf("read the claims the upgrade left: %v", err)
 	}
@@ -738,7 +737,7 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 		PluginContract: 24,
 	}
 	t.Cleanup(sup.stop)
-	machine, _, err := sup.Create(ctx, held, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, held, "")
 	if err != nil {
 		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
 	}
@@ -789,7 +788,7 @@ func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.E
 		t.Fatal(err)
 	}
 	sup, _ := newOutboxSupervisor(t, project, t.TempDir())
-	if _, _, err := sup.Create(ctx, c, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, ctx, c, ""); err != nil {
 		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
 	}
 	grants := credential.New(nil)

@@ -98,7 +98,7 @@ func TestALiveTmuxReviewersNextRoundIsReadInACloneAtTheNewHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
@@ -188,7 +188,7 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
 	live := liveClaim(1, token, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", claim.RoleReviewer, supervise.StateIdle
-	machine, _, err := sup.Create(ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("create the re-adopted reviewer's claim: %v", err)
 	}

@@ -64,7 +64,7 @@ func (s pauseState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	if state.Paused, state.LastPause, err = api.PauseStateTx(ctx, tx, "LEGION", s.now()); err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, "legion")
+	claims, err := testpg.ClaimSnapshotTx(ctx, s.store, tx, "legion")
 	return state, claims, err
 }
 

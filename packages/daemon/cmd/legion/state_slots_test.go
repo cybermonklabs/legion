@@ -50,7 +50,7 @@ func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []su
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, project)
+	claims, err := testpg.ClaimSnapshotTx(ctx, s.store, tx, project)
 	if err != nil {
 		return api.State{}, nil, err
 	}

@@ -853,7 +853,7 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("after %s the read of the claim answered found=%t, %v", after, found, err)
 		}
-		claims, err := r.store.EveryClaimOfProject(r.ctx, "legion")
+		claims, err := r.store.projectClaimsForTest(r.ctx, "legion")
 		if err != nil {
 			t.Fatalf("after %s the daemon start's read of the claims: %v", after, err)
 		}

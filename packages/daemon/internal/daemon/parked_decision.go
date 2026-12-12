@@ -238,7 +238,11 @@ func (r *outbox) settleKept(ctx context.Context, row record.OutboxRow, payload r
 	if err != nil {
 		return fmt.Errorf("derive the architect of %s: %w", root, err)
 	}
-	held := r.supervisedClaim(token).Claim
+	view, err := r.heldClaim(ctx, nil, token)
+	if err != nil {
+		return err
+	}
+	held := view.Claim
 	if gave || slices.Contains(held.DeliveredRows, row.ID) {
 		return nil
 	}

@@ -76,7 +76,7 @@ func (r *acceptanceRig) deliver(at time.Time, publisher outboxNotices) {
 func (r *acceptanceRig) runner(clock *heldClock, publisher outboxNotices) *outbox {
 	r.t.Helper()
 	sup, _ := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
-	if _, _, err := sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
+	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}, ""); err != nil {
 		r.t.Fatalf("supervise the owner's claim: %v", err)
 	}
@@ -415,7 +415,7 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	if state != "" {
-		if _, _, err := sup.Create(base.ctx, supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: key, Role: claim.RoleArchitect,
+		if _, _, err := createPinnedForTest(t, sup, base.ctx, supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: key, Role: claim.RoleArchitect,
 			Generation: 1, State: state, Session: "ses-owner"}, ""); err != nil {
 			t.Fatalf("supervise %s's architect: %v", key, err)
 		}
@@ -544,7 +544,7 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
 	rootArchitect := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
 	superviseRoot := func(sup *supervisor) {
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: rootArchitect, Project: "legion", Tree: "LEGION-208",
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: rootArchitect, Project: "legion", Tree: "LEGION-208",
 			Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-root"}, ""); err != nil {
 			t.Fatalf("supervise the root's architect: %v", err)
 		}
@@ -563,7 +563,7 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	superviseRoot(sup)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: c.architect, Project: "legion", Tree: "LEGION-208", Issue: c.key,
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: c.architect, Project: "legion", Tree: "LEGION-208", Issue: c.key,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}, ""); err != nil {
 		t.Fatalf("supervise the child's own architect: %v", err)
 	}
