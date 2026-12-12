@@ -4419,10 +4419,10 @@ three deletions as a change made on purpose. To keep those logs, set the `retain
 option on that log group in the program that declares it now and apply once before the move: the
 move then removes the log group from the stack's state and leaves it, with its logs, in CloudWatch.
 A program that exported the census report drops that export, and the move removes that stack
-output. A stack that an earlier release of this component made loses the same three children at
-its first apply of this release; to keep the logs there, set `retainOnDelete` on the log group
-child with `transforms` ([Providers and transformations](#providers-and-transformations)) and apply
-once before the upgrade.
+output. A stack that an earlier release of this component made with `startService` true, whatever
+its program sets or exports, loses the same three children at its first apply of this release; to
+keep the logs there, set `retainOnDelete` on the `<N>-census-log-group` child with `transforms`
+([Providers and transformations](#providers-and-transformations)) and apply once before the upgrade.
 
 ## aws:SecretsBroker
 

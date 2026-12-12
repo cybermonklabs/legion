@@ -4,9 +4,12 @@ body: |-
   moved to a new image, `envoy-dispatch census`, exits 2 on every Dispatch image that no longer has
   the census, so each apply that ran it failed and the service did not move. The input
   `censusReportOnly` and the output `censusReport` are removed: a program that sets the input or
-  exports the output drops it when it moves to this release. That program's first apply deletes
-  `<N>-census`, `<N>-census-task` and `<N>-census-log-group`, the log group with its logs; to keep
-  them, set `retainOnDelete` on that child with `transforms` and apply once before the upgrade.
+  exports the output drops it when it moves to this release. Apart from that, every stack whose
+  `startService` is true, the default, deletes `<N>-census`, `<N>-census-task` and
+  `<N>-census-log-group` at its first apply of this release, the log group with its logs, whatever its
+  program sets or exports; a stack with `startService` false holds none of them. To keep those logs,
+  set `retainOnDelete` on the `<N>-census-log-group` child with `transforms` and apply once before the
+  upgrade.
 time: 2026-12-12T19:50:00Z
 custom:
   Issue: INFRA-8890
