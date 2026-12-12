@@ -68,10 +68,9 @@ func unknownKindsStatement(project string, kinds []string) pg.Statement {
 		group by kind order by kind limit $3`, project, kinds, PumpBatch)
 }
 
-// backoffStatement counts a failed delivery and moves the message's due time later: one second,
-// doubling with each attempt, at most PumpRetryMax.
-func backoffStatement(id int64, project string) pg.Statement {
+// backoffStatement counts each failed delivery and moves its due time later.
+func backoffStatement(ids []int64, project string) pg.Statement {
 	return pg.Write(`update messages set attempts = attempts + 1,
 		due_at = now() + least(interval '1 second' * 2 ^ least(attempts, 9), make_interval(secs => $3))
-		where id = $1 and project = $2`, id, project, PumpRetryMax.Seconds())
+		where id = any($1) and project = $2`, ids, project, PumpRetryMax.Seconds())
 }

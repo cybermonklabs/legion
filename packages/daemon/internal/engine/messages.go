@@ -125,13 +125,15 @@ func (e *Engine) Pump(ctx context.Context) error {
 			return nil
 		}
 		if err != nil {
-			e.log.Warn("engine: the pump could not read its due messages", "project", e.project, "error", err)
+			e.log.Warn("engine: the pump round failed", "project", e.project, "error", err)
 		} else if delivered == PumpBatch {
 			continue
 		}
 		wait := PumpPoll
-		if next, ok := e.nextDue(ctx); ok {
-			wait = min(wait, max(time.Until(next), 0))
+		if err == nil {
+			if next, ok := e.nextDue(ctx); ok {
+				wait = min(wait, max(time.Until(next), 0))
+			}
 		}
 		timer := time.NewTimer(wait)
 		select {
@@ -178,6 +180,7 @@ func (e *Engine) pumpRound(ctx context.Context) (int, error) {
 		byKey[m.key] = append(byKey[m.key], m)
 	}
 	var wg sync.WaitGroup
+	failed := make(chan int64, len(order))
 	for _, key := range order {
 		wg.Add(1)
 		go func(messages []message) {
@@ -185,12 +188,28 @@ func (e *Engine) pumpRound(ctx context.Context) (int, error) {
 			worker := pg.ForConcurrentWorker(ctx)
 			for _, m := range messages {
 				if err := e.deliver(worker, m); err != nil {
+					if worker.Err() == nil {
+						failed <- m.id
+					}
 					return
 				}
 			}
 		}(byKey[key])
 	}
 	wg.Wait()
+	close(failed)
+	ids := make([]int64, 0, len(failed))
+	for id := range failed {
+		ids = append(ids, id)
+	}
+	if len(ids) != 0 {
+		if err := e.pool.Write(pg.InClass(ctx, pg.ClassFacts), func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, backoffStatement(ids, e.project))
+			return err
+		}); err != nil {
+			return len(due), fmt.Errorf("write message backoff: %w", err)
+		}
+	}
 	return len(due), nil
 }
 
@@ -212,12 +231,6 @@ func (e *Engine) deliver(ctx context.Context, m message) error {
 	}
 	e.log.Warn("engine: a message's delivery failed; it waits its backoff", "project", e.project,
 		"key", m.key, "kind", m.kind, "id", m.id, "error", err)
-	if backoff := e.pool.Write(pg.InClass(ctx, pg.ClassFacts), func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, backoffStatement(m.id, e.project))
-		return err
-	}); backoff != nil {
-		e.log.Warn("engine: a failed message's backoff could not be written", "id", m.id, "error", backoff)
-	}
 	return err
 }
 
