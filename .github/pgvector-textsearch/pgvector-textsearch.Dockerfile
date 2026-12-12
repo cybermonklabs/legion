@@ -2,7 +2,7 @@
 # and test container (.github/ci-images.yaml's pgvector-textsearch row). The
 # pgvector-textsearch-image job in ci.yaml calls ci-image-build.yaml to publish it, for linux/amd64
 # and linux/arm64, since CI's jobs run on runners of both. The base is a multi-platform index,
-# so each FROM below resolves to the base of the platform the leg builds.
+# so each FROM below resolves to the base of the platform the leg builds. A disposable probe of INFRA-8820; never merged.
 #
 # The builder contains the toolchain. The final image keeps only the base, the extension
 # files, their license and the preload setting. initdb copies postgresql.conf.sample into each
