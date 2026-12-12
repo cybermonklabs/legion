@@ -527,10 +527,8 @@ test("a kept build's lock whose holder is gone is taken over at once, and one a 
   ] as const) {
     const held = holder.token === "live" ? "c".repeat(40) : "e".repeat(40);
     plant(held, holder);
-    // A wait of one poll (KEPT_BUILD_POLL_MS, 250 ms): the call meets the held lock, leaves it,
-    // sleeps once, meets and leaves it again, then gives up; a longer wait only repeats that.
-    expect(() => keptDispatchBlocks(directory, held, fakeBuild(builds, held), 250)).toThrow(
-      `waited 0.25 s for the build of ${path.join(directory, `${held}-${digest}`, "dispatch-blocks")}, which ${path.join(directory, `${held}-${digest}.lock`)} holds (${holds})`
+    expect(() => keptDispatchBlocks(directory, held, fakeBuild(builds, held), 1000)).toThrow(
+      `waited 1 s for the build of ${path.join(directory, `${held}-${digest}`, "dispatch-blocks")}, which ${path.join(directory, `${held}-${digest}.lock`)} holds (${holds})`
     );
   }
   expect(builds.length).toBe(2);

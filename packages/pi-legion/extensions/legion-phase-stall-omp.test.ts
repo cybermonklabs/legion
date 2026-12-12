@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { roleTopic } from "@legion/contracts";
@@ -375,14 +375,11 @@ function refuseNotCurrentPhase(record: StallRecord): Response {
  * answered past that bound needs its own read answered late, and that row asks for it
  * (`PaneOptions.slowRecord`).
  *
- * A quarter second past the bound keeps the answer outside it as the pane measures it. The pane's
- * clock on a read starts before its request leaves, and the stand-in's hold starts only once the
- * request has arrived, so the pane has waited the whole hold before the answer can reach it: a
- * read bounded at `OWED_READ_BOUND_MS` has given up by then, unless its own timer fired a quarter
- * second late. No row reads the hold's length otherwise: the both-sides rows count the reads
- * (`recordReadingCalls`), and none times them.
+ * A late answer takes `main`'s full second past the bound, not less: the row that asks for one
+ * shows that `handoff_complete` survives a record read that long, so a bound the completion's read
+ * gained anywhere up to that second fails it, and no row gains time from a shorter hold.
  */
-const RECORD_ANSWER_MS = OWED_READ_BOUND_MS + 250;
+const RECORD_ANSWER_MS = OWED_READ_BOUND_MS + 1_000;
 
 /** What a step of a stall pane's life (`StallStep`) is handed. */
 interface StallScene {
@@ -2317,6 +2314,16 @@ test.skipIf(skip)(
 /** Where a case keeps the file whose existence ends its pane's background job. */
 const releaseDirectory = temporaryDirectories("legion-phase-stall-release");
 
+/**
+ * How long the session waits parked on its own background job before the case ends it: 4 s, the
+ * wait `main`'s `sleep 4` job gave the row (4,047 ms from the parked `agent_end` to the job's wake
+ * in one measured run). A reminder the host lets through while it waits on the job, at any point
+ * up to then, reaches the worker inside the row: a host whose `session_stop` deferral gave up
+ * after 1 s fails it. No event can stand for the wait, since what the row proves is that nothing
+ * comes during it; a real clock is the only way to give the host the time a reminder would take.
+ */
+const PARKED_ON_JOB_MS = 4_000;
+
 // Background work is on for every role, so a worker can end its turn with a job of its own
 // still running. The pinned Oh My Pi holds `session_stop` back until its agent-owned async jobs
 // are idle (omp://extensions.md: it "defers until agent-owned background jobs are fully idle"),
@@ -2324,8 +2331,9 @@ const releaseDirectory = temporaryDirectories("legion-phase-stall-release");
 // result wakes the session into the next turn. Nothing in the plugin decides this, which is
 // exactly why only the real binary can say it: a pin that stopped deferring would remind a
 // working worker that it has done nothing, with every unit test still green. The job here ends
-// only once the case makes a file, which it does at the end the host parks on the job, so the
-// job is still running at that end however long the host takes to reach it.
+// only once the case makes a file, which it does `PARKED_ON_JOB_MS` after the end the host parks
+// on the job, so the job is still running at that end however long the host takes to reach it,
+// and the session waits on it for that long.
 test.skipIf(skip)(
   "a turn that ends while the session waits on its own background job gets no reminder, and the job's result wakes it",
   async () => {
@@ -2354,8 +2362,13 @@ test.skipIf(skip)(
       {
         // The second run ends with the job still running, and the host publishes that end as an
         // `agent_end` that is not terminal and waits on the job (`awaitingAsyncWork`), with no
-        // `session_stop` pass. The case releases the job at the first such end, so its result can
-        // only wake the next run; a non-terminal end without the mark releases nothing.
+        // `session_stop` pass. The row's proposition is that no reminder comes while the session
+        // waits there, and a reminder that never comes leaves no signal, so the session must wait
+        // parked for as long as `main`'s `sleep 4` job held it: the case releases the job
+        // `PARKED_ON_JOB_MS` after the first such end, never before it, so the wait is that long
+        // on every run and its result can only wake the next run; a non-terminal end without the
+        // mark starts nothing. A row that fails sooner removes the job's directory, which ends
+        // the job and makes the release write nothing.
         onFrame: (frame) => {
           const parked =
             "type" in frame &&
@@ -2364,7 +2377,9 @@ test.skipIf(skip)(
             frame.awaitingAsyncWork === true;
           if (!parked || released) return;
           released = true;
-          writeFileSync(release, "");
+          setTimeout(() => {
+            if (existsSync(releaseDir)) writeFileSync(release, "");
+          }, PARKED_ON_JOB_MS);
         },
         settledWhen: {
           what: "the turn the background job's result wakes",

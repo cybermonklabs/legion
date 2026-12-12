@@ -58,13 +58,15 @@ const ASSIGNMENT = `Implement ${ISSUE}. WATCH-ROLE-ASSIGNMENT.`;
  * `roleToken` builds (`packages/contracts/src/legion-roles.ts`). */
 export const ARCHITECT_TOPIC = `notifications.role.legion-${PROJECT}-${TREE.toLowerCase()}-architect`;
 
-/** The bound for a call no deadline judges (`LEGION_STALL_CALL_BOUND_MS`): four seconds, so a
- * wedged cell is overdue seconds after it starts rather than four hours later. It holds what a
- * case needs done inside a call before the watch may judge it: the wedging cell's 1.5-second wait
- * past its gate and its child's start (`wedgeCell`), the warming cell's kernel start (about
- * 1.4 s, measurement 2 in `extensions/legion-stall-watchdog-omp.test.ts`'s header), and the
- * control case's cell, which starts the kernel and returns. */
-export const BOUND_MS = 4_000;
+/** The bound for a call no deadline judges (`LEGION_STALL_CALL_BOUND_MS`): six seconds, `main`'s,
+ * so a wedged cell is overdue seconds after it starts rather than four hours later. It holds what
+ * a case needs done inside a call before the watch may judge it: the wedging cell's 1.5-second
+ * wait past its gate and its child's start (`wedgeCell`), the warming cell's kernel start (about
+ * 1.4 s unloaded, measurement 2 in `extensions/legion-stall-watchdog-omp.test.ts`'s header, which
+ * a loaded runner stretches several times over), and the control case's cell, which starts the
+ * kernel and returns. A shorter bound would let a slow warming cell be judged in place of the
+ * wedging one, so it stays at `main`'s. */
+export const BOUND_MS = 6_000;
 
 /** The gap between the ladder's steps (`LEGION_STALL_STEP_MS`) on a pane whose host has its
  * `abort()`: five seconds, which is the gap the steps had when they landed on the plugin's old

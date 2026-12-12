@@ -36,7 +36,7 @@ import {
   type TimerStep,
 } from "@legion/test-fixtures/timer-record";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
-import { until } from "@legion/test-fixtures/wait";
+import { span, until } from "@legion/test-fixtures/wait";
 
 // What the pinned Oh My Pi reports of a role session's own background work (INFRA-945), which is
 // the whole input to the daemon's idle rule: a claim that reports background work keeps its pod,
@@ -76,9 +76,15 @@ const SESSION_ACTIVITY_PERIOD_MS = 250;
 
 /** The readings of the pane's activity interval the case waits for after the named service's
  *  first heartbeat: the first is a reading made with the service running, which would send a
- *  report naming it if the host reported it, and the four after it leave four periods for that
- *  report to reach the stand-in before the case reads what reached it. */
+ *  report naming it if the host reported it, and the four after it are more readings with the
+ *  service running. */
 const READINGS_AFTER_THE_SERVICE = 5;
+
+/** How long the case lets a report sent at those readings take to reach the stand-in before it
+ *  reads every report: the 2 s `main` gave it past its three 5 s periods. A report that arrives
+ *  later than its reading by up to this much is still read, so a late one naming the service
+ *  fails the row here, rather than reaching the next step, which would take it for the job's. */
+const REPORT_DELIVERY_GRACE_MS = 2_000;
 
 /** The file whose timers the pane's timer record keeps: the entry that arms the activity interval
  *  (`@legion/test-fixtures/timer-record`). */
@@ -444,8 +450,9 @@ test.skipIf(skip)(
     // timer record, though, each one a firing of the interval the pane armed at that period. So
     // the case reads from the record that the pane armed its readings at the period the case set,
     // since a pane that kept its own 5 s would make the short wait below prove nothing, and waits
-    // for `READINGS_AFTER_THE_SERVICE` of those readings after the service's first heartbeat. Then
-    // it reads every report since. One that came before the service started tells nothing of it.
+    // for `READINGS_AFTER_THE_SERVICE` of those readings after the service's first heartbeat, and
+    // `REPORT_DELIVERY_GRACE_MS` more for a report they sent to arrive. Then it reads every report
+    // since. One that came before the service started tells nothing of it.
     const heartbeatMark = `the service's first heartbeat (${randomUUID()})`;
     pane.markRecord(heartbeatMark);
     const armed = (await pane.recordThrough(heartbeatMark)).filter(
@@ -467,6 +474,10 @@ test.skipIf(skip)(
           .filter((step) => "fired" in step && step.fired === readingTimer).length;
         return readings >= READINGS_AFTER_THE_SERVICE ? readings : undefined;
       }
+    );
+    await span(
+      REPORT_DELIVERY_GRACE_MS,
+      "a report sent at one of those readings may still be on its way to the stand-in, and one naming the service is an absence of nothing the pane can signal: only time lets it arrive"
     );
     // The service is running all the while: it wrote a heartbeat after its first, and more by the
     // end.

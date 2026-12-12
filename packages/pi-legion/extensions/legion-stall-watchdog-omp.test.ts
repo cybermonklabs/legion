@@ -13,14 +13,12 @@ import {
   cleanup,
   conversation,
   exitsFile,
-  GRACE_MS,
   gone,
   ISSUE,
   kernelOf,
   NO_ABORT_STEP_MS,
   ofKind,
   QUIET_MS,
-  quietPast,
   ROLE,
   runs,
   SHELL_DEADLINE_MS,
@@ -486,6 +484,9 @@ test.skipIf(skip)(
     const evidence = await pane.until("the evidence for the stuck call", async () =>
       ofKind(await pane.records(), "evidence").at(0)
     );
+    // The evidence is the wedging cell's, not the warming cell's: a warming cell slow enough to
+    // outlast the bound would be judged first, and its runner is the same kernel.
+    expect(evidence.arguments).toContain("while True");
     // The runner as this host really writes it: a directory named for the user, holding a file
     // named for the kernel. The pattern that identified a runner stopped at the first path
     // separator, so it matched nothing here and this step ended nothing — which is what this case
@@ -641,7 +642,8 @@ test.skipIf(skip)(
     //
     // The wait is what makes the emptiness mean something: the call declared its own deadline,
     // so a record still open would be overdue a grace later and written up by the next sweep
-    // (`SWEEP_MS`). This waits past that moment by two sweeps and a margin (`quietPast`). Driven:
+    // (`SWEEP_MS`). This waits past that moment and several sweeps beyond it, by `main`'s span:
+    // the deadline and `QUIET_MS`, 9.5 s past the moment the record would come due. Driven:
     // with every close of the entry cut — `executionEnded`, `resultDelivered` and the `turnEnded`
     // of both `turn_end` and `agent_end` — this case is red, the sweep writing the evidence
     // and the ladder's steps for the backgrounded `bash` call. Cutting the two closing by id
@@ -649,8 +651,8 @@ test.skipIf(skip)(
     // turn immediately after it backgrounds the call, so the turn's own close takes the record
     // either way. No live case can hold one of these four alone.
     await span(
-      quietPast(SHELL_DEADLINE_MS + GRACE_MS),
-      "a closed record is judged by no sweep and so writes nothing, which neither a read of the pane's state nor a later action's effect can show: the span is the call's own deadline, the grace and two sweeps"
+      SHELL_DEADLINE_MS + QUIET_MS,
+      "a closed record is judged by no sweep and so writes nothing, which neither a read of the pane's state nor a later action's effect can show: the span is the call's own deadline, the grace and several sweeps"
     );
     await pane.settled();
     expect(await pane.records()).toEqual([]);

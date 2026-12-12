@@ -597,10 +597,7 @@ test.skipIf(skip)(
   "a role brought back with no task takes its name at the bound, and the message kept for it starts its turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    // One second: the case waits the bound out, so it is short, but it stays far above the time a
-    // claim takes once its timer fires, so a timer that fired early would bring the claim's stamp
-    // inside `boundMs` of the arming and the check on the two moments below would fail.
-    const boundMs = 1_000;
+    const boundMs = 5_000;
     const worker = await startWorker({ boundMs });
 
     const woken = await worker.nextTurn("the turn the kept message started");

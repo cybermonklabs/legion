@@ -2291,6 +2291,13 @@ interface DispatchListener {
   ): SettlingFrame;
   /** Each copy a role claim's hand-over made, in the order the claims arrived. */
   readonly handovers: readonly Handover[];
+  /**
+   * Holds each delivery of a hand-over copy after its first until `ready` resolves, in place of
+   * the listener's own wait before it delivers a frame the session sent back
+   * (`relayNakDelayFor`: 1 s, then twice the wait before it). A case gives the moment the
+   * session can take the copy, which ends that wait for the listener as surely as its clock does.
+   */
+  redeliverHandoversWhen(ready: () => Promise<unknown>): void;
 }
 
 /** A message the stream stored: its envelope, its sequence and when it stored it. */
@@ -2362,6 +2369,7 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
   const kept = new Map<string, StoredFrame[]>();
   const successors = new Map<string, string[]>();
   const handovers: Handover[] = [];
+  let handoverReady: (() => Promise<unknown>) | undefined;
   let sequence = 0;
   let behind: Promise<unknown> = Promise.resolve();
   let relayFault: Error | undefined;
@@ -2508,6 +2516,9 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
               to: claimant,
               copy: deliverUntilSettled(claimant, handedOver(frame, claimant), {
                 deliveries: RELAY_FAILURES_BEFORE_NOTICE + 1,
+                before: async (delivery) => {
+                  if (delivery > 1) await handoverReady?.();
+                },
               }),
             });
           }
@@ -2603,6 +2614,9 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
     held: (sid) => kept.get(sid) ?? [],
     deliverUntilSettled,
     handovers,
+    redeliverHandoversWhen: (ready) => {
+      handoverReady = ready;
+    },
   };
 }
 
@@ -3274,7 +3288,14 @@ async function answerUntilWordsReachTheModel(
 // Dispatch and the person's message are the real server's, sent as a person sends it. What stands
 // in is the listener (`dispatchListener`): its store of the message while no consumer reads it,
 // its copy at the claim, its successor answer, and its relay's redelivery of a copy the session
-// sends back, which follows each `nak` at once rather than after the listener's wait.
+// sends back. The copy lands at the claim, before the new session's start turn, and the session
+// sends it back while its start turn is still to run (the startup mark, `checkControllerRequest`
+// in packages/pi-envoy/extensions/envoy.ts). The listener delivers it again only after a wait of
+// its own (`relayNakDelayFor`, 1 s and then doubling), which outlasts that hold; the stand-in
+// delivers it again once the new session's start turn has reached the model, the moment the hold
+// has ended, so the copy is taken whatever the machine's load makes of the time between the claim
+// and that turn. A session that kept sending the copy back after its start turn still answers
+// `nak` to every delivery the case allows, and fails the row.
 test.skipIf(skip || !dispatchStackEnabled)(
   "a person's message that the listener hands from the controller's dead session to the session replacing it reaches the new session's model",
   async () => {
@@ -3306,6 +3327,11 @@ test.skipIf(skip || !dispatchStackEnabled)(
       }
     );
 
+    listener.redeliverHandoversWhen(() =>
+      session.until("the new session's start turn at the model", () =>
+        session.turns.length > taken ? true : undefined
+      )
+    );
     listener.hold(controller);
     const words = `REQUEST-HANDED-${randomUUID().slice(0, 8)}: please look at the board.`;
     await live.asPerson<{ readonly id: string }>("POST", `/api/v1/agents/${controller}/messages`, {
