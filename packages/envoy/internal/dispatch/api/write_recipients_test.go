@@ -460,12 +460,19 @@ func TestWriteRecipientsNobodyAndUnknownListener(t *testing.T) {
 	if unknown.Known {
 		t.Fatalf("unanswered listener established an audience: %#v", unknown)
 	}
-	var created int64
-	if err := f.db.Pool.QueryRow(t.Context(), `select id from events where issue_key = $1 and type = 'comment.created' and payload->>'body' = $2`, f.issue, "Unanswered listener.").Scan(&created); err != nil {
-		t.Fatal(err)
+	listed := f.request(t, http.MethodGet, "/api/v1/issues/"+f.issue+"/events", nil, false, "", false)
+	var logged []model.Event
+	if err := json.Unmarshal(listed.Body.Bytes(), &logged); err != nil {
+		t.Fatalf("the issue's events: %d %s", listed.Code, listed.Body.String())
 	}
-	if !slices.Equal(unknown.EventIDs, []int64{created}) {
-		t.Fatalf("the unknown audience names the events %v, want the committed comment.created %d", unknown.EventIDs, created)
+	var created []int64
+	for _, event := range logged {
+		if payload, _ := event.Payload.(map[string]any); event.Type == "comment.created" && payload["body"] == "Unanswered listener." {
+			created = append(created, event.ID)
+		}
+	}
+	if len(created) != 1 || !slices.Equal(unknown.EventIDs, created) {
+		t.Fatalf("the unknown audience names the events %v, want the one committed comment.created %v", unknown.EventIDs, created)
 	}
 }
 
