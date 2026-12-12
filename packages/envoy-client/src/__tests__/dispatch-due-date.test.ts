@@ -351,7 +351,12 @@ describe("against a Dispatch that predates due dates", () => {
       expect(stdout, what).toBe(
         "Dispatch read ACME-1 without its due date: this Dispatch server predates due dates, so nothing was sent; upgrade the server\n"
       );
-      expect(older.calls(), what).toEqual(["GET /api/v1/issues/ACME-1"]);
+      // The call with a closing reason reads the written-rules settings first, as each call that
+      // can post a reason does; that read writes nothing.
+      expect(older.calls(), what).toEqual([
+        ...(flags.includes("--reason") ? ["GET /api/v1/settings/writing-rules"] : []),
+        "GET /api/v1/issues/ACME-1",
+      ]);
     }
   });
 

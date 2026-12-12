@@ -296,6 +296,19 @@ function gatedWriteRefusal(
       );
 }
 
+/** Whether `sendApiCall` refuses `args` in `env` before it sends any request (gatedWriteRefusal). */
+export function apiWriteRefused(
+  args: Readonly<Record<string, unknown>>,
+  env: Readonly<Record<string, string | undefined>>
+): boolean {
+  const { method, path } = args;
+  return (
+    typeof method === "string" &&
+    typeof path === "string" &&
+    gatedWriteRefusal(method as DispatchApiMethod, path, env) !== undefined
+  );
+}
+
 /**
  * Sends `args`, a `dispatch_api` call the contract's schema checked, through `client`, in `env`:
  * a GET of its path through `readRoute`, or its method with its body through `sendRoute`.

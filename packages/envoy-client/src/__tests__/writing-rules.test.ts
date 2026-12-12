@@ -624,6 +624,7 @@ test("a failed rules computation releases its own claim after another call found
   );
   const call = {
     tool: "dispatch_comment",
+    args: { issue: "DSP-1", body: DEPLOYED },
     dir,
     now: Date.now(),
     client: settings,

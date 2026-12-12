@@ -20,7 +20,7 @@ import {
   type ParsedCommand,
   parseCommand,
 } from "./dispatch-command";
-import { ApiGateRefusal, sendApiCall } from "./dispatch-commands/api";
+import { ApiGateRefusal, apiWriteRefused, sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import {
   askOnceWithinDryRun,
@@ -835,13 +835,14 @@ export async function runDispatchCli(
     }
   }
 
-  // A refusal must leave AskGate's marker and warn ledger untouched for the retry. `dispatch api`
-  // with no method sends a GET, which holds no write, so its route is not read twice.
-  const readsOnly = parsed.tool === "dispatch_api" && parsed.args.method === undefined;
-  if (!personTyped && !readsOnly) {
+  // A refusal must leave AskGate's marker and warn ledger untouched for the retry. A `dispatch api`
+  // write that the session's AskGate record refuses is refused before any request (sendApiCall),
+  // so it reads no settings either.
+  if (!personTyped && !(parsed.tool === "dispatch_api" && apiWriteRefused(parsed.args, env))) {
     try {
       const refusal = await writingRulesRefusal({
         tool: parsed.tool,
+        args: parsed.args,
         dir,
         now: Date.now(),
         warn: (line) => io.stderr(`${line}\n`),

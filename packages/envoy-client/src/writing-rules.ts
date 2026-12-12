@@ -53,8 +53,28 @@ export function writingRulesWrite(method: string, path: string, body: unknown): 
   );
 }
 
+/** Whether a call of `tool` with `args` can make a first write of the four kinds, read from its
+ *  arguments before any request: an issue update posts one only with a reason, and `dispatch api`
+ *  sends just the method, path and body it names. */
+export function writingRulesCall(tool: string, args: Readonly<Record<string, unknown>>): boolean {
+  if (WRITING_RULES_COMMANDS[tool] !== true) return false;
+  if (tool === "dispatch_issue_update") return args.reason !== undefined;
+  if (tool !== "dispatch_api") return true;
+  const { method, path, body } = args;
+  return (
+    typeof method === "string" &&
+    typeof path === "string" &&
+    writingRulesWrite(
+      method,
+      path.split("?", 1)[0] ?? "",
+      jsonObject(typeof body === "string" ? body : null)
+    )
+  );
+}
+
 export interface WritingRulesCall {
   readonly tool: string;
+  readonly args: Readonly<Record<string, unknown>>;
   readonly dir: string;
   readonly client: DispatchClient;
   /** Built with retryNoRoute false: an older server's first no-route answer decides. */
@@ -69,7 +89,7 @@ export interface WritingRulesCall {
  *  A failed settings read is not cached. A failed rules request releases only our own claim.
  *  Neither failure prevents the real command from running. */
 export async function writingRulesRefusal(call: WritingRulesCall): Promise<string | undefined> {
-  if (WRITING_RULES_COMMANDS[call.tool] !== true) return undefined;
+  if (!writingRulesCall(call.tool, call.args)) return undefined;
   const kept = readWritingRulesSettings(call.dir);
   const count = writingRulesCompactions(call.dir);
   if (writingRulesShown(call.dir, count)) return undefined;
