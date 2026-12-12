@@ -235,6 +235,7 @@ go_test(
         "tasks_test.go",
         "timed_row_test.go",
         "token_test.go",
+        "typed_block_parity_test.go",
         "typed_blocks_test.go",
         "typed_nesting_test.go",
         "typed_splice_test.go",
@@ -348,6 +349,7 @@ exports_files(
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 
@@ -405,8 +407,9 @@ filegroup(
 # the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
 # grid for tests/hard-break-before-html.test.ts, the directive-like text table for
 # tests/directive-like-text.test.ts, the paragraph line verdicts table for
-# tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, and
-# the engine answers, whose named-markdown rows carry Go's writing of each autolink row to
+# tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, the
+# typed-block parity table for tests/typed-block-parity.test.ts, and the engine answers, whose
+# named-markdown rows carry Go's writing of each autolink row to
 # src/tests/autolink-backslash.test.ts.
 # keep
 filegroup(
@@ -418,6 +421,7 @@ filegroup(
         "testdata/hard-break-before-html-grid.json",
         "testdata/paragraph-line-verdicts.json",
         "testdata/span-escape.json",
+        "testdata/typed-block-parity.json",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )

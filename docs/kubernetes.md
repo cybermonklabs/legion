@@ -137,6 +137,7 @@ It carries:
   The binary embeds no rule file:
   the private-name rules a pod runs are the deployment's own, which the daemon hands each launch ([The deployment's private-name rules](#the-deployments-private-name-rules)).
   So a pod can meet a rule file that is missing or that the guard cannot use, and the guard then refuses every write but a push that can only write to a local path as a setup failure.
+  One form runs neither those rules nor the shared check, `legion leak-check credentials <kind>` ([The leak check's credentials form](#the-leak-checks-credentials-form)).
   The rules scan each record of a push as it arrives, and a refusal shows at most 40 lines and counts the rest.
   A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's object and its author, committer and message, the changed file being read (at most 32 MiB, [What the rules read](#the-deployments-private-name-rules)), the set of that file's distinct lines, and one line of the file it is compared with, held whole however long.
   A merge is read from its files the same way, each file that differs from the file of every parent compared with each parent's file at its path, so the pass holds no more for a merge than for a commit, beside the paths that the merge's diff against its first parent lists.
@@ -1867,7 +1868,7 @@ The turn that was refused stays refused, and the session's next run, the daemon'
 The return sends the session's history to the model again, the content it refused included, so the turn may be refused again; how often is not measured.
 If it is, that model cools again.
 
-That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261209-063202`.
+That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261211-073317`.
 A build with the router from before `18.18.6-sami.20261209-063202` makes the return only at the session's next run: a task whose run goes on for hours stays on the fallback for all of it.
 On a build without it, such as an older release that an operator's own `omp_invocation` names for a tmux daemon or for `legion controller start`, the plugin records nothing and logs one warning for each such refusal, and that build's own fallback is all the session has: after a refusal that lands after the text, the session's next turn goes to the model that refused.
 Before its router serves the turn on the next route, Oh My Pi sends a classifier refusal (Anthropic's `refusal` stop) to the model that refused it up to two more times, at once and inside `retry.maxRetries`; an OpenAI `cyber_policy` refusal it never sends again.
@@ -4887,6 +4888,17 @@ A rollback goes in the reverse order: the pods' image first, then the daemon.
 A pod of an older image runs the rules its own `legion` binary embeds, whatever its daemon hands it.
 A pod of the new image under an older daemon runs no private-name rule, and nothing says so: an older daemon logs no line about the rules, and the pod's commands print nothing of it.
 A deployment that may roll back across this release names its file in `LEGION_PRIVATE_NAME_RULES_FILE`, since an older daemon refuses `private_name_rules_file`.
+
+### The leak check's credentials form
+
+`legion leak-check credentials <kind>` runs neither the deployment's private-name rules nor the shared public leak check ([Worker image](#worker-image)): it reads its standard input and runs gitleaks' own default rule set and one rule of its own, `dispatch-agent-token`, for Dispatch's agent token (`dsp_` and 43 URL-safe base64 characters, which `generic-api-key` matches only after a keyword and an assignment), with three allowlists; it exits 0 when no rule matches and 3 when one does, and prints the id and the line number of each match, to 40 lines, then a last line `rules: <id>,<id>` naming every rule that matched, never the matched text (`CheckCredentials`, `packages/daemon/internal/leakguard/credentials.go`); the rebuild tool's stage runs it over a planning case that asks for it (`world.scan`, `packages/pi-legion/scripts/skill-scenarios/README.md`).
+
+It scans its input in fragments of whole lines of at most 256 KiB, each starting at least 32 KiB of whole lines before the end of the one before it, past the longest multi-line match of its rules, and reports each match once at its line in the whole input: the engine places each match by a walk over every line of its fragment, and it runs a rule only over a fragment that holds one of the rule's keywords, so a whole input of several mebibytes in one fragment ran every rule over all of it.
+
+The allowlists clear three shapes no secret has, each of which the rule `generic-api-key` matches after a keyword and an assignment and takes a part of as the secret, so each reads the rule's whole match and allows the shape alone, and any other secret on the same line is still refused (`credentialAllowlists`):
+a Dispatch document token, `sha256:` and 64 lowercase hexadecimal digits, which a rebuilt case's captured documents hold, allowed where the match ends in `sha256:` and exactly those 64 digits;
+a personal token's id in a Dispatch act, the JSON member `"token_id":"<uuid>"` (`model.ActorAct`'s `TokenID`, the id of the token, not the token), allowed where the match is that member and a canonical lowercase UUID, so a UUID as the value of any other name, such as a share link's `?token=<uuid>`, is still refused;
+and an SSH key's fingerprint after the word key, `key SHA256:` and 43 base64 characters, as `ssh-keygen` and GitHub write one, allowed where the match is that word, `SHA256:` and exactly 43 characters.
 
 <a id="issue-pods-in-microvms"></a>
 ### Pods in microVMs
@@ -12052,7 +12064,7 @@ Through such a launcher the daemon names no session and no file, and the agent's
 That launcher reads no row and tells the agent that its workspace was not recreated, so the daemon's own prompt for that launch says that the workspace may have been recreated since the session last ran.
 Where that start does not register as the recorded session, because its process ends first or the registration deadline passes, the next try forgets the session, and neither that end nor the forget is charged.
 Oh My Pi ends such a start with exit code 1 when no row holds the id, on both builds measured, `18.18.6-sami.20261117-013345` and `18.18.6-sami.20261119-162325` (dispatch://INFRA-4108/comment/c0824089-87ef-4e1b-80e2-016a08e4133f).
-The second measured build and the pinned build (`18.18.6-sami.20261209-063202`) wait up to 35 s for another process to release its lease or for the lease to expire (`main.ts`'s `claimOpenedSession` and `sql-session-storage.ts`'s `SESSION_OPEN_CLAIM_WAIT_MS`).
+The second measured build and the pinned build (`18.18.6-sami.20261211-073317`) wait up to 35 s for another process to release its lease or for the lease to expire (`main.ts`'s `claimOpenedSession` and `sql-session-storage.ts`'s `SESSION_OPEN_CLAIM_WAIT_MS`).
 If the session remains held, they exit with code 1, because the daemon sets `OMP_SESSION_EXCLUSIVE=1` on every Oh My Pi resume.
 A row whose recorded directory is gone ends such a start with exit code 1 on the first measured build only.
 In RPC mode the pinned build resumes the same row and id, uses the launch directory, and leaves the transcript at its recorded path (`SessionManager.#openWorkspace`, `main.ts`'s `keepSessionInPlace` and `switchToResumedProject`).
