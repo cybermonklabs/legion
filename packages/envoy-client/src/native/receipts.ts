@@ -9,6 +9,7 @@ import {
   type RoleReceiptRequest,
   type RoleReceiptRequestRefusal,
   roleMailboxSubject,
+  roleSessionSubject,
 } from "@legion/contracts";
 import { NATIVE_TIMER_MAX_MS, type NativeClock, type NativePeriods } from "./clock";
 import type { ContextInbox, InboxOutcome } from "./inbox";
@@ -40,8 +41,9 @@ import { wireText } from "./wire-text";
  * carries a turn, and an outcome of an earlier turn, a late answer for an ended receipt among
  * them, changes nothing.
  *
- * Both requests go on the context inbox to the role service's session endpoints,
- * `envoy.roles.v1.receipt.session.<sid>.<ctx>` and `envoy.roles.v1.read.session.<sid>.<ctx>`.
+ * Both requests go on the context inbox to the role service's session endpoints, which the
+ * contracts' `roleSessionSubject` builds: `envoy.roles.v1.receipt.session.<sid>.<ctx>` and
+ * `envoy.roles.v1.read.session.<sid>.<ctx>`.
  */
 
 /** The counts the receipts keep. */
@@ -73,25 +75,17 @@ export interface RoleServiceTransport {
   leaseRead(request: RoleLeaseReadRequest): Promise<InboxOutcome<RoleLeaseRead>>;
 }
 
-/**
- * A session context's role service endpoint `envoy.roles.v1.<verb>.session.<sid>.<ctx>`, as the
- * contracts' role receipt request and lease read name it in prose (envoy-native-roles.ts), which
- * declare no builder or prefix of it: this is the one place the library writes it.
- */
-function roleServiceSubject(verb: "receipt" | "read", session: string, context: string): string {
-  return `envoy.roles.v1.${verb}.session.${session}.${context}`;
-}
-
-/** The transport on `inbox`: each request waits `requestTimeoutMs` of the inbox's clock, and only
- *  an answer the contracts' decoder takes, a receipt's naming its sequence, is its answer. */
+/** The transport on `inbox`, to the context's role service endpoints (`roleSessionSubject`): each
+ *  request waits `requestTimeoutMs` of the inbox's clock, and only an answer the contracts' decoder
+ *  takes, a receipt's naming its sequence, is its answer. */
 export function inboxRoleServiceTransport(
   inbox: ContextInbox,
   session: string,
   context: string,
   periods: NativePeriods
 ): RoleServiceTransport {
-  const receiptSubject = roleServiceSubject("receipt", session, context);
-  const readSubject = roleServiceSubject("read", session, context);
+  const receiptSubject = roleSessionSubject("receipt", session, context);
+  const readSubject = roleSessionSubject("read", session, context);
   return {
     receipt: (request) =>
       inbox.request<RoleReceiptAnswer>(

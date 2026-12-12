@@ -9,6 +9,7 @@ import {
   encodeRoleReceiptAnswer,
   formatNatsTimeStamp,
   type RoleLeaseRead,
+  roleSessionSubject,
   sessionServiceSubject,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -17,7 +18,6 @@ import type { Msg, NatsConnection, Subscription } from "@nats-io/nats-core";
 import {
   nativeCluster,
   nativeClusterEnabled,
-  ROLE_SERVICE_PREFIX,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
@@ -263,10 +263,9 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
     });
     let nextReceipt: Uint8Array = MALFORMED;
     let nextRead: Uint8Array = MALFORMED;
-    const subject = (verb: string) =>
-      `${ROLE_SERVICE_PREFIX}${verb}.session.${REQUESTS.sid}.${REQUESTS.ctx}`;
-    await respond(roles, subject("receipt"), () => nextReceipt);
-    await respond(roles, subject("read"), () => nextRead);
+    const { sid, ctx } = REQUESTS;
+    await respond(roles, roleSessionSubject("receipt", sid, ctx), () => nextReceipt);
+    await respond(roles, roleSessionSubject("read", sid, ctx), () => nextRead);
     const sendReceipt = (what: string) =>
       answered(what, inbox, clock, periods.requestTimeoutMs, () =>
         transport.receipt({

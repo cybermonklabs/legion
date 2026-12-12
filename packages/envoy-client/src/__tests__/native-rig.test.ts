@@ -25,6 +25,7 @@ import {
   NATS_TTL_HEADER,
   type NativeFrame,
   roleMailboxSubject,
+  roleSessionSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionReplyPrefix,
@@ -41,7 +42,6 @@ import {
   nativeCluster,
   nativeClusterEnabled,
   nativeHeaders,
-  ROLE_SERVICE_PREFIX,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { hostStandIn } from "../../test/native/host-stand-in";
@@ -285,7 +285,7 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
     const receipt = await settled(
       "the role stand-in's receipt answer",
       connection.request(
-        `${ROLE_SERVICE_PREFIX}receipt.session.${SID}.${CTX}`,
+        roleSessionSubject("receipt", SID, CTX),
         encodeRoleReceiptRequest({
           role: ROLE,
           project: PROJECT,

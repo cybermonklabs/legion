@@ -14,6 +14,7 @@ import {
   type NativeHeaders,
   parseNatsTimeStamp,
   ROLE_COPY_TTL,
+  ROLE_SERVICE_PREFIX,
   type RoleHolderState,
   type RoleLeaseRead,
   type RoleReceiptAnswer,
@@ -32,7 +33,7 @@ import type {
   RoleHold,
   RolePositionOutcome,
 } from "../../src/native/roles";
-import { mailboxesState, msgHeaders, nativeHeaders, ROLE_SERVICE_PREFIX } from "./cluster";
+import { mailboxesState, msgHeaders, nativeHeaders } from "./cluster";
 import { type RoleGapMarker, roleGapHeaders } from "./frame-builders";
 
 /**
@@ -43,8 +44,8 @@ import { type RoleGapMarker, roleGapHeaders } from "./frame-builders";
  * serves the holder's role receipts and lease reads through the contracts' codecs.
  *
  * Its subjects: a lease read on `envoy.roles.v1.read.session.<sid>.<ctx>`, and a receipt on
- * `envoy.roles.v1.receipt.session.<sid>.<ctx>`, the subject the contracts' receipt request names
- * (`src/envoy-native-roles.ts`); the role service's spec names its read endpoint
+ * `envoy.roles.v1.receipt.session.<sid>.<ctx>`, the subjects the contracts' `roleSessionSubject`
+ * builds (`src/envoy-native-roles.ts`); the role service's spec names its read endpoint
  * `envoy.roles.v1.read.<kind>.<caller>` and no receipt subject of its own. A lease read whose
  * request decodes and names the stand-in's project and role is answered with its lease; any other
  * is recorded and not answered.

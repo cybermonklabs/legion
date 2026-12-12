@@ -25,6 +25,7 @@ import {
   envoyLegacyPositionKey,
   envoyNativePositionKey,
   type NativeHeaders,
+  ROLE_SERVICE_PREFIX,
   ROLE_TOPIC_PREFIX,
   sessionLiveSubject,
   sessionReplyPrefix,
@@ -122,10 +123,6 @@ export const SESSION_ACCOUNT = "SESSION";
  */
 export const STORE_USERS = ["harness", "catchup", "roles"] as const;
 export type StoreUser = (typeof STORE_USERS)[number];
-
-/** The role service's subjects, `envoy.roles.v1.<verb>.<kind>.<caller>`. The contracts name each
- *  in prose (`src/envoy-native-roles.ts`) and declare no constant for the prefix. */
-export const ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
 
 /** Envoy's notification stream (`bus.Stream`, packages/envoy/internal/bus/stream.go), which here
  *  captures the send subjects of the cluster's sessions alone. */
