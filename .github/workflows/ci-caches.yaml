@@ -327,6 +327,15 @@ jobs:
         run: go test -count=1 -run '^$' ./...
         working-directory: packages/envoy
 
+      # The import closure of the skill scenarios' parser of Dispatch's blocks, under the
+      # -trimpath that parser's build passes, which no other build of this family uses. Only
+      # x86_64: its one reader, pi-legion, runs on ubuntu-24.04.
+      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under-trimpath
+      - name: Build the import closure of the skill scenarios' parser under -trimpath
+        if: runner.arch == 'X64'
+        run: go build -trimpath ./internal/dispatch/api ./internal/dispatch/docs ./internal/dispatch/model ./internal/dispatch/pmdoc ./internal/dispatch/routes
+        working-directory: packages/envoy
+
       # The API's counted coverage binary, in spec_form_terms_counted_test.go's command.
       # Only arm64: the envoy-go reader that builds it runs there.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
