@@ -160,7 +160,7 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	r.boot("older", layoutOlderImage)
 	first := r.capture("A-new-older", a, layoutOlderImage, nil)
 
-	// capture saved generation one's ClaimActivity; only now may a later launch clear it.
+	// The first launch's ClaimActivity is saved before a later launch can clear it.
 	r.d.stop()
 	c := r.seed(3)
 	r.boot("head", r.headImage)
