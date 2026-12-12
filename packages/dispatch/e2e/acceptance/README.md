@@ -616,35 +616,36 @@ The syntax filter on `.go` and `.sql` paths does not prove SQL path completeness
 
 Two inputs replace a live read, after it ran, for the check's negative controls alone: `STAGING_RUN_FILE`, the run as `gh api` answers it with one key added, `jobs`, every job of the run in the order of its pages; and `STAGING_EVIDENCE_DIR`, the artifact's files.
 The run file must carry the live run's `id`, `run_attempt` and `head_sha`, and every check reads the copies as it reads the live answers.
-Once a staging run of this head has completed, the tester copies its answer and its artifact:
+Once a staging run of this head has completed, the tester copies its answer and its artifact into a directory outside the checkout, because the copies hold the deployment's run and job identifiers and jj snapshots every file under the checkout:
 
 ```bash
 export STAGING_REPOSITORY='<owner>/<repository>' STAGING_RUN_ID='<run-id>' STAGING_TEST_NAME=stores-moved
 export CANDIDATE_SHA="$(git rev-parse HEAD)" CANDIDATE_IMAGE_DIGEST='sha256:<candidate-digest>' BASELINE_SHA='<baseline-commit>'
+copies="$(mktemp -d)" &&
 (
   set -o pipefail
   runs="repos/$STAGING_REPOSITORY/actions/runs/$STAGING_RUN_ID"
-  gh api "$runs" >run.json &&
-    gh api --paginate "$runs/jobs?per_page=100" --jq '.jobs[]' | jq -s '{jobs: .}' >jobs.json &&
-    jq -s '.[0] + .[1]' run.json jobs.json >run-copy.json &&
+  gh api "$runs" >"$copies/run.json" &&
+    gh api --paginate "$runs/jobs?per_page=100" --jq '.jobs[]' | jq -s '{jobs: .}' >"$copies/jobs.json" &&
+    jq -s '.[0] + .[1]' "$copies/run.json" "$copies/jobs.json" >"$copies/run-copy.json" &&
     id="$(gh api --paginate "$runs/artifacts?per_page=100" \
       --jq ".artifacts[] | select(.name == \"staging-test-$STAGING_TEST_NAME-$STAGING_RUN_ID\") | .id")" &&
-    gh api "repos/$STAGING_REPOSITORY/actions/artifacts/$id/zip" >artifact.zip &&
-    unzip -q artifact.zip -d evidence
+    gh api "repos/$STAGING_REPOSITORY/actions/artifacts/$id/zip" >"$copies/artifact.zip" &&
+    unzip -q "$copies/artifact.zip" -d "$copies/evidence"
 )
 ```
 
-Apply one control change to fresh copies, then run the driver with the six inputs and both replacement paths.
+Apply one control change to fresh copies, then run the driver from `packages/dispatch` with the six inputs and both replacement paths, each an absolute path under `$copies`.
 The restore control changes two fields as one control.
 For control 1, set `other` to the digest of a different image and create a separate evidence copy:
 
 ```bash
 other='sha256:<64-hex-digest-of-another-image>'
 [[ "$other" != "$CANDIDATE_IMAGE_DIGEST" ]] &&
-  cp -R evidence evidence-control-1 &&
+  cp -R "$copies/evidence" "$copies/evidence-control-1" &&
   jq --arg other "$other" '.applied.image |= (split("@")[0] + "@" + $other)' \
-    evidence/staging-test-result.json >evidence-control-1/staging-test-result.json &&
-  STAGING_RUN_FILE="$PWD/run-copy.json" STAGING_EVIDENCE_DIR="$PWD/evidence-control-1" \
+    "$copies/evidence/staging-test-result.json" >"$copies/evidence-control-1/staging-test-result.json" &&
+  STAGING_RUN_FILE="$copies/run-copy.json" STAGING_EVIDENCE_DIR="$copies/evidence-control-1" \
     bash e2e/acceptance/stores-moved-staging.sh
 ```
 
@@ -656,8 +657,8 @@ Each control must exit 1 on the `FAIL:` line listed below:
 | 2 | `.baseline.snapshot.populations.priority.nodes = 0` | `old-tables`, naming the missing population of priority rows |
 | 2, again | `.baseline.snapshot.relkinds \|= map_values("v")` | `old-tables`, naming the moved baseline |
 | 2, a third time | `del(.postmove.snapshot.stores.priority.kinds.priority.tuples.digest)` | `move`, naming the missing digest |
-| 3 | in `run-copy.json`, `.status = "in_progress"` | `run`, naming the run's status |
-| 3, again | in `run-copy.json`, `(.jobs[] \| select(.name == "staging test stores-moved") \| .conclusion) = "failure"` | `run`, naming that job |
+| 3 | in `$copies/run-copy.json`, `.status = "in_progress"` | `run`, naming the run's status |
+| 3, again | in `$copies/run-copy.json`, `(.jobs[] \| select(.name == "staging test stores-moved") \| .conclusion) = "failure"` | `run`, naming that job |
 | 4 | `.lifecycle.restore.success = false \| .lifecycle.restore.versionsGate.status.conditions = [{type: "Failed", status: "True", reason: "BackoffLimitExceeded"}]` | `restore`, naming the restore and its versions gate |
 
 A copy changed this way, or any artifact made off staging, is a control of the driver and never staging evidence: only a completed staging run of this head answers the check.
