@@ -192,6 +192,7 @@ import {
   ownerWalk,
   ownerWalkCaseCell,
   ownerWalkCells,
+  runEvidenceDir,
   scoreControllerP0Run,
   separatePod,
   separatePodCaseCell,
@@ -348,14 +349,14 @@ const TEST_HANDOFF_KEYS = {
  * holds a `__proto__` key. A loose object assigns that key, which sets the output's prototype (so a
  * `failures` in it would reach testerProof unchecked), and a plain object drops it. Each own key
  * outside TEST_HANDOFF_KEYS, `__proto__` and inherited names such as `constructor` included, is one
- * issue at that key, `a test handoff holds no <key>`, which `z.prettifyError` prints by name and
- * which the tests read. The pipe runs the object schema only when the check refuses no key. So a
+ * issue at that key, `a test handoff holds no <key>`, which `z.prettifyError` prints by name.
+ * The pipe runs the object schema only when the check refuses no key. So a
  * base checkout's body, whose prompt still gives `schemaVersion`, `phase` and `issue` (and, in
  * older prompts, `previousHandoff`, a `completed` time, `proof` or `classSearch`), is refused, and
  * that refusal is what the negative control of the `d-scenario` check reads.
  * Nothing stamps a handoff for the tester: it writes the whole body and records it with
  * `dispatch handoff-write`. */
-export const TestHandoff = z
+const TestHandoff = z
   .unknown()
   .superRefine((input, context) => {
     if (typeof input !== "object" || input === null || Array.isArray(input)) return;
@@ -930,7 +931,7 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
         refusedIds.has(part.id ?? "")
       );
     }).length;
-  const complete = parsed(path.join(runDir, "daemon.log"), DaemonLine).find(
+  const complete = parsed(path.join(runEvidenceDir(runDir), "daemon.log"), DaemonLine).find(
     (line) => line.path === "/legion/v1/handoff/complete" && line.status === 200
   );
   const completedAt =
@@ -2951,7 +2952,7 @@ const DESIGN_HEADINGS = ["requirements", "design"];
  *
  *  Fenced code is blanked first, so a heading or a marked paragraph inside an example counts for
  *  neither. */
-export function statesDesign(spec: string): boolean {
+function statesDesign(spec: string): boolean {
   const text = withoutFences(spec);
   if (marked(text).some((paragraph) => /^R\d/.test(paragraph.mark))) return true;
   const headings = [...text.matchAll(/^(#{1,6})[ \t]+(.+?)[ \t#]*$/gm)];
@@ -4083,7 +4084,7 @@ export function pathCheck(runDir: string): string {
   if (call === undefined) return PATH_FAILURES.noCall;
   if (call.status !== 200) return PATH_FAILURES.status(call.status);
   const id = text(call.answer, "defect");
-  const result = parsed(path.join(runDir, "model-standin.jsonl"), StandinLine).find(
+  const result = parsed(path.join(runEvidenceDir(runDir), "model-standin.jsonl"), StandinLine).find(
     (line) => typeof line.toolResult === "string"
   )?.toolResult;
   if (id === "" || result == null || !result.includes(id) || !result.includes("recorded"))
@@ -5104,7 +5105,7 @@ function scoreForwardRun(
     if (smoke) {
       stages.firstTurn =
         entries.some((entry) => entry.message?.role === "assistant") &&
-        lines(path.join(dir, "model-standin.jsonl")).some((line) => {
+        lines(path.join(runEvidenceDir(dir), "model-standin.jsonl")).some((line) => {
           const event = JSON.parse(line);
           return event.answered != null;
         });
