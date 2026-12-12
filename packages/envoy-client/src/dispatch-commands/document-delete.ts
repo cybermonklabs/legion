@@ -18,7 +18,7 @@ import {
   stringArg,
 } from "./context";
 import { listWithDeleted, resolveArtifact } from "./document-targets";
-import { writeResultDetails } from "./results";
+import { withWriteRecipients, writeResultDetails } from "./results";
 
 /** How the commands name `resolved`'s document: the arguments that name it by its slug under its
  *  owner, and the words a result names it with, its name and slug and its issue, or the
@@ -52,7 +52,7 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
     deleted: true,
   });
   const wasDeleted = resolved.artifact.deleted_at !== undefined;
-  await client.deleteArtifact(resolved.artifact.id, actor);
+  const answer = await client.deleteArtifact(resolved.artifact.id, actor);
   const listed = await listWithDeleted(client, owner);
   const marked = listed.find((candidate) => candidate.id === resolved.artifact.id);
   const at = marked?.deleted_at;
@@ -60,17 +60,20 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
   const mark = at === undefined || by === undefined ? "" : ` by ${actorText(by)} at ${at}`;
   const names = documentNames(resolved);
   const restore = commandLine("dispatch_artifact_restore", names.args);
-  return {
-    text: wasDeleted
-      ? `${names.text} was already deleted${mark}; this delete changed nothing. ${restore} brings it back.`
-      : `Deleted ${names.text}${mark}. Dispatch keeps its versions, comments, asks, reviews, check results and links; ${restore} brings it back.`,
-    details: writeResultDetails(resolved, {
-      artifact: resolved.artifact.id,
-      ...(at === undefined ? {} : { deleted_at: at }),
-      ...(by === undefined ? {} : { deleted_by: by }),
-      ...(wasDeleted ? { changed: false } : {}),
-    }),
-  };
+  return withWriteRecipients(
+    {
+      text: wasDeleted
+        ? `${names.text} was already deleted${mark}; this delete changed nothing. ${restore} brings it back.`
+        : `Deleted ${names.text}${mark}. Dispatch keeps its versions, comments, asks, reviews, check results and links; ${restore} brings it back.`,
+      details: writeResultDetails(resolved, {
+        artifact: resolved.artifact.id,
+        ...(at === undefined ? {} : { deleted_at: at }),
+        ...(by === undefined ? {} : { deleted_by: by }),
+        ...(wasDeleted ? { changed: false } : {}),
+      }),
+    },
+    answer
+  );
 }
 
 /**
@@ -84,19 +87,20 @@ export async function artifactRestoreCommand(context: CommandContext): Promise<D
     deleted: true,
   });
   const wasDeleted = named.artifact.deleted_at !== undefined;
-  const resolved: ResolvedArtifact = {
-    ...named,
-    artifact: await client.restoreArtifact(named.artifact.id, actor),
-  };
+  const { write_recipients, ...restored } = await client.restoreArtifact(named.artifact.id, actor);
+  const resolved: ResolvedArtifact = { ...named, artifact: restored };
   const names = documentNames(resolved);
   const read = commandLine("dispatch_doc_read", names.args);
-  return {
-    text: wasDeleted
-      ? `Restored ${names.text}: it reads again with every version, comment, ask, review and link it kept. ${read} reads it.`
-      : `${names.text} is not deleted: the restore changed nothing. ${read} reads it.`,
-    details: writeResultDetails(resolved, {
-      artifact: resolved.artifact.id,
-      ...(wasDeleted ? {} : { changed: false }),
-    }),
-  };
+  return withWriteRecipients(
+    {
+      text: wasDeleted
+        ? `Restored ${names.text}: it reads again with every version, comment, ask, review and link it kept. ${read} reads it.`
+        : `${names.text} is not deleted: the restore changed nothing. ${read} reads it.`,
+      details: writeResultDetails(resolved, {
+        artifact: resolved.artifact.id,
+        ...(wasDeleted ? {} : { changed: false }),
+      }),
+    },
+    { write_recipients }
+  );
 }

@@ -3353,16 +3353,25 @@ export class DispatchClient {
   }
 
   /** `DELETE /api/v1/artifacts/{id}`: marks a document of an issue or a project deleted, as
-   *  `actor`. Dispatch keeps its rows and answers 204 with no body, and a second delete answers
-   *  the same and changes nothing, so the mark is read from `listIssueArtifacts` or
-   *  `listProjectArtifacts` with `includeDeleted`. */
-  async deleteArtifact(id: string, actor: Actor): Promise<void> {
-    await this.#json("DELETE", ["api", "v1", "artifacts", id], { actor });
+   *  `actor`. Dispatch keeps its rows and answers 204 with no body, or the write's recipients where
+   *  it answers them, and a second delete answers the same and changes nothing, so the mark is read
+   *  from `listIssueArtifacts` or `listProjectArtifacts` with `includeDeleted`. */
+  async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
+    const answer = await this.#json<"" | WriteValue<null>>(
+      "DELETE",
+      ["api", "v1", "artifacts", id],
+      { actor },
+      undefined,
+      undefined,
+      {},
+      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+    );
+    return answer === "" ? undefined : answer;
   }
 
   /** `POST /api/v1/artifacts/{id}/restores`: clears a deleted document's mark, as `actor`, and
    *  answers the document as the restore left it; a live document is answered as it is. */
-  async restoreArtifact(id: string, actor: Actor): Promise<Artifact> {
+  async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
     return this.#write(
       "POST",
       ["api", "v1", "artifacts", id, "restores"],

@@ -687,8 +687,8 @@ type deletedReadAnswer struct {
 	body   string
 }
 
-// answerOf is response as deletedReadAnswer keeps it.
-func answerOf(response *httptest.ResponseRecorder) deletedReadAnswer {
+// deletedAnswerOf is response as deletedReadAnswer keeps it.
+func deletedAnswerOf(response *httptest.ResponseRecorder) deletedReadAnswer {
 	ids := uuidPattern.FindAllString(response.Body.String(), -1)
 	slices.Sort(ids)
 	return deletedReadAnswer{status: response.Code, ids: slices.Compact(ids), body: response.Body.String()}
@@ -746,7 +746,7 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 			switch deletedDocumentAnswers[route] {
 			case answerLive:
 				response := walk.send(t, route, f, subject)
-				before[route+" "+subject.name] = answerOf(response)
+				before[route+" "+subject.name] = deletedAnswerOf(response)
 				if route == "GET /api/v2/lenses" {
 					answer := decodeBody[nodeLenses](t, response)
 					if response.Code != http.StatusOK || answer.On.Address != subject.ref ||
@@ -779,7 +779,7 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 			case answer410:
 				requireDeletedAnswer(t, what, response)
 			case answerLive:
-				was, now := before[route+" "+subject.name], answerOf(response)
+				was, now := before[route+" "+subject.name], deletedAnswerOf(response)
 				if now.status != was.status {
 					t.Errorf("%s: status=%d body=%s, want %d as for the live document: %s", what, now.status, now.body, was.status, was.body)
 				}
@@ -1228,7 +1228,7 @@ func TestTheRestoreBringsBackEveryVersionCommentAskAndLink(t *testing.T) {
 	}
 	before := make([]deletedReadAnswer, len(reads))
 	for index, target := range reads {
-		before[index] = answerOf(dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice"))
+		before[index] = deletedAnswerOf(dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice"))
 		if before[index].status != http.StatusOK {
 			t.Fatalf("GET %s before the delete: status=%d body=%s", target, before[index].status, before[index].body)
 		}
@@ -1236,7 +1236,7 @@ func TestTheRestoreBringsBackEveryVersionCommentAskAndLink(t *testing.T) {
 	removedDocument(t, f.handler, document.artifact.ID)
 	restoredDocument(t, f.handler, document.artifact.ID)
 	for index, target := range reads {
-		after := answerOf(dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice"))
+		after := deletedAnswerOf(dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice"))
 		if after.status != http.StatusOK || !slices.Equal(after.ids, before[index].ids) {
 			t.Errorf("GET %s after the restore: status=%d ids %v, want 200 and the ids it named before the delete, %v: %s",
 				target, after.status, after.ids, before[index].ids, after.body)

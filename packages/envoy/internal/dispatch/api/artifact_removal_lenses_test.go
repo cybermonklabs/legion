@@ -49,7 +49,7 @@ func TestALensOnADeletedDocumentStaysLiveThroughTheDeleteAndTheRestore(t *testin
 		answers := map[string]deletedReadAnswer{}
 		for _, reader := range []lensReader{{"alice", settle.asAlice, ld}, {"the second agent", settle.asSecond, lh}} {
 			for _, route := range []string{"/api/v1/lenses?on=", "/api/v1/references?to="} {
-				answers[reader.login+"'s GET "+route+reader.lens.Address] = answerOf(reader.as(http.MethodGet, route+url.QueryEscape(reader.lens.Address), nil))
+				answers[reader.login+"'s GET "+route+reader.lens.Address] = deletedAnswerOf(reader.as(http.MethodGet, route+url.QueryEscape(reader.lens.Address), nil))
 			}
 		}
 		return answers
