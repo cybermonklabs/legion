@@ -1432,15 +1432,17 @@ func setupTestStream(t *testing.T, run *workloadTestRun) map[uint64]string {
 	return subjects
 }
 
-// setupTestRecord is the one entry of end's setup section, named plant, with its one evidence entry
-// of kind planted holding seq, between its start and its end.
+// setupTestRecord is plant's entry of end's setup section, which follows the entries of the hooks
+// registered at init, with its one evidence entry of kind planted holding seq, between its start
+// and its end.
 func setupTestRecord(t *testing.T, end EndRecord, seq uint64) SetupRecord {
 	t.Helper()
+	n := registeredSetupHooks(t)
 	var setup []SetupRecord
-	if err := json.Unmarshal(end.Setup, &setup); err != nil || len(setup) != 1 || setup[0].Name != "plant" {
-		t.Fatalf("the setup section is %s (%v), want plant's entry alone", end.Setup, err)
+	if err := json.Unmarshal(end.Setup, &setup); err != nil || len(setup) != n+1 || setup[n].Name != "plant" {
+		t.Fatalf("the setup section is %s (%v), want the entries of the %d hooks registered at init, then plant's", end.Setup, err, n)
 	}
-	record := setup[0]
+	record := setup[n]
 	if len(record.Evidence) != 1 || record.Evidence[0].Kind != "planted" || record.Evidence[0].Detail != strconv.FormatUint(seq, 10) {
 		t.Fatalf("plant's evidence is %+v, want its message's sequence %d", record.Evidence, seq)
 	}
@@ -1448,6 +1450,17 @@ func setupTestRecord(t *testing.T, end EndRecord, seq uint64) SetupRecord {
 		t.Errorf("plant ran from %v to %v and added its evidence at %v, want the evidence within its run", record.StartedAt, record.EndedAt, at)
 	}
 	return record
+}
+
+// registeredSetupHooks is how many setup hooks are registered at init. Every load run runs them
+// before the hooks its options add (setupHooksOf), so a test's own hook's entry follows theirs.
+func registeredSetupHooks(t *testing.T) int {
+	t.Helper()
+	hooks, err := setupHooksOf(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(hooks)
 }
 
 // A setup hook the run's runtime options add runs once, with the run file, after every program is
@@ -1907,8 +1920,9 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			if probesAtSetup != 0 || len(setup) != 1 || setup[0].EndedAt.After(probeStarted) {
-				t.Errorf("the setup hook saw %d probes started and ended at %v, probe-a started at %v; want the probe started after it", probesAtSetup, setup, probeStarted)
+			n := registeredSetupHooks(t)
+			if probesAtSetup != 0 || len(setup) != n+1 || setup[n].Name != "probe-order" || setup[n].EndedAt.After(probeStarted) {
+				t.Errorf("the setup hook saw %d probes started, the setup section is %v after %d hooks registered at init, probe-a started at %v; want probe-order's entry after them, ended before the probe started", probesAtSetup, setup, n, probeStarted)
 			}
 			if len(routes) == 0 || slices.ContainsFunc(routes, func(r map[string]any) bool { return r["build"] == programProbe }) {
 				t.Errorf("the route probe asked %v, want the listeners' routes and none of the probe", routes)
