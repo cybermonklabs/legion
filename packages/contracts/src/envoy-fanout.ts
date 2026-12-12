@@ -121,8 +121,9 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   and FANOUT_LIMITS.checkpoint_nonces nonces, each a 64-character id and a 32-character nonce.
  * - FanoutContextState: a record sequence, the status `registered`, a presence time, an absence
  *   clock, and FANOUT_LIMITS.context_topics followed subjects of CATCHUP_LIMITS.topic_bytes each,
- *   every byte past `notifications.` one JSON writes as two. It waits on the catch-up topic bound
- *   (CATCHUP_TOPIC_BOUND_PENDING), and it is past NATS's 1 MiB max payload.
+ *   every byte past `notifications.` one JSON writes as two. It is held with the context record,
+ *   whose redesign replaces this state's topics: nothing is stored at it, and `envoy_fanout`'s
+ *   largest value does not take it. It is past NATS's 1 MiB max payload.
  */
 export const FANOUT_OWNER_MAX_BYTES = 381;
 export const FANOUT_FENCE_MAX_BYTES = 339;
@@ -131,10 +132,11 @@ export const FANOUT_CHECKPOINT_MAX_BYTES = 32122;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 2061709;
 
 /**
- * The largest encoded authority state. The state is one KV value of `envoy_fanout`, under NATS's
- * 1 MiB max payload less the room a compare-and-set write's headers take (1 KiB), the derivation of
- * ENVOY_TRANSFER_VALUE_MAX_BYTES; its keys and passes are bounded by that value rather than by a
- * count, and a decoder refuses a longer encoding.
+ * The largest encoded authority state, one project's state on one partition. The state is one KV
+ * value of `envoy_fanout`, under NATS's 1 MiB max payload less the room a compare-and-set write's
+ * headers take (1 KiB), the derivation of ENVOY_TRANSFER_VALUE_MAX_BYTES; its keys are bounded by
+ * that value rather than by a count, and the encoder and the decoder refuse a longer encoding by
+ * the record's name and this bound.
  */
 export const FANOUT_AUTHORITY_STATE_MAX_BYTES = (1 << 20) - (1 << 10);
 
@@ -401,68 +403,34 @@ export const FANOUT_SHAPES = {
   FanoutAuthorityState: {
     kind: "record",
     maxBytes: FANOUT_AUTHORITY_STATE_MAX_BYTES,
-    doc: "The value of envoy_fanout's key authority.<partition>: each repository key's set of projects in force and each project's last successful pass, as the partition's owner read them from the authority change and pass records at its source position. Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys and passes.",
+    together: [["pass_seq", "pass_at"]],
+    doc: "The value of envoy_fanout's key authority.<partition>.<project>: one project's repository keys in force and its last successful pass, as the partition's owner read them from the authority change and pass records at its own source position, so each partition's state matches its own checkpoint. It holds no other project's set. Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.",
     fields: [
+      {
+        name: "project",
+        go: "Project",
+        type: { of: "project" },
+        doc: "The project, which the key names too.",
+      },
       {
         name: "keys",
         go: "Keys",
-        type: {
-          of: "list",
-          item: { of: "object", shape: "FanoutAuthorityKey" },
-          minItems: 0,
-          sorted: true,
-          by: "key",
-        },
-        doc: "Each repository key with a set in force, each once and in ascending order.",
+        type: { of: "list", item: { of: "authority_key" }, minItems: 0, sorted: true },
+        doc: "Each repository key whose set in force names the project, each once and in ascending order.",
       },
-      {
-        name: "passes",
-        go: "Passes",
-        type: {
-          of: "list",
-          item: { of: "object", shape: "FanoutProjectPass" },
-          minItems: 0,
-          sorted: true,
-          by: "project",
-        },
-        doc: "Each project a pass has read successfully, each once and in ascending order.",
-      },
-    ],
-  },
-  FanoutAuthorityKey: {
-    kind: "record_part",
-    doc: "A repository key's set in force: the projects whose last successful answer names the repository. An empty set is no set, so a key with none is left out.",
-    fields: [
-      {
-        name: "key",
-        go: "Key",
-        type: { of: "authority_key" },
-        doc: "The repository's authority key, <owner token>.<repo token>.",
-      },
-      {
-        name: "projects",
-        go: "Projects",
-        type: { of: "list", item: { of: "project" }, minItems: 1, sorted: true },
-        doc: "The projects of the set, each once and in ascending order.",
-      },
-    ],
-  },
-  FanoutProjectPass: {
-    kind: "record_part",
-    doc: "A project's last successful pass: the last pass record that names the project read.",
-    fields: [
-      { name: "project", go: "Project", type: { of: "project" }, doc: "The project." },
       {
         name: "pass_seq",
         go: "PassSeq",
         type: seq(1),
-        doc: "The pass record's sequence in ENVOY_NOTIFICATIONS.",
+        optional: true,
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the last pass record that names the project read; absent before any.",
       },
       {
         name: "pass_at",
         go: "PassAt",
         type: { of: "time" },
-        doc: "The pass record's stored time, which the authority rule's freshness reads.",
+        optional: true,
+        doc: "That pass record's stored time, which the authority rule's freshness reads.",
       },
     ],
   },
@@ -534,20 +502,11 @@ export interface FanoutContextState extends Kept {
   readonly absence_ms: number;
 }
 
-export interface FanoutAuthorityKey extends Kept {
-  readonly key: string;
-  readonly projects: readonly string[];
-}
-
-export interface FanoutProjectPass extends Kept {
-  readonly project: string;
-  readonly pass_seq: number;
-  readonly pass_at: string;
-}
-
 export interface FanoutAuthorityState extends Kept {
-  readonly keys: readonly FanoutAuthorityKey[];
-  readonly passes: readonly FanoutProjectPass[];
+  readonly project: string;
+  readonly keys: readonly string[];
+  readonly pass_seq?: number;
+  readonly pass_at?: string;
 }
 
 export interface FanoutLiveness extends Kept {

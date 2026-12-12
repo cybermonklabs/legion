@@ -51,8 +51,10 @@ const (
 
 // The encoded maximum of each record. Generated from FANOUT_OWNER_MAX_BYTES and the constants beside
 // it, whose comments give each derivation; fanout_live_test.go measures each. Each counts the
-// record's own fields. FanoutContextStateMaxBytes waits on the catch-up topic bound, and
-// FanoutAuthorityStateMaxBytes bounds its record by its encoding rather than by a count.
+// record's own fields. FanoutContextStateMaxBytes is held with the context record, whose redesign
+// replaces its topics: nothing is stored at it, and envoy_fanout's largest value does not take it.
+// FanoutAuthorityStateMaxBytes bounds one project's authority state by its encoding rather than by
+// a count, and the encoder and the decoder refuse a longer one.
 const (
 	FanoutOwnerMaxBytes          = 381
 	FanoutFenceMaxBytes          = 339
@@ -211,44 +213,24 @@ type FanoutContextState struct {
 	Unknown FanoutUnknown `json:"-"`
 }
 
-// FanoutAuthorityState is the value of envoy_fanout's key authority.<partition>: each repository
-// key's set of projects in force and each project's last successful pass, as the partition's owner
-// read them from the authority change and pass records at its source position. Its encoding is at
-// most FanoutAuthorityStateMaxBytes, which bounds its keys and passes. Compatibility: a field added
-// later is optional; a reader keeps each field it does not know in Unknown and writes it back
-// unchanged after its own fields when it writes the record again, and refuses a record that lacks a
-// required field.
+// FanoutAuthorityState is the value of envoy_fanout's key authority.<partition>.<project>: one
+// project's repository keys in force and its last successful pass, as the partition's owner read
+// them from the authority change and pass records at its own source position, so each partition's
+// state matches its own checkpoint. It holds no other project's set. Its encoding is at most
+// FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.
+// Compatibility: a field added later is optional; a reader keeps each field it does not know in
+// Unknown and writes it back unchanged after its own fields when it writes the record again, and
+// refuses a record that lacks a required field.
 type FanoutAuthorityState struct {
-	// Each repository key with a set in force, each once and in ascending order.
-	Keys []FanoutAuthorityKey `json:"keys"`
-	// Each project a pass has read successfully, each once and in ascending order.
-	Passes []FanoutProjectPass `json:"passes"`
-	// Unknown is each field the value holds that this release does not know, kept.
-	Unknown FanoutUnknown `json:"-"`
-}
-
-// FanoutAuthorityKey is a repository key's set in force: the projects whose last successful answer
-// names the repository. An empty set is no set, so a key with none is left out. Compatibility: that
-// of the record that holds it, which keeps a field it does not know.
-type FanoutAuthorityKey struct {
-	// The repository's authority key, <owner token>.<repo token>.
-	Key string `json:"key"`
-	// The projects of the set, each once and in ascending order.
-	Projects []string `json:"projects"`
-	// Unknown is each field the value holds that this release does not know, kept.
-	Unknown FanoutUnknown `json:"-"`
-}
-
-// FanoutProjectPass is a project's last successful pass: the last pass record that names the
-// project read. Compatibility: that of the record that holds it, which keeps a field it does not
-// know.
-type FanoutProjectPass struct {
-	// The project.
+	// The project, which the key names too.
 	Project string `json:"project"`
-	// The pass record's sequence in ENVOY_NOTIFICATIONS.
-	PassSeq uint64 `json:"pass_seq"`
-	// The pass record's stored time, which the authority rule's freshness reads.
-	PassAt time.Time `json:"pass_at"`
+	// Each repository key whose set in force names the project, each once and in ascending order.
+	Keys []string `json:"keys"`
+	// The sequence in ENVOY_NOTIFICATIONS of the last pass record that names the project read; absent
+	// before any.
+	PassSeq *uint64 `json:"pass_seq,omitempty"`
+	// That pass record's stored time, which the authority rule's freshness reads.
+	PassAt time.Time `json:"pass_at,omitzero"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -321,18 +303,11 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "presence_at", goName: "PresenceAt", kind: fanoutTime, optional: true},
 		{json: "absence_ms", goName: "AbsenceMs", kind: fanoutSeq, min: 0},
 	}},
-	"FanoutAuthorityState": {maxBytes: 1047552, fields: []fanoutField{
-		{json: "keys", goName: "Keys", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutAuthorityKey"}, minItems: 0, sorted: true, by: "key"},
-		{json: "passes", goName: "Passes", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutProjectPass"}, minItems: 0, sorted: true, by: "project"},
-	}},
-	"FanoutAuthorityKey": {fields: []fanoutField{
-		{json: "key", goName: "Key", kind: fanoutAuthorityKey},
-		{json: "projects", goName: "Projects", kind: fanoutList, item: &fanoutField{kind: fanoutProject}, minItems: 1, sorted: true},
-	}},
-	"FanoutProjectPass": {fields: []fanoutField{
+	"FanoutAuthorityState": {maxBytes: 1047552, together: [][]string{{"pass_seq", "pass_at"}}, fields: []fanoutField{
 		{json: "project", goName: "Project", kind: fanoutProject},
-		{json: "pass_seq", goName: "PassSeq", kind: fanoutSeq, min: 1},
-		{json: "pass_at", goName: "PassAt", kind: fanoutTime},
+		{json: "keys", goName: "Keys", kind: fanoutList, item: &fanoutField{kind: fanoutAuthorityKey}, minItems: 0, sorted: true},
+		{json: "pass_seq", goName: "PassSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "pass_at", goName: "PassAt", kind: fanoutTime, optional: true},
 	}},
 	"FanoutLiveness": {fields: []fanoutField{
 		{json: "holder", goName: "Holder", kind: fanoutHolder},

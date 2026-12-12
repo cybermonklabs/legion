@@ -258,8 +258,10 @@ ${Object.entries(LIMIT_NAMES)
 
 // The encoded maximum of each record. Generated from FANOUT_OWNER_MAX_BYTES and the constants beside
 // it, whose comments give each derivation; fanout_live_test.go measures each. Each counts the
-// record's own fields. FanoutContextStateMaxBytes waits on the catch-up topic bound, and
-// FanoutAuthorityStateMaxBytes bounds its record by its encoding rather than by a count.
+// record's own fields. FanoutContextStateMaxBytes is held with the context record, whose redesign
+// replaces its topics: nothing is stored at it, and envoy_fanout's largest value does not take it.
+// FanoutAuthorityStateMaxBytes bounds one project's authority state by its encoding rather than by
+// a count, and the encoder and the decoder refuse a longer one.
 const (
 	FanoutOwnerMaxBytes          = ${FANOUT_OWNER_MAX_BYTES}
 	FanoutFenceMaxBytes          = ${FANOUT_FENCE_MAX_BYTES}

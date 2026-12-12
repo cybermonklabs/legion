@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -163,13 +164,15 @@ func TestTheLargestFanoutFenceEncodesWithinItsStatedBytes(t *testing.T) {
 }
 
 // The liveness bucket's value with a holder of FanoutHolderMaxBytes and a term of JSONSequenceMax
-// encodes to exactly FanoutLivenessMaxBytes.
+// encodes to exactly FanoutLivenessMaxBytes, and a holder one byte longer is refused.
 func TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	liveness := listenerwire.FanoutLiveness{Holder: maximalHolder, Term: maximalSeq}
 	if size := fanoutEncodedSize(t, liveness); size != listenerwire.FanoutLivenessMaxBytes {
 		t.Errorf("the largest liveness encodes to %d bytes, want FanoutLivenessMaxBytes = %d", size, listenerwire.FanoutLivenessMaxBytes)
 	}
+	liveness.Holder += "h"
+	requireFanoutRefused(t, "a liveness whose holder is one byte past its bound", liveness)
 }
 
 // The checkpoint with every field at its longest, three stream identities of StreamIDMaxBytes,
@@ -212,7 +215,8 @@ func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 // byte past notifications. one JSON writes as two, a record sequence and an absence clock of
 // JSONSequenceMax, the status registered and a presence time with nine fraction digits encodes to
 // exactly FanoutContextStateMaxBytes. One topic more, and a topic one byte longer, are refused. Its
-// topic bounds are the catch-up wire's, which wait on a person's decision.
+// topic bounds are the catch-up wire's, which wait on a person's decision, and the state is held with
+// the context record: nothing is stored at this maximum.
 func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	state := listenerwire.FanoutContextState{
@@ -235,31 +239,32 @@ func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 	requireFanoutRefused(t, "a context state whose topic is one byte past its bound", overBytes)
 }
 
-// The authority state is bounded by its encoding rather than by a count of keys: a state whose
-// keys bring it to exactly FanoutAuthorityStateMaxBytes is written and read back, and one key more,
-// or one byte more, is refused by the encoder and by the decoder.
+// One project's authority state is bounded by its encoding rather than by a count of keys: a state
+// whose keys bring it to exactly FanoutAuthorityStateMaxBytes is written and read back, and one key
+// more is refused by the encoder, and one byte more by the decoder, each naming the record and its
+// bound.
 func TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	state := listenerwire.FanoutAuthorityState{
-		Keys:   []listenerwire.FanoutAuthorityKey{},
-		Passes: []listenerwire.FanoutProjectPass{{Project: "P000000000", PassSeq: maximalSeq, PassAt: maximalTime}},
+		Project: "P000000000",
+		Keys:    []string{},
+		PassSeq: &maximalSeq,
+		PassAt:  maximalTime,
 	}
-	key := func(i int) listenerwire.FanoutAuthorityKey {
-		return listenerwire.FanoutAuthorityKey{Key: fmt.Sprintf("o%07d.r", i), Projects: []string{"P000000000"}}
-	}
+	key := func(i int) string { return fmt.Sprintf("o%07d.r", i) }
 	base := fanoutEncodedSize(t, state)
-	state.Keys = []listenerwire.FanoutAuthorityKey{key(0)}
+	state.Keys = []string{key(0)}
 	one := fanoutEncodedSize(t, state) - base
 	// Each key after the first adds its encoding and a comma; the room left after the last whole
 	// one is filled by the last key's repository token: '"', each one JSON writes as two, and one
 	// 'x' for an odd byte.
 	count := 1 + (listenerwire.FanoutAuthorityStateMaxBytes-base-one)/(one+1)
 	room := listenerwire.FanoutAuthorityStateMaxBytes - base - one - (count-1)*(one+1)
-	state.Keys = make([]listenerwire.FanoutAuthorityKey, count)
+	state.Keys = make([]string, count)
 	for i := range count {
 		state.Keys[i] = key(i)
 	}
-	state.Keys[count-1].Key += wideText(room/2) + strings.Repeat("x", room%2)
+	state.Keys[count-1] += wideText(room/2) + strings.Repeat("x", room%2)
 	raw, err := listenerwire.EncodeFanout(state)
 	if err != nil {
 		t.Fatalf("EncodeFanout(the largest authority state): %v", err)
@@ -271,11 +276,18 @@ func TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes(t *testing.T)
 	if _, err := listenerwire.DecodeFanout[listenerwire.FanoutAuthorityState](raw); err != nil {
 		t.Errorf("DecodeFanout(the largest authority state): %v", err)
 	}
+	bound := strconv.Itoa(listenerwire.FanoutAuthorityStateMaxBytes)
 	over := state
 	over.Keys = append(slices.Clone(state.Keys), key(count))
-	requireFanoutRefused(t, "an authority state of one key past its bound", over)
-	longer := strings.Replace(string(raw), `,"passes"`, ` ,"passes"`, 1)
+	if raw, err := listenerwire.EncodeFanout(over); err == nil {
+		t.Errorf("an authority state of one key past its bound encodes to %d bytes, want a refusal", len(raw))
+	} else if !strings.Contains(err.Error(), "FanoutAuthorityState") || !strings.Contains(err.Error(), bound) {
+		t.Errorf("an authority state past its bound is refused with %q, want the refusal to name FanoutAuthorityState and %s", err, bound)
+	}
+	longer := strings.Replace(string(raw), `,"pass_seq"`, ` ,"pass_seq"`, 1)
 	if _, err := listenerwire.DecodeFanout[listenerwire.FanoutAuthorityState]([]byte(longer)); err == nil {
 		t.Errorf("an authority state one byte past FanoutAuthorityStateMaxBytes decodes")
+	} else if !strings.Contains(err.Error(), "FanoutAuthorityState") || !strings.Contains(err.Error(), bound) {
+		t.Errorf("an authority state one byte past its bound is refused with %q, want the refusal to name FanoutAuthorityState and %s", err, bound)
 	}
 }

@@ -2,70 +2,71 @@
   "type": "FanoutAuthorityState",
   "valid": [
     {
-      "name": "two repository keys and the last successful pass of two projects",
-      "value": "{\"keys\":[{\"key\":\"acme.widget\",\"projects\":[\"INFRA\",\"LEGION\"]},{\"key\":\"acme.zeta\",\"projects\":[\"INFRA\"]}],\"passes\":[{\"project\":\"INFRA\",\"pass_seq\":880,\"pass_at\":\"2026-12-12T04:00:30Z\"},{\"project\":\"LEGION\",\"pass_seq\":879,\"pass_at\":\"2026-12-12T04:00:00.5Z\"}]}"
+      "name": "a project's two repository keys and its last successful pass",
+      "value": "{\"project\":\"INFRA\",\"keys\":[\"acme.widget\",\"acme.zeta\"],\"pass_seq\":880,\"pass_at\":\"2026-12-12T04:00:30.5Z\"}"
     },
     {
-      "name": "no set in force and no pass yet",
-      "value": "{\"keys\":[],\"passes\":[]}"
+      "name": "a project with no set in force and no pass yet",
+      "value": "{\"project\":\"LEGION\",\"keys\":[]}"
     },
     {
       "name": "a key that two repositories share, in the GitHub producers' encoding",
-      "value": "{\"keys\":[{\"key\":\"acme.a_b\",\"projects\":[\"INFRA\"]}],\"passes\":[]}"
+      "value": "{\"project\":\"INFRA\",\"keys\":[\"acme.a_b\"],\"pass_seq\":1,\"pass_at\":\"2026-12-12T04:00:00Z\"}"
     },
     {
-      "name": "an authority state of a later release, whose field this one does not know is kept",
-      "value": "{\"keys\":[],\"passes\":[],\"written_at\":\"2026-12-12T04:00:00Z\"}"
+      "name": "an authority state of a later release, whose field this one does not know is kept after its own",
+      "value": "{\"written_at\":\"2026-12-12T04:00:00Z\",\"project\":\"INFRA\",\"keys\":[]}",
+      "encoded": "{\"project\":\"INFRA\",\"keys\":[],\"written_at\":\"2026-12-12T04:00:00Z\"}"
     }
   ],
   "refused": [
     {
-      "name": "no passes",
+      "name": "no project",
       "value": "{\"keys\":[]}"
     },
     {
-      "name": "a key with no project, which is no set",
-      "value": "{\"keys\":[{\"key\":\"acme.widget\",\"projects\":[]}],\"passes\":[]}"
-    },
-    {
-      "name": "keys out of order",
-      "value": "{\"keys\":[{\"key\":\"acme.zeta\",\"projects\":[\"INFRA\"]},{\"key\":\"acme.widget\",\"projects\":[\"INFRA\"]}],\"passes\":[]}"
-    },
-    {
-      "name": "one key twice",
-      "value": "{\"keys\":[{\"key\":\"acme.widget\",\"projects\":[\"INFRA\"]},{\"key\":\"acme.widget\",\"projects\":[\"LEGION\"]}],\"passes\":[]}"
-    },
-    {
-      "name": "a key of three tokens",
-      "value": "{\"keys\":[{\"key\":\"acme.a.b\",\"projects\":[\"INFRA\"]}],\"passes\":[]}"
-    },
-    {
-      "name": "a key of one token",
-      "value": "{\"keys\":[{\"key\":\"acme\",\"projects\":[\"INFRA\"]}],\"passes\":[]}"
-    },
-    {
-      "name": "a key with a wildcard token",
-      "value": "{\"keys\":[{\"key\":\"acme.*\",\"projects\":[\"INFRA\"]}],\"passes\":[]}"
-    },
-    {
-      "name": "a set's projects out of order",
-      "value": "{\"keys\":[{\"key\":\"acme.widget\",\"projects\":[\"LEGION\",\"INFRA\"]}],\"passes\":[]}"
+      "name": "no keys",
+      "value": "{\"project\":\"INFRA\"}"
     },
     {
       "name": "a project that is no project key",
-      "value": "{\"keys\":[{\"key\":\"acme.widget\",\"projects\":[\"infra\"]}],\"passes\":[]}"
+      "value": "{\"project\":\"infra\",\"keys\":[]}"
     },
     {
-      "name": "one project's pass twice",
-      "value": "{\"keys\":[],\"passes\":[{\"project\":\"INFRA\",\"pass_seq\":880,\"pass_at\":\"2026-12-12T04:00:30Z\"},{\"project\":\"INFRA\",\"pass_seq\":881,\"pass_at\":\"2026-12-12T04:01:00Z\"}]}"
+      "name": "keys out of order",
+      "value": "{\"project\":\"INFRA\",\"keys\":[\"acme.zeta\",\"acme.widget\"]}"
+    },
+    {
+      "name": "one key twice",
+      "value": "{\"project\":\"INFRA\",\"keys\":[\"acme.widget\",\"acme.widget\"]}"
+    },
+    {
+      "name": "a key of three tokens",
+      "value": "{\"project\":\"INFRA\",\"keys\":[\"acme.a.b\"]}"
+    },
+    {
+      "name": "a key of one token",
+      "value": "{\"project\":\"INFRA\",\"keys\":[\"acme\"]}"
+    },
+    {
+      "name": "a key with a wildcard token",
+      "value": "{\"project\":\"INFRA\",\"keys\":[\"acme.*\"]}"
+    },
+    {
+      "name": "another project's set, which a project's state does not hold",
+      "value": "{\"project\":\"INFRA\",\"keys\":[{\"key\":\"acme.widget\",\"projects\":[\"LEGION\"]}]}"
     },
     {
       "name": "a pass sequence of 0",
-      "value": "{\"keys\":[],\"passes\":[{\"project\":\"INFRA\",\"pass_seq\":0,\"pass_at\":\"2026-12-12T04:00:30Z\"}]}"
+      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_seq\":0,\"pass_at\":\"2026-12-12T04:00:30Z\"}"
     },
     {
-      "name": "a pass with no stored time",
-      "value": "{\"keys\":[],\"passes\":[{\"project\":\"INFRA\",\"pass_seq\":880}]}"
+      "name": "a pass sequence with no stored time",
+      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_seq\":880}"
+    },
+    {
+      "name": "a pass's stored time with no sequence",
+      "value": "{\"project\":\"INFRA\",\"keys\":[],\"pass_at\":\"2026-12-12T04:00:30Z\"}"
     }
   ]
 }

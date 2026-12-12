@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -43,11 +44,11 @@ func TestFanoutFixedSettingsStayOutsideTheProvisionedTable(t *testing.T) {
 
 // envoy_fanout is a three-copy bucket on file storage keeping one version of each key with no age
 // limit, taking atomic batch publishes, whose largest value is the largest encoded maximum of the
-// four records it holds, made as nats.go makes such a bucket.
+// records it stores, the owner, the checkpoint and the authority state; the context state is held
+// and stores nothing. It is made as nats.go makes such a bucket.
 func TestFanoutStateFixedSettingsContract(t *testing.T) {
 	t.Parallel()
-	largest := max(listenerwire.FanoutOwnerMaxBytes, listenerwire.FanoutCheckpointMaxBytes,
-		listenerwire.FanoutContextStateMaxBytes, listenerwire.FanoutAuthorityStateMaxBytes)
+	largest := max(listenerwire.FanoutOwnerMaxBytes, listenerwire.FanoutCheckpointMaxBytes, listenerwire.FanoutAuthorityStateMaxBytes)
 	store := topology.FanoutStateFixedSettings()
 	bucket := nats.KeyValueConfig{Bucket: "envoy_fanout", History: 1, MaxValueSize: int32(largest), Storage: nats.FileStorage, Replicas: 3}
 	if store.Bucket == nil || !reflect.DeepEqual(*store.Bucket, bucket) || len(store.Consumers) != 0 || !store.AllowAtomic {
@@ -72,6 +73,18 @@ func TestFanoutStateFixedSettingsContract(t *testing.T) {
 	}
 	if got := store.Config(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the state bucket's stream is %+v, want %+v", got, want)
+	}
+}
+
+// Each fan-out bucket's largest value fits one message of the hub: nats-server's default
+// max_payload of 1 MiB (server.MAX_PAYLOAD_SIZE), the bound the listener states for the largest
+// message the hub carries (cmd/listener/relay_socket.go, relayFrameMaxBytes).
+func TestFanoutBucketValuesFitTheServersMaxPayload(t *testing.T) {
+	t.Parallel()
+	for _, store := range []topology.Store{topology.FanoutStateFixedSettings(), topology.FanoutLivenessFixedSettings()} {
+		if size := store.Bucket.MaxValueSize; size < 1 || size > natsserver.MAX_PAYLOAD_SIZE {
+			t.Errorf("%s takes values of up to %d bytes, want from 1 to the server's max_payload of %d", store.Name(), size, natsserver.MAX_PAYLOAD_SIZE)
+		}
 	}
 }
 
