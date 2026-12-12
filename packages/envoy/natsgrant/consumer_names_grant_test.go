@@ -130,9 +130,9 @@ func requestUnrefused(t *testing.T, ctx context.Context, conn *natsgo.Conn, errs
 // its own durables and its listener's, the start of Dispatch's server against a stream an older
 // listener made, whose one subject still takes the role lanes, lists the stream's consumers and
 // returns the refusal of the info of another service's consumer it listed to its caller, naming
-// that consumer, rather than reading a list it may not take as one with no consumer (spec v54,
-// plan v97). The server refused that read alone, the read of the names among the ones it allowed,
-// and the start rewrote no filter and moved no lane.
+// that consumer, rather than reading a list it may not take as one with no consumer. The server
+// refused that read alone, the read of the names among the ones it allowed, and the start rewrote
+// no filter and moved no lane.
 func TestADispatchStartListsTheNamesAndReturnsTheRefusalOfAnotherServicesConsumer(t *testing.T) {
 	t.Parallel()
 	dispatch := []grantedUser{{name: "Dispatch", grant: natsgrant.Dispatch("example-dispatch")}}

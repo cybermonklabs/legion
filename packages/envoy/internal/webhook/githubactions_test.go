@@ -105,7 +105,7 @@ func TestTheActionListHoldsEveryActionTheSchemaNamesForEachAppEvent(t *testing.T
 		}
 	}
 	if len(bySource) != 3 {
-		t.Errorf("appEvents names %d sources; want the 3 of D9: %v", len(bySource), bySource)
+		t.Errorf("appEvents names %d sources; want the 3 eventSource values: %v", len(bySource), bySource)
 	}
 	names := make([]string, 0, len(appEvents))
 	for _, event := range appEvents {

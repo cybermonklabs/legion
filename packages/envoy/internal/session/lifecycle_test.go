@@ -351,7 +351,7 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 			t.Fatalf("native reaps = %v and %v, want one success and one CAS refusal", rawA, rawB)
 		}
 		if got := counterValue(t, metA, "envoy_sessions_reaped_total") + counterValue(t, metB, "envoy_sessions_reaped_total"); got != 1 {
-			t.Fatalf("existing Reaped counter totals %d, want1", got)
+			t.Fatalf("existing Reaped counter totals %d, want 1", got)
 		}
 		if got := lifecycleSample(t, metA, reapedSample) + lifecycleSample(t, metB, reapedSample); got != 1 {
 			t.Fatalf("the two listeners counted %d reaped ends in all, want 1: one record was deleted once", got)
@@ -401,7 +401,7 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 						return err
 					case "reap":
 						if reaped := reg.ReapSessions(ctx, SessionReaper{Reaped: legacy}); reaped != 0 {
-							t.Errorf("the abandoned reaper pass reported %d removals, want0", reaped)
+							t.Errorf("the abandoned reaper pass reported %d removals, want 0", reaped)
 						}
 						return ctx.Err()
 					default:
@@ -455,6 +455,6 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 func requireLateLifecycle(t *testing.T, met *metrics.Registry, series string, before int64, operation string) {
 	t.Helper()
 	if delta := lifecycleSample(t, met, series) - before; delta != 1 {
-		t.Fatalf("%s after its caller stopped waiting: %s delta = %d, want1 after independently reported native completion", operation, series, delta)
+		t.Fatalf("%s after its caller stopped waiting: %s delta = %d, want 1 after independently reported native completion", operation, series, delta)
 	}
 }
