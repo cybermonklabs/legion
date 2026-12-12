@@ -1,5 +1,5 @@
 package catchup
 
-import "github.com/nats-io/nats.go"
+import "github.com/nats-io/nats.go/micro"
 
-var _ = nats.Connect
+var _ = micro.AddService
