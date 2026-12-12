@@ -68,6 +68,13 @@ export const DISPATCH_EXPLICIT_ONLY_SCOPES = [
   "settings",
 ] as const satisfies readonly DispatchScope[];
 
+/** Whether a scope must be selected explicitly when it is granted. */
+export function isExplicitOnlyScope(
+  scope: string
+): scope is (typeof DISPATCH_EXPLICIT_ONLY_SCOPES)[number] {
+  return (DISPATCH_EXPLICIT_ONLY_SCOPES as readonly string[]).includes(scope);
+}
+
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
  *  its person approves for Dispatch alone), in the order a page lists them: `person`, which lets
  *  the sign-in act as its person on the routes a person's own credential reaches, and `p0`, which

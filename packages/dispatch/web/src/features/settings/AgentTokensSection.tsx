@@ -1,6 +1,6 @@
 import {
-  DISPATCH_EXPLICIT_ONLY_SCOPES,
   DISPATCH_TOKEN_SCOPES,
+  isExplicitOnlyScope,
 } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
@@ -106,7 +106,7 @@ const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
 /** What the mint form starts and resets to, matching Dispatch's default mint: the writing token
  *  scopes without the ones a maker must name (`DISPATCH_EXPLICIT_ONLY_SCOPES`). */
 const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = WRITING_TOKEN_SCOPES.filter(
-  (scope) => !(DISPATCH_EXPLICIT_ONLY_SCOPES as readonly string[]).includes(scope)
+  (scope) => !isExplicitOnlyScope(scope)
 );
 
 /** The words a token holds, `p0` and `read` among them. The route table carries them as plain
@@ -118,6 +118,8 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
   return DISPATCH_TOKEN_SCOPES.filter((known) => scopes?.includes(known) ?? false);
 }
 
+/** Apply the chosen scope without silently dropping held scopes that the form does not offer.
+ * Read-only excludes approve, p0 and settings; selecting one of those excludes read. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -236,9 +238,7 @@ export function AgentTokensSection(): ReactNode {
   });
   const offered = <Id extends DispatchTokenScope>(choices: readonly DispatchScopeChoice<Id>[]) =>
     choices.filter(
-      ({ id }) =>
-        !(DISPATCH_EXPLICIT_ONLY_SCOPES as readonly string[]).includes(id) ||
-        callerScopes.data?.includes(id) === true
+      ({ id }) => !isExplicitOnlyScope(id) || callerScopes.data?.includes(id) === true
     );
   const mintScopes = offered(MINT_SCOPES);
   const writingScopes = offered(WRITING_SCOPES);
