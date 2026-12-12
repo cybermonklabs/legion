@@ -139,6 +139,9 @@
     "rank": {
       "type": "string"
     },
+    "rank_revision": {
+      "type": "integer"
+    },
     "repo": {
       "type": [
         "null",

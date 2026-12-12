@@ -1572,7 +1572,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 		rankInputs = []rankInput{bootRankInput}
 	} else {
 		for _, s := range summaries {
-			rankInputs = append(rankInputs, issueRankInput(s.Key, s.Seq, nil, s.Status, s.Blockers))
+			rankInputs = append(rankInputs, issueRankInput(s.Key, s.Seq, s.RankRevision, s.Status, s.Blockers))
 		}
 	}
 	if err := op.observeRank(ctx, tx, rankInputs...); err != nil {

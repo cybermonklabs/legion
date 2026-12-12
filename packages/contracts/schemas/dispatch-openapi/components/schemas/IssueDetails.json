@@ -211,6 +211,9 @@
     "rank": {
       "type": "string"
     },
+    "rank_revision": {
+      "type": "integer"
+    },
     "referenced_by_count": {
       "type": [
         "null",

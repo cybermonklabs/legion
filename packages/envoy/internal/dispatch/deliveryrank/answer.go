@@ -13,7 +13,7 @@ type Holder struct {
 	BelowFirst bool   `json:"below_first"`
 }
 
-// ReadSet records the sequences read for visible issues and project settings.
+// ReadSet records a value keyed by each visible issue and project.
 type ReadSet struct {
 	Issues   map[string]int64 `json:"issues" nullable:"false"`
 	Projects map[string]int64 `json:"projects" nullable:"false"`

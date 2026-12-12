@@ -77,6 +77,7 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	if !errors.As(err, &pgerr) || pgerr.Code != "55P03" {
 		t.Fatalf("column migration while the old writer holds issues = %v, want lock timeout 55P03", err)
 	}
+	t.Logf("an open old writer made the column migration return PostgreSQL %s at its lock timeout", pgerr.Code)
 	if err := blocked.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -90,6 +91,7 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 		{"20261212070505_delivery_rank_issue_trigger.up.sql", "issues", "ShareRowExclusiveLock"},
 		{"20261212070521_delivery_rank_link_trigger.up.sql", "issue_links", "ShareRowExclusiveLock"},
 		{"20261212070554_delivery_rank_setting_trigger.up.sql", "project_rank_orders", "ShareRowExclusiveLock"},
+		{"20261212092902_delivery_rank_visibility_trigger.up.sql", "projects", "ShareRowExclusiveLock"},
 	} {
 		body, err := fs.ReadFile(migrationFiles, "migrations/"+migration.file)
 		if err != nil {
@@ -136,4 +138,5 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select rank_revision from issues where key = 'MIG-1'`).Scan(&revision); err != nil || revision != 1 {
 		t.Fatalf("old writer left revision %d, want 1: %v", revision, err)
 	}
+	t.Logf("an old writer after trigger installation advanced the issue revision to %d", revision)
 }

@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -401,6 +403,71 @@ func (p *deliveryRankProof) unrelatedDuringRead() {
 	}) {
 		p.t.Fatal("unrelated invalidation assertion: the original answer did not admit the issue")
 	}
+	retry.open()
+	a.newWinner(first)
+}
+
+// An old Dispatch event lacks a revision. It must fence the answer by the legacy sequence.
+func (p *deliveryRankProof) legacyDuringRead() {
+	p.t.Setenv("DELIVERY_RANK_BASE_COMMIT", "f7705423a455c87742034d80b5b62f0f02a56b96")
+	p.buildBase()
+	board := p.board()
+	a := board.project("A", rankBoard, 1)
+	proxy := newRankProxy(p.t, board.server.base, nil)
+	a.cfg.DispatchURL = proxy.url
+	a.boot()
+	holder := a.putWorkerHolder("Slot holder")
+	first := a.file("Waiting issue", 2, nil)
+	a.todo(first)
+	a.line(rankBoard, first)
+	// The old process starts before the answer is held, so its boot does not outlast the
+	// daemon's request deadline. It shares the first server's signing key, as a rollout does.
+	key, err := os.ReadFile(filepath.Join(board.server.home, ".local", "share", "dispatch", "signing-key"))
+	if err != nil {
+		p.t.Fatalf("read the first Dispatch process's signing key: %v", err)
+	}
+	old := newScratchDispatch(p.t, p.baseRoot, p.baseDispatch, board.server.database, p.t.TempDir())
+	old.natsURL, old.log = p.broker, p.dispatchLog
+	old.env = append(old.env, "DISPATCH_SIGNING_KEY="+strings.TrimSpace(string(key)))
+	old.start()
+	p.t.Cleanup(func() { old.stop() })
+	held := p.holdAfterFree(a, proxy, holder, first.Key)
+	retry := proxy.hold(p.t)
+	currentURL := a.baseURL
+	a.baseURL = old.base
+	changed := a.patch(first.Key, asPerson, map[string]any{"title": "Renamed by old Dispatch"})
+	a.baseURL = currentURL
+	a.waitIssueApplied(changed)
+	var payload []byte
+	if err := board.pool.QueryRow(p.t.Context(), `select payload from events where issue_key = $1 and seq = $2`, first.Key, changed.LastSeq).Scan(&payload); err != nil {
+		p.t.Fatal(err)
+	}
+	var event map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &event); err != nil {
+		p.t.Fatal(err)
+	}
+	if _, found := event["rank_revision"]; found {
+		p.t.Fatalf("old Dispatch's event unexpectedly carries a rank revision: %s", payload)
+	}
+	held.openLive(p.t)
+	var next rankExchange
+	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the fenced answer to trigger a reread", func() bool {
+		select {
+		case next = <-retry.arrived:
+			return true
+		default:
+			if state := a.d.state(); slices.Contains(holders(state), first.Key) {
+				p.t.Fatalf("legacy invalidation assertion: stale answer started %s", first.Key)
+			}
+			return false
+		}
+	})
+	// A stale answer takes the slot before the daemon asks again, so the reread names its holder.
+	if state := a.d.state(); len(holders(state)) != 0 {
+		p.t.Fatalf("legacy invalidation assertion: stale answer started %v", holders(state))
+	}
+	retry.arrived <- next
+	p.snapshot(retry, first.Key)
 	retry.open()
 	a.newWinner(first)
 }

@@ -115,7 +115,7 @@ type RankHolder struct {
 	BelowFirst bool   `json:"below_first"`
 }
 
-// RankReadSet gives the last sequence Dispatch read for each visible input.
+// RankReadSet gives a value for each visible issue and project.
 type RankReadSet struct {
 	Issues   map[string]int64 `json:"issues"`
 	Projects map[string]int64 `json:"projects"`

@@ -431,6 +431,8 @@ export const ProjectAccessChangedEventPayloadSchema = z
       "group_removed",
       "slack_channels",
     ]),
+    /** The project's delivery-rank revision after the change; absent from an older Dispatch. */
+    rank_revision: z.number().int().nonnegative().optional(),
   })
   .readonly();
 

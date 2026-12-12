@@ -417,6 +417,9 @@ An unfinished start prerequisite can inherit a higher band from the rank of an i
 Under board rank alone, the line has one band.
 Within each band, the issues whose work came back stand first, oldest first.
 Dispatch orders the new starts in that band by delivery rank, not by the board rank of their tree roots.
+Dispatch's decision carries revisions of its rank inputs.
+An unrelated issue update leaves the decision current; a changed rank input makes the daemon read again.
+When a decision or event carries no revision, the daemon compares the issue or project event sequence instead.
 If the decision is not current, the daemon lists the waiting issues but starts none of them from the line.
 The one exception is a Dispatch that serves no delivery-rank route, a release before the reader release: the daemon then starts the line in the order it used before that release.
 That order puts priority first: the priority Dispatch resolves, else the issue's own, else its tree root's, then no priority.

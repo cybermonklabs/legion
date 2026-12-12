@@ -26,6 +26,9 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 		{"older Dispatch", "project.updated", `{"key":"CAPTURE"}`, update},
 		{"unknown", "project.updated", `{"rank_order":"something_else"}`, update},
 		{"null", "project.updated", `{"rank_order":null}`, update},
+		{"visibility change", "project.access_changed", `{"project":"CAPTURE","change":"visibility","rank_revision":4}`,
+			ProjectUpdated{Project: "CAPTURE", Seq: 6, RankRevision: new(int64(4))}},
+		{"access change from an older Dispatch", "project.access_changed", `{"project":"CAPTURE","change":"owner"}`, update},
 		{"other type", "project.created", `{"rank_order":"something_else"}`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,15 +190,17 @@ func TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition(t *testing.T) {
 	}
 	const issueFilter = "notifications.dispatch.issue.>"
 	const ownFilter = "notifications.dispatch.project.CAPTURE.project.updated"
-	check(issueFilter, ownFilter)
+	const ownAccess = "notifications.dispatch.project.CAPTURE.project.access_changed"
+	check(issueFilter, ownFilter, ownAccess)
 	if err := consumers.SetRankProjects(ctx, []string{"OTHER", spec.Project, "ALPHA", "OTHER"}); err != nil {
 		t.Fatal(err)
 	}
-	check(issueFilter, "notifications.dispatch.project.ALPHA.project.updated", ownFilter, "notifications.dispatch.project.OTHER.project.updated")
+	check(issueFilter, "notifications.dispatch.project.ALPHA.project.updated", "notifications.dispatch.project.ALPHA.project.access_changed",
+		ownFilter, ownAccess, "notifications.dispatch.project.OTHER.project.updated", "notifications.dispatch.project.OTHER.project.access_changed")
 	if err := consumers.SetRankProjects(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	check(issueFilter, ownFilter)
+	check(issueFilter, ownFilter, ownAccess)
 
 	stop := runConsumers(t, consumers)
 	defer stop()

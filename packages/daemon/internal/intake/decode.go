@@ -188,7 +188,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		var dispatched dispatchDecoded
 		dispatched, err = decodeProjectUpdate(subject, []byte(envelope.Payload))
 		fact, claimedSeq = dispatched.fact, dispatched.seq
-		projectKey = strings.TrimSuffix(strings.TrimPrefix(subject, projectTopicPrefix), projectUpdatedSuffix)
+		projectKey = projectOfSubject(subject)
 	case strings.HasPrefix(subject, "notifications.github."):
 		if envelope.Source != "github" {
 			return decodedMessage{}, fmt.Errorf("GitHub subject has envelope source %q", envelope.Source)
@@ -387,13 +387,38 @@ func roleOfProject(role, project string) (string, bool) {
 const (
 	projectTopicPrefix   = "notifications.dispatch.project."
 	projectUpdatedSuffix = ".project.updated"
+	// A change of a project's access, its visibility among it, is a delivery-rank input as a
+	// change of its rank order is.
+	projectAccessSuffix = ".project.access_changed"
 )
 
 func projectUpdatedSubject(project string) string {
 	return projectTopicPrefix + project + projectUpdatedSuffix
 }
 
+func projectAccessSubject(project string) string {
+	return projectTopicPrefix + project + projectAccessSuffix
+}
+
+// projectEventSubject is the subject Dispatch publishes a project's event of type on.
+func projectEventSubject(project, eventType string) string {
+	return projectTopicPrefix + project + "." + eventType
+}
+
+// projectOfSubject is the project key a project event subject names.
+func projectOfSubject(subject string) string {
+	trimmed := strings.TrimPrefix(subject, projectTopicPrefix)
+	for _, suffix := range []string{projectUpdatedSuffix, projectAccessSuffix} {
+		if key, found := strings.CutSuffix(trimmed, suffix); found {
+			return key
+		}
+	}
+	return trimmed
+}
+
 // decodeProjectUpdate reads the event's id, project and sequence, checking the subject's owner.
+// A project.updated and a project.access_changed are the same fact to the daemon: the project's
+// row changed, and with it perhaps a delivery-rank input.
 func decodeProjectUpdate(subject string, payload []byte) (dispatchDecoded, error) {
 	var event struct {
 		ID      int64           `json:"id"`
@@ -405,11 +430,11 @@ func decodeProjectUpdate(subject string, payload []byte) (dispatchDecoded, error
 	if err := json.Unmarshal(payload, &event); err != nil {
 		return dispatchDecoded{}, fmt.Errorf("decode Dispatch project event: %w", err)
 	}
-	if event.Type != "project.updated" {
+	if event.Type != "project.updated" && event.Type != "project.access_changed" {
 		return dispatchDecoded{id: event.ID, seq: event.Seq}, nil
 	}
-	if !claim.IsProjectKey(event.Project) || event.Seq <= 0 || subject != projectUpdatedSubject(event.Project) || !isJSONObject(event.Payload) {
-		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch project.updated event")
+	if !claim.IsProjectKey(event.Project) || event.Seq <= 0 || subject != projectEventSubject(event.Project, event.Type) || !isJSONObject(event.Payload) {
+		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch %s event", event.Type)
 	}
 	var project struct {
 		RankRevision *int64 `json:"rank_revision"`
@@ -418,6 +443,17 @@ func decodeProjectUpdate(subject string, payload []byte) (dispatchDecoded, error
 		return dispatchDecoded{}, fmt.Errorf("decode Dispatch project rank revision: %w", err)
 	}
 	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision}, id: event.ID, seq: event.Seq}, nil
+}
+
+// decodeProjectReadBack decodes a project event read back from Dispatch's log for project.
+func decodeProjectReadBack(project string, payload []byte) (dispatchDecoded, error) {
+	var event struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(payload, &event); err != nil {
+		return dispatchDecoded{}, fmt.Errorf("decode Dispatch project event: %w", err)
+	}
+	return decodeProjectUpdate(projectEventSubject(project, event.Type), payload)
 }
 
 // decodeWatchedForeignIssue is another project's issue event as admission's rank read takes it

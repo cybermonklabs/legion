@@ -480,7 +480,7 @@ func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.Cons
 	slices.Sort(keys)
 	filters := []string{"notifications.dispatch.issue.>"}
 	for _, project := range slices.Compact(keys) {
-		filters = append(filters, projectUpdatedSubject(project))
+		filters = append(filters, projectUpdatedSubject(project), projectAccessSubject(project))
 	}
 	return jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),
@@ -1547,7 +1547,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	var stored dispatchDecoded
 	switch decoded.Fact.(type) {
 	case ProjectUpdated:
-		stored, err = decodeProjectUpdate(projectUpdatedSubject(decoded.ProjectKey), event)
+		stored, err = decodeProjectReadBack(decoded.ProjectKey, event)
 	case ForeignIssue:
 		stored, err = decodeForeignIssueEvent(decoded.IssueKey, event, spec.RankWatch)
 	default:

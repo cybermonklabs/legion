@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Delivery-rank answers and issue and project events carry revisions for the rank inputs. Unrelated
+  issue changes no longer make a revision-aware daemon discard a current delivery-rank decision.
+time: 2026-12-12T07:50:11Z
+custom:
+  Issue: INFRA-9068

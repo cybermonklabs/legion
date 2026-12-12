@@ -152,6 +152,8 @@ export const issueFields = {
   // kept for one release: compat-objects
   decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
+  /** Revision of the issue's delivery-rank inputs; absent from an older Dispatch. */
+  rank_revision: z.number().int().nonnegative().optional(),
 };
 
 export const IssueSchema = z.strictObject(issueFields).readonly();

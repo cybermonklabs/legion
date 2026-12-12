@@ -107,14 +107,15 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	if refusal != nil {
 		return Loaded{Unread: refusal}, nil
 	}
-	inputs, refusal, err := data.readInputs(ctx, tx, append(keys, closure...), visible)
+	inputKeys := append(keys, closure...)
+	inputs, refusal, err := data.readInputs(ctx, tx, inputKeys, visible)
 	if err != nil {
 		return Loaded{}, err
 	}
 	if refusal != nil {
 		return Loaded{Unread: refusal}, nil
 	}
-	if err := data.readPriorityRevisions(ctx, tx, append(keys, closure...), visible); err != nil {
+	if err := data.readPriorityRevisions(ctx, tx, inputKeys, visible); err != nil {
 		return Loaded{}, err
 	}
 	data.candidates = make(map[string]Candidate, len(keys))

@@ -241,7 +241,7 @@ func (a *operation) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.
 		if len(f.Observed) != 0 {
 			inputs := make([]rankInput, 0, len(f.Observed))
 			for _, o := range f.Observed {
-				inputs = append(inputs, issueRankInput(o.Key, o.Seq, nil, o.Status, o.Blockers))
+				inputs = append(inputs, issueRankInput(o.Key, o.Seq, o.RankRevision, o.Status, o.Blockers))
 			}
 			return a.observeRank(ctx, tx, inputs...)
 		}
