@@ -462,6 +462,8 @@ go_test(
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
+        # TestTheRetirementManifestNamesEveryV1Route reads the retirement reader's surfaces.
+        "//packages/envoy/scripts:lib/listener-retirement-surfaces.json",  # keep
         # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
         # the callers of bus.WithCredentialWait.
         "//packages/envoy:tree",  # keep

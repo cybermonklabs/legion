@@ -1,0 +1,299 @@
+[
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "envoy-listener",
+        "location": "example-region",
+        "namespace_name": "envoy",
+        "pod_name": "envoy-listener-cccccccccc-rst00",
+        "project_id": "example-project"
+      }
+    },
+    "jsonPayload": {
+      "at": 1795860023,
+      "level": "INFO",
+      "machine_id": "machine-a",
+      "metrics": "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\nenvoy_listener_legacy_subjects_total{kind=\"interest\"} 96257\nenvoy_listener_legacy_subjects_total{kind=\"role\"} 992\nenvoy_listener_legacy_subjects_total{kind=\"role_read\"} 95104\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"machine-a\"} 1795854131\n",
+      "msg": "listener legacy subjects",
+      "time": "2026-11-28T10:00:23.415555121Z",
+      "ts": "2026-11-28T10:00:23.415549121Z",
+      "instance": null
+    },
+    "timestamp": "2026-11-28T10:00:24.678938020Z",
+    "receiveTimestamp": "2026-11-28T10:00:25.031254584Z",
+    "severity": "INFO"
+  },
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "listener",
+        "location": "example-region",
+        "namespace_name": "envoy",
+        "pod_name": "envoy-nats-listener-dddddddddd-rst00",
+        "project_id": "example-project"
+      }
+    },
+    "jsonPayload": {
+      "at": 1795860045,
+      "level": "INFO",
+      "machine_id": "machine-b",
+      "metrics": "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\nenvoy_listener_legacy_subjects_total{kind=\"interest\"} 198139\nenvoy_listener_legacy_subjects_total{kind=\"role\"} 52\nenvoy_listener_legacy_subjects_total{kind=\"role_read\"} 8759\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"machine-b\"} 1795845402\n",
+      "msg": "listener legacy subjects",
+      "time": "2026-11-28T10:00:45.12526068Z",
+      "ts": "2026-11-28T10:00:45.12524484Z",
+      "instance": null
+    },
+    "timestamp": "2026-11-28T10:00:45.125569170Z",
+    "receiveTimestamp": "2026-11-28T10:00:49.235108904Z",
+    "severity": "INFO"
+  },
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "envoy-listener",
+        "location": "example-region",
+        "namespace_name": "envoy",
+        "pod_name": "envoy-listener-cccccccccc-rst00",
+        "project_id": "example-project"
+      }
+    },
+    "jsonPayload": {
+      "at": 1795860083,
+      "level": "INFO",
+      "machine_id": "machine-a",
+      "metrics": "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\nenvoy_listener_legacy_subjects_total{kind=\"interest\"} 97133\nenvoy_listener_legacy_subjects_total{kind=\"role\"} 996\nenvoy_listener_legacy_subjects_total{kind=\"role_read\"} 95666\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"machine-a\"} 1795854131\n",
+      "msg": "listener legacy subjects",
+      "time": "2026-11-28T10:01:23.948121161Z",
+      "ts": "2026-11-28T10:01:23.948116668Z",
+      "instance": null
+    },
+    "timestamp": "2026-11-28T10:01:23.948242898Z",
+    "receiveTimestamp": "2026-11-28T10:01:24.552106424Z",
+    "severity": "INFO"
+  },
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "listener",
+        "location": "example-region",
+        "namespace_name": "envoy",
+        "pod_name": "envoy-nats-listener-dddddddddd-rst00",
+        "project_id": "example-project"
+      }
+    },
+    "jsonPayload": {
+      "at": 1795860105,
+      "level": "INFO",
+      "machine_id": "machine-b",
+      "metrics": "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\nenvoy_listener_legacy_subjects_total{kind=\"interest\"} 198977\nenvoy_listener_legacy_subjects_total{kind=\"role\"} 52\nenvoy_listener_legacy_subjects_total{kind=\"role_read\"} 8800\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"machine-b\"} 1795845402\n",
+      "msg": "listener legacy subjects",
+      "time": "2026-11-28T10:01:45.124983698Z",
+      "ts": "2026-11-28T10:01:45.124970498Z",
+      "instance": null
+    },
+    "timestamp": "2026-11-28T10:01:45.125215107Z",
+    "receiveTimestamp": "2026-11-28T10:01:49.231425088Z",
+    "severity": "INFO"
+  },
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "envoy-listener",
+        "location": "example-region",
+        "namespace_name": "envoy",
+        "pod_name": "envoy-listener-cccccccccc-rst00",
+        "project_id": "example-project"
+      }
+    },
+    "jsonPayload": {
+      "at": 1795860143,
+      "level": "INFO",
+      "machine_id": "machine-a",
+      "metrics": "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\nenvoy_listener_legacy_subjects_total{kind=\"interest\"} 98004\nenvoy_listener_legacy_subjects_total{kind=\"role\"} 1005\nenvoy_listener_legacy_subjects_total{kind=\"role_read\"} 96075\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"machine-a\"} 1795854131\n",
+      "msg": "listener legacy subjects",
+      "time": "2026-11-28T10:02:23.673056549Z",
+      "ts": "2026-11-28T10:02:23.673047555Z",
+      "instance": null
+    },
+    "timestamp": "2026-11-28T10:02:23.673694556Z",
+    "receiveTimestamp": "2026-11-28T10:02:24.560087139Z",
+    "severity": "INFO"
+  },
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "listener",
+        "location": "example-region",
+        "namespace_name": "envoy",
+        "pod_name": "envoy-nats-listener-dddddddddd-rst00",
+        "project_id": "example-project"
+      }
+    },
+    "jsonPayload": {
+      "at": 1795860165,
+      "level": "INFO",
+      "machine_id": "machine-b",
+      "metrics": "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\nenvoy_listener_legacy_subjects_total{kind=\"interest\"} 199542\nenvoy_listener_legacy_subjects_total{kind=\"role\"} 52\nenvoy_listener_legacy_subjects_total{kind=\"role_read\"} 8823\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"machine-b\"} 1795845402\n",
+      "msg": "listener legacy subjects",
+      "time": "2026-11-28T10:02:45.125270905Z",
+      "ts": "2026-11-28T10:02:45.125252535Z",
+      "instance": null
+    },
+    "timestamp": "2026-11-28T10:02:45.125622304Z",
+    "receiveTimestamp": "2026-11-28T10:02:49.237893610Z",
+    "severity": "INFO"
+  },
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "envoy-listener",
+        "location": "example-region",
+        "namespace_name": "envoy",
+        "pod_name": "envoy-listener-cccccccccc-rst00",
+        "project_id": "example-project"
+      }
+    },
+    "jsonPayload": {
+      "at": 1795860192,
+      "level": "INFO",
+      "machine_id": "machine-a",
+      "metrics": "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"machine-a\"} 1795860189\n",
+      "msg": "listener legacy subjects",
+      "time": "2026-11-28T10:03:12.678857528Z",
+      "ts": "2026-11-28T10:03:12.678845851Z",
+      "instance": null
+    },
+    "timestamp": "2026-11-28T10:03:12.679174641Z",
+    "receiveTimestamp": "2026-11-28T10:03:14.444996527Z",
+    "severity": "INFO"
+  },
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "listener",
+        "location": "example-region",
+        "namespace_name": "envoy",
+        "pod_name": "envoy-nats-listener-dddddddddd-rst00",
+        "project_id": "example-project"
+      }
+    },
+    "jsonPayload": {
+      "at": 1795860225,
+      "level": "INFO",
+      "machine_id": "machine-b",
+      "metrics": "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\nenvoy_listener_legacy_subjects_total{kind=\"interest\"} 200377\nenvoy_listener_legacy_subjects_total{kind=\"role\"} 52\nenvoy_listener_legacy_subjects_total{kind=\"role_read\"} 8863\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"machine-b\"} 1795845402\n",
+      "msg": "listener legacy subjects",
+      "time": "2026-11-28T10:03:45.124950843Z",
+      "ts": "2026-11-28T10:03:45.124937273Z",
+      "instance": null
+    },
+    "timestamp": "2026-11-28T10:03:45.125191253Z",
+    "receiveTimestamp": "2026-11-28T10:03:49.233069088Z",
+    "severity": "INFO"
+  },
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "envoy-listener",
+        "location": "example-region",
+        "namespace_name": "envoy",
+        "pod_name": "envoy-listener-cccccccccc-rst00",
+        "project_id": "example-project"
+      }
+    },
+    "jsonPayload": {
+      "at": 1795860252,
+      "level": "INFO",
+      "machine_id": "machine-a",
+      "metrics": "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\nenvoy_listener_legacy_subjects_total{kind=\"interest\"} 1277\nenvoy_listener_legacy_subjects_total{kind=\"role\"} 20\nenvoy_listener_legacy_subjects_total{kind=\"role_read\"} 1178\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"machine-a\"} 1795860189\n",
+      "msg": "listener legacy subjects",
+      "time": "2026-11-28T10:04:12.694507194Z",
+      "ts": "2026-11-28T10:04:12.694497391Z",
+      "instance": null
+    },
+    "timestamp": "2026-11-28T10:04:12.694886274Z",
+    "receiveTimestamp": "2026-11-28T10:04:14.441764160Z",
+    "severity": "INFO"
+  },
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "listener",
+        "location": "example-region",
+        "namespace_name": "envoy",
+        "pod_name": "envoy-nats-listener-dddddddddd-rst00",
+        "project_id": "example-project"
+      }
+    },
+    "jsonPayload": {
+      "at": 1795860285,
+      "level": "INFO",
+      "machine_id": "machine-b",
+      "metrics": "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\nenvoy_listener_legacy_subjects_total{kind=\"interest\"} 201227\nenvoy_listener_legacy_subjects_total{kind=\"role\"} 52\nenvoy_listener_legacy_subjects_total{kind=\"role_read\"} 8900\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"machine-b\"} 1795845402\n",
+      "msg": "listener legacy subjects",
+      "time": "2026-11-28T10:04:45.12550689Z",
+      "ts": "2026-11-28T10:04:45.12549488Z",
+      "instance": null
+    },
+    "timestamp": "2026-11-28T10:04:45.125804150Z",
+    "receiveTimestamp": "2026-11-28T10:04:49.231545916Z",
+    "severity": "INFO"
+  },
+  {
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "envoy-listener",
+        "location": "example-region",
+        "namespace_name": "envoy",
+        "pod_name": "envoy-listener-cccccccccc-rst00",
+        "project_id": "example-project"
+      }
+    },
+    "jsonPayload": {
+      "at": 1795860312,
+      "level": "INFO",
+      "machine_id": "machine-a",
+      "metrics": "# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\nenvoy_listener_legacy_subjects_total{kind=\"interest\"} 2233\nenvoy_listener_legacy_subjects_total{kind=\"role\"} 34\nenvoy_listener_legacy_subjects_total{kind=\"role_read\"} 2154\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"machine-a\"} 1795860189\n",
+      "msg": "listener legacy subjects",
+      "time": "2026-11-28T10:05:12.679341359Z",
+      "ts": "2026-11-28T10:05:12.67933017Z",
+      "instance": null
+    },
+    "timestamp": "2026-11-28T10:05:12.679673179Z",
+    "receiveTimestamp": "2026-11-28T10:05:14.454868773Z",
+    "severity": "INFO"
+  }
+]

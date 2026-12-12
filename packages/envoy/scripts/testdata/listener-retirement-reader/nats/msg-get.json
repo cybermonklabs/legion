@@ -1,0 +1,9 @@
+{
+  "type": "io.nats.jetstream.api.v1.stream_msg_get_response",
+  "message": {
+    "subject": "notifications.envoy.takeover.reviewer",
+    "seq": 1,
+    "data": "eyJjYXB0dXJlIjp0cnVlfQ==",
+    "time": "2026-12-12T18:00:24.506863769Z"
+  }
+}

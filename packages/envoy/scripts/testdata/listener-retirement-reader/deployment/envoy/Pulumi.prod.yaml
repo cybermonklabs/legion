@@ -1,0 +1,2 @@
+config:
+  example-envoy:listenerImage: ghcr.io/cybermonklabs/legion/envoy@sha256:fec22319acbdeef28812059eed1944477051ca3eff942136f413dd1c5c00a3cf

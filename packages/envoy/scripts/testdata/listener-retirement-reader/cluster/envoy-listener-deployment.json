@@ -1,0 +1,52 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "envoy-listener",
+    "namespace": "envoy"
+  },
+  "spec": {
+    "replicas": 1,
+    "template": {
+      "spec": {
+        "serviceAccountName": "envoy-listener",
+        "volumes": [
+          {
+            "name": "nats-token"
+          },
+          {
+            "name": "agent-secrets-account-token"
+          }
+        ],
+        "containers": [
+          {
+            "name": "envoy-listener",
+            "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fec22319acbdeef28812059eed1944477051ca3eff942136f413dd1c5c00a3cf",
+            "env": [
+              {
+                "name": "ENVOY_MACHINE_ID",
+                "value": "machine-a"
+              },
+              {
+                "name": "NATS_URLS",
+                "value": "nats://envoy-hub.envoy.svc.cluster.local:4222"
+              }
+            ],
+            "volumeMounts": [
+              {
+                "mountPath": "/var/run/secrets/nats-token",
+                "name": "nats-token",
+                "readOnly": true
+              },
+              {
+                "mountPath": "/var/run/secrets/agent-secrets",
+                "name": "agent-secrets-account-token",
+                "readOnly": true
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

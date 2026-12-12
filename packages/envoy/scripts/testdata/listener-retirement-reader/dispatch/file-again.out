@@ -1,0 +1,5 @@
+dispatch artifact was not called: 1 problem
+- issue INFRA-8590 already holds retirement-capture-input-test.jsonl (slug retirement-capture-input-test-jsonl, kind file) at version 1, which session 00000000-0000-0000-0000-000000000000 wrote. An upload under the name of a file the owner already holds is refused: it writes that file's next version, over the bytes it holds. To write the next version, send the upload again with force (--force) and the token of the version you read: --precondition-json '{"document":"<the Document token your own dispatch doc-read of the file printed>"}'. A version written since that read refuses it 409 PRECONDITION_FAILED: read the file again before you replace it.
+- Allowed flags: --issue, --issue-file, --project, --project-file, --name, --name-file, --path, --path-file, --content, --content-file, --force, --no-force, --precondition-json, --precondition-json-file, --summary, --summary-file, --help, --dry-run
+- Example: dispatch artifact --issue DSP-1 --name design.md --content '# Design
+'

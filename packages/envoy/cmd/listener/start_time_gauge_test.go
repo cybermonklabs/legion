@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,7 +57,9 @@ func TestTheStartTimeGaugeIsTheProcessStart(t *testing.T) {
 // each listener pod's log, and may not reach Dispatch's listener's /metrics (no pod proxy in that
 // namespace, and a NetworkPolicy admitting its port from Dispatch's pods alone). The line's start
 // sample is the one /metrics serves, and its counter is declared with its TYPE line, which the
-// gate requires of a build that counts old-form names at all.
+// gate requires of a build that counts old-form names at all. The line carries the collector's
+// metrics alone, the route counter and the relay-socket gauge among them from the first line, the
+// gauge at 0 on a listener that holds no socket, as listener-retirement-reader.sh reads it.
 func TestTheListenerLogsItsOldFormCounterAndStart(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -92,9 +95,12 @@ func TestTheListenerLogsItsOldFormCounterAndStart(t *testing.T) {
 		t.Fatalf("the line's %s = %d under machine %q, want /metrics' %d under %q", startTimeMetric, fromLog, logMachine, scraped, machine)
 	}
 	for line := range strings.SplitSeq(strings.TrimSpace(first.Metrics), "\n") {
-		if !strings.Contains(line, legacySubjectsMetric) && !strings.Contains(line, startTimeMetric) {
-			t.Fatalf("the line's metrics carry %q, which is neither metric", line)
+		if !slices.ContainsFunc(legacySubjectsLogMetrics, func(metric string) bool { return strings.Contains(line, metric) }) {
+			t.Fatalf("the line's metrics carry %q, which is none of the collector's metrics %v", line, legacySubjectsLogMetrics)
 		}
+	}
+	if !strings.Contains(first.Metrics, "\n"+relaySocketsMetric+" 0\n") || !strings.Contains(first.Metrics, "# TYPE "+listenerRequestsMetric+" counter\n") {
+		t.Fatalf("the first line's metrics carry no %s at 0 and no TYPE line naming %s a counter, which every listener registers from its start:\n%s", relaySocketsMetric, listenerRequestsMetric, first.Metrics)
 	}
 }
 

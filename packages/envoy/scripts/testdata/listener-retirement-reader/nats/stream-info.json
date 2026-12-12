@@ -1,0 +1,70 @@
+{
+  "type": "io.nats.jetstream.api.v1.stream_info_response",
+  "total": 2,
+  "offset": 0,
+  "limit": 100000,
+  "config": {
+    "name": "ENVOY_NOTIFICATIONS",
+    "subjects": [
+      "notifications.agent.>",
+      "notifications.dispatch.>",
+      "notifications.github.>",
+      "notifications.slack.>",
+      "notifications.legion.>",
+      "notifications.ghostwispr.>",
+      "notifications.whatsapp.>",
+      "notifications.team.>",
+      "notifications.envoy.exceptions.notifications.agent.>",
+      "notifications.envoy.exceptions.notifications.team.>",
+      "notifications.envoy.kept.>",
+      "notifications.envoy.resume.>",
+      "notifications.envoy.takeover.>"
+    ],
+    "retention": "limits",
+    "max_consumers": 24000,
+    "max_msgs": -1,
+    "max_bytes": -1,
+    "max_age": 259200000000000,
+    "max_msgs_per_subject": -1,
+    "max_msg_size": -1,
+    "discard": "new",
+    "storage": "file",
+    "num_replicas": 1,
+    "duplicate_window": 259200000000000,
+    "compression": "none",
+    "allow_direct": false,
+    "mirror_direct": false,
+    "sealed": false,
+    "deny_delete": false,
+    "deny_purge": false,
+    "allow_rollup_hdrs": false,
+    "consumer_limits": {},
+    "allow_msg_ttl": false,
+    "metadata": {
+      "_nats.level": "5",
+      "_nats.req.level": "0",
+      "_nats.ver": "2.15.1",
+      "dispatch.stream-generation": "5",
+      "envoy_stream_id": "1e43bca93468885fc2ffd64420ff6ddb"
+    }
+  },
+  "created": "2026-12-12T18:00:24.494265808Z",
+  "state": {
+    "messages": 2,
+    "bytes": 165,
+    "first_seq": 1,
+    "first_ts": "2026-12-12T18:00:24.506863769Z",
+    "last_seq": 2,
+    "last_ts": "2026-12-12T18:00:24.50732869Z",
+    "num_subjects": 2,
+    "subjects": {
+      "notifications.envoy.takeover.builder": 1,
+      "notifications.envoy.takeover.reviewer": 1
+    },
+    "consumer_count": 2
+  },
+  "cluster": {
+    "leader": "NCLZJQFG3CKTIG6RMASWW4GWWBIG7CVVISRMYW2FWLTBDY7NB4QDU2LW"
+  },
+  "ts": "2026-12-12T18:00:24.514937634Z"
+}

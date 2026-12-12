@@ -1,0 +1,5 @@
+File retirement-capture-input-test.jsonl: application/octet-stream, version 1, 274 bytes.
+Document token: sha256:868966d3d88adcdc3e3b10057a0533d11ca5ddb4b14607de71068a0c2aca83c2
+
+{"evidence":"listener-retirement-input","version":1,"entries":1,"input":{"capture":"a test upload of listener-retirement-reader.sh evidence (INFRA-8590, t-retirement-reader)"}}
+{"instance":"envoy-listener-example","kind":"collector","at":1797000000,"metrics":"x 1\n","i":0}

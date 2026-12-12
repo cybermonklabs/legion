@@ -1,0 +1,76 @@
+{
+  "type": "io.nats.jetstream.api.v1.consumer_list_response",
+  "total": 2,
+  "offset": 0,
+  "limit": 256,
+  "consumers": [
+    {
+      "stream_name": "ENVOY_NOTIFICATIONS",
+      "name": "listener-machine-a",
+      "created": "2026-12-12T18:00:24.512148526Z",
+      "config": {
+        "durable_name": "listener-machine-a",
+        "name": "listener-machine-a",
+        "deliver_policy": "all",
+        "ack_policy": "explicit",
+        "ack_wait": 30000000000,
+        "max_deliver": -1,
+        "filter_subject": "notifications.agent.listener-machine-a",
+        "replay_policy": "instant",
+        "max_waiting": 512,
+        "max_ack_pending": 1000,
+        "num_replicas": 0,
+        "metadata": {
+          "_nats.req.level": "0"
+        }
+      },
+      "delivered": {
+        "consumer_seq": 0,
+        "stream_seq": 0
+      },
+      "ack_floor": {
+        "consumer_seq": 0,
+        "stream_seq": 0
+      },
+      "num_ack_pending": 0,
+      "num_redelivered": 0,
+      "num_waiting": 0,
+      "num_pending": 0,
+      "ts": "2026-12-12T18:00:24.513708909Z"
+    },
+    {
+      "stream_name": "ENVOY_NOTIFICATIONS",
+      "name": "s-session-capture",
+      "created": "2026-12-12T18:00:24.508614714Z",
+      "config": {
+        "durable_name": "s-session-capture",
+        "name": "s-session-capture",
+        "deliver_policy": "all",
+        "ack_policy": "explicit",
+        "ack_wait": 30000000000,
+        "max_deliver": -1,
+        "filter_subject": "notifications.agent.s-session-capture",
+        "replay_policy": "instant",
+        "max_waiting": 512,
+        "max_ack_pending": 1000,
+        "num_replicas": 0,
+        "metadata": {
+          "_nats.req.level": "0"
+        }
+      },
+      "delivered": {
+        "consumer_seq": 0,
+        "stream_seq": 0
+      },
+      "ack_floor": {
+        "consumer_seq": 0,
+        "stream_seq": 0
+      },
+      "num_ack_pending": 0,
+      "num_redelivered": 0,
+      "num_waiting": 0,
+      "num_pending": 0,
+      "ts": "2026-12-12T18:00:24.513866977Z"
+    }
+  ]
+}

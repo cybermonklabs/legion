@@ -1807,6 +1807,136 @@ The fake gate answers with the gate's own output, exit status and record, captur
 `testdata/legacy-subjects-chain/README.md` names the command that captured each fixture.
 CI runs it as `//packages/envoy/scripts:legacy_subjects_chain_test` in the `envoy-go-checks` job of `.github/workflows/ci.yaml`.
 
+## listener-retirement-reader.sh
+
+Says whether any role or any session still uses the Envoy listener: the evidence the listener's
+deletion waits on (R8 of dispatch://INFRA-8590/spec). It is a different tool from
+`legacy-subjects-gate.sh`, which says whether the old form of a name is still used; this one says
+whether the listener is. It keeps two series apart, role and session, and appends each run's record
+of each to a document on its issue: in production `listener-retirement-series.md` on INFRA-8593
+(role) and on INFRA-8597 (session); a test run writes `test-role-series.md` and
+`test-session-series.md` on INFRA-8590.
+
+```bash
+packages/envoy/scripts/listener-retirement-reader.sh --context <kube-context> --deployment <owner/repo> \
+  --measurement-release <commit> [--caller-release <commit>]... \
+  --role-issue INFRA-8593 --role-document listener-retirement-series.md \
+  --session-issue INFRA-8597 --session-document listener-retirement-series.md \
+  --hub-statefulset <name> [--hub-server <name>]... \
+  --logging-project <project> --logging-cluster <cluster> \
+  --vm-listener <instance>=<url>... [--bus-alias <nats-urls>]... [--since <RFC 3339>]
+```
+
+Run it at least once a day: each run judges the time from the end of its series' previous record
+(read back from the document) to now, less three minutes for a log line to arrive, and the role
+series needs a take-over scan at least every 24 hours. A daily run covers a VM listener only with
+`--logging-project`, which reads its lines in Cloud Logging: without them its `/metrics` reads are
+all the reader sees of it, so only a run every minute covers it, and the time between sparser
+reads is `UNKNOWN`. A series reads `CLEAN` once seven days have passed in which every serving
+listener process was seen at every minute, none was used, every source was read and every process
+ran a build at or after `--measurement-release` (the release that logs INFRA-8588's physical
+counts) and each `--caller-release`; until then `NOT YET`, with how long it has been clean. Any use
+(`USE`) or anything unseen (`UNKNOWN`) restarts the series' interval at its end, and each series
+restarts on its own.
+
+What it reads, the inventory first and the metrics after:
+
+- **The inventory of serving listeners**, built before any metric is read and never from the
+  processes that report one: the cluster's listener pods and the Deployments and StatefulSets that
+  run them, found by the rules `legacy-subjects-gate.sh` uses (`lib/legacy-subjects-gate-discovery.sh`:
+  the image and entrypoint, on the bus of `envoy/envoy-listener` or a `--bus-alias`); the
+  listeners the deployment repository declares, each stack's pin read as `daemon-release-gate.sh`
+  reads it (`lib/daemon-release-gate-read-stacks.sh`, `stack_pin`) and the VM hub its program
+  declares (`lib/daemon-release-gate-read-vm-hub.sh`), with no image read and no docker; and the
+  census of every hub server's connections (`lib/legacy-subjects-gate-census.sh`, in a Job as the
+  `legacy-cutover` user), each of whose listener connections (`envoy-listener <instance> <build>`)
+  must name an inventoried process. A controller that runs fewer listeners than it wants, a
+  declared listener no controller runs, an undeclared listener image, a declared VM hub with no
+  `--vm-listener` read, a listener connection no inventory names, a serving process no connection
+  names, and a census that failed or moved between its pages make both series `UNKNOWN`.
+- **Each process's build**, from its connection's name (`legion@<commit>`), held to each release
+  with GitHub's compare as the gate holds a build to `--new-form-commit`. A process behind one
+  counts for nothing, and the clean interval starts after it is gone (`RELEASE`); one whose build
+  is not known gives no clean start while it serves.
+- **Each process's lines**, from Cloud Logging, the cluster's containers' and each VM listener's
+  (a `gce_instance` line whose `instance` is the `--vm-listener`'s), or, without
+  `--logging-project`, the running pods' logs with kubectl, which sees no process that came or went
+  since the last run, so such a window is `UNKNOWN`: the collector's `listener legacy subjects`
+  line, which carries the route counter `envoy_listener_requests_total`, the relay-socket gauge
+  `envoy_listener_relay_sockets`, the old-form counter and the start-time gauge
+  (`cmd/listener/legacy_subjects_log.go`), and INFRA-8588's `listener role retirement counts` line
+  (its physical role-lane, publish, exception and take-over counts, counted before any decode, by
+  the names of its plan v20). Each VM listener is also read at its `/metrics`: the read confirms
+  it serves and is one observation of the minute it was read in.
+- **As the `legacy-cutover` user**, in a Job of its own (`lib/listener-retirement-scan.sh`): the
+  stream's consumers, whose `s-<session>` and `session~<random>` ones are session use, and every
+  retained take-over and hand-over record, each by the server's time it was stored at; the scan's
+  own time is the server's (`ts` of the stream's info), never the reader's clock.
+
+Each process is judged from its start to its end. Its first line must come within a minute and a
+half of its start (the collector writes one at once), its lines come once a minute after, and a
+line more than a minute and a half after the one before leaves the minutes between `UNKNOWN`.
+**The last line rule:** when the listener stops, after its HTTP server has stopped and its relay
+sockets have closed, the collector writes one more line of the same message and attributes and
+one more attribute, `final: true`, which no minute line carries; INFRA-8588's role counts line does
+the same at its shutdown (its plan v20). The reader takes a process's end as covered only by such a
+line, never by when a line came: a process that ended without one (killed, its log unread, or a
+build that writes none) leaves the time after its last line `UNKNOWN`, never clean, each line on
+its own (a role counts line without it leaves the role series `UNKNOWN` though the collector's
+said `final`); so does a running process that stopped logging. A counter reset is a new process,
+judged from its own start. Use is any rise of a surface `lib/listener-retirement-surfaces.json`
+names for the series (every `/v1` route by the path label the route counter gives it, which
+`cmd/listener`'s `TestTheRetirementManifestNamesEveryV1Route` holds to the routes the listener
+mounts; the relay gauge above zero; INFRA-8588's four counts; a take-over record; a session
+consumer). No route releases a role, and the manifest says so. `/v1/legion/` requests are reported
+for INFRA-8597 (`REPORT`) and judge nothing. A line of INFRA-8588's that a process does not log
+makes the role series `UNKNOWN`, which it stays until that measurement is deployed.
+
+It prints `SKIP`, `SOURCE` (each source and the interval it covered), `REPORT`, `USE`, `RELEASE`
+and `UNKNOWN` lines, the Jobs' creation and deletion, `RECORD` per document written, and each
+series' verdict last, `ROLE: <verdict>` and `SESSION: <verdict>`; it exits 1 for any `USE`, 3 for
+any `UNKNOWN`, 0 when both read `CLEAN`, 4 otherwise, and 2 for a usage error, which reads nothing.
+Each record is small, since a series' document holds every run of it and Dispatch keeps at most
+1 MiB of a document: the window, the verdict and the clean start, each source and the interval it
+covered, the series' findings (its `USE`, `UNKNOWN`, `RELEASE` and `REPORT` lines, verbatim in a
+`text` block), the files that hold the run whole (below) with their sha256, and, in its JSON block,
+the state the next run reads back (each process's last observation, its samples above zero alone).
+The run's complete output and route manifest are in those files alone. On the test's fleet (three
+cluster listeners and a VM listener, a clean day) a record is 4000 bytes for the role series and
+3357 for the session series, and the test holds each under 6 KB, so the 1 MiB cap holds at least
+170 daily runs of a series (about 260 at 4 KB). Each finding line, and each label of the route
+counter a listener has counted (which the state keeps until the process ends), makes a record
+longer. A record that cannot be written makes its series `UNKNOWN`, naming the document.
+
+**The run, whole.** After it judges, each run uploads everything it read and printed: its complete
+output, every connection the census read, and its complete input (every source's answers, the
+census's and the scan's every read with its exit status, standard output and standard error, the
+inventory, the route manifest, the VM reads and every log line), as JSON Lines in ASCII (the first
+line the output, the census and the input without its log lines, then one log line to a line) in
+files `listener-retirement-run-<until>-<k>-of-<n>.jsonl` of at most 24 MiB, cut between lines, on
+each series' issue. Each file is new: the upload never names `--force`, so Dispatch refuses a name a
+file already holds, and no run writes over another's. Each record names its files with their
+sha256 (the token `dispatch doc-read` prints for a file is its sha256) and the sha256 of the whole.
+A series whose issue could not take every file gets no record of the run, which its next run
+judges again, and is `UNKNOWN`. Put a run back together by reading each file (`dispatch doc-read
+--issue <KEY> --artifact <slug>`, whose text follows a three-line header), joining them in order,
+and reading the first line with the lines after it as its `input.logs.entries`.
+
+It needs what the gate needs, `gh` with read access to the deployment repository, python3 with
+PyYAML, `dispatch` with write access to the two documents and the right to upload files on their
+issues and, for Cloud Logging, `gcloud` as an account that may read the cluster's container logs
+and the VM listeners' `gce_instance` logs.
+
+`listener-retirement-reader.test.sh` runs every row of the plan's Retirement state table behind
+fake `kubectl`, `gcloud`, `gh`, `curl`, `nats` and `dispatch` and a fake clock, on the captures
+under `testdata/listener-retirement-reader/` (its README names each capture) and a fleet that
+`lib/listener-retirement-fleet.jq` writes lines for; the Jobs' scripts run under `sh` behind the
+fake `nats`. Its groups are `rows`, `records` and `controls` (a copy of the reader with one rule
+removed, which must fail the row that exists to catch it), run as the gate's are:
+`failed=0; for g in $(bash scripts/listener-retirement-reader.test.sh --groups); do bash scripts/listener-retirement-reader.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
+CI runs it as `//packages/envoy/scripts:listener_retirement_reader_test` in the `envoy-go-checks`
+job.
+
 ## Measuring search on a copy of the corpus
 
 Three scripts measure a change to Dispatch search against the real corpus rather than a seeded

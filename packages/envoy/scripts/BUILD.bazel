@@ -211,6 +211,23 @@ harness_test(
     data = [":files"],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): every row of the Retirement state
+# table on listener-retirement-reader.sh (fakes kubectl, gcloud, gh, curl, nats and dispatch; no
+# cluster, bus or Dispatch): harness.sh runs each group that --groups prints. The listener's
+# TestTheRetirementManifestNamesEveryV1Route reads the reader's route manifest.
+harness_test(
+    name = "listener_retirement_reader_test",
+    src = "listener-retirement-reader.test.sh",
+    data = [":files"],
+    parts = "--groups",
+)
+
+# keep
+exports_files(
+    ["lib/listener-retirement-surfaces.json"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
 # listener-deploy-probe.sh (two fake listener tasks on 127.0.0.1 and 127.0.0.2).
 harness_test(
