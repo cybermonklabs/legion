@@ -676,9 +676,12 @@
 package claimwalk
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -785,6 +788,45 @@ type UnreadUses struct {
 
 func (u *UnreadUses) Error() string {
 	return fmt.Sprintf("the walk cannot read %d uses of table text into any statement's text, so it cannot list the statements that send them:\n\t%s", len(u.Uses), strings.Join(u.Uses, "\n\t"))
+}
+
+// WalkTables is Walk of each of tables, with the source loaded and each send's texts read once for
+// all of them: those are most of a walk's cost and no table changes them. Its Result for each
+// table is the one Walk answers for that table. An error other than unread uses refuses every
+// table and returns no results. Where unread uses are the only error, every table's Result is
+// whole and the error is an *UnreadTables holding each table's.
+func WalkTables(root string, tables []string, methods ...string) (map[string]Result, error) {
+	walks, err := walkTablesSSA(root, tables, methods...)
+	if err != nil {
+		return nil, err
+	}
+	results := make(map[string]Result, len(walks))
+	unread := &UnreadTables{Tables: map[string]*UnreadUses{}}
+	for _, walk := range walks {
+		result, err := walk.result()
+		results[walk.table] = result
+		var uses *UnreadUses
+		if errors.As(err, &uses) {
+			unread.Tables[walk.table] = uses
+		}
+	}
+	if len(unread.Tables) > 0 {
+		return results, unread
+	}
+	return results, nil
+}
+
+// UnreadTables is the unread uses of each table of a WalkTables that has any.
+type UnreadTables struct {
+	Tables map[string]*UnreadUses
+}
+
+func (u *UnreadTables) Error() string {
+	var parts []string
+	for _, table := range slices.Sorted(maps.Keys(u.Tables)) {
+		parts = append(parts, table+": "+u.Tables[table].Error())
+	}
+	return strings.Join(parts, "\n")
 }
 
 const (
