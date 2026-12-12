@@ -19,11 +19,11 @@ import { gfmTable } from "micromark-extension-gfm-table";
  * of markers alone the box reads as empty items under an item's words (`emptyItemChain`), the
  * paragraph an item's line opens right after or continues (`lineParagraph`,
  * `lineContinuesParagraph`), the blank line inside a line's quotes (`quotedBlankLine`), the
- * lines that are no list item line (`blockLines`), and the lines whose indent is content of a
- * block CommonMark keeps as written, code or HTML (`verbatimIndent`). It plans no edit, but names
- * the shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan with
- * are in `textarea-list-move.ts`, the places in an item's words in `textarea-list-inline.ts`, and
- * each key's plan in `textarea-list-tab.ts`, `textarea-list-newline.ts` and
+ * lines that are no list item line (`blockLines`), and the column past which a line of a block
+ * CommonMark keeps as written, code or HTML, is content (`verbatimColumn`). It plans no edit, but
+ * names the shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan
+ * with are in `textarea-list-move.ts`, the places in an item's words in `textarea-list-inline.ts`,
+ * and each key's plan in `textarea-list-tab.ts`, `textarea-list-newline.ts` and
  * `textarea-list-typing.ts`.
  */
 
@@ -96,7 +96,7 @@ export function blockLines(text: string, blocks: readonly Block[]): ReadonlySet<
       else if (node.type === "list" || node.type === "blockquote") visit(node.children, false);
       else if (!(inItem && itemWords(text, node))) {
         const from = node.position?.start.offset;
-        const to = node.position?.end.offset;
+        const to = blockEnd(text, node);
         if (from === undefined || to === undefined) continue;
         for (let at = lineStart(text, from); at <= to; ) {
           lines.add(at);
@@ -111,45 +111,133 @@ export function blockLines(text: string, blocks: readonly Block[]): ReadonlySet<
   return lines;
 }
 
-/** Where each block of `blocks` that CommonMark keeps as written starts and ends, as the box reads
- *  it (`boxBlocks`): code, fenced or indented, and HTML. A line of only spaces or tabs inside one
- *  is a line of that block, not a blank line: its columns past the block's column are the block's
- *  content. Such a line stands inside code, and inside an HTML block that only its end condition
- *  ends, as a `<pre>`, a comment or CDATA does. A blank line ends any other HTML block, as a
- *  `<div>`, so that block's span holds no such line. */
-function verbatimBlocks(blocks: readonly Block[]): readonly (readonly [number, number])[] {
-  const found: (readonly [number, number])[] = [];
-  const visit = (nodes: readonly Block[]) => {
+/** Where `node`, a block of `text`, ends: at the end of the last line that holds any of it, as
+ *  the plan reads a block's lines from the lines it holds. micromark can end a block past that
+ *  line: an unclosed fence or HTML block that a later item's marker ends at the start of that
+ *  marker's line, and the item that holds it inside that marker (`- c` after an item whose fence
+ *  is unclosed). So an item and a list end where their last block ends, an item that holds none
+ *  at its own end, and any other block that micromark ends right at the start of a line ends at
+ *  the end of the line before. A block's own last line of only spaces or tabs, as code that runs
+ *  to its item's end holds, stays the block's. Undefined where the block has no place in the
+ *  source. */
+export function blockEnd(text: string, node: Block): number | undefined {
+  if (node.type === "list" || node.type === "listItem") {
+    const last = node.children.at(-1);
+    if (last !== undefined) return blockEnd(text, last);
+  }
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  if (start === undefined || end === undefined) return undefined;
+  return end > start && text[end - 1] === "\n" ? lineEndAt(text, end - 1) : end;
+}
+
+/** A block that CommonMark keeps as written, code or HTML (`verbatimBlocks`): where its content
+ *  lines start and end, and the column, counted from where its lines' quotes end, past which each
+ *  of those lines is the block's content. */
+interface VerbatimBlock {
+  readonly from: number;
+  readonly to: number;
+  readonly column: number;
+}
+
+/** The code block of `text` that starts at `from` and ends at `to` (`blockEnd`), in an item whose
+ *  content starts at `content` inside `quotes` quotes, as a block kept as written. Every line of
+ *  indented code, whose start lies in the indent of its first line, is content past four columns
+ *  past that content column. The lines of fenced code after its opening fence, up to but not
+ *  including its closing fence, are content past the column of the opening fence's first
+ *  character, tabs expanded from the start of the line: the fences' own indent is no code. The
+ *  last line is that closing fence where, after its quotes, it stands less than four columns past
+ *  the content column and holds the opening fence's character, at least as many as the opening
+ *  fence, then only spaces or tabs, read from the source, as the code's value cannot tell an
+ *  empty last line from none. An unclosed fence runs to its item's end, and its last line is
+ *  content. */
+function codeBlock(
+  text: string,
+  from: number,
+  to: number,
+  content: number,
+  quotes: number
+): VerbatimBlock {
+  const opening = /`+|~+/y;
+  opening.lastIndex = from;
+  const fence = opening.exec(text)?.[0];
+  if (fence === undefined) return { column: content + 4, from, to };
+  const before = text.slice(lineStart(text, from), from);
+  const column = columns(before) - columns(before.slice(0, quotePrefixLength(before, quotes)));
+  const last = lineStart(text, to);
+  const line = text.slice(last, lineEndAt(text, last));
+  const indent = indentation(line, quotes);
+  const closing = line.slice(indent.indentEnd).replace(/[ \t]+$/, "");
+  const closes =
+    last > from &&
+    indent.indent < content + 4 &&
+    closing.length >= fence.length &&
+    closing === fence[0].repeat(closing.length);
+  return { column, from: lineEndAt(text, from), to: closes ? last - 1 : to };
+}
+
+/** Each block of `blocks` that CommonMark keeps as written, as the box reads it (`boxBlocks`):
+ *  code, fenced or indented, and HTML, in an item of `text` whose content starts at `column`
+ *  inside `quotes` quotes, with its content lines and the column past which they are content
+ *  (`codeBlock`). The lines of an HTML block after its first are content past the content column
+ *  of the item that holds it, as HTML strips nothing past it; its first line, whose node micromark
+ *  starts at that column while the line's own indent before the `<` is no content, is none. An
+ *  item among `blocks` holds its blocks at its own content column. The blocks in a quote among
+ *  them are left out: their lines' indent ends at the quote's `>`, and none of it is their
+ *  content. A line of only spaces or tabs inside one of these blocks is a line of that block, not
+ *  a blank line: it stands inside code, or inside an HTML block that only its end condition ends,
+ *  as a `<pre>`, a comment or CDATA does. A blank line ends any other HTML block, as a `<div>`, so
+ *  that block's lines hold no such line. */
+function verbatimBlocks(
+  text: string,
+  blocks: readonly Block[],
+  column: number,
+  quotes: number
+): readonly VerbatimBlock[] {
+  const found: VerbatimBlock[] = [];
+  const visit = (nodes: readonly Block[], content: number) => {
     for (const node of nodes) {
-      if (node.type === "list" || node.type === "listItem" || node.type === "blockquote") {
-        visit(node.children);
+      if (node.type === "list") visit(node.children, content);
+      else if (node.type === "listItem") {
+        const head = selectionMarker(text, node, quotes);
+        if (head !== undefined) visit(node.children, contentIndent(head));
       } else if (node.type === "code" || node.type === "html") {
-        const start = node.position?.start.offset;
-        const end = node.position?.end.offset;
-        if (start !== undefined && end !== undefined) found.push([start, end]);
+        const from = node.position?.start.offset;
+        const to = blockEnd(text, node);
+        if (from === undefined || to === undefined) continue;
+        found.push(
+          node.type === "code"
+            ? codeBlock(text, from, to, content, quotes)
+            : { column: content, from: lineEndAt(text, from), to }
+        );
       }
     }
   };
-  visit(blocks);
+  visit(blocks, column);
   return found;
 }
 
-/** A reader of whether the leading spaces and tabs of a line are content of a block of `blocks`
- *  that CommonMark keeps as written (`verbatimBlocks`), read at its first call: given where the
- *  line starts (`at`) and where its indent ends in it (`indentEnd`, `indentation`), whether such a
- *  block starts before the end of that indent and holds it. A line of code or of an HTML block
- *  after the block's first line holds such content, a line of only spaces or tabs included, and
- *  so does each line of indented code, whose block starts in that indent. The first line of
- *  fenced code or of an HTML block, whose block starts at its fence or its `<`, holds none, nor
- *  does any other line: CommonMark reads only the columns of its leading spaces and tabs. */
-export function verbatimIndent(
-  blocks: readonly Block[]
-): (at: number, indentEnd: number) => boolean {
-  let spans: readonly (readonly [number, number])[] | undefined;
+/** A reader of the column past which the bytes of a line are content of a block that CommonMark
+ *  keeps as written (`verbatimBlocks` of `blocks`, in an item of `text` whose content starts at
+ *  `column` inside `quotes` quotes): given where the line starts (`at`) and where its indent ends
+ *  in it (`indentEnd`, `indentation`), that column, counted from where the line's quotes end,
+ *  where the line is a content line of such a block. Those lines are every line of indented code,
+ *  content past four columns past the content column of the item that holds it; the lines of
+ *  fenced code after its opening fence, up to but not including its closing fence, content past
+ *  the opening fence's column; and the lines of an HTML block after its first, content past the
+ *  content column of the item that holds it; a line of only spaces or tabs among them included.
+ *  Undefined for an opening or a closing fence, for an HTML block's first line and for any other
+ *  line: CommonMark reads only the columns of its leading spaces and tabs. */
+export function verbatimColumn(
+  text: string,
+  blocks: readonly Block[],
+  column: number,
+  quotes: number
+): (at: number, indentEnd: number) => number | undefined {
+  const found = verbatimBlocks(text, blocks, column, quotes);
   return (at, indentEnd) => {
-    spans ??= verbatimBlocks(blocks);
     const end = at + indentEnd;
-    return spans.some(([from, to]) => from < end && end <= to);
+    return found.find(({ from, to }) => from < end && end <= to)?.column;
   };
 }
 
@@ -203,7 +291,8 @@ function locate(
   return undefined;
 }
 
-function columns(text: string, column = 0): number {
+/** The column `text` ends at where it starts at `column`, a tab reaching the next multiple of 4. */
+export function columns(text: string, column = 0): number {
   for (const character of text) column += character === "\t" ? 4 - (column % 4) : 1;
   return column;
 }

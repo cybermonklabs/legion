@@ -23,6 +23,33 @@ for (const [text, edits, to] of [
   });
 }
 
+// An HTML block's opening indent past its item's content column reads by its columns, and the rest
+// of the block by its bytes: Tab's plan for `b` in `- a\n- b\n  \t<pre>\n  \tx\n  </pre>`, which
+// writes that line's tab as spaces at its new place, as wide as before, passes; the same plan
+// refuses where it also writes the later line's tab as spaces, or puts an attribute in the tag.
+for (const [name, later, tag, reads] of [
+  ["keeps the HTML", { end: 19, start: 17, text: "    " }, [], true],
+  ["writes a later line's tab as spaces", { end: 20, start: 17, text: "      " }, [], false],
+  [
+    "changes the tag",
+    { end: 19, start: 17, text: "    " },
+    [{ end: 15, start: 15, text: " id=x" }],
+    false,
+  ],
+] satisfies readonly (readonly [string, SourceEdit, readonly SourceEdit[], boolean])[]) {
+  test(`the read-back reads an HTML block's opening indent by its columns: ${name}`, () => {
+    const edits = [
+      { end: 4, start: 4, text: "  " },
+      { end: 11, start: 8, text: "      " },
+      ...tag,
+      later,
+      { end: 24, start: 22, text: "    " },
+    ];
+    const moved: readonly MovedBlock[] = [{ at: 4, to: { item: 0, kind: "into" } }];
+    expect(readsBack("- a\n- b\n  \t<pre>\n  \tx\n  </pre>", edits, moved)).toBe(reads);
+  });
+}
+
 // It refuses a plan whose moved item would not read as that item at its new place: Tab's edit of
 // `b` named as staying where it stood, beside `a`, or as going nowhere; six spaces before `b`'s
 // marker, where CommonMark reads the line as more of `a`'s words; the same edit with no block named

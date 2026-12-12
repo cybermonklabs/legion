@@ -3,7 +3,9 @@ import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import {
+  blockValues,
   blockWords,
+  codeValues,
   gfmItems,
   gfmTree,
   type MarkdownNode,
@@ -61,20 +63,19 @@ for (const [before, after, outdent] of [
   });
 }
 
-/** The code of each fenced or indented code block in `markdown`, in document order. */
-function codeValues(markdown: string): readonly string[] {
-  const visit = (node: MarkdownNode): readonly string[] =>
-    node.type === "code" ? [node.value ?? ""] : (node.children ?? []).flatMap(visit);
-  return visit(fromMarkdown(markdown));
-}
-
 // A line of only spaces or tabs inside fenced or indented code is a line of that code: its columns
 // past the code's column are code. Tab and Shift+Tab move it as far as the code's other lines, in
 // the moved item, in the items under it, in the later items Shift+Tab puts in the lifted item and
 // in the parent's later blocks that Shift+Tab puts there, in a quote too, so the code keeps it.
-// Each line whose indent is code, every line of indented code and each line of fenced code after
-// its opening fence, keeps every byte past the content column of the item that held it, so a tab
-// there stays a tab, and a tab that column cuts through keeps its columns past it as spaces.
+// Each line whose indent is code, every line of indented code and each line of fenced code between
+// its fences, keeps every byte past the code's own column, which CommonMark strips: four columns
+// past the content column of the item that holds the code for indented code, a nested item's
+// included, and the column of its opening fence for fenced code. A tab past that column stays a
+// tab, a tab that column cuts through keeps its columns past it as spaces, and the columns before
+// it are written as spaces at their new place. A fence line's indent is no code: the opening and
+// the closing fence get their whole indent written as spaces, so the closing fence still closes;
+// a last line that looks like a fence but stands four or more columns in is code of an unclosed
+// fence and keeps its bytes.
 // An empty line, and a line of only spaces or tabs outside code, is a blank line and stays as it
 // is. A caret at the end of the item's words and a selection of them move it alike, one level in
 // for Tab and one level out for Shift+Tab.
@@ -142,20 +143,8 @@ for (const [key, before, after, words, code] of [
     "b",
     "x\n\t",
   ],
-  [
-    "Tab",
-    "- a\n- b\n\n  ```\n  \tx\n  ```",
-    "- a\n  - b\n\n    ```\n    \tx\n    ```",
-    "b",
-    "\tx",
-  ],
-  [
-    "Tab",
-    "- a\n- b\n\n      \tx",
-    "- a\n  - b\n\n        \tx",
-    "b",
-    "\tx",
-  ],
+  ["Tab", "- a\n- b\n\n  ```\n  \tx\n  ```", "- a\n  - b\n\n    ```\n    \tx\n    ```", "b", "\tx"],
+  ["Tab", "- a\n- b\n\n      \tx", "- a\n  - b\n\n        \tx", "b", "\tx"],
   [
     "Tab",
     "- a\n- b\n\n      \tcode\n      more",
@@ -163,6 +152,59 @@ for (const [key, before, after, words, code] of [
     "b",
     "\tcode\nmore",
   ],
+  ["Shift+Tab", "- a\n  - b\n\n    \tcode", "- a\n- b\n\n      code", "b", "code"],
+  ["Tab", "- a\n- b\n\n  \t  code", "- a\n  - b\n\n        code", "b", "code"],
+  [
+    "Shift+Tab",
+    "- a\n  - b\n\n        code\n    \t  more",
+    "- a\n- b\n\n      code\n        more",
+    "b",
+    "code\n  more",
+  ],
+  ["Tab", "- a\n- b\n\n\t  \tcode", "- a\n  - b\n\n        \tcode", "b", "\tcode"],
+  ["Tab", "- a\n- b\n\n\t\t  code", "- a\n  - b\n\n            code", "b", "    code"],
+  [
+    "Tab",
+    "- a\n- b\n\n   ```\n  \t  x\n   \ty\n   ```",
+    "- a\n  - b\n\n     ```\n        x\n     \ty\n     ```",
+    "b",
+    "   x\n\ty",
+  ],
+  ["Tab", "- a\n- b\n\n  ```\n  x\n  \t```", "- a\n  - b\n\n    ```\n    x\n      ```", "b", "x"],
+  [
+    "Tab",
+    "- a\n- b\n\n  ```\n  x\n  \t  ```",
+    "- a\n  - b\n\n    ```\n    x\n    \t  ```",
+    "b",
+    "x\n\t  ```",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n  - c\n\n    \t  code\n        \tz",
+    "- a\n  - b\n    - c\n\n            code\n          \tz",
+    "b",
+    "  code\n\tz",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n  - c\n    ```\n  \tx\n    ```",
+    "- a\n  - b\n    - c\n      ```\n      x\n      ```",
+    "b",
+    "x",
+  ],
+  [
+    "Shift+Tab",
+    "- a\n  - b\n    - c\n      ```\n     \tx\n      ```",
+    "- a\n- b\n  - c\n    ```\n      x\n    ```",
+    "b",
+    "  x",
+  ],
+  ["Tab", "- a\n- b\n  ```\n  x\n  y\n- c", "- a\n  - b\n    ```\n    x\n    y\n- c", "b", "x\ny"],
+  ["Shift+Tab", "- a\n  - b\n    ```\n    x\n- c", "- a\n- b\n  ```\n  x\n- c", "b", "x"],
+  ["Tab", "- a\n- b\n  ~~~\n  x\n  y\n- c", "- a\n  - b\n    ~~~\n    x\n    y\n- c", "b", "x\ny"],
+  ["Shift+Tab", "- a\n  - b\n    ~~~\n    x\n- c", "- a\n- b\n  ~~~\n  x\n- c", "b", "x"],
+  ["Tab", "- a\n- b\n  ```\n  x\n    ", "- a\n  - b\n    ```\n    x\n      ", "b", "x\n  "],
+  ["Tab", "- a\n- b\n  ```\n  x\n  - c", "- a\n  - b\n    ```\n    x\n    - c", "b", "x\n- c"],
   [
     "Tab",
     "- a\n- b\n  - c\n\n    ```\n    \tx\n    ```",
@@ -218,20 +260,15 @@ for (const [key, before, after, words, code] of [
   }
 }
 
-/** The HTML of each HTML node in `markdown`, in document order. */
-function htmlValues(markdown: string): readonly string[] {
-  const visit = (node: MarkdownNode): readonly string[] =>
-    node.type === "html" ? [node.value ?? ""] : (node.children ?? []).flatMap(visit);
-  return visit(fromMarkdown(markdown));
-}
-
 // A line of only spaces or tabs inside an HTML block that a blank line does not end, a `<pre>`,
 // `<script>`, `<style>` or `<textarea>`, a comment, a processing instruction, a declaration or
 // CDATA, is a line of that block, as in code: its columns past the block's column are HTML. Tab
-// and Shift+Tab move it as far as the block's other lines, in the moved item and in the later
-// items Shift+Tab puts in the lifted item, in a quote too, so the block keeps it. Such a line
-// ends any other HTML block, as a `<div>`: there it is a blank line and stays as it is. A caret
-// at the end of the item's words and a selection of them move it alike.
+// and Shift+Tab move it as far as the block's other lines, in the moved item, in the items under
+// it and in the later items Shift+Tab puts in the lifted item, in a quote too, so the block keeps
+// it. HTML strips nothing past the content column of the item that holds it, so each line after
+// the block's first keeps every byte past that column, a tab there included. Such a line ends any
+// other HTML block, as a `<div>`: there it is a blank line and stays as it is. A caret at the end
+// of the item's words and a selection of them move it alike.
 for (const [key, before, after, words, html] of [
   [
     "Tab",
@@ -305,6 +342,13 @@ for (const [key, before, after, words, html] of [
   ],
   [
     "Tab",
+    "- a\n- b\n  - c\n\n    <pre>\n  \t\tx\n    </pre>",
+    "- a\n  - b\n    - c\n\n      <pre>\n      \tx\n      </pre>",
+    "b",
+    "<pre>\n\tx\n</pre>",
+  ],
+  [
+    "Tab",
     "- a\n- b\n\n  <div>\n  x\n      \n  y",
     "- a\n  - b\n\n    <div>\n    x\n      \n    y",
     "b",
@@ -323,11 +367,34 @@ for (const [key, before, after, words, html] of [
       const moved = applyEdit(before, edit);
       expect(moved).toBe(after);
       expect(itemDepth(moved, words)).toBe(itemDepth(before, words) + (key === "Tab" ? 1 : -1));
-      expect(htmlValues(before)).toEqual([html]);
-      expect(htmlValues(moved)).toEqual([html]);
+      expect(blockValues(before)).toEqual([html]);
+      expect(blockValues(moved)).toEqual([html]);
       expect(moved.slice(edit.map(from), edit.map(to))).toBe(words);
     });
   }
+}
+
+// An HTML block's opening indent is columns, not content bytes. Tab writes its tab as two spaces
+// past b's new content column, still two columns wide, and the block stays HTML. The read-back
+// compares that indent by columns and every other byte of the block exactly.
+for (const mode of ["caret", "selection"] as const) {
+  test(`${mode} Tab keeps the width of an HTML block's opening indent`, () => {
+    const before = "- a\n- b\n  \t<pre>\n  x\n  </pre>";
+    const after = "- a\n  - b\n      <pre>\n    x\n    </pre>";
+    const from = before.indexOf("b");
+    const to = from + 1;
+    const edit =
+      mode === "caret"
+        ? listTabEdit(before, to, false)
+        : listSelectionTabEdit(before, from, to, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    expect(outline(moved)).toBe('list[item(p:"a", list[item(p:"b", html)])]');
+    expect(blockValues(before)).toEqual(["\t<pre>\nx\n</pre>"]);
+    expect(blockValues(moved)).toEqual(["  <pre>\nx\n</pre>"]);
+    expect(moved.slice(edit.map(from), edit.map(to))).toBe("b");
+  });
 }
 
 // A moved line outside code and HTML holds no content in its leading spaces and tabs: CommonMark

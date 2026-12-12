@@ -1,4 +1,4 @@
-import { type Block, boxBlocks, lineStart, type SourceEdit } from "./textarea-list-source";
+import { type Block, boxBlocks, columns, lineStart, type SourceEdit } from "./textarea-list-source";
 
 /**
  * The read-back each plan of a list key passes before the key writes it (`readsBack`): Tab and
@@ -43,11 +43,26 @@ interface ReadBlock {
   readonly holder: ReadBlock | undefined;
 }
 
-/** What `node`, a block that holds no other, reads as wherever it stands: its kind and its words,
- *  with a line break inside the words read as the space the Proof editor holds there, so a line
- *  that a key puts on the line before it, as `itemOpening` puts an item's words on its marker
- *  line, keeps its words. */
-function leafReading(node: Block): string {
+/** What `node`, a block that holds no other and starts at `start` in `text`, reads as wherever it
+ *  stands: its kind and its words, with a line break inside the words read as the space the Proof
+ *  editor holds there, so a line that a key puts on the line before it, as `itemOpening` puts an
+ *  item's words on its marker line, keeps its words. An HTML block's value opens with its first
+ *  line's indent past the content column of the item that holds it, which CommonMark reads only as
+ *  columns: that indent reads as its width, tabs expanded from the column the block starts at in
+ *  its line, which mdast's column does not count, and the rest of the value as written, so a key
+ *  that writes that indent as spaces at its new place keeps the block, and one that changes a
+ *  later line's tab or the tag does not. */
+function leafReading(text: string, node: Block, start: number): string {
+  if (node.type === "html") {
+    const indent = /^[ \t]*/.exec(node.value)?.[0] ?? "";
+    const column = columns(text.slice(lineStart(text, start), start));
+    const width = columns(indent, column) - column;
+    return JSON.stringify({
+      indent: width,
+      type: node.type,
+      value: node.value.slice(indent.length),
+    });
+  }
   return JSON.stringify(node, function (this: { readonly type?: unknown }, key: string, value) {
     if (key === "position") return undefined;
     if (key !== "value" || this.type !== "text" || typeof value !== "string") return value;
@@ -80,7 +95,13 @@ function outline(text: string): readonly ReadBlock[] | undefined {
         read.push(block);
         if (!visit(node.children, block, false)) return false;
       } else {
-        read.push({ at: start, end, holder, holds: false, reading: leafReading(node) });
+        read.push({
+          at: start,
+          end,
+          holder,
+          holds: false,
+          reading: leafReading(text, node, start),
+        });
       }
     }
     return true;
@@ -115,9 +136,10 @@ function placeAfter(edits: readonly SourceEdit[]): (offset: number) => number {
  *  quote a line earlier, also where the key takes an empty item's marker off that line; and any
  *  other block by the line it starts on, where a block must start once the edits are made, as
  *  CommonMark starts no two such blocks on one line. Each block must read as it did, with its kind
- *  and words, and stand right in the item or quote that its holder became, or at the top level
- *  where it stood there: a list, or an item or a quote, that moved blocks enter or leave does not
- *  count as changed for that. Each block of `moved`, which the plan names by where it starts
+ *  and words, an HTML block's opening indent by its width (`leafReading`), and stand right in the
+ *  item or quote that its holder became, or at the top level where it stood there: a list, or an
+ *  item or a quote, that moved blocks enter or leave does not count as changed for that. Each
+ *  block of `moved`, which the plan names by where it starts
  *  before the key, as an item does and each of its blocks, stands where the plan puts it instead
  *  (`Destination`), one level from where it stood: out of the item that held it, or into an item
  *  that stood beside it; where it goes, it is no block, nor is any block it holds, as a task's box

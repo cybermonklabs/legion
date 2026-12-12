@@ -13,6 +13,7 @@ import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
   blankStart,
+  blockEnd,
   blockLines,
   boxBlocks,
   caretLineItem,
@@ -44,7 +45,7 @@ import {
   quotePrefixLength,
   type SourceEdit,
   TABLES,
-  verbatimIndent,
+  verbatimColumn,
 } from "./textarea-list-source";
 
 /**
@@ -72,11 +73,11 @@ function holdsQuotes(line: string, quotes: number, prefixEnd: number): boolean {
  *  after the marker line's quotes where it lacks them. Where it holds words, those lines go on
  *  with its paragraph and stay. A later line at or past the content column moves right by
  *  `shift` (`shiftLine`): a line whose leading spaces and tabs are content of code or of an HTML
- *  block that CommonMark keeps as written (`verbatimIndent` of `blocks`, the item's blocks) keeps
- *  every byte past that column, a line of only spaces or tabs among them too, and any other
- *  line's whole indent is written as spaces at its old column plus `shift`. Any other blank line
- *  stays, and so does a lazy line after a line at the content column: it continues the paragraph
- *  that line opens. */
+ *  block that CommonMark keeps as written keeps every byte past that block's column
+ *  (`verbatimColumn` of `blocks`, the item's blocks), a line of only spaces or tabs among them
+ *  too, and any other line's whole indent is written as spaces at its old column plus `shift`.
+ *  Any other blank line stays, and so does a lazy line after a line at the content column: it
+ *  continues the paragraph that line opens. */
 function shiftLaterLines(
   text: string,
   head: ListMarker,
@@ -90,7 +91,7 @@ function shiftLaterLines(
 ): void {
   const content = contentIndent(head);
   const markerLineStart = head.at - head.indentEnd;
-  const verbatim = verbatimIndent(blocks);
+  const verbatim = verbatimColumn(text, blocks, content, quotes);
   let lazy = blankLine;
   let at = text.indexOf("\n", after) + 1;
   while (at > 0 && at < end) {
@@ -115,9 +116,9 @@ function shiftLaterLines(
       lazy = false;
       if (shift > 0 && indent.indent >= content) {
         // A line of only spaces or tabs moves only where they are content of code or HTML.
-        const kept = verbatim(at, indent.indentEnd);
-        if (kept || !blank) {
-          shiftLine(line, indent, at, shift, kept ? content : indent.indent, edits);
+        const boundary = verbatim(at, indent.indentEnd);
+        if (boundary !== undefined || !blank) {
+          shiftLine(line, indent, at, shift, boundary ?? indent.indent, edits);
         }
       }
     }
@@ -841,7 +842,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const located = newlineItem(text, caret);
   if (located === undefined) return undefined;
   const { found, head, lead, nodes, offset, paragraph, start, tree } = located;
-  const end = found.item.position?.end.offset;
+  const end = blockEnd(text, found.item);
   if (end === undefined) return undefined;
   if (head.empty && end <= head.end) return emptyItemEdit(text, start, caret, found, head);
   const words = head.at + head.token.length + head.padding.length;
@@ -1071,7 +1072,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     const width = markerWidth(token, padding, column);
     const list =
       sublist === undefined || box !== undefined ? undefined : sublistAt(found.item, sublist.at);
-    const listEnd = list?.position?.end.offset;
+    const listEnd = list === undefined ? undefined : blockEnd(text, list);
     if (sublist !== undefined && list !== undefined && listEnd !== undefined) {
       const line = `\n${lead}${token}${" ".repeat(width - token.length)}`;
       edits.push({ end: sublist.at, start: split, text: line });
@@ -1079,7 +1080,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       const content = column + width;
       for (const [index, item] of list.children.entries()) {
         const itemHead = marker(text, item, found.quotes);
-        const itemEnd = item.position?.end.offset;
+        const itemEnd = blockEnd(text, item);
         if (itemHead === undefined || itemEnd === undefined) return undefined;
         if (index === 0) {
           // The first item's marker follows the new marker on its line; its later lines move as

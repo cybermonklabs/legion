@@ -6,7 +6,8 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
  * How a test reads the list items CommonMark finds in Markdown, from the tree
  * `mdast-util-from-markdown` builds, and with `gfmTree` and `gfmItems` GitHub's task items too, so
  * that every test that reads them names an item by the same words. `paragraphWords`, `blockWords`
- * and `firstItem` read the words and blocks of a tree each test parses with its own options.
+ * and `firstItem` read the words and blocks of a tree each test parses with its own options, and
+ * `codeValues` and `blockValues` the code and HTML that CommonMark reads in Markdown.
  */
 
 /** A node of the tree `fromMarkdown` builds, as far as a list reader looks into it. */
@@ -33,6 +34,25 @@ export function blockWords(node: MarkdownNode | undefined): string[] {
   return (node?.children ?? []).map((block) =>
     block.type === "paragraph" ? paragraphWords(block) : block.type
   );
+}
+
+/** The value of each node in the tree of `node` whose kind `kinds` names, in document order. */
+function nodeValues(node: MarkdownNode, kinds: readonly string[]): readonly string[] {
+  return kinds.includes(node.type)
+    ? [node.value ?? ""]
+    : (node.children ?? []).flatMap((child) => nodeValues(child, kinds));
+}
+
+/** The code of each code block, fenced or indented, that CommonMark reads in `markdown`, in
+ *  document order. */
+export function codeValues(markdown: string): readonly string[] {
+  return nodeValues(fromMarkdown(markdown), ["code"]);
+}
+
+/** The code of each code block and the HTML of each HTML node that CommonMark reads in
+ *  `markdown`, in document order. */
+export function blockValues(markdown: string): readonly string[] {
+  return nodeValues(fromMarkdown(markdown), ["code", "html"]);
 }
 
 /** The first list item in document order in the tree of `node`, `node` itself included, that

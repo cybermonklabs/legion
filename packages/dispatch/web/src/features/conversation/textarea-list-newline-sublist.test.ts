@@ -7,11 +7,11 @@
 import { expect, test } from "bun:test";
 
 import {
+  blockValues,
   firstItem,
   gfmItems,
   gfmTree,
   itemWords,
-  type MarkdownNode,
 } from "../../__tests__/markdown-list-items";
 import { listBlocks, pressNewline, typeMore } from "./textarea-list-fixture";
 import { listTypingEdit } from "./textarea-list-typing";
@@ -101,24 +101,15 @@ for (const [before, after, caret, items] of [
   });
 }
 
-/** The value of each code block and each HTML node GFM reads in `markdown`, in document order. */
-function blockValues(markdown: string): readonly string[] {
-  const visit = (node: MarkdownNode): readonly string[] =>
-    node.type === "code" || node.type === "html"
-      ? [node.value ?? ""]
-      : (node.children ?? []).flatMap(visit);
-  return visit(gfmTree(markdown));
-}
-
 // A line of only spaces or tabs inside code, or inside an HTML block that a blank line does not
 // end, as a `<pre>`, is a line of that block: its columns past the block's column are the block's.
 // So where a wider number moves the item's later lines right, that line moves with the block's
-// other lines, and each line of the block after its first keeps every byte past the item's content
-// column, a tab included, so the block keeps its code or HTML. A tab that the content column cuts
-// through keeps its columns past it as spaces. A line of only spaces or tabs anywhere else, one
-// that ends a `<div>` block included, is a blank line and stays as it is. A split inside the
-// words, before `at`, and one at their end move the later lines alike; the caret ends after the
-// new item's marker.
+// other lines, and each line of the block after its first keeps every byte past the block's own
+// column, here the item's content column, where the fence and the `<pre>` stand, a tab included,
+// so the block keeps its code or HTML. A tab that the column cuts through keeps its columns past
+// it as spaces. A line of only spaces or tabs anywhere else, one that ends a `<div>` block
+// included, is a blank line and stays as it is. A split inside the words, before `at`, and one at
+// their end move the later lines alike; the caret ends after the new item's marker.
 for (const [before, at, after, caret, values, blocks] of [
   [
     "9. Alpha\n\n   ```\n   x\n      \n   ```",
@@ -177,6 +168,30 @@ for (const [before, at, after, caret, values, blocks] of [
     [["Al"], ["pha", "code"]],
   ],
   [
+    "9. Alpha\n\n   ```\n   x\n   \t```",
+    "\n",
+    "9. Alpha\n\n10. \n    ```\n    x\n     ```",
+    14,
+    ["x"],
+    [["Alpha"], ["code"]],
+  ],
+  [
+    "9. a\n\t- c\n\t\t- d\n\n\t\t  ```\n\t\t  x\n\t\t  ```",
+    "\n",
+    "9. a\n10. \n     - c\n         - d\n\n           ```\n           x\n           ```",
+    9,
+    ["x"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n     ```\n   \tx\n     ```",
+    "\n",
+    "9. a\n10. \n      ```\n     x\n      ```",
+    9,
+    ["x"],
+    [["a"], ["code"]],
+  ],
+  [
     "> 9. Alpha\n>\n>    ```\n>    x\n>       \n>    ```",
     "pha",
     "> 9. Al\n> 10. pha\n>\n>     ```\n>     x\n>        \n>     ```",
@@ -208,6 +223,19 @@ for (const [before, at, after, caret, values, blocks] of [
     expect(listBlocks(after, blocks[0][0])).toEqual(blocks);
   });
 }
+
+// An HTML block's first line holds none of its HTML in its indent: that indent is written as
+// spaces at its old column plus a wider number's width, so the block stays an HTML block, where a
+// tab kept there would reach the next tab stop and make it indented code. The HTML's value keeps
+// that line's own indent past the item's content column, a space where it was a tab.
+test("the newline key keeps an HTML block whose first line holds a tab an HTML block", () => {
+  const before = "9. a\n   \t<pre>\n   x\n   </pre>";
+  const after = "9. a\n10. \n     <pre>\n    x\n    </pre>";
+  expect(pressNewline(before, before.indexOf("\n"))).toEqual({ caret: 9, text: after });
+  expect(blockValues(before)).toEqual(["\t<pre>\nx\n</pre>"]);
+  expect(blockValues(after)).toEqual([" <pre>\nx\n</pre>"]);
+  expect(listBlocks(after, "a")).toEqual([["a"], ["html"]]);
+});
 
 // The lines an item reads lazily right after its marker line, left of its content column or short
 // of its quotes, would fall out of the list after the new item's marker line, which holds no
