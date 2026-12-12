@@ -50,6 +50,7 @@ It changes the root spec only where it changes the Summary, a requirement, a che
 ## Your GitHub writes
 
 Your `gh` writes tree CI re-runs, eligible side-PR merges, enqueues, dequeues or disarms (below), and pull request comments.
+Run a deployment's merge route for an eligible side PR (below, step 5), with the GitHub writes it makes, a pull request body among them.
 Other unavailable writes are findings, as below.
 
 Pass `-f owner=<owner>` to `gh api graphql`, even for node-ID-only mutations.
@@ -85,8 +86,11 @@ The controller holds no merge or enqueue: it writes its request, or a person's i
    Else wait as step 3 says.
 
 3. Read escaped base rules, classic protection and head checks (all check-run and commit-status pages, 100/page) per `skill://legion-worker/references/merge-gate.md`.
-   Read `allow_squash_merge` and `squash_merge_commit_message` (`gh api repos/<owner>/<repo>`).
-   On a `merge_queue` base with `COMMIT_MESSAGES`, enqueue nothing and open a root `dispatch ask`: only a person changes it.
+   From the base rules, take each `pull_request` rule's `allowed_merge_methods`, any `required_linear_history` rule and any `merge_queue` rule's `merge_method`.
+   Read `allow_squash_merge`, `allow_merge_commit` and `allow_rebase_merge` (`gh api repos/<owner>/<repo>`).
+   A `merge_queue` base merges by its `merge_queue` rule's `merge_method`, and `squash_merge_commit_message` applies only when that method is `SQUASH`.
+   Enqueue on every queue merge method (`MERGE`, `SQUASH`, `REBASE`) and every squash message setting (`COMMIT_MESSAGES`, `PR_BODY`, `BLANK`), change no pull request body for them, and ask no person about either setting.
+   A restriction the deployment's instructions give for the base repository, a person's approval before a merge among them, blocks merging and enqueueing until it is met.
    On a non-queue base, pending, missing or failed required checks or unmet rules block merging.
    Wait for subscribed PR events, then restart step 1.
    Ignore `.checks` events whose `sha` differs from `<head sha>`.
@@ -96,13 +100,19 @@ The controller holds no merge or enqueue: it writes its request, or a person's i
    A changed head restarts step 1.
    A held or unread window permits neither merge nor enqueue.
 
-5. On a merge-queue base, post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` with `gh api graphql -f owner=<owner>`.
-   Otherwise, require `MERGEABLE` and `allow_squash_merge: true`.
-   Post `mergePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>, mergeMethod: SQUASH, commitHeadline: "<title> (#<n>)", commitBody: ""})` with `gh api graphql -f owner=<owner>`.
+5. Where the deployment's instructions give a merge route for the base repository (for example a script that enqueues), also one they write for the merger, run that route for this step's write in place of the `enqueuePullRequest` or `mergePullRequest` call below, with the GitHub writes the route itself makes.
+   Start it only once steps 1 to 4 pass: its conditions add to theirs and replace none, and steps 6 and 7 follow it.
+   When the route refuses or fails, post neither call below: its failure is a refusal under "Your GitHub writes".
+   On the calls below, write no pull request body: only a deployment's route writes one, as its own write.
+   On a merge-queue base, post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` with `gh api graphql -f owner=<owner>`.
+   Otherwise, require `MERGEABLE`.
+   `<method>` is the first of `SQUASH`, `MERGE` and `REBASE` that both its repository setting (`allow_squash_merge`, `allow_merge_commit`, `allow_rebase_merge`) and the `allowed_merge_methods` of each `pull_request` rule of the base (in lower case: `squash`, `merge`, `rebase`) permit.
+   A `required_linear_history` rule of the base rules out `MERGE`.
+   Where no method is permitted, merge nothing and open a `dispatch ask` on the root for a repository setting; ask for a setting in no other case.
+   Post `mergePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>, mergeMethod: <method>, commitHeadline: "<title> (#<n>)", commitBody: ""})` with `gh api graphql -f owner=<owner>`.
    Use the PR's key-free title without issue keys or session trailers.
    Never run `gh pr merge`, whatever `autoMergeAllowed` says.
    An `errors` array is a refusal under "Your GitHub writes".
-   Ask for a repository setting only when the permitted route requires it.
 
 6. Read again (`state`, `mergedAt`, `headRefOid`, `mergeQueueEntry`, `autoMergeRequest`).
    `MERGED` ends the procedure.
