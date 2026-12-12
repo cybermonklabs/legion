@@ -1,26 +1,26 @@
 {
-  "description": "A settle's request: the reservation's publication id and what the publish's acknowledgement said.",
+  "description": "A settle's request: the reservation's publication id, the instance its counted reservation answered, and what the publish's acknowledgement said.",
   "type": "CatchupSettleRequest",
   "valid": [
     {
       "name": "stored",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"stored\"}"
     },
     {
       "name": "uncertain",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"uncertain\"}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"uncertain\"}"
     },
     {
       "name": "refused",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"refused\"}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"refused\"}"
     },
     {
       "name": "not_captured",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"not_captured\"}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"not_captured\"}"
     },
     {
       "name": "duplicate",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"duplicate\"}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"duplicate\"}"
     }
   ],
   "refused": [
@@ -38,39 +38,51 @@
     },
     {
       "name": "two JSON values",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"} {}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"stored\"} {}"
     },
     {
       "name": "no request id",
-      "value": "{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+      "value": "{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"stored\"}"
     },
     {
       "name": "a request id of 31 characters",
-      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"stored\"}"
     },
     {
       "name": "a request id in upper case",
-      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"stored\"}"
     },
     {
       "name": "a request id that is a number",
-      "value": "{\"request_id\":1,\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+      "value": "{\"request_id\":1,\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"stored\"}"
     },
     {
       "name": "a request id of null",
-      "value": "{\"request_id\":null,\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+      "value": "{\"request_id\":null,\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"stored\"}"
     },
     {
       "name": "a request id with an escaped lone surrogate",
-      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"stored\"}"
     },
     {
       "name": "an unknown outcome",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"lost\"}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\",\"outcome\":\"lost\"}"
     },
     {
       "name": "no outcome",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\"}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"fedcba9876543210fedcba9876543210\"}"
+    },
+    {
+      "name": "no instance",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"outcome\":\"stored\"}"
+    },
+    {
+      "name": "an instance in upper case",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":\"FEDCBA9876543210FEDCBA9876543210\",\"outcome\":\"stored\"}"
+    },
+    {
+      "name": "an instance of null",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"publication_id\":\"00112233445566778899aabbccddeeff\",\"instance\":null,\"outcome\":\"stored\"}"
     }
   ]
 }

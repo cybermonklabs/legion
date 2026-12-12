@@ -1,0 +1,61 @@
+{
+  "description": "The creation record that step 2 stores in a head key that holds no value, {\"v\":1,\"create\":true}, which never takes effect, and the collection record of an abandoned creation, with collect; at most CatchupContextCreationMaxBytes encoded. It refuses a field it does not know and any other v.",
+  "type": "CatchupContextCreation",
+  "valid": [
+    {
+      "name": "a creation record",
+      "value": "{\"v\":1,\"create\":true}"
+    },
+    {
+      "name": "the collection record of an abandoned creation",
+      "value": "{\"v\":1,\"create\":true,\"collect\":{\"keys\":2}}"
+    },
+    {
+      "name": "white space between members",
+      "value": "{ \"v\": 1, \"create\": true }",
+      "encoded": "{\"v\":1,\"create\":true}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "no v",
+      "value": "{\"create\":true}"
+    },
+    {
+      "name": "v 2",
+      "value": "{\"v\":2,\"create\":true}"
+    },
+    {
+      "name": "no create",
+      "value": "{\"v\":1}"
+    },
+    {
+      "name": "create false",
+      "value": "{\"v\":1,\"create\":false}"
+    },
+    {
+      "name": "create \"true\"",
+      "value": "{\"v\":1,\"create\":\"true\"}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"v\":1,\"create\":true,\"later\":1}"
+    },
+    {
+      "name": "a head's member",
+      "value": "{\"v\":1,\"create\":true,\"parts\":1}"
+    },
+    {
+      "name": "a collection of a negative count",
+      "value": "{\"v\":1,\"create\":true,\"collect\":{\"keys\":-1}}"
+    },
+    {
+      "name": "an encoding one byte past CatchupContextCreationMaxBytes",
+      "value": "{\"v\":1,\"create\":true,\"collect\":{\"keys\":2}                    }"
+    }
+  ]
+}

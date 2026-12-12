@@ -1,14 +1,18 @@
 {
-  "description": "One sender's budget: its balance, when it was refilled to, and the reservations it holds, each publication once; at most CatchupBudgetRecordMaxBytes encoded.",
+  "description": "One sender's budget: its balance b, the time t it is refilled to in microseconds since 1970 UTC, and one entry for each reservation that holds a charge, each key digest once: k, the digest CatchupBudgetKeyDigest builds of the sending session and the publication id, i, the instance, and the time it was made under o while it is open or c once it is charged; at most CatchupBudgetRecordMaxBytes encoded.",
   "type": "CatchupBudgetRecord",
   "valid": [
     {
-      "name": "two reservations",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}]}"
+      "name": "an open entry and a charged one",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"o\":1765530000500000},{\"k\":\"0225afe87b25ea7a09e7928caacdda0a999fd88edd92bae50ac0e97dc4d8012b\",\"i\":\"fedcba9876543210fedcba9876543210\",\"c\":1765529820123456}]}"
     },
     {
       "name": "an empty budget holding nothing",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":0,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[]}"
+      "value": "{\"v\":1,\"b\":0,\"t\":1765530000500000,\"e\":[]}"
+    },
+    {
+      "name": "the largest balance",
+      "value": "{\"v\":1,\"b\":2000,\"t\":9007199254740991,\"e\":[]}"
     }
   ],
   "refused": [
@@ -17,36 +21,107 @@
       "value": "{"
     },
     {
-      "name": "no protocol",
-      "value": "{\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}]}"
+      "name": "no v",
+      "value": "{\"b\":5,\"t\":1765530000500000,\"e\":[]}"
     },
     {
-      "name": "protocol 2",
-      "value": "{\"protocol\":2,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}]}"
+      "name": "v 2",
+      "value": "{\"v\":2,\"b\":5,\"t\":1765530000500000,\"e\":[]}"
     },
     {
-      "name": "protocol \"1\"",
-      "value": "{\"protocol\":\"1\",\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}]}"
+      "name": "v \"1\"",
+      "value": "{\"v\":\"1\",\"b\":5,\"t\":1765530000500000,\"e\":[]}"
+    },
+    {
+      "name": "protocol in place of v",
+      "value": "{\"protocol\":1,\"b\":5,\"t\":1765530000500000,\"e\":[]}"
     },
     {
       "name": "a field the decoder does not know",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}],\"later\":1}"
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[],\"later\":1}"
     },
     {
-      "name": "a publication reserved twice",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"}]}"
+      "name": "the record of one version earlier, which held the session and each publication id",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"}]}"
     },
     {
-      "name": "a charge of 0",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":0,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"}]}"
+      "name": "no entry list",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000}"
     },
     {
-      "name": "a reservation with a field it does not know",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":58,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\",\"later\":1}]}"
+      "name": "a key held twice",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"o\":1765530000500000},{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"fedcba9876543210fedcba9876543210\",\"c\":1765529820123456}]}"
+    },
+    {
+      "name": "an entry both open and charged",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"o\":1765530000500000,\"c\":1765530000500000}]}"
+    },
+    {
+      "name": "an entry neither open nor charged",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\"}]}"
+    },
+    {
+      "name": "an entry with a field it does not know",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"o\":1765530000500000,\"p\":\"00112233445566778899aabbccddeeff\"}]}"
+    },
+    {
+      "name": "an entry with no instance",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"o\":1765530000500000}]}"
+    },
+    {
+      "name": "an instance in upper case",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899AABBCCDDEEFF\",\"o\":1765530000500000}]}"
+    },
+    {
+      "name": "a key digest of 63 characters",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"o\":1765530000500000}]}"
+    },
+    {
+      "name": "a balance past the largest burst",
+      "value": "{\"v\":1,\"b\":2001,\"t\":1765530000500000,\"e\":[]}"
     },
     {
       "name": "a balance of -1",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"balance\":-1,\"refilled_at\":\"2026-12-12T09:30:00.5Z\",\"reservations\":[{\"publication_id\":\"00112233445566778899aabbccddeeff\",\"charge\":1,\"reserved_at\":\"2026-12-12T09:30:00.5Z\"},{\"publication_id\":\"fedcba9876543210fedcba9876543210\",\"charge\":1,\"reserved_at\":\"2026-12-11T22:37:00.123456789Z\"}]}"
+      "value": "{\"v\":1,\"b\":-1,\"t\":1765530000500000,\"e\":[]}"
+    },
+    {
+      "name": "a refill time with a fraction",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000.5,\"e\":[]}"
+    },
+    {
+      "name": "a refill time in RFC 3339",
+      "value": "{\"v\":1,\"b\":5,\"t\":\"2026-12-12T09:30:00.5Z\",\"e\":[]}"
+    },
+    {
+      "name": "a time made past the largest number",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"o\":9007199254740992}]}"
+    }
+  ],
+  "builders": [
+    {
+      "fn": "CatchupBudgetKeyDigest",
+      "args": ["ses_a", "00112233445566778899aabbccddeeff"],
+      "want": "f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436"
+    },
+    {
+      "fn": "CatchupBudgetKeyDigest",
+      "args": ["ses_a", "msg-id:é-12"],
+      "want": "0225afe87b25ea7a09e7928caacdda0a999fd88edd92bae50ac0e97dc4d8012b"
+    },
+    {
+      "fn": "CatchupBudgetKeyDigest",
+      "args": ["", "00112233445566778899aabbccddeeff"],
+      "want": null
+    },
+    {
+      "fn": "CatchupBudgetKeyDigest",
+      "args": ["ses a", "00112233445566778899aabbccddeeff"],
+      "want": null
+    },
+    {
+      "fn": "CatchupBudgetKeyDigest",
+      "args": ["ses_a", ""],
+      "want": null
     }
   ]
 }
