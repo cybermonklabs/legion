@@ -635,11 +635,11 @@ func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string
 
 // Push delivers a push of pull request n to head. GitHub takes a pushed pull request out of the
 // merge queue, so a push of a queued one changes the fake's queue too and drives the refresh its
-// event requests (Refresh).
+// event requests (refresh).
 func (h *Harness) Push(n int, head string) {
 	h.t.Helper()
 	if h.PushUnread(n, head) {
-		h.Refresh()
+		h.refresh()
 	}
 }
 
@@ -658,7 +658,7 @@ func (h *Harness) PushUnread(n int, head string) bool {
 }
 
 // Enqueue and Dequeue change the authoritative fake first, deliver the queue invalidation,
-// then drive the same queue refresh the reconcile runner drives on its dedicated wake (Refresh).
+// then drive the same queue refresh the reconcile runner drives on its dedicated wake (refresh).
 // Enqueue answers the head of the merge group the fake's queue reports for n (queueGroupHead).
 func (h *Harness) Enqueue(n int) string {
 	h.queue(n, true)
@@ -728,12 +728,12 @@ func (h *Harness) Retitle(n int, title string, labels ...string) {
 // Approve is alice's approval of pull request n at commit, alice an account that can write to
 // Repo. The fake GitHub holds it first, as alice's latest opinion with write access; then its
 // review event is delivered, which counts for nothing alone, since an event does not prove write
-// access; then the refresh that event requests reads the writers' reviews (Refresh), and that read
+// access; then the refresh that event requests reads the writers' reviews (refresh), and that read
 // alone makes the approval count.
 func (h *Harness) Approve(n int, commit string) {
 	h.t.Helper()
 	h.ApproveUnread(n, commit)
-	h.Refresh()
+	h.refresh()
 }
 
 // ApproveUnread is Approve with no refresh: the fake GitHub holds the approval and its event is
@@ -754,6 +754,15 @@ func (h *Harness) ApproveUnread(n int, commit string) {
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": strconv.Itoa(n), "author": "alice", "review_id": strconv.Itoa(id),
 		"state": "approved", "commit_id": commit, "head_sha": commit, "submitted_at": at.Format(time.RFC3339Nano)})
+}
+
+// Refresh is the reconcile's refresh (refresh) for a test that delivered events with no refresh
+// (ApproveUnread, PushUnread, MoveUnread): one refresh reads what they all left due, as the
+// reconcile's runner, which refreshes at most once each wake gap and keeps a wake that arrives
+// during a refresh, reads together every approval the wakes before it left due.
+func (h *Harness) Refresh() {
+	h.t.Helper()
+	h.refresh()
 }
 
 // Dismiss delivers the dismissal of pull request n's last approval, which the fake GitHub holds
@@ -876,17 +885,14 @@ func (h *Harness) Reconcile() {
 	}
 }
 
-// Refresh does what the reconcile's runner (delivery.WindowReconcile.Run) does on a wake of
+// refresh does what the reconcile's runner (delivery.WindowReconcile.Run) does on a wake of
 // delivery.MergeWindowRefreshChannel, which a queue move, a submitted approval or request for
 // changes and a dismissal notify: one WindowReconcile.Refresh, which reads what those events left
 // due, the merge queue and the writers' reviews of each pull request that holds an approval no
 // such read has answered, or an approval and an approval history an event overtook, and nothing
-// else. The runner makes that refresh under its lease; the harness runs no runner, so its events
-// drive it here. A test calls it after events delivered with no refresh (ApproveUnread,
-// PushUnread, MoveUnread) to read what they left due in one refresh, as the runner, which
-// refreshes at most once each wake gap and keeps a wake that arrives during a refresh, reads
-// together every approval the wakes before it left due.
-func (h *Harness) Refresh() {
+// else. It is the harness's one call of the reconcile's refresh, which the runner makes under its
+// lease; the harness runs no runner, so its events drive it here.
+func (h *Harness) refresh() {
 	h.t.Helper()
 	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context()); err != nil {
 		h.t.Fatalf("refresh the window's reads: %v", err)
