@@ -19,7 +19,8 @@ import (
 // A context's work runs one item at a time, in order: one copy or gap is with the host, or one
 // position write is in flight, and the next waits for it. So a receipt is durable before the next
 // message counts as received, and a reset of the view (a new registration, a replaced stream)
-// never meets a copy of the view it replaces.
+// never meets a copy of the view it replaces. Each role mailbox the context holds runs its own
+// items the same way, beside the context's, and its receipts one at a time (machine_roles.go).
 
 const (
 	// DefaultHeartbeat is the tail check's period when Periods.Heartbeat is zero.
@@ -31,6 +32,8 @@ const (
 	// DefaultReadBound and DefaultClockSkew are the catch-up service's D and S defaults.
 	DefaultReadBound = 5 * time.Minute
 	DefaultClockSkew = 5 * time.Minute
+	// DefaultRoleAnswer is Periods.RoleAnswer when it is zero.
+	DefaultRoleAnswer = 10 * time.Second
 
 	// repeatsFlush is how soon a raised repeats count is durable with no later mail.
 	repeatsFlush = time.Second
@@ -92,6 +95,25 @@ type ContextConfig struct {
 	// context with a position whose activation point is unknown reads its merged view, which also
 	// holds every copy of its own mailbox, until it passes its next activation marker.
 	Activated bool
+	// Roles are the role leases the context holds, whose role mailboxes it reads.
+	Roles []HeldRole
+}
+
+// HeldRole is a role lease a context holds, whose holder is the machine's session: the role, the
+// lease's epoch pair (the holder generation, then the count), and the committed role position of
+// each of its projects, as the claim answer names them. Each project's role mailbox is
+// native.RoleMailboxSubject(project, role).
+type HeldRole struct {
+	Role             string
+	HolderGeneration uint64
+	HolderEpoch      uint64
+	Projects         []RoleProject
+}
+
+// RoleProject is one project of a held role and the project's committed role position.
+type RoleProject struct {
+	Project  string
+	Position uint64
 }
 
 // Periods are the machine's waits.
@@ -105,6 +127,10 @@ type Periods struct {
 	// answers wait or error, a position write or a request that failed), and the least wait an
 	// answer's retry_after_ms can ask for. Zero is DefaultRetry.
 	Retry time.Duration
+	// RoleAnswer is the wait for a role receipt's or a lease read's answer: a receipt with no
+	// answer after it has an unknown result, which a lease read resolves, and a lease read with
+	// none is read again. Zero is DefaultRoleAnswer.
+	RoleAnswer time.Duration
 }
 
 // RetentionRule is the catch-up service's rule for a session mailbox's retention gap: a read that
@@ -196,6 +222,11 @@ type contextState struct {
 	writeHold   bool
 	writeQueued bool
 	writes      uint64
+
+	// roles are the role leases the context holds, by role name in order, and attempts numbers
+	// each role receipt and lease read the context sends.
+	roles    []*roleState
+	attempts uint64
 }
 
 // activation is what the machine knows of a context's activation point: known with its point, or
@@ -348,13 +379,20 @@ func NewMachine(cfg Config) (*Machine, error) {
 		if _, dup := m.contexts[c.id]; dup {
 			return nil, fmt.Errorf("nativeclient: context %s is named twice", c.id)
 		}
+		for _, r := range c.roles {
+			for _, mb := range r.mailboxes {
+				if other := m.roleMailboxHolder(mb.subject); other != nil {
+					return nil, fmt.Errorf("nativeclient: role mailbox %s is held by contexts %s and %s", mb.subject, other.id, c.id)
+				}
+			}
+		}
 		m.contexts[c.id] = c
 	}
 	return m, nil
 }
 
 func withDefaults(p Periods) (Periods, error) {
-	if p.Heartbeat < 0 || p.CatchupAnswer < 0 || p.Retry < 0 {
+	if p.Heartbeat < 0 || p.CatchupAnswer < 0 || p.Retry < 0 || p.RoleAnswer < 0 {
 		return p, errors.New("nativeclient: a period is negative")
 	}
 	if p.Heartbeat == 0 {
@@ -365,6 +403,9 @@ func withDefaults(p Periods) (Periods, error) {
 	}
 	if p.Retry == 0 {
 		p.Retry = DefaultRetry
+	}
+	if p.RoleAnswer == 0 {
+		p.RoleAnswer = DefaultRoleAnswer
 	}
 	return p, nil
 }
@@ -414,6 +455,16 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 		c.pos = *p
 		c.written = *p
 	}
+	for _, h := range cc.Roles {
+		if c.role(h.Role) != nil {
+			return nil, fmt.Errorf("nativeclient: context %s holds role %q twice", cc.ID, h.Role)
+		}
+		r, err := newRoleState(h)
+		if err != nil {
+			return nil, fmt.Errorf("nativeclient: context %s: %w", cc.ID, err)
+		}
+		c.addRole(r)
+	}
 	return c, nil
 }
 
@@ -446,6 +497,12 @@ func (m *Machine) Step(in Input) []Effect {
 		m.positionWritten(c, in.Write)
 	case PositionWriteFailed:
 		m.positionWriteFailed(c, now, in.Write)
+	case RoleHeld:
+		m.roleHeld(c, now, in.Role)
+	case ReceiptAnswer:
+		m.receiptAnswer(c, now, in)
+	case LeaseAnswer:
+		m.leaseAnswer(c, now, in)
 	case TimerFired:
 		m.timerFired(c, now, in.Timer)
 	}
@@ -515,13 +572,19 @@ func (m *Machine) count(c *contextState, reason, detail string) {
 }
 
 func (m *Machine) arm(c *contextState, kind TimerKind, at time.Time) {
-	t := Timer{Kind: kind, Context: c.id}
+	m.armTimer(Timer{Kind: kind, Context: c.id}, at)
+}
+
+func (m *Machine) disarm(c *contextState, kind TimerKind) {
+	m.disarmTimer(Timer{Kind: kind, Context: c.id})
+}
+
+func (m *Machine) armTimer(t Timer, at time.Time) {
 	m.armed[t] = at
 	m.emit(Arm{Timer: t, At: at})
 }
 
-func (m *Machine) disarm(c *contextState, kind TimerKind) {
-	t := Timer{Kind: kind, Context: c.id}
+func (m *Machine) disarmTimer(t Timer) {
 	if _, ok := m.armed[t]; ok {
 		delete(m.armed, t)
 		m.emit(Disarm{Timer: t})
@@ -548,6 +611,10 @@ func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {
 		return
 	}
 	delete(m.armed, t)
+	if t.Mailbox != "" {
+		m.roleTimerFired(c, now, t)
+		return
+	}
 	switch t.Kind {
 	case TimerHeartbeat:
 		m.heartbeat(c, now)

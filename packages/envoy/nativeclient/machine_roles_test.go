@@ -1,0 +1,564 @@
+package nativeclient_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+// The role adapter's tests: each case of libs-v-role-retention (committed role position 10 unless
+// a case says otherwise) and case 6 of libs-v-frame-identity, driven through the role rig's
+// role-service and host stand-ins.
+
+// retryThenCommit plays the receipt half of cases 1 and 2 on receipt s of 30: the role service
+// answers it with a retry, live copy 40 arrives and is handled while 30 is pending, the same
+// receipt of 30 goes again after the retry's interval, and the service commits 30 and then 40.
+func (r *roleRig) retryThenCommit(s nativeclient.SendReceipt) {
+	r.t.Helper()
+	effects := r.answer(s, retry(30, 1500))
+	none[nativeclient.SendReceipt](r.t, effects)
+	at := r.armedAt(effects, nativeclient.TimerReceipt)
+	if !at.Equal(r.now.Add(1500 * time.Millisecond)) {
+		r.t.Fatalf("the retry is armed at %s, want after its retry_after_ms", at)
+	}
+	r.handled40()
+	again := r.wantReceipt(r.fireRole(nativeclient.TimerReceipt, at), 30)
+	if again.Attempt == s.Attempt {
+		r.t.Fatalf("the resend %+v reuses attempt %d", again, s.Attempt)
+	}
+	r.commit30Then40(again, 30)
+}
+
+// handled40 sends live copy 40, whose predecessor is 30, while receipt 30 is pending: the host
+// handles it and its receipt waits behind 30's.
+func (r *roleRig) handled40() {
+	r.t.Helper()
+	effects := r.push(roleCopy(40, 30))
+	if got := r.deliveredSeqs(effects); !slices.Equal(got, []uint64{40}) {
+		r.t.Fatalf("delivered %v, want copy 40", got)
+	}
+	none[nativeclient.SendReceipt](r.t, effects)
+	if v := r.roleView(); v.Pending != 30 || !slices.Equal(v.Queued, []uint64{40}) {
+		r.t.Fatalf("role view %+v, want receipt 30 pending and 40 queued behind it", v)
+	}
+}
+
+// commit30Then40 answers receipt s of 30 with success at position30, which completes it and
+// releases receipt 40, and then commits 40.
+func (r *roleRig) commit30Then40(s nativeclient.SendReceipt, position30 uint64) {
+	r.t.Helper()
+	s40 := r.wantReceipt(r.answer(s, success(30, position30)), 40)
+	none[nativeclient.SendReceipt](r.t, r.answer(s40, success(40, 40)))
+	if v := r.roleView(); v.Committed != 40 || v.Pending != 0 || len(v.Queued) != 0 {
+		r.t.Fatalf("role view %+v, want receipts 30 and 40 complete at position 40", v)
+	}
+}
+
+// noRecordNames requires that no receipt the context sent, and no copy it gave the host, names
+// any of seqs.
+func (r *roleRig) noRecordNames(effects []nativeclient.Effect, seqs ...uint64) {
+	r.t.Helper()
+	if got := receiptsNaming(effects, seqs...); len(got) != 0 {
+		r.t.Fatalf("receipts %+v name a gap or a descriptor among %v", got, seqs)
+	}
+	for _, seq := range r.deliveredSeqs(effects) {
+		if slices.Contains(seqs, seq) {
+			r.t.Fatalf("copy %d went to the host as a handled message", seq)
+		}
+	}
+}
+
+func hasCount(effects []nativeclient.Effect, reason string) bool {
+	return slices.Contains(counts(effects), reason)
+}
+
+// libs-v-role-retention case 1: copy 30 carries predecessor 20, which the mailbox no longer holds,
+// and the role read it starts answers with an expired gap for 20. The host is shown the gap for 20
+// before copy 30, as a gap, and nothing names 20 as handled; the first receipt of 30 is answered
+// with a retry, copy 40 is handled meanwhile, and 30 goes again before 40. The bugs it catches are
+// a client that delivers 30 past an unread gap, one that reports the gap as a handled message, one
+// that drops the pending receipt after a retry, and one that sends receipt 40 while 30 is pending.
+func TestRoleRetentionCase1AnExpiredGapOfARoleReadGoesBeforeTheCopyAboveIt(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	r.items = []stored{roleCopy(30, 20)}
+	r.readGap = &native.CatchupGap{Kind: native.GapKindExpired, FirstSeq: 20}
+
+	effects := r.push(roleCopy(30, 20))
+	if read := one[nativeclient.SendRoleCatchup](t, effects); *read.Request.MailboxSeq != 10 {
+		t.Fatalf("role read %+v, want the mailbox from its committed position 10", read.Request)
+	}
+	r.wantShown("gap expired 20", "copy 30")
+	gap := one[nativeclient.ReportGap](t, effects).Gap
+	if want, _ := native.GapDigest(r.subject, streamA, 20); gap.RoleGap.Digest != want || gap.MailboxSubject != r.subject {
+		t.Fatalf("gap %+v %+v, want the scalar gap digest of 20 under %s", gap, gap.RoleGap, streamA)
+	}
+	s := r.wantReceipt(effects, 30)
+	r.retryThenCommit(s)
+	r.wantShown("gap expired 20", "copy 30", "copy 40")
+	r.noRecordNames(effects, 20)
+}
+
+// libs-v-role-retention case 2: the role service sends 20's gap as a live role frame ahead of copy
+// 30, once each as expired, lost and retention; in the expired run a role read then reports a
+// retention gap for the same 20. The host is shown one gap for 20, of the kind sent first, before
+// 30, and the later report of 20 under another kind answers already_applied, since the gap digest
+// has no kind in it. Receipts then go as in case 1. The bugs it catches are a client that keys a
+// gap with its kind and shows 20 twice, and the receipt bugs of case 1.
+func TestRoleRetentionCase2ALiveGapFrameOf20GoesBefore30UnderOneDigestForEveryKind(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{native.GapKindExpired, native.GapKindLost, native.GapKindRetention} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			r := newRoleRig(t, 10)
+			r.connect()
+			gap20 := roleGap(20, 10, kind, 20)
+			r.items = []stored{gap20, roleCopy(30, 20)}
+			effects := r.push(gap20)
+			r.wantShown("gap " + kind + " 20")
+
+			var s nativeclient.SendReceipt
+			if kind == native.GapKindExpired {
+				r.readGap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: 20}
+				reconnect, tail := r.reconnect()
+				effects = append(effects, reconnect...)
+				read := r.tailed(tail, streamA)
+				effects = append(effects, read...)
+				if !slices.Contains(r.rec.repeats, "gap retention 20") {
+					t.Fatalf("the read's retention gap for 20 was not answered already_applied: %q", r.rec.repeats)
+				}
+				s = r.wantReceipt(read, 30)
+			} else {
+				push := r.push(roleCopy(30, 20))
+				effects = append(effects, push...)
+				s = r.wantReceipt(push, 30)
+			}
+			r.wantShown("gap "+kind+" 20", "copy 30")
+			r.retryThenCommit(s)
+			r.noRecordNames(effects, 20)
+		})
+	}
+}
+
+// libs-v-role-retention case 3: the role service commits receipt 30 but its answer is lost while
+// the connection stays up, so only the receipt's timeout starts recovery: a lease read naming this
+// session at the same pair sends the same receipt again, and the same-pair duplicate's success,
+// decoded by the contracts' canonical decoder, completes it, at position 30 and, in the variant,
+// at position 40, above the receipt's sequence, with receipt 40 then completing at 40. A lease
+// read that times out starts the same recovery again. The bugs it catches are a client that
+// recovers only on a reconnect, one that completes a success only when its position equals the
+// receipt's sequence, and one that sends receipt 40 while 30 is pending.
+func TestRoleRetentionCase3OnlyTheReceiptTimeoutStartsRecoveryOnALiveConnection(t *testing.T) {
+	t.Parallel()
+	// lost leaves receipt 30's answer lost with 40 queued, and returns the lease read the
+	// receipt's timeout sends.
+	lost := func(t *testing.T) (*roleRig, nativeclient.SendReceipt, nativeclient.ReadLease) {
+		r := newRoleRig(t, 10)
+		r.connect()
+		r.items = []stored{roleCopy(30, 10), roleCopy(40, 30)}
+		effects := r.push(roleCopy(30, 10))
+		s := r.wantReceipt(effects, 30)
+		deadline := r.armedAt(effects, nativeclient.TimerReceipt)
+		if !deadline.Equal(r.now.Add(nativeclient.DefaultRoleAnswer)) {
+			t.Fatalf("receipt deadline %s, want Periods.RoleAnswer after the send", deadline)
+		}
+		r.handled40()
+		effects = r.fireRole(nativeclient.TimerReceipt, deadline)
+		none[nativeclient.SendReceipt](t, effects)
+		return r, s, one[nativeclient.ReadLease](t, effects)
+	}
+	t.Run("the same-pair duplicate at position 30", func(t *testing.T) {
+		t.Parallel()
+		r, s, rd := lost(t)
+		again := r.wantReceipt(r.lease(rd, session, 1, 7), 30)
+		if again.Attempt == s.Attempt {
+			t.Fatalf("the resend %+v reuses attempt %d", again, s.Attempt)
+		}
+		r.commit30Then40(again, 30)
+	})
+	t.Run("the position already at 40", func(t *testing.T) {
+		t.Parallel()
+		r, _, rd := lost(t)
+		again := r.wantReceipt(r.lease(rd, session, 1, 7), 30)
+		effects := r.answer(again, success(30, 40))
+		if v := r.roleView(); v.Committed != 40 || v.Pending != 40 {
+			t.Fatalf("role view %+v, want receipt 30 complete at position 40 and receipt 40 sent", v)
+		}
+		s40 := r.wantReceipt(effects, 40)
+		none[nativeclient.SendReceipt](t, r.answer(s40, success(40, 40)))
+		if v := r.roleView(); v.Committed != 40 || v.Pending != 0 || len(v.Queued) != 0 {
+			t.Fatalf("role view %+v, want both receipts complete at 40", v)
+		}
+	})
+	t.Run("a lease read that times out", func(t *testing.T) {
+		t.Parallel()
+		r, _, rd := lost(t)
+		effects := r.fireRole(nativeclient.TimerLease, r.now.Add(nativeclient.DefaultRoleAnswer))
+		rd2 := one[nativeclient.ReadLease](t, effects)
+		if rd2.Attempt == rd.Attempt {
+			t.Fatalf("the second lease read %+v reuses attempt %d", rd2, rd.Attempt)
+		}
+		effects = r.lease(rd, session, 1, 7)
+		wantCounts(t, effects, nativeclient.CountStaleAnswer)
+		none[nativeclient.SendReceipt](t, effects)
+		r.commit30Then40(r.wantReceipt(r.lease(rd2, session, 1, 7), 30), 30)
+	})
+}
+
+// libs-v-role-retention case 4: the connection drops while receipt 30 is pending, with 40 queued;
+// after the reconnect a lease read names the same holder and pair, the same receipt of 30 goes
+// again, and 30 and 40 then commit. The bug it catches is a client that drops the pending receipt
+// with the connection, or sends receipt 40 while 30's result is unknown.
+func TestRoleRetentionCase4AReconnectReadsTheLeaseAndSendsTheSameReceiptAgain(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	r.items = []stored{roleCopy(30, 10), roleCopy(40, 30)}
+	s := r.wantReceipt(r.push(roleCopy(30, 10)), 30)
+	r.handled40()
+
+	effects, tail := r.reconnect()
+	none[nativeclient.SendReceipt](t, effects)
+	rd := one[nativeclient.ReadLease](t, effects)
+	again := r.wantReceipt(r.lease(rd, session, 1, 7), 30)
+	if again.Attempt == s.Attempt {
+		t.Fatalf("the resend %+v reuses attempt %d", again, s.Attempt)
+	}
+	none[nativeclient.SendReceipt](t, r.tailed(tail, streamA))
+	r.commit30Then40(again, 30)
+}
+
+// libs-v-role-retention case 5: at committed position 20, with copies 30 and 40 handled and
+// receipt 30 pending, another session takes the role and the role service refuses receipt 30 for
+// the old pair: the receipt and its queue end, nothing is marked handled and no position moves. A
+// later claim at a newer pair whose lease still names 20 reads 30 and 40 again, which the host
+// answers already_applied; the old pair's late success for 30 then completes nothing and releases
+// no receipt 40, and only the newer pair's own answer to 30 releases 40, which commits at that
+// pair. A lease read naming another holder ends the pair the same way. The bugs it catches are a
+// client that keeps the old pair's queue, and one that lets the old success release the newer
+// pair's queue.
+func TestRoleRetentionCase5ARefusedPairEndsItsQueueAndALaterEpochStartsFromItsLease(t *testing.T) {
+	t.Parallel()
+	// pending handles 30 and 40 at position 20 and returns receipt 30's send.
+	pending := func(t *testing.T) (*roleRig, nativeclient.SendReceipt) {
+		r := newRoleRig(t, 20)
+		r.connect()
+		r.items = []stored{roleCopy(30, 20), roleCopy(40, 30)}
+		s := r.wantReceipt(r.push(roleCopy(30, 20)), 30)
+		r.handled40()
+		return r, s
+	}
+	ended := func(t *testing.T, r *roleRig, effects []nativeclient.Effect) {
+		t.Helper()
+		if !hasCount(effects, nativeclient.CountRoleEnded) {
+			t.Fatalf("counts %q, want the pair ended", counts(effects))
+		}
+		none[nativeclient.SendReceipt](t, effects)
+		if v := r.roleView(); !v.Ended || v.Pending != 0 || len(v.Queued) != 0 || v.Committed != 20 {
+			t.Fatalf("role view %+v, want the pair ended with no receipt and the position at 20", v)
+		}
+	}
+	t.Run("a refusal for the old pair", func(t *testing.T) {
+		t.Parallel()
+		r, old30 := pending(t)
+		ended(t, r, r.answer(old30, refused(30, native.ReceiptRefusalOtherPair)))
+		wantCounts(t, r.run(r.live(r.liveRole(roleCopy(50, 40)))), nativeclient.CountWrongPair)
+
+		effects := r.claim(1, 8, 20)
+		if got := r.deliveredSeqs(effects); !slices.Equal(got, []uint64{30, 40}) {
+			t.Fatalf("delivered %v, want 30 and 40 again from the new lease's position", got)
+		}
+		if !slices.Equal(r.rec.repeats, []string{"copy 30", "copy 40"}) {
+			t.Fatalf("already applied %q, want the replayed copies 30 and 40", r.rec.repeats)
+		}
+		new30 := r.wantReceipt(effects, 30)
+		if v := r.roleView(); v.HolderEpoch != 8 || v.Pending != 30 || !slices.Equal(v.Queued, []uint64{40}) || v.Committed != 20 {
+			t.Fatalf("role view %+v, want the newer pair's receipt 30 pending with 40 queued at 20", v)
+		}
+		// The live replays at the newer pair are behind the traversal, and the old pair's frames
+		// are dropped and counted.
+		wantCounts(t, r.push(roleCopy(30, 20)), nativeclient.CountDuplicate)
+		wantCounts(t, r.run(r.live(r.liveRoleAt(roleCopy(40, 30), session, 1, 7))), nativeclient.CountWrongPair)
+
+		effects = r.answer(old30, success(30, 30))
+		wantCounts(t, effects, nativeclient.CountStaleAnswer)
+		none[nativeclient.SendReceipt](t, effects)
+		if v := r.roleView(); v.Pending != 30 || !slices.Equal(v.Queued, []uint64{40}) || v.Committed != 20 {
+			t.Fatalf("role view %+v, want the old success to change nothing", v)
+		}
+		r.commit30Then40(new30, 30)
+		r.wantShown("copy 30", "copy 40")
+	})
+	t.Run("a lease read naming another holder", func(t *testing.T) {
+		t.Parallel()
+		r, _ := pending(t)
+		effects := r.fireRole(nativeclient.TimerReceipt, r.now.Add(nativeclient.DefaultRoleAnswer))
+		ended(t, r, r.lease(one[nativeclient.ReadLease](t, effects), "s2", 1, 8))
+	})
+}
+
+// libs-v-role-retention case 6: the context reconnects at an authoritative position of 20 that an
+// expiry decision moved, with the gap for copy 20 still owed, and copy 30 follows. The gap
+// evidence at or below the position, a role read's gap at its cursor or a live gap frame, is
+// reported before 30, and nothing names 20 as handled. The bug it catches is a client that filters
+// gap evidence by the committed position and drops the gap.
+func TestRoleRetentionCase6GapEvidenceAtOrBelowAMovedPositionIsReported(t *testing.T) {
+	t.Parallel()
+	t.Run("a role read's gap at its cursor", func(t *testing.T) {
+		t.Parallel()
+		r := newRoleRig(t, 10)
+		r.connect()
+		r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+		r.claim(1, 7, 20)
+		if v := r.roleView(); v.Committed != 20 || v.Passed != 20 {
+			t.Fatalf("role view %+v, want the lease's position 20", v)
+		}
+		tail := one[nativeclient.SendTail](t, r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})).Request.RequestID
+		r.readGap = &native.CatchupGap{Kind: native.GapKindExpired, FirstSeq: 20}
+		effects := r.tailed(tail, streamA)
+		if read := one[nativeclient.SendRoleCatchup](t, effects); *read.Request.MailboxSeq != 20 {
+			t.Fatalf("role read %+v, want the mailbox from 20", read.Request)
+		}
+		r.readGap = nil
+		r.items = []stored{roleCopy(30, 20)}
+		effects = append(effects, r.push(roleCopy(30, 20))...)
+		r.wantShown("gap expired 20", "copy 30")
+		r.wantReceipt(effects, 30)
+		r.noRecordNames(effects, 20)
+	})
+	t.Run("a live gap frame", func(t *testing.T) {
+		t.Parallel()
+		r := newRoleRig(t, 20)
+		r.connect()
+		effects := r.push(roleGap(20, 10, native.GapKindExpired, 20), roleCopy(30, 20))
+		r.wantShown("gap expired 20", "copy 30")
+		r.wantReceipt(effects, 30)
+		r.noRecordNames(effects, 20)
+	})
+}
+
+// libs-v-role-retention case 7: at position 20 the mailbox stores gap marker 25 for copy 20 and
+// copy 30 whose predecessor is 25. Once the host records the marker's gap, the marker counts as
+// passed and releases 30, with no handled record and no receipt naming 20 or 25. The bug it
+// catches is a client that waits for a handled receipt of the marker and never releases 30.
+func TestRoleRetentionCase7ARecordedGapMarkerReleasesTheCopyWhosePredecessorItIs(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 20)
+	r.connect()
+	marker := roleGap(25, 20, native.GapKindExpired, 20)
+	r.items = []stored{marker, roleCopy(30, 25)}
+	effects := r.push(marker, roleCopy(30, 25))
+	r.wantShown("gap expired 20", "copy 30")
+	gap := one[nativeclient.ReportGap](t, effects).Gap
+	if want, _ := native.GapDigest(r.subject, streamA, 20); gap.MailboxSeq != 25 || gap.RoleGap.Digest != want {
+		t.Fatalf("gap %+v %+v, want marker 25 under the gap digest of 20", gap, gap.RoleGap)
+	}
+	s := r.wantReceipt(effects, 30)
+	r.noRecordNames(effects, 20, 25)
+	none[nativeclient.SendReceipt](t, r.answer(s, success(30, 30)))
+	if v := r.roleView(); v.Committed != 30 {
+		t.Fatalf("role view %+v, want receipt 30 committed", v)
+	}
+}
+
+// libs-v-role-retention case 8: the role service compacts decided copies 20 and 30 under a
+// retention descriptor (10, 30] before the holder claims, then sends the descriptor and copy 40,
+// whose predecessor 30 is deleted; in a second run it sends (10, 30], the connection drops, and
+// after the reconnect it replays (10, 30] and sends the wider (10, 35] and copy 40, whose
+// predecessor is 35. The host is shown one retention gap per descriptor digest before 40, the
+// replay answers already_applied, and no receipt or position names a descriptor; receipt 40
+// commits. The bugs it catches are a client that keys a descriptor by its from alone, one that
+// waits for a stored or handled copy 30 or 35, and one that counts a descriptor as handled
+// progress.
+func TestRoleRetentionCase8ARecordedRetentionDescriptorPassesItsInterval(t *testing.T) {
+	t.Parallel()
+	t.Run("one descriptor", func(t *testing.T) {
+		t.Parallel()
+		r := newRoleRig(t, 10)
+		r.connect()
+		d := roleDescriptor(30, 10, 10, 30)
+		r.items = []stored{d, roleCopy(40, 30)}
+		effects := r.push(d)
+		gap := one[nativeclient.ReportGap](t, effects).Gap
+		if want, _ := native.GapRangeDigest(r.subject, streamA, 10, 30); gap.RoleGap.Digest != want || gap.Kind != native.GapKindRetention {
+			t.Fatalf("gap %+v %+v, want the range digest of (10, 30]", gap, gap.RoleGap)
+		}
+		if v := r.roleView(); v.Committed != 10 || v.Passed != 30 {
+			t.Fatalf("role view %+v, want (10, 30] passed and the position at 10", v)
+		}
+		push := r.push(roleCopy(40, 30))
+		effects = append(effects, push...)
+		r.wantShown("gap retention (10,30]", "copy 40")
+		s := r.wantReceipt(push, 40)
+		r.noRecordNames(effects, 20, 30)
+		none[nativeclient.SendReceipt](t, r.answer(s, success(40, 40)))
+		if v := r.roleView(); v.Committed != 40 {
+			t.Fatalf("role view %+v, want receipt 40 committed", v)
+		}
+	})
+	t.Run("a replayed and a wider descriptor", func(t *testing.T) {
+		t.Parallel()
+		r := newRoleRig(t, 10)
+		r.connect()
+		d30, d35 := roleDescriptor(30, 10, 10, 30), roleDescriptor(35, 10, 10, 35)
+		effects := r.push(d30)
+		reconnect, tail := r.reconnect()
+		effects = append(effects, reconnect...)
+		effects = append(effects, r.tailed(tail, streamA)...)
+		effects = append(effects, r.push(d30)...)
+		if !slices.Equal(r.rec.repeats, []string{"gap retention (10,30]"}) {
+			t.Fatalf("already applied %q, want the replayed (10, 30]", r.rec.repeats)
+		}
+		effects = append(effects, r.push(d35)...)
+		if v := r.roleView(); v.Committed != 10 || v.Passed != 35 {
+			t.Fatalf("role view %+v, want (10, 35] passed and the position at 10", v)
+		}
+		push := r.push(roleCopy(40, 35))
+		effects = append(effects, push...)
+		r.wantShown("gap retention (10,30]", "gap retention (10,35]", "copy 40")
+		s := r.wantReceipt(push, 40)
+		r.noRecordNames(effects, 30, 35)
+		none[nativeclient.SendReceipt](t, r.answer(s, success(40, 40)))
+		if v := r.roleView(); v.Committed != 40 {
+			t.Fatalf("role view %+v, want receipt 40 committed", v)
+		}
+	})
+}
+
+// libs-v-role-retention case 9: the host has recorded (10, 35], and a restore brings the mailbox
+// stream back to tail 30 under a new mailbox_stream_id; the role service's next frames carry the
+// new identity, with lost marker 31 for the coverage above 30 and new copy 32 whose predecessor is
+// 31. The role mailbox takes the stream_replaced path first, then the host gets the lost gap under
+// the scalar digest of marker 31 under the new identity, then copy 32 as a new message, and
+// receipt 32 commits. The read under the new identity also reports the descriptor's coverage up to
+// the recovered tail, under the new identity's digest, which the host may show again. The bugs it
+// catches are a client that keeps a recorded descriptor's interval across the identity change and
+// drops copy 32, and one that goes on from the old traversal's point and never releases 32.
+func TestRoleRetentionCase9AfterARestoreTheRoleMailboxTakesTheStreamReplacedPathFirst(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	r.push(roleDescriptor(35, 10, 10, 35))
+	r.wantShown("gap retention (10,35]")
+
+	r.stream = streamB
+	lost, copy32 := roleGap(31, 30, native.GapKindLost, 0), roleCopy(32, 31)
+	r.items = []stored{roleDescriptor(30, 10, 10, 30), lost, copy32}
+	effects := r.run(r.live(r.liveRole(lost)))
+	tail := one[nativeclient.SendTail](t, effects).Request.RequestID
+	effects = append(effects, r.run(r.live(r.liveRole(copy32)))...)
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.ReportGap](t, effects)
+
+	effects = r.tailed(tail, streamB)
+	r.wantShown("gap retention (10,35]", "gap stream_replaced", "gap retention (10,30]", "gap lost 31", "copy 32")
+	want, _ := native.GapDigest(r.subject, streamB, 31)
+	for _, g := range all[nativeclient.ReportGap](effects) {
+		if g.Gap.Kind == native.GapKindLost && (g.Gap.RoleGap.Digest != want || g.Gap.MailboxStreamID != streamB) {
+			t.Fatalf("lost gap %+v %+v, want the scalar digest of marker 31 under %s", g.Gap, g.Gap.RoleGap, streamB)
+		}
+	}
+	if v := r.roleView(); v.MailboxStreamID != streamB {
+		t.Fatalf("role view %+v, want the traversal under %s", v, streamB)
+	}
+	s := r.wantReceipt(effects, 32)
+	none[nativeclient.SendReceipt](t, r.answer(s, success(32, 32)))
+	if v := r.roleView(); v.Committed != 32 {
+		t.Fatalf("role view %+v, want receipt 32 committed", v)
+	}
+}
+
+// libs-v-frame-identity case 6: role copies 20 and 30 are stored on one role mailbox and their
+// live role frames arrive 30 first, then 20, each with its stored predecessor. Frame 30's
+// predecessor is not passed, so the mailbox reads the gap in order and gives the host nothing
+// until that read is done: the host gets 20 before 30, and no receipt of 30 goes before 20's
+// completes. The bug it catches is a client that chains role frames by sending order and gives 30
+// to the host first.
+func TestFrameIdentityCase6RoleFramesReachTheHostInStoredOrder(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	r.items = []stored{roleCopy(20, 10), roleCopy(30, 20)}
+	r.holdReads = true
+
+	effects := r.run(r.live(r.liveRole(roleCopy(30, 20))))
+	if got := r.deliveredSeqs(effects); len(got) != 0 {
+		t.Fatalf("delivered %v before copy 20 was read", got)
+	}
+	read := one[nativeclient.SendRoleCatchup](t, effects)
+	if *read.Request.MailboxSeq != 10 {
+		t.Fatalf("role read %+v, want the mailbox from 10", read.Request)
+	}
+	none[nativeclient.Deliver](t, r.run(r.live(r.liveRole(roleCopy(20, 10)))))
+
+	effects = r.run(r.serve(read))
+	if got := r.deliveredSeqs(effects); !slices.Equal(got, []uint64{20, 30}) {
+		t.Fatalf("delivered %v, want 20 before 30", got)
+	}
+	s20 := r.wantReceipt(effects, 20)
+	r.wantReceipt(r.answer(s20, success(20, 20)), 30)
+	r.wantShown("copy 20", "copy 30")
+}
+
+// A live role frame waits for the identity a tail answer holds, as every frame does, and is taken
+// only at the lease's holder and epoch pair the context holds: one naming another pair or another
+// holder is dropped and counted. The bugs it catches are a client that hands the host a role copy
+// before it holds the stream's identity, and one that takes a frame of an earlier or another
+// holder's lease.
+func TestARoleFrameWaitsForTheIdentityAndIsTakenOnlyAtTheHeldPair(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	tail := r.subscribe()
+	copy20 := roleCopy(20, 10)
+	if effects := r.live(r.liveRole(copy20)); len(effects) != 0 {
+		t.Fatalf("a role frame before the tail answer had effects: %s", show(effects))
+	}
+	wantCounts(t, r.run(r.live(r.liveRoleAt(copy20, session, 1, 6))), nativeclient.CountWrongPair)
+	wantCounts(t, r.run(r.live(r.liveRoleAt(copy20, "s2", 1, 7))), nativeclient.CountWrongPair)
+
+	r.items = []stored{copy20}
+	effects := r.tailed(tail, streamA)
+	if got := r.deliveredSeqs(effects); !slices.Equal(got, []uint64{20}) {
+		t.Fatalf("delivered %v, want copy 20 once the identity is held", got)
+	}
+	if !hasCount(effects, nativeclient.CountDuplicate) {
+		t.Fatalf("counts %q, want the waiting live frame of 20 dropped behind the read", counts(effects))
+	}
+	r.wantReceipt(effects, 20)
+}
+
+// NewMachine refuses a held role that names no role mailbox, and a role mailbox two contexts hold;
+// it takes the same role held by one context. The bug it catches is a machine whose role frames
+// could go to either of two contexts.
+func TestNewMachineRefusesAHeldRoleItCannotRead(t *testing.T) {
+	t.Parallel()
+	held := nativeclient.HeldRole{Role: roleName, HolderGeneration: 1, HolderEpoch: 7, Projects: []nativeclient.RoleProject{{Project: roleProject}}}
+	config := func(roles ...[]nativeclient.HeldRole) nativeclient.Config {
+		cfg := nativeclient.Config{Session: session, NewRequestID: func() string { return "00000000000000000000000000000001" }}
+		for i, scope := range []string{"scope-o", "scope-n"}[:len(roles)] {
+			cfg.Contexts = append(cfg.Contexts, nativeclient.ContextConfig{ID: contextID(t, scope), Scope: scope, Projects: []string{"INFRA"}, Roles: roles[i]})
+		}
+		return cfg
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  nativeclient.Config
+		want string
+	}{
+		{"no project", config([]nativeclient.HeldRole{{Role: roleName}}), "names no project"},
+		{"no role token", config([]nativeclient.HeldRole{{Role: "a.b", Projects: held.Projects}}), "not one subject token"},
+		{"two contexts", config([]nativeclient.HeldRole{held}, []nativeclient.HeldRole{held}), "is held by contexts"},
+	} {
+		if _, err := nativeclient.NewMachine(tc.cfg); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: NewMachine error %v, want one that says %q", tc.name, err, tc.want)
+		}
+	}
+	if _, err := nativeclient.NewMachine(config([]nativeclient.HeldRole{held}, nil)); err != nil {
+		t.Fatalf("NewMachine refused a role one context holds: %v", err)
+	}
+}

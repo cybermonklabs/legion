@@ -12,7 +12,8 @@ import (
 // frames, by the activation rule. A frame at or behind read_seq is a duplicate, dropped without
 // moving the position; it raises repeats, which a write makes durable within a second.
 
-// pump moves the context as far as its state allows, then sends the read it waits for.
+// pump moves the context, and each role mailbox it holds, as far as their state allows, then sends
+// the reads they wait for.
 func (m *Machine) pump(c *contextState, now time.Time) {
 	for {
 		m.route(c, now)
@@ -20,6 +21,7 @@ func (m *Machine) pump(c *contextState, now time.Time) {
 			break
 		}
 	}
+	m.pumpRoles(c, now)
 	m.sendRead(c, now)
 }
 
@@ -193,10 +195,15 @@ func (m *Machine) advance(c *contextState, f *native.Frame) {
 	}
 }
 
-// hostAnswer takes the host's answer for the item with it. applied passes a copy as handled;
-// already_applied passes it as a repeat and raises repeats; a gap passes with outcome gap. wait and
-// error move nothing, and the same item goes to the host again after Periods.Retry.
+// hostAnswer takes the host's answer for the item with it, the context's or a role mailbox's.
+// applied passes a copy as handled; already_applied passes it as a repeat and raises repeats; a
+// gap passes with outcome gap. wait and error move nothing, and the same item goes to the host
+// again after Periods.Retry.
 func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outcome HostOutcome) {
+	if mb := c.roleItemOf(ticket); mb != nil {
+		m.roleHostAnswer(c, mb, now, outcome)
+		return
+	}
 	it := c.item
 	if it == nil || it.ticket != ticket {
 		m.count(c, CountStaleAnswer, "host")

@@ -50,6 +50,11 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	r := ans.Result
 	m.seeServiceTime(c, r.TailAt)
 	m.decide(c, r.MailboxStreamID, t.sentAt)
+	if t.purpose == tailConnect {
+		// Live role frames go to the connected subscription only, so each held role mailbox reads
+		// what it missed.
+		m.readRoles(c)
+	}
 	switch {
 	case !c.registered:
 		// The registration's answer starts the read.
@@ -131,6 +136,10 @@ func (m *Machine) closeAttempt(c *contextState) {
 }
 
 func (m *Machine) catchupAnswer(c *contextState, now time.Time, ans listenerwire.CatchupCatchupAnswer) {
+	if mb := c.roleReadOf(ans.RequestID); mb != nil {
+		m.roleReadAnswer(c, mb, now, ans)
+		return
+	}
 	a := c.attempt
 	if a == nil || a.closed || ans.RequestID != a.id {
 		m.count(c, CountStaleAnswer, string(listenerwire.CatchupVerbCatchup))
@@ -354,6 +363,10 @@ func (m *Machine) requestFailed(c *contextState, now time.Time, verb listenerwir
 			m.closeAttempt(c)
 			c.readHold = true
 			m.arm(c, TimerCatchup, retryAt)
+			return
+		}
+		if mb := c.roleReadOf(id); mb != nil {
+			m.roleReadFailed(c, mb, retryAt)
 			return
 		}
 	case listenerwire.CatchupVerbRegister:

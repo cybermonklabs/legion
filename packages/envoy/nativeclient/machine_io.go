@@ -49,7 +49,8 @@ type TailAnswer struct {
 	Answer  listenerwire.CatchupTailAnswer
 }
 
-// CatchupAnswer is the answer to a SendCatchup request, which comes after the read's last frame.
+// CatchupAnswer is the answer to a SendCatchup or a SendRoleCatchup request, which comes after the
+// read's last frame; the request id it names says which.
 type CatchupAnswer struct {
 	Now     time.Time
 	Context string
@@ -65,7 +66,7 @@ type RegistrationAnswer struct {
 
 // RequestFailed is a request the driver could not send, or that ended with no answer on the
 // driver's side (no responders, a closed connection): the request of verb Verb whose id is
-// RequestID.
+// RequestID, a role read's under the verb catchup.
 type RequestFailed struct {
 	Now       time.Time
 	Context   string
@@ -95,6 +96,35 @@ type PositionWriteFailed struct {
 	Write   uint64
 }
 
+// RoleHeld is a role lease the context holds, as a claim answer names it: the role, its epoch
+// pair and each project's committed role position. At the pair the context holds it raises the
+// positions; at another pair it starts a new epoch, which inherits no receipt of the old one and
+// reads each role mailbox again from the position it names.
+type RoleHeld struct {
+	Now     time.Time
+	Context string
+	Role    HeldRole
+}
+
+// ReceiptAnswer is the role service's answer to the SendReceipt effect Attempt, as
+// native.DecodeRoleReceiptAnswer took it, with the request it answers.
+type ReceiptAnswer struct {
+	Now     time.Time
+	Context string
+	Attempt uint64
+	Request native.RoleReceiptRequest
+	Answer  native.RoleReceiptAnswer
+}
+
+// LeaseAnswer is the answer to the ReadLease effect Attempt, as native.DecodeRoleLeaseRead took
+// it.
+type LeaseAnswer struct {
+	Now     time.Time
+	Context string
+	Attempt uint64
+	Read    native.RoleLeaseRead
+}
+
 // TimerFired is a timer an Arm effect set, reaching its time. A timer the machine disarmed or
 // armed again for a later time changes nothing when it fires.
 type TimerFired struct {
@@ -112,6 +142,9 @@ func (in RequestFailed) contextID() string       { return in.Context }
 func (in HostAnswer) contextID() string          { return in.Context }
 func (in PositionWritten) contextID() string     { return in.Context }
 func (in PositionWriteFailed) contextID() string { return in.Context }
+func (in RoleHeld) contextID() string            { return in.Context }
+func (in ReceiptAnswer) contextID() string       { return in.Context }
+func (in LeaseAnswer) contextID() string         { return in.Context }
 func (in TimerFired) contextID() string          { return in.Timer.Context }
 
 func (in Subscribed) when() time.Time          { return in.Now }
@@ -124,6 +157,9 @@ func (in RequestFailed) when() time.Time       { return in.Now }
 func (in HostAnswer) when() time.Time          { return in.Now }
 func (in PositionWritten) when() time.Time     { return in.Now }
 func (in PositionWriteFailed) when() time.Time { return in.Now }
+func (in RoleHeld) when() time.Time            { return in.Now }
+func (in ReceiptAnswer) when() time.Time       { return in.Now }
+func (in LeaseAnswer) when() time.Time         { return in.Now }
 func (in TimerFired) when() time.Time          { return in.Now }
 
 // HostOutcome is the host handler's answer for one copy or gap.
@@ -154,6 +190,35 @@ type SendTail struct {
 type SendCatchup struct {
 	Context string
 	Request listenerwire.CatchupCatchupRequest
+}
+
+// SendRoleCatchup sends an ordered read of one held role mailbox through the context's catch-up
+// endpoint, envoy.catchup.v1.catchup.session.<sid>.<ctx>: Request is an own-mailbox read after its
+// MailboxSeq, the role mailbox's cursor, and Project and Role name the mailbox, for which the
+// catch-up request has no field of its own. Its frames come on the context's live subject as
+// catch-up frames of that mailbox, and its answer as a CatchupAnswer naming Request.RequestID.
+type SendRoleCatchup struct {
+	Context string
+	Project string
+	Role    string
+	Request listenerwire.CatchupCatchupRequest
+}
+
+// SendReceipt sends one role receipt, envoy.roles.v1.receipt.session.<sid>.<ctx>. The driver
+// answers with ReceiptAnswer naming Attempt; each send of a receipt, a resend of the same one too,
+// is an attempt of its own.
+type SendReceipt struct {
+	Context string
+	Attempt uint64
+	Request native.RoleReceiptRequest
+}
+
+// ReadLease reads role Role's lease, envoy.roles.v1.read.session.<sid>. The driver answers with
+// LeaseAnswer naming Attempt.
+type ReadLease struct {
+	Context string
+	Attempt uint64
+	Role    string
 }
 
 // SendRegistration sends the context's registration, envoy.catchup.v1.register.session.<sid>.<ctx>.
@@ -208,7 +273,10 @@ type Count struct {
 
 func (SendTail) effect()         {}
 func (SendCatchup) effect()      {}
+func (SendRoleCatchup) effect()  {}
 func (SendRegistration) effect() {}
+func (SendReceipt) effect()      {}
+func (ReadLease) effect()        {}
 func (Deliver) effect()          {}
 func (ReportGap) effect()        {}
 func (WritePosition) effect()    {}
@@ -231,13 +299,14 @@ const (
 	// CountStaleFrame: a catch-up frame of no pending attempt.
 	CountStaleFrame = "stale_frame"
 	// CountStaleAnswer: an answer that names no pending request, or one already answered; Detail
-	// names what it answers (a catch-up verb, "host" or "position").
+	// names what it answers (a catch-up verb, "host", "position", "receipt" or "lease").
 	CountStaleAnswer = "stale_answer"
 	// CountBufferOverflow: a frame discarded by a full live buffer.
 	CountBufferOverflow = "buffer_overflow"
 	// CountDisconnected: a buffered frame discarded with the connection.
 	CountDisconnected = "disconnected"
-	// CountDuplicate: a frame at or behind the context's position; it raises repeats.
+	// CountDuplicate: a frame at or behind the context's position; it raises repeats. A role copy
+	// at or behind where its mailbox's stored order is passed counts too, and raises nothing.
 	CountDuplicate = "duplicate"
 	// CountNotInView: a frame of another mailbox after the context's activation point, which its
 	// view no longer reads.
@@ -246,6 +315,19 @@ const (
 	CountRefusal = "refusal"
 	// CountUnknownContext: an input naming a context the machine does not hold.
 	CountUnknownContext = "unknown_context"
+	// CountWrongPair: a role frame naming another holder or epoch pair than the lease the context
+	// holds, or one of a role whose held pair ended; Detail is its Envoy-Frame-Request.
+	CountWrongPair = "wrong_pair"
+	// CountRoleEnded: a receipt refusal, or a lease read naming another holder or pair, ended the
+	// held pair with its pending and queued receipts; Detail is the refusal's reason or the lease
+	// read's kind.
+	CountRoleEnded = "role_ended"
+	// CountPredecessorMissing: a complete role read that brought neither the item a frame's
+	// predecessor names nor a gap for it; the mailbox is read again after Periods.Retry.
+	CountPredecessorMissing = "predecessor_missing"
+	// CountInvalidRole: a RoleHeld that names no role mailbox, or a role mailbox another context
+	// holds; Detail says which.
+	CountInvalidRole = "invalid_role"
 )
 
 // Copy is one copy as the host handler receives it: its mailbox and sequence, its publication
@@ -270,13 +352,15 @@ const (
 // Gap is one gap the host is shown.
 type Gap struct {
 	// Kind is native.GapKindRetention, native.GapKindStreamReplaced,
-	// native.GapKindRepositoryWithheld, GapContextRetired or GapContextUnknown.
+	// native.GapKindRepositoryWithheld, GapContextRetired or GapContextUnknown, and for a role
+	// mailbox's gap native.GapKindExpired, native.GapKindLost, native.GapKindRetention or
+	// native.GapKindStreamReplaced.
 	Kind string
 	// MailboxStreamID is the mailbox stream identity the gap is under: for stream_replaced, the
 	// new one.
 	MailboxStreamID string
 	// MailboxSubject and MailboxSeq name the gap marker a mailbox stores, and are empty for a gap
-	// the machine learned from an answer.
+	// the machine learned from an answer; a role mailbox's gap names its mailbox always.
 	MailboxSubject string
 	MailboxSeq     uint64
 	// FirstSeq is a read's retention gap's first sequence: the first copy it returned above the
@@ -284,6 +368,11 @@ type Gap struct {
 	FirstSeq uint64
 	// RetirementSeq is the sequence of the retirement record a context_retired gap is from.
 	RetirementSeq uint64
+	// RoleGap is a role message's gap: its form, its covered current-history sequence or its
+	// retention descriptor's interval, and its gap digest (native.GapDigest or
+	// native.GapRangeDigest), which keys the receiver's durable gap record. It is nil for a
+	// session mailbox's gap and for a role mailbox's stream_replaced gap.
+	RoleGap *native.FrameGap
 }
 
 // TimerKind names what a timer waits for.
@@ -305,12 +394,23 @@ const (
 	TimerWrite TimerKind = "write"
 	// TimerRepeats is the write of a raised repeats count, one second after a duplicate.
 	TimerRepeats TimerKind = "repeats"
+	// TimerRoleRead is the deadline of a role read's answer (Periods.CatchupAnswer), or the retry
+	// of a refused, failed or unexplained one.
+	TimerRoleRead TimerKind = "role_read"
+	// TimerReceipt is the deadline of a role receipt's answer (Periods.RoleAnswer), or the wait a
+	// retry answer's retry_after_ms asks for before the same receipt goes again.
+	TimerReceipt TimerKind = "receipt"
+	// TimerLease is the deadline of a lease read's answer (Periods.RoleAnswer).
+	TimerLease TimerKind = "lease"
 )
 
-// Timer is one timer of one context.
+// Timer is one timer of one context, and of one of its role mailboxes when Mailbox names it.
 type Timer struct {
 	Kind    TimerKind
 	Context string
+	// Mailbox is the role mailbox subject of a role mailbox's timer (TimerHost, TimerRoleRead,
+	// TimerReceipt and TimerLease), "" for the context's own.
+	Mailbox string
 }
 
 // ContextView is a copy of one context's state: the fields of the delivery-promise model's Client
@@ -348,4 +448,26 @@ type ContextView struct {
 	// Live holds the mailbox sequences of the republished frames the context buffers, in arrival
 	// order (the model's live).
 	Live []uint64
+}
+
+// RoleView is a copy of one held role mailbox's state.
+type RoleView struct {
+	// HolderGeneration and HolderEpoch are the lease's epoch pair the context holds, and Ended
+	// says a refusal or a lease read ended it.
+	HolderGeneration uint64
+	HolderEpoch      uint64
+	Ended            bool
+	// Committed is the project's committed role position, which only the lease moves: a claim
+	// answer or a receipt's success. Passed is how far the mailbox's stored order is passed, by
+	// handled copies, recorded gaps and recorded retention descriptors, at or above Committed.
+	Committed uint64
+	Passed    uint64
+	// MailboxStreamID is the identity the traversal is bound to.
+	MailboxStreamID string
+	// Reading is an ordered role read in progress.
+	Reading bool
+	// Pending is the receipt sent and not yet completed, 0 for none, and Queued the receipts behind
+	// it, in stored order.
+	Pending uint64
+	Queued  []uint64
 }

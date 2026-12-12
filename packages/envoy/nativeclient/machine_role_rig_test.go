@@ -1,0 +1,413 @@
+package nativeclient_test
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+// The role rig drives a context of session s1 that holds role architect in project INFRA, at the
+// epoch pair (1, 7), beside the session rig's own mailbox, activated at 3. It plays two stand-ins:
+// the role service, which stores the role mailbox's items and answers each ordered role read from
+// them with catch-up frames built by native.BuildServiceFrame, and the host, whose durable record
+// keeps handled messages (by publication digest) and recorded gaps (by gap digest) apart, answers
+// applied the first time and already_applied after, and records what it showed in order. Role
+// receipts and lease reads are left to each test, which answers them through the contracts'
+// canonical decoders.
+
+const (
+	roleName    = "architect"
+	roleProject = "INFRA"
+	roleOrigin  = "notifications.role.INFRA.architect"
+)
+
+// stored is one item the role service stores on the role mailbox: a copy, or a gap marker of
+// gapKind covering covered (a lost marker covers its own sequence), or a retention descriptor
+// (from, through]. pred is its stored predecessor.
+type stored struct {
+	seq, pred     uint64
+	gapKind       string
+	covered       uint64
+	from, through uint64
+	// publication is a copy's publication id: one message keeps it across replays and restores.
+	publication string
+}
+
+func roleCopy(seq, pred uint64) stored {
+	return stored{seq: seq, pred: pred, publication: fmt.Sprintf("role-publication-%d", seq)}
+}
+
+func roleGap(seq, pred uint64, kind string, covered uint64) stored {
+	return stored{seq: seq, pred: pred, gapKind: kind, covered: covered}
+}
+
+func roleDescriptor(seq, pred, from, through uint64) stored {
+	return stored{seq: seq, pred: pred, gapKind: native.GapKindRetention, from: from, through: through}
+}
+
+type roleRig struct {
+	*rig
+	subject    string
+	generation uint64
+	epoch      uint64
+	// stream is the identity the role service reads its mailbox under and stamps on its frames.
+	stream string
+	// items is the role mailbox as the role service stores it, and readGap the gap its read
+	// answers name.
+	items   []stored
+	readGap *native.CatchupGap
+	// holdReads leaves each role read to the test, which serves it with serve.
+	holdReads bool
+	rec       *hostRecord
+}
+
+// hostRecord is the host stand-in's durable record.
+type hostRecord struct {
+	handled map[string]bool
+	gaps    map[string]bool
+	// shown is what the host showed, in order, and repeats what it answered already_applied for.
+	shown   []string
+	repeats []string
+}
+
+// newRoleRig is a role rig whose project INFRA's committed role position is position.
+func newRoleRig(t *testing.T, position uint64, opts ...func(*nativeclient.Config)) *roleRig {
+	t.Helper()
+	r := &roleRig{generation: 1, epoch: 7, stream: streamA, rec: &hostRecord{handled: map[string]bool{}, gaps: map[string]bool{}}}
+	r.rig = newRig(t, func(cc *nativeclient.ContextConfig) {
+		activatedAt(3)(cc)
+		cc.Roles = []nativeclient.HeldRole{{
+			Role:             roleName,
+			HolderGeneration: r.generation,
+			HolderEpoch:      r.epoch,
+			Projects:         []nativeclient.RoleProject{{Project: roleProject, Position: position}},
+		}}
+	}, opts...)
+	subject, err := native.RoleMailboxSubject(roleProject, roleName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.subject = subject
+	return r
+}
+
+// storedHeader is the header the role service stores on item, under its current identity.
+func (r *roleRig) storedHeader(item stored) map[string][]string {
+	r.t.Helper()
+	if item.gapKind == "" {
+		h, err := native.BuildRoleCopyHeader(native.RoleCopy{
+			OriginSubject:   roleOrigin,
+			Sender:          "s9",
+			PublicationID:   item.publication,
+			OriginProject:   roleProject,
+			MailboxSubject:  r.subject,
+			MailboxStreamID: r.stream,
+			Predecessor:     item.pred,
+		})
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return h.Map()
+	}
+	h := map[string][]string{
+		native.HeaderNatsTTL:         {native.RoleCopyTTL},
+		native.HeaderMailboxStreamID: {r.stream},
+		native.HeaderRolePredecessor: {native.FormatSequence(item.pred)},
+		native.HeaderMarker:          {native.MarkerGap},
+		native.HeaderGapKind:         {item.gapKind},
+	}
+	switch {
+	case item.through != 0:
+		h[native.HeaderGapFrom] = []string{native.FormatSequence(item.from)}
+		h[native.HeaderGapThrough] = []string{native.FormatSequence(item.through)}
+	case item.gapKind != native.GapKindLost:
+		h[native.HeaderGapSeq] = []string{native.FormatSequence(item.covered)}
+	}
+	return h
+}
+
+func (r *roleRig) frame(in native.ServiceFrame, item stored) message {
+	r.t.Helper()
+	in.Stored = native.StoredCopy{Subject: r.subject, Sequence: item.seq, StoredAt: storedAt(item.seq), Headers: r.storedHeader(item)}
+	in.ReadStreamID = r.stream
+	h, err := native.BuildServiceFrame(in)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var body []byte
+	if item.gapKind == "" {
+		body = envelopeBody(r.t, item.seq)
+	}
+	return message{header: h.Map(), data: body}
+}
+
+// liveRole is the live role frame of item at the rig's epoch pair.
+func (r *roleRig) liveRole(item stored) message {
+	return r.liveRoleAt(item, session, r.generation, r.epoch)
+}
+
+func (r *roleRig) liveRoleAt(item stored, holder string, generation, epoch uint64) message {
+	r.t.Helper()
+	return r.frame(native.ServiceFrame{Kind: native.FrameKindRole, Holder: holder, HolderGeneration: generation, HolderEpoch: epoch}, item)
+}
+
+// push sends the live role frame of each item and carries out what follows.
+func (r *roleRig) push(items ...stored) []nativeclient.Effect {
+	r.t.Helper()
+	var out []nativeclient.Effect
+	for _, item := range items {
+		out = append(out, r.run(r.live(r.liveRole(item)))...)
+	}
+	return out
+}
+
+// serve answers role read read as the role service does: a catch-up frame of each stored item
+// after its cursor, each chained to the one before, then its answer with readGap.
+func (r *roleRig) serve(read nativeclient.SendRoleCatchup) []nativeclient.Effect {
+	r.t.Helper()
+	if read.Project != roleProject || read.Role != roleName || read.Request.MailboxSeq == nil || read.Request.ReadSeq != nil {
+		r.t.Fatalf("role read %+v, want an own-mailbox read of %s %s", read, roleProject, roleName)
+	}
+	last := *read.Request.MailboxSeq
+	var out []nativeclient.Effect
+	for _, item := range r.items {
+		if item.seq <= *read.Request.MailboxSeq {
+			continue
+		}
+		f := r.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: read.Request.RequestID, LastSequence: last}, item)
+		out = append(out, r.live(f)...)
+		last = item.seq
+	}
+	return append(out, r.step(nativeclient.CatchupAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupCatchupAnswer{
+		RequestID: read.Request.RequestID,
+		Result:    &listenerwire.CatchupFramesResult{MailboxStreamID: r.stream, TailSeq: last, TailAt: r.now, LastFrameSeq: last, Gap: r.readGap},
+	}})...)
+}
+
+// run carries out effects as the stand-ins do, and the effects that follow, and returns them all
+// in order: the host answers each Deliver and ReportGap from its record, the role service each
+// role read (unless holdReads), and each position write is confirmed.
+func (r *roleRig) run(effects []nativeclient.Effect) []nativeclient.Effect {
+	r.t.Helper()
+	var seen []nativeclient.Effect
+	for len(effects) > 0 {
+		e := effects[0]
+		effects = effects[1:]
+		seen = append(seen, e)
+		switch e := e.(type) {
+		case nativeclient.Deliver:
+			effects = append(effects, r.host(e.Ticket, r.handle(e.Copy))...)
+		case nativeclient.ReportGap:
+			effects = append(effects, r.host(e.Ticket, r.record(e.Gap))...)
+		case nativeclient.SendRoleCatchup:
+			if !r.holdReads {
+				effects = append(effects, r.serve(e)...)
+			}
+		case nativeclient.WritePosition:
+			effects = append(effects, r.written(e.Write)...)
+		}
+	}
+	return seen
+}
+
+func (r *roleRig) handle(cp nativeclient.Copy) nativeclient.HostOutcome {
+	what := fmt.Sprintf("copy %d", cp.MailboxSeq)
+	if cp.MailboxSubject != r.subject {
+		what = fmt.Sprintf("session copy %d", cp.MailboxSeq)
+	}
+	if r.rec.handled[cp.PublicationDigest] {
+		r.rec.repeats = append(r.rec.repeats, what)
+		return nativeclient.HostAlreadyApplied
+	}
+	r.rec.handled[cp.PublicationDigest] = true
+	r.rec.shown = append(r.rec.shown, what)
+	return nativeclient.HostApplied
+}
+
+// record records gap g under its gap digest; a gap of no digest (a session gap, a stream_replaced
+// gap) under its kind, identity and mailbox.
+func (r *roleRig) record(g nativeclient.Gap) nativeclient.HostOutcome {
+	key := g.Kind + " " + g.MailboxStreamID + " " + g.MailboxSubject
+	what := "gap " + g.Kind
+	switch rg := g.RoleGap; {
+	case g.MailboxSubject != r.subject:
+		what = "session gap " + g.Kind
+	case rg == nil:
+	case rg.Form == native.GapFormRange:
+		key, what = rg.Digest, fmt.Sprintf("gap %s (%d,%d]", g.Kind, *rg.From, *rg.Through)
+	default:
+		key, what = rg.Digest, fmt.Sprintf("gap %s %d", g.Kind, *rg.CoveredSeq)
+	}
+	if r.rec.gaps[key] {
+		r.rec.repeats = append(r.rec.repeats, what)
+		return nativeclient.HostAlreadyApplied
+	}
+	r.rec.gaps[key] = true
+	r.rec.shown = append(r.rec.shown, what)
+	return nativeclient.HostApplied
+}
+
+// wantShown requires the host to have shown exactly want, in order, of the role mailbox.
+func (r *roleRig) wantShown(want ...string) {
+	r.t.Helper()
+	var got []string
+	for _, s := range r.rec.shown {
+		if !strings.HasPrefix(s, "session ") {
+			got = append(got, s)
+		}
+	}
+	if !slices.Equal(got, want) {
+		r.t.Fatalf("the host showed %q, want %q (already applied: %q)", got, want, r.rec.repeats)
+	}
+}
+
+// connect subscribes, holds streamA from the tail answer, completes the session read with nothing,
+// and lets the role read that follows be served.
+func (r *roleRig) connect() []nativeclient.Effect {
+	r.t.Helper()
+	effects := r.tailOK(r.subscribe(), r.stream, 3)
+	read := one[nativeclient.SendCatchup](r.t, effects)
+	return r.run(append(effects, r.readDone(read.Request.RequestID, 3, 3)...))
+}
+
+// reconnect drops the connection, subscribes again and returns what the subscription called for
+// and the tail request it sent.
+func (r *roleRig) reconnect() ([]nativeclient.Effect, string) {
+	r.t.Helper()
+	effects := r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+	effects = append(effects, r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})...)
+	return effects, one[nativeclient.SendTail](r.t, effects).Request.RequestID
+}
+
+// tailed answers tail request id naming stream, completes the session read that may follow, and
+// lets the role read be served.
+func (r *roleRig) tailed(id, stream string) []nativeclient.Effect {
+	r.t.Helper()
+	effects := r.tailOK(id, stream, 3)
+	if reads := all[nativeclient.SendCatchup](effects); len(reads) == 1 && stream == streamA {
+		effects = append(effects, r.readDone(reads[0].Request.RequestID, 3, 3)...)
+	}
+	return r.run(effects)
+}
+
+func (r *roleRig) roleView() nativeclient.RoleView {
+	r.t.Helper()
+	v, ok := r.m.RoleView(r.ctx, roleProject, roleName)
+	if !ok {
+		r.t.Fatalf("RoleView holds no role mailbox %s", r.subject)
+	}
+	return v
+}
+
+func (r *roleRig) fireRole(kind nativeclient.TimerKind, at time.Time) []nativeclient.Effect {
+	r.t.Helper()
+	r.now = at
+	return r.run(r.step(nativeclient.TimerFired{Now: at, Timer: nativeclient.Timer{Kind: kind, Context: r.ctx, Mailbox: r.subject}}))
+}
+
+// request is the receipt request of seq at the epoch pair (generation, epoch).
+func request(seq, generation, epoch uint64) native.RoleReceiptRequest {
+	return native.RoleReceiptRequest{Role: roleName, Project: roleProject, ReceiptSeq: seq, HolderGeneration: generation, HolderEpoch: epoch}
+}
+
+// wantReceipt requires effects to send exactly one receipt, of seq at the rig's epoch pair, and
+// returns it.
+func (r *roleRig) wantReceipt(effects []nativeclient.Effect, seq uint64) nativeclient.SendReceipt {
+	r.t.Helper()
+	s := one[nativeclient.SendReceipt](r.t, effects)
+	if want := request(seq, r.generation, r.epoch); s.Request != want {
+		r.t.Fatalf("receipt %+v, want %+v", s.Request, want)
+	}
+	return s
+}
+
+// answer gives receipt s the role service's answer text, which it decodes with the contracts'
+// canonical decoder, and carries out what follows.
+func (r *roleRig) answer(s nativeclient.SendReceipt, text string) []nativeclient.Effect {
+	r.t.Helper()
+	a, err := native.DecodeRoleReceiptAnswer([]byte(text))
+	if err != nil {
+		r.t.Fatalf("DecodeRoleReceiptAnswer(%s): %v", text, err)
+	}
+	return r.run(r.step(nativeclient.ReceiptAnswer{Now: r.now, Context: r.ctx, Attempt: s.Attempt, Request: s.Request, Answer: a}))
+}
+
+func success(seq, position uint64) string {
+	return fmt.Sprintf(`{"protocol":1,"outcome":"success","receipt_seq":%d,"position":%d}`, seq, position)
+}
+
+func retry(seq, ms uint64) string {
+	return fmt.Sprintf(`{"protocol":1,"outcome":"retry","receipt_seq":%d,"retry_after_ms":%d}`, seq, ms)
+}
+
+func refused(seq uint64, reason string) string {
+	return fmt.Sprintf(`{"protocol":1,"outcome":"refused","receipt_seq":%d,"reason":%q}`, seq, reason)
+}
+
+// lease answers lease read rd with a held lease of holder at (generation, epoch), as the
+// contracts' canonical codec writes and reads it, and carries out what follows.
+func (r *roleRig) lease(rd nativeclient.ReadLease, holder string, generation, epoch uint64) []nativeclient.Effect {
+	r.t.Helper()
+	if rd.Role != roleName {
+		r.t.Fatalf("lease read %+v, want role %s", rd, roleName)
+	}
+	text, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{
+		Role:             roleName,
+		Lease:            native.LeaseHeld,
+		Holder:           holder,
+		ClientInstanceID: "instance-1",
+		HolderState:      native.HolderLive,
+		HolderGeneration: generation,
+		HolderEpoch:      epoch,
+		ServingSide:      native.ServingRoleService,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	read, err := native.DecodeRoleLeaseRead(text)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return r.run(r.step(nativeclient.LeaseAnswer{Now: r.now, Context: r.ctx, Attempt: rd.Attempt, Read: read}))
+}
+
+// claim gives the context a claim answer of the role at (generation, epoch) naming position, and
+// carries out what follows.
+func (r *roleRig) claim(generation, epoch, position uint64) []nativeclient.Effect {
+	r.t.Helper()
+	r.generation, r.epoch = generation, epoch
+	return r.run(r.step(nativeclient.RoleHeld{Now: r.now, Context: r.ctx, Role: nativeclient.HeldRole{
+		Role:             roleName,
+		HolderGeneration: generation,
+		HolderEpoch:      epoch,
+		Projects:         []nativeclient.RoleProject{{Project: roleProject, Position: position}},
+	}}))
+}
+
+// receiptsNaming is the receipts among effects whose sequence is one of seqs.
+func receiptsNaming(effects []nativeclient.Effect, seqs ...uint64) []nativeclient.SendReceipt {
+	var out []nativeclient.SendReceipt
+	for _, s := range all[nativeclient.SendReceipt](effects) {
+		if slices.Contains(seqs, s.Request.ReceiptSeq) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// deliveredSeqs is the role copies among effects the host was given, in order.
+func (r *roleRig) deliveredSeqs(effects []nativeclient.Effect) []uint64 {
+	var out []uint64
+	for _, d := range all[nativeclient.Deliver](effects) {
+		if d.Copy.MailboxSubject == r.subject {
+			out = append(out, d.Copy.MailboxSeq)
+		}
+	}
+	return out
+}

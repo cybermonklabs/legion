@@ -33,6 +33,7 @@ func (m *Machine) subscribe(c *contextState, now time.Time) {
 	if c.reg != nil || !c.registered {
 		m.register(c, now)
 	}
+	m.rolesReconnected(c, now)
 }
 
 // disconnect drops what went with the connection: the buffered frames, the requests in progress
@@ -57,6 +58,7 @@ func (m *Machine) disconnect(c *contextState) {
 	m.disarm(c, TimerCatchup)
 	m.disarm(c, TimerRegistration)
 	m.disarm(c, TimerHeartbeat)
+	m.rolesDisconnected(c)
 }
 
 // take applies the frame-acceptance rule to one live message, and buffers the frame it takes.
@@ -70,10 +72,14 @@ func (m *Machine) take(c *contextState, now time.Time, header map[string][]strin
 		m.count(c, CountFrameRefused, detail)
 		return
 	}
+	size := len(data)
+	for name, values := range header {
+		for _, value := range values {
+			size += len(name) + len(value)
+		}
+	}
 	if f.Mailbox == native.MailboxKindRole {
-		// The role adapter takes the frames of a role mailbox the session holds. This machine holds
-		// no role mailbox, so a role frame names a mailbox the context may not read.
-		m.count(c, CountWrongMailbox, f.Subject)
+		m.takeRole(c, now, f, data, size)
 		return
 	}
 	// A session mailbox the context may read is its own or another of its session, which a
@@ -82,29 +88,10 @@ func (m *Machine) take(c *contextState, now time.Time, header map[string][]strin
 		m.count(c, CountWrongMailbox, f.Subject)
 		return
 	}
-	e := &entry{frame: f, size: len(data)}
-	for name, values := range header {
-		for _, value := range values {
-			e.size += len(name) + len(value)
-		}
-	}
-	if cp := f.Item.Copy; cp != nil {
-		var env listenerwire.Envelope
-		if err := json.Unmarshal(data, &env); err != nil {
-			m.count(c, CountEnvelopeRefused, err.Error())
+	e := &entry{frame: f, size: size}
+	if f.Item.Copy != nil {
+		if e.copy = m.decodeCopy(c, &f, data); e.copy == nil {
 			return
-		}
-		if err := env.Validate(); err != nil {
-			m.count(c, CountEnvelopeRefused, err.Error())
-			return
-		}
-		e.copy = &Copy{
-			MailboxSubject:    f.Subject,
-			MailboxSeq:        f.Sequence,
-			PublicationDigest: cp.PublicationDigest,
-			OriginSubject:     cp.OriginSubject,
-			OriginProject:     cp.OriginProject,
-			Envelope:          env,
 		}
 	}
 	if c.frames+1 > m.bufferFrames || c.bytes+e.size > m.bufferBytes {
@@ -116,6 +103,29 @@ func (m *Machine) take(c *contextState, now time.Time, header map[string][]strin
 	c.buf = append(c.buf, e)
 	c.frames++
 	c.bytes += e.size
+}
+
+// decodeCopy is the copy frame f carries with body data, or nil, counted, when its body is no
+// envelope.
+func (m *Machine) decodeCopy(c *contextState, f *native.Frame, data []byte) *Copy {
+	var env listenerwire.Envelope
+	if err := json.Unmarshal(data, &env); err != nil {
+		m.count(c, CountEnvelopeRefused, err.Error())
+		return nil
+	}
+	if err := env.Validate(); err != nil {
+		m.count(c, CountEnvelopeRefused, err.Error())
+		return nil
+	}
+	cp := f.Item.Copy
+	return &Copy{
+		MailboxSubject:    f.Subject,
+		MailboxSeq:        f.Sequence,
+		PublicationDigest: cp.PublicationDigest,
+		OriginSubject:     cp.OriginSubject,
+		OriginProject:     cp.OriginProject,
+		Envelope:          env,
+	}
 }
 
 // overflow discards the buffer's volatile copies, the frame that would pass its bound among them,
@@ -218,6 +228,7 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64) {
 		i++
 	}
 	c.held = id
+	m.decideRoles(c, id, sentAt)
 	switch c.pos.MailboxStreamID {
 	case "":
 		// A context with no position starts under the current identity.
