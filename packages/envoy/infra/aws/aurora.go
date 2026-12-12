@@ -1,7 +1,6 @@
 package aws
 
 import (
-	awssdk "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/kms"
@@ -42,8 +41,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 	mode := b.args.DatabaseMasterSecretProtection
 	var ids pulumi.AnyOutput
 	if mode != "none" {
-		caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
-		ids = pulumi.All(caller.AccountId(), caller.Arn(), b.region).ApplyT(func(v []any) brokerIDs {
+		ids = pulumi.All(b.account, b.callerArn, b.region).ApplyT(func(v []any) brokerIDs {
 			account, arn, region := v[0].(string), v[1].(string), v[2].(string)
 			admins := b.secretAdministrators()
 			if len(admins) == 0 {

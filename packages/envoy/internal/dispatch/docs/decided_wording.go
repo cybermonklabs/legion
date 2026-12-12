@@ -251,7 +251,7 @@ func restoredSettlements(ctx context.Context, tx pgx.Tx, restored []restoredWord
 			return nil, 0, fmt.Errorf("%w: project %s's copy lock was not held before the restoration began", store.ErrHoldStale, project)
 		}
 	}
-	copies, err := lockedCopiesOf(ctx, tx, documents...)
+	copies, err := lockedCopiesOf(ctx, tx, nil, documents...)
 	if err != nil {
 		return nil, 0, err
 	}

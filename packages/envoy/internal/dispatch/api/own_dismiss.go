@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,8 +36,7 @@ const (
 
 // readMarkedNow reads tx's now(), the time every column the transaction stamps shares, and, where
 // readMark is set, names it in the same statement as the writer's read mark of the row id, in
-// setting, for the rest of tx alone (set_config's is_local): a JSON object of the id and the time,
-// which the trigger reads (user_threads_read_mark). The id keeps the mark to that row should tx
+// setting, for the rest of tx alone (readMarkColumn). The id keeps the mark to that row should tx
 // write another, and is_local keeps it from the next transaction of the pooled connection.
 func readMarkedNow(ctx context.Context, tx pgx.Tx, setting, id string, readMark time.Time) (time.Time, error) {
 	var now time.Time
@@ -45,9 +45,16 @@ func readMarkedNow(ctx context.Context, tx pgx.Tx, setting, id string, readMark 
 		return now, err
 	}
 	var named string
-	err := tx.QueryRow(ctx, `select now(), set_config($1, jsonb_build_object('id', $2::text, 'at', $3::timestamptz)::text, true)`,
-		setting, id, readMark).Scan(&now, &named)
+	err := tx.QueryRow(ctx, `select now(), `+readMarkColumn(1), setting, id, readMark).Scan(&now, &named)
 	return now, err
+}
+
+// readMarkColumn is the select column that names a writer's read mark, its parameters numbered
+// from first: the setting ($first), set for the rest of the transaction alone (set_config's
+// is_local) to a JSON object of the row's id ($first+1) and the time ($first+2), which the trigger
+// reads (user_threads_read_mark).
+func readMarkColumn(first int) string {
+	return fmt.Sprintf(`set_config($%d, jsonb_build_object('id', $%d::text, 'at', $%d::timestamptz)::text, true)`, first, first+1, first+2)
 }
 
 // A person's own answer to an ask - through the answer route or as an approval review on the

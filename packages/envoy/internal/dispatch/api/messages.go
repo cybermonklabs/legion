@@ -667,7 +667,7 @@ func (s *server) storeMessage(
 	} else {
 		// The queued row's issue gives #ids their scope before there is a row to read.
 		referenceChanges, indexWrite, err = s.planPendingItem(
-			ctx, tx, actor, refs.ItemMessage, messageID, input.Body, refs.PendingSource{IssueKey: issueKey}, createdAt, cites,
+			ctx, tx, actor, refs.ItemMessage, messageID, input.Body, refs.PendingSource{IssueKey: issueKey}, createdAt, cites, nil,
 		)
 		if err != nil {
 			return storedMessage{}, err

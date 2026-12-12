@@ -222,8 +222,9 @@ var readsWithoutAViewer = map[string]string{
 		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
 		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
 		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
-	"IssueRepository": noNode,
-	"ItemBlockAt":     nodeDetail,
+	"IssueRepository":     noNode,
+	"ItemBlockAt":         nodeDetail,
+	"ItemIndexRead.Index": serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
 	"ItemOwnerHold": serverWork + " - the block-index tick's window arm reads the owner of the item it windows, whose lock " +
 		"each of its transactions holds before it begins",
 	"ItemsOwedWindows": serverWork,
@@ -256,10 +257,13 @@ var readsWithoutAViewer = map[string]string{
 	"PlanReplace":       serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
 	"PreventionRetractions": serverWork + " - the index pass, a retirement and the backfill read the prevented_by tuples at the checks " +
 		"they end, under those checks' owner lock, to retract each; its writer signs the retractions and views nothing",
-	"QueueAskPartIDs":    nodeDetail,
-	"ReadBlockIndex":     serverWork + " - a version write's read phase reads the document's block index it plans against",
-	"ReadIndexedVersion": serverWork + " - a version write's read phase reads the document's address and the version's writer",
-	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
+	"QueueAskPartIDs":     nodeDetail,
+	"QueueHeldTargets":    serverWork + " - HeldTargets' read, queued in a write's read phase with its other reads",
+	"QueueItemIndex":      serverWork + " - ReadItemIndex's first read, queued in a write's read phase with its other reads",
+	"QueueWholeItemIndex": serverWork + " - ReadItemIndex's reads, queued in a write's read phase with its other reads",
+	"ReadBlockIndex":      serverWork + " - a version write's read phase reads the document's block index it plans against",
+	"ReadIndexedVersion":  serverWork + " - a version write's read phase reads the document's address and the version's writer",
+	"ReadItemIndex":       serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadItemWindowSource": serverWork + " - the block-index tick's window arm reads the token of the item row, block rows and " +
 		"title its windows are prepared from, and reads it again under the item's owner lock before each write (CheckItemWindows)",
 	"ReadItemWindows": serverWork + " - the block-index tick's window arm and the seed's window write (WriteItemWindows) prepare " +
