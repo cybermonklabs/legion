@@ -1,6 +1,7 @@
 package refs
 
 // Reading the matching markers as one set avoids one index probe per legacy link.
+// The comment and block bounds constrain both leading columns of the marker primary key.
 // IS TRUE keeps the generic plan from turning membership into repeated scans of either link set.
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 	addressed := target.addressed()
@@ -12,6 +13,7 @@ func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 			select rn.comment_id, rn.block_id, rn.to_kind, rn.to_id, rn.kind from comment_block_ref_nodes rn
 			where rn.to_kind = 'issue' and rn.to_id` + addressed + `
 			and rn.comment_id = any(array(select comment_id from addressed_links))
+			and rn.block_id = any(array(select distinct block_id from addressed_links))
 			and ((rn.comment_id, rn.block_id, rn.to_kind, rn.to_id, rn.kind) in (select comment_id, block_id, to_kind, to_id, kind from addressed_links)) is true
 		), links as materialized (
 			select a.to_id, a.comment_id, a.block_id, a.from_node from addressed_links a
