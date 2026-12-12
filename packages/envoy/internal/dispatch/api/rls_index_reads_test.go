@@ -2858,7 +2858,12 @@ var searchAtACutKindFirst = []string{"graph_nodes", "search_text_versions"}
 // over groupISearchAtACutFixture, for a search that ranks each post kind first and for one that
 // reads them whole (form F1). A window test is a non-hashed SubPlan of a Subquery Scan
 // whose own subquery reads embeddings through no Subquery Scan of its own: five a statement.
-// Every per-window table read but projects must be keyed on the item, not its kind alone.
+// Every per-window table read but projects and the fill's mark must be keyed on the item, not its kind alone.
+// session_projects_filled is the one row that marks the session projects' fill, and
+// access.SessionClause's probe of it names no column of the row it tests, so Postgres runs that
+// probe as an InitPlan at most once a statement (TestTheFillMarkerIsReadOncePerStatement): the
+// check lets a Seq Scan of it that is itself an InitPlan run in at most one loop, and fails a read
+// of it once per window or per row.
 // Shared hidden-node sets must be hashed, use graph_nodes_hidden and run at most once.
 // Each materialized ask/message item map may scan its post table once, never once per window;
 // its version lookups must still be keyed. ANALYZE measures those once-only reads under dispatch_app.
@@ -2989,6 +2994,19 @@ func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 					if inItemMap(inside) && (table == "asks" || table == "messages") && scan.Loops <= 1 {
 						continue // These are whole-post maps, not per-window table scans.
 					}
+					// session_projects_filled is the one row that marks the session projects' fill.
+					// access.SessionClause probes it with an exists that names no column of the row it
+					// tests, so the probe is uncorrelated: the scan is an InitPlan of its own, and
+					// Postgres runs it at most once a statement, however many windows and rows test it
+					// (TestTheFillMarkerIsReadOncePerStatement). That one probe is no per-window read.
+					// A scan of it as a SubPlan, as a join's input or in more than one loop reads it per
+					// window or per row, and fails below as unkeyed.
+					if scan.Type == "Seq Scan" && table == "session_projects_filled" &&
+						strings.HasPrefix(scan.SubplanName, "InitPlan ") && scan.Loops <= 1 {
+						keyed = append(keyed, fmt.Sprintf("%s as %s in %.0f loops in %s, the statement's one probe of the fill's mark",
+							scan, scan.SubplanName, scan.Loops, nodes[check].SubplanName))
+						continue
+					}
 					read := fmt.Sprintf("%s (Index Cond: %s) in %s", scan, scan.IndexCond, nodes[check].SubplanName)
 					switch {
 					case scan.Type == "Seq Scan" && table != "projects":
@@ -3012,7 +3030,7 @@ func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 				ranksFirst, strings.Join(unkeyed, "\n  "), explaintest.Outline(t, plan))
 			continue
 		}
-		t.Logf("ranks first %t: the five window tests read every table but projects by a key:\n  %s", ranksFirst, strings.Join(keyed, "\n  "))
+		t.Logf("ranks first %t: the five window tests read every table but projects and the fill's mark by a key:\n  %s", ranksFirst, strings.Join(keyed, "\n  "))
 	}
 }
 
