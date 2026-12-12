@@ -978,24 +978,24 @@ test("while a token's scope change is out, its other scope boxes look as boxes t
   await page.goto("/settings");
   await page.getByLabel("Token label").fill("Scoped");
   await page.getByRole("button", { name: "New token" }).click();
-  const actAsYou = page.getByRole("checkbox", { exact: true, name: "Act as you (Scoped)" });
+  const messages = page.getByRole("checkbox", { exact: true, name: "Messages (Scoped)" });
   const approve = page.getByRole("checkbox", {
     exact: true,
-    name: "Approve and control credentials (Scoped)",
+    name: "Approve documents and decisions (Scoped)",
   });
-  // A new token holds both scopes. Clearing Approve leaves Act as you ticked, so Act as you is
+  // A new token holds both scopes. Clearing Approve leaves Messages ticked, so Messages is
   // the box whose picture can be read against itself before, during and after the change.
   await expect(approve).toBeChecked();
-  await expect(actAsYou).toBeChecked();
+  await expect(messages).toBeChecked();
   // No pointer over a box, so neither picture below carries a hover.
   await page.mouse.move(0, 0);
-  const atRest = await actAsYou.screenshot();
+  const atRest = await messages.screenshot();
 
   await approve.click();
   await expect.poll(() => writes.length).toBe(1);
   await page.mouse.move(0, 0);
   await expect
-    .poll(async () => (await actAsYou.screenshot()).equals(atRest), {
+    .poll(async () => (await messages.screenshot()).equals(atRest), {
       message: "a scope box held by the change still looks as it does at rest",
     })
     .toBe(false);
@@ -1003,10 +1003,10 @@ test("while a token's scope change is out, its other scope boxes look as boxes t
   held.resolve();
   await expect(approve).not.toBeChecked();
   await expect
-    .poll(async () => (await actAsYou.screenshot()).equals(atRest), {
+    .poll(async () => (await messages.screenshot()).equals(atRest), {
       message: "the scope box does not look as it did at rest once the change is answered",
     })
     .toBe(true);
-  await expect(actAsYou).toBeChecked();
+  await expect(messages).toBeChecked();
   expect(writes).toHaveLength(1);
 });

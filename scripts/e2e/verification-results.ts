@@ -266,12 +266,23 @@ function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
   return call(method, path, { Cookie: personCookie, Origin: origin }, body);
 }
 
-/** Mints an agent token of the run's person, scoped `person` and named `name`, so a `dispatch`
- *  command run with it acts as that person. */
+/** Mints an agent token of the run's person with the ten resource scopes and named `name`, so a
+ *  `dispatch` command run with it acts as that person. */
 async function personToken(name: string): Promise<string> {
   const credential = (await asPerson("POST", "/api/v1/me/agent-tokens", {
     name,
-    scopes: ["person"],
+    scopes: [
+      "inbox",
+      "asks",
+      "messages",
+      "people",
+      "subscribers",
+      "documents",
+      "comments",
+      "credentials",
+      "claims",
+      "results",
+    ],
   })) as { token: string };
   return credential.token;
 }

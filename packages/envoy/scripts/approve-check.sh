@@ -312,8 +312,8 @@ else
   result "1b the box's token reviews" FAIL "$(jq -c 'del(.body)' <<<"$box_review")"
 fi
 comment="$(session proxy POST "/api/v1/issues/$issue/comments" '{"body":"A comment the approve placeholder must not write."}')"
-mint="$(session proxy POST /api/v1/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
-change="$(session proxy PATCH /api/v1/me/agent-tokens/5f070414-1a7c-43a3-8818-cf76eded9806 '{"scopes":["person","approve"]}')"
+mint="$(session proxy POST /api/v1/me/agent-tokens '{"name":"from-the-proxy","scopes":["approve"]}')"
+change="$(session proxy PATCH /api/v1/me/agent-tokens/5f070414-1a7c-43a3-8818-cf76eded9806 '{"scopes":["approve"]}')"
 comments="$(session comments | body_count comments)"
 tokens="$(session agent-tokens | body_count tokens)"
 for step in "1c comment:$comment" "1d token mint:$mint" "1d token change:$change"; do
@@ -367,7 +367,7 @@ sign_in_box
 setup_issue
 issue="$(jq -r .issue <"$STACK_DIR/state.json")"
 comment="$(session proxy POST "/api/v1/issues/$issue/comments" '{"body":"A comment the approve-only token must not write."}')"
-mint="$(session proxy POST /api/v1/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
+mint="$(session proxy POST /api/v1/me/agent-tokens '{"name":"from-the-proxy","scopes":["approve"]}')"
 comments="$(session comments | body_count comments)"
 approved="$(session approve)"
 if [ "$(jq -r .status <<<"$comment")" = 403 ] && [ "$(jq -r .code <<<"$comment")" = APPROVE_ONLY_TOKEN ] && [ "$comments" = 0 ]; then

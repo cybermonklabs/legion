@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -605,13 +606,13 @@ func openAPILiveCredentials(t *testing.T, rig *e2eRig, server *e2eServer, client
 		{name: "browser", headers: browser, me: openAPILiveMe{Kind: "user", Person: e2ePerson}},
 		{name: "person-broker", headers: broker("openapi-person", person), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Session: session}},
 		{name: "service-broker", headers: broker("openapi-broker-service", service), me: openAPILiveMe{Kind: "agent", Service: brokerService, Session: session, SignInRequired: true}},
-		{name: "box-sign-in", headers: broker("openapi-box", box), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Session: session, Scopes: []string{"person", "approve"}}},
+		{name: "box-sign-in", headers: broker("openapi-box", box), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Session: session, Scopes: []string{"inbox", "asks", "messages", "people", "subscribers", "documents", "comments", "credentials", "claims", "results", "approve", "issue-create"}}},
 		{name: "results-only", headers: broker("openapi-results", openAPIResultsToken(rig.agent.JKT())), refusal: "RESULTS_ONLY_TOKEN"},
 		{name: "approve-only", headers: broker("openapi-approve", approve), refusal: "APPROVE_ONLY_TOKEN"},
 		{name: "read-only-broker", headers: broker("openapi-read", reader), me: openAPILiveMe{Kind: "agent", Service: brokerService, Session: session, Scopes: []string{"read"}}},
-		{name: "read-with-a-cut", headers: broker("openapi-cut", cutToken), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Session: session, Cut: cut.Time().Format(time.RFC3339Nano), Scopes: []string{"person", "read"}}},
+		{name: "read-with-a-cut", headers: broker("openapi-cut", cutToken), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Session: session, Cut: cut.Time().Format(time.RFC3339Nano), Scopes: []string{"inbox", "asks", "messages", "people", "subscribers", "documents", "comments", "credentials", "claims", "results", "read"}}},
 		{name: "read-only-personal", headers: bearer(mintPersonal("read")), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Scopes: []string{"read"}}},
-		{name: "writing-personal", headers: bearer(mintPersonal("person")), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Scopes: []string{"person"}}},
+		{name: "writing-personal", headers: bearer(mintPersonal("messages")), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Scopes: []string{"messages"}}},
 		{name: "shared-agent", headers: bearer(dispatchTestAgentToken), me: openAPILiveMe{Kind: "agent"}},
 		{name: "service-token", headers: bearer(serviceToken), me: openAPILiveMe{Kind: "agent", Service: liveOpenAPISubject}},
 	}
@@ -744,7 +745,8 @@ func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *d
 	}
 }
 
-// proveOpenAPIIndexDocs compares the head and base v1 bodies with the same settings and mounts.
+// proveOpenAPIIndexDocs compares the full head and base v1 JSON, allowing only the committed
+// scope mapping and permission-description changes, with the same settings and mounts.
 // If the base lacks GET /api/v2/openapi, it also checks the old docs name and absence of the
 // service-desc link. Once the base serves the route, there are no old answers to check.
 func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
@@ -778,5 +780,112 @@ func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 		answer.require(t, http.StatusOK, "")
 		openAPILiveNoLink(t, answer)
 	}
-	openAPILiveBodies(t, "head and base GET /api/v1", v1.body, before.body)
+	compareOpenAPILiveIndexes(t, v1, before)
+}
+
+var openAPILivePersonPermission = regexp.MustCompile("\\b(person[`'\"]? scopes?|scopes? [`'\"]?person|person[`'\"]? or [`'\"]?issue-create)\\b")
+
+// compareOpenAPILiveIndexes validates scope and permission-description changes against the
+// committed document before requiring every remaining field, including unknown metadata, to match.
+func compareOpenAPILiveIndexes(t *testing.T, head, base serviceDescReply) {
+	t.Helper()
+	path, err := committedOpenAPIPath(api.OpenAPIDocumentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := openapifiles.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Paths map[string]map[string]struct {
+			Description string   `json:"description"`
+			Scopes      []string `json:"x-oauth-scopes"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(committed, &document); err != nil {
+		t.Fatalf("decode committed v1 document: %v", err)
+	}
+	decode := func(answer serviceDescReply) map[string]any {
+		t.Helper()
+		var body map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(answer.body))
+		decoder.UseNumber()
+		if err := decoder.Decode(&body); err != nil || body == nil {
+			t.Fatalf("%s: decode route index object: %v", answer.request, err)
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			t.Fatalf("%s: trailing JSON or bytes in route index: %v", answer.request, err)
+		}
+		return body
+	}
+	current, before := decode(head), decode(base)
+	routes, currentOK := current["routes"].([]any)
+	oldRoutes, baseOK := before["routes"].([]any)
+	if !currentOK || !baseOK || len(routes) == 0 || len(routes) != len(oldRoutes) {
+		t.Fatalf("head and base GET /api/v1 list %d and %d routes, want equal nonempty inventories", len(routes), len(oldRoutes))
+	}
+	scopes := func(route map[string]any) []any {
+		t.Helper()
+		raw, present := route["scopes"]
+		if !present {
+			return nil
+		}
+		words, ok := raw.([]any)
+		if !ok {
+			t.Fatalf("%v %v: scopes is not an array: %v", route["method"], route["path"], raw)
+		}
+		for index, word := range words {
+			if _, ok := word.(string); !ok {
+				t.Fatalf("%v %v: scope %d is not a string: %v", route["method"], route["path"], index, word)
+			}
+		}
+		return words
+	}
+	for index, raw := range routes {
+		route, routeOK := raw.(map[string]any)
+		old, oldOK := oldRoutes[index].(map[string]any)
+		if !routeOK || !oldOK {
+			t.Fatalf("head or base GET /api/v1 route %d is not an object", index)
+		}
+		method, _ := route["method"].(string)
+		path, _ := route["path"].(string)
+		if method == "" || path == "" || method != old["method"] || path != old["path"] {
+			t.Fatalf("head and base GET /api/v1 route %d differ in method or path: %v %v, %v %v",
+				index, route["method"], route["path"], old["method"], old["path"])
+		}
+		operation, found := document.Paths[path][strings.ToLower(method)]
+		if !found {
+			t.Fatalf("%s %s is absent from the committed v1 document", method, path)
+		}
+		got, was := scopes(route), scopes(old)
+		if !slices.EqualFunc(got, operation.Scopes, func(word any, want string) bool { return word == want }) || slices.Contains(got, "person") {
+			t.Fatalf("%s %s: head scopes = %q, want committed scopes %q without person", method, path, got, operation.Scopes)
+		}
+		heldPerson := slices.Contains(was, "person")
+		if !reflect.DeepEqual(route["scopes"], old["scopes"]) {
+			if !heldPerson {
+				t.Fatalf("%s %s: scopes changed from %q without a base person scope", method, path, was)
+			}
+			for _, word := range was {
+				if word != "person" && !slices.Contains(got, word) {
+					t.Fatalf("%s %s: scope change dropped base scope %q", method, path, word)
+				}
+			}
+			route["scopes"] = old["scopes"]
+		}
+		if !reflect.DeepEqual(route["description"], old["description"]) {
+			description, _ := old["description"].(string)
+			if !heldPerson && !openAPILivePersonPermission.MatchString(description) {
+				t.Fatalf("%s %s: description changed without a base person scope or permission description", method, path)
+			}
+			if operation.Description == "" || route["description"] != operation.Description {
+				t.Fatalf("%s %s: head description differs from the committed operation", method, path)
+			}
+			route["description"] = old["description"]
+		}
+	}
+	if !reflect.DeepEqual(current, before) {
+		t.Errorf("head and base GET /api/v1 differ beyond approved scopes and permission descriptions\nhead: %#v\nbase: %#v", current, before)
+	}
 }

@@ -2,7 +2,7 @@
 
 - `dispatch-openapi-document.sh`
 
-  Dispatch serves its mounted `/api/v2` contract to every credential class, links it from `/api/v2` answers, and leaves the `/api/v1` route index unchanged from the base build.
+  Dispatch serves its mounted `/api/v2` contract to every credential class, links it from `/api/v2` answers, and preserves the base build's `/api/v1` route index except for the approved scope and permission-description changes.
   The proof starts both builds and runs only by workflow dispatch on a branch.
 
 ```sh
@@ -13,7 +13,10 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 `TestOpenAPIDocumentLive` starts real Dispatch processes on separate databases in the loopback PostgreSQL server with pgvector that `LEGION_TEST_PG_DSN` names.
 Its `document` subtest checks service-description links on HTTP answers, compares the served OpenAPI document with the server's route index, and checks both content codings and conditional requests.
 Its `introspection` subtest identifies each credential on a control route, reads the public document with each credential, and holds the limited-token refusal statuses, codes and results or approve lists to the base, whether or not the base already lists its caller-introspection routes.
-Its `index-docs` subtest reads the head's `/api/v2` guide name and compares `/api/v1` bytes with the base.
+Its `index-docs` subtest reads the head's `/api/v2` guide name and compares the complete `/api/v1` JSON with the base.
+Changed scopes must replace a base set holding `person` with the route's scopes in the checkout's committed `packages/contracts/schemas/dispatch-openapi.json`, without `person` and keeping every other base scope.
+Changed descriptions must match that committed operation and belong to a route whose base scopes held `person` or whose base description named `person` as a scope or as creation authority.
+Methods, paths, authentication classes and every other field must stay equal.
 When the base answers `404 NO_ROUTE` for `GET /api/v2/openapi`, the test also checks the base's old `/api/v2` guide name and absence of the service-description links.
 When the base already serves the document route, the test logs that fact and does not check those old answers.
 

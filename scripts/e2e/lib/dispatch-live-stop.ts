@@ -1162,9 +1162,28 @@ async function whoMayStop(proof: Proof): Promise<void> {
   });
   expect(mint.status === 201, `the personal token mint answered ${mint.status}`);
   const personal: { scopes?: string[]; token?: string } = await mint.json();
+  const writableDefault = [
+    "inbox",
+    "asks",
+    "messages",
+    "people",
+    "subscribers",
+    "documents",
+    "comments",
+    "credentials",
+    "claims",
+    "results",
+    "approve",
+    "issue-create",
+  ];
   expect(
-    personal.scopes?.includes("person") === true && typeof personal.token === "string",
-    "the personal token response had no token holding the person scope"
+    personal.scopes?.length === writableDefault.length &&
+      writableDefault.every((scope) => personal.scopes?.includes(scope)),
+    `the personal token scopes were ${JSON.stringify(personal.scopes)}, wanted exactly the ten resources, approve and issue-create, with no person, p0 or force-start`
+  );
+  expect(
+    typeof personal.token === "string" && personal.token.length > 0,
+    "the personal token response had no token"
   );
   const next = await proof.startTurn(host, "stream while a personal agent token stops the turn");
   await proof.stoppedByRoute(
