@@ -255,15 +255,12 @@ const BLOCK_PATH: Readonly<Record<Block, readonly string[]>> = {
 
 /** A paragraph of the shared trees: its name, the block it stands in where that is not the
  *  document, its runs as the editor holds them, in order, and the reading both readers must give
- *  back from the browser writers' Markdown. `readsBack`, where present, is the reading the
- *  writers' Markdown gives back instead: that reading less marks whose delimiter run stands right
- *  beside U+000B or U+0085. */
+ *  back from the browser writers' Markdown. */
 interface WriterTree {
   readonly name: string;
   readonly block?: Block;
   readonly runs: readonly TreeRun[];
   readonly reading: Reading;
-  readonly readsBack?: Reading;
 }
 
 /** The paragraphs of the shared trees
@@ -1144,17 +1141,15 @@ test("touching underscore marks keep both marks", async ({ browser }) => {
 // second; a mark whose only text is a delimiter character; and marks that differ only in their
 // stored marker, in a paragraph, a quote and a list item. The tree the editor holds is held to the
 // reading each tree's runs build before either writer runs, and each writer's Markdown to the
-// reading each tree declares, in which a U+0020 at a mark's edge stands outside the mark, or to its
-// `readsBack` where it has one. The report holds each writer's Markdown, Go's rendering of it and
-// both readings, and for each writer and reader how many trees read back otherwise, and which.
+// reading each tree declares, in which a U+0020 at a mark's edge stands outside the mark. The
+// report holds each writer's Markdown, Go's rendering of it and both readings, and for each writer
+// and reader how many trees read back otherwise, and which.
 // SLOW(>=2s): a priority written and drawn, 1,863 paragraphs built as its document, two Go
 // renderings and five bun runs.
 test("touching and nested marks keep their marks at any junction", async ({ browser }) => {
   expect(TOUCHING_EDGES, "the touching and nested trees").toHaveLength(TOUCHING_EDGE_TREES);
   const document = treesDocument(TOUCHING_EDGES);
-  const declared = declaredReadings(
-    TOUCHING_EDGES.map((tree) => ({ ...tree, reading: tree.readsBack ?? tree.reading }))
-  );
+  const declared = declaredReadings(TOUCHING_EDGES);
   await withPriority(
     browser,
     "Touching and nested marks written",
@@ -1172,9 +1167,10 @@ test("touching and nested marks keep their marks at any junction", async ({ brow
   );
 });
 
-// The live writer puts the authorship span a person's typing makes after two spaces around the
-// word alone, with the spaces before it, and the engine and Go each read the two spaces and the
-// mark over the word alone.
+// The authorship span a person's typing makes over two spaces and a word keeps its exact range,
+// the two edge spaces included: the editor holds the span over the spaces and the word, the live
+// writer writes the span around both with nothing before it, and the engine and Go each read the
+// two spaces and the word under the span.
 // SLOW(>=2s): an issue written, its document connected, a Go rendering and two bun parses.
 test("live span prefixes retain two spaces", async ({ browser }) => {
   const { alice, page } = await openIssue(browser, "Two spaces before an authored word", "Alpha");
@@ -1200,23 +1196,21 @@ test("live span prefixes retain two spaces", async ({ browser }) => {
     const { text: written } = await copy(page);
     await attach("live writer's Markdown", written);
     const typedLine = markdownBlocks(written).at(-1) ?? "";
-    soft(typedLine, "the authorship span around the word alone").toMatch(
-      /<span data-proof="authored" data-by="[^"]*">Zed<\/span>/
-    );
+    const span = /^<span data-proof="authored" data-by="[^"]*">(.*)<\/span>$/.exec(typedLine);
+    soft(span, "the typed line: the authorship span and nothing beside it").not.toBeNull();
     // The writer may spell a space as a numeric character reference, which reads as the space.
-    const span = typedLine.indexOf("<span");
-    const before = (span < 0 ? typedLine : typedLine.slice(0, span)).replace(
+    const inside = (span?.[1] ?? "").replace(
       /&#(?:x([0-9a-f]+)|(\d+));/gi,
       (_, hex?: string, decimal?: string) =>
         String.fromCodePoint(hex === undefined ? Number(decimal) : Number.parseInt(hex, 16))
     );
-    soft(before, "the text before the authorship span, its references read").toBe("  ");
+    soft(inside, "the authorship span's words, its references read").toBe(SPACED_WORD);
 
     const spaced: readonly Expected[] = [
       paragraph("Alpha", []),
       {
         name: "the typed paragraph",
-        reading: { marks: [["proofAuthored", 2, 5]], text: SPACED_WORD },
+        reading: { marks: [["proofAuthored", 0, 5]], text: SPACED_WORD },
       },
     ];
     const { engine, go, rendered } = await readingsOf(written);
