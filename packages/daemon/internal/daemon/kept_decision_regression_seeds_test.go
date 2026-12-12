@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"fmt"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -100,6 +102,19 @@ func TestKeptDecisionsRegressionSeeds(t *testing.T) {
 			run.report()
 		})
 	}
+}
+
+func TestReviewSeed363ThirtyTimes(t *testing.T) {
+	cmd := exec.Command("go", "test", "-race", "-count=30", "-timeout=90m", "-run",
+		"^TestKeptDecisionsRegressionSeeds/seed-363-at-300-steps$", "-v", "./internal/daemon")
+	cmd.Dir = "../.."
+	out, err := cmd.CombinedOutput()
+	starts := strings.Count(string(out), "=== RUN   TestKeptDecisionsRegressionSeeds/seed-363-at-300-steps")
+	passes := strings.Count(string(out), "--- PASS: TestKeptDecisionsRegressionSeeds/seed-363-at-300-steps")
+	if err != nil || starts != 30 || passes != 30 {
+		t.Fatalf("seed-363: %d starts, %d passes, err=%v\n%s", starts, passes, err, out)
+	}
+	t.Logf("seed-363: %d starts, %d passes", starts, passes)
 }
 
 // keptFaultSeed pairs one regression seed of keptLongRegressionSeeds with the fault state it is
