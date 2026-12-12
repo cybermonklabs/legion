@@ -65,8 +65,8 @@ test("the shared record vectors hold every section", () => {
   expect(presence.valid.length).toBeGreaterThanOrEqual(4);
   expect(presence.refused.length).toBeGreaterThanOrEqual(22);
   expect(position.legacy.length).toBeGreaterThanOrEqual(2);
-  expect(position.native.length).toBeGreaterThanOrEqual(5);
-  expect(position.refused.length).toBeGreaterThanOrEqual(31);
+  expect(position.native.length).toBeGreaterThanOrEqual(7);
+  expect(position.refused.length).toBeGreaterThanOrEqual(33);
   expect(transfer.valid.length).toBeGreaterThanOrEqual(7);
   expect(transfer.refused.length).toBeGreaterThanOrEqual(40);
   expect(transfer.reasons.length).toBeGreaterThanOrEqual(7);
@@ -211,6 +211,8 @@ test("each encoder refuses what its decoder refuses", () => {
       { ...stored, accounted_at: "2026-12-11T21:58:03.500Z" },
     ],
     ["a read sequence past 2^53 - 1", { ...stored, read_seq: 2 ** 53 }],
+    ["an empty source_stream_id with a source_seq above 0", { ...stored, source_stream_id: "" }],
+    ["a source_stream_id with source_seq 0", { ...stored, source_seq: 0 }],
   ];
   for (const [name, refused] of positions) {
     expect(() => encodeEnvoyNativePosition(refused), name).toThrow(/^native position/);

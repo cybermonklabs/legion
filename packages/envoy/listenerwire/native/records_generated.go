@@ -26,15 +26,16 @@ const (
 type PositionOutcome string
 
 const (
-	OutcomeHandled  PositionOutcome = "handled"
-	OutcomeRepeat   PositionOutcome = "repeat"
-	OutcomeRefused  PositionOutcome = "refused"
-	OutcomeGap      PositionOutcome = "gap"
-	OutcomeTransfer PositionOutcome = "transfer"
+	OutcomeHandled    PositionOutcome = "handled"
+	OutcomeRepeat     PositionOutcome = "repeat"
+	OutcomeRefused    PositionOutcome = "refused"
+	OutcomeGap        PositionOutcome = "gap"
+	OutcomeTransfer   PositionOutcome = "transfer"
+	OutcomeRegistered PositionOutcome = "registered"
 )
 
 // positionOutcomes is every outcome, in ENVOY_POSITION_OUTCOMES's order.
-var positionOutcomes = []PositionOutcome{OutcomeHandled, OutcomeRepeat, OutcomeRefused, OutcomeGap, OutcomeTransfer}
+var positionOutcomes = []PositionOutcome{OutcomeHandled, OutcomeRepeat, OutcomeRefused, OutcomeGap, OutcomeTransfer, OutcomeRegistered}
 
 // TransferState is the state of a session's transfer key. Generated from ENVOY_TRANSFER_STATES.
 type TransferState string

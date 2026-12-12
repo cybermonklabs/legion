@@ -2,7 +2,13 @@ import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
 import { hasControlCharacter } from "./dispatch-href";
 import { utf8Bytes } from "./dispatch-text-rules";
 import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
-import { isContextId, isEnvoySessionId, parseSessionMailboxSubject } from "./envoy-native-subjects";
+import {
+  ENVOY_POSITIONS_BUCKET,
+  ENVOY_PRESENCE_BUCKET,
+  isContextId,
+  isEnvoySessionId,
+  parseSessionMailboxSubject,
+} from "./envoy-native-subjects";
 import {
   BASE64URL_ALPHABET,
   base64,
@@ -42,8 +48,17 @@ export const ENVOY_PRESENCE_MISSING_INSTANCE = "_" as const;
 export const ENVOY_LEGACY_POSITION_TOKEN = "legacy" as const;
 
 /** Why the last write of a native position advanced it: a handled copy, a repeat answered
- *  `already-applied`, a refusal after its dead letter, a gap, or a transfer. */
-export const ENVOY_POSITION_OUTCOMES = ["handled", "repeat", "refused", "gap", "transfer"] as const;
+ *  `already-applied`, a refusal after its dead letter, a gap, a transfer, or the context's
+ *  registration, whose write holds the register answer's watermark and `registration_seq` before
+ *  the context handles its first copy. */
+export const ENVOY_POSITION_OUTCOMES = [
+  "handled",
+  "repeat",
+  "refused",
+  "gap",
+  "transfer",
+  "registered",
+] as const;
 export type EnvoyPositionOutcome = (typeof ENVOY_POSITION_OUTCOMES)[number];
 
 /** The states of a session's transfer key, in the order a forward move writes them, and the
@@ -327,6 +342,13 @@ export function envoyPresenceKey(sid: string, clientInstanceId: string): string 
   return `${sid}.${base64(textBytes(clientInstanceId), BASE64URL_ALPHABET, false)}`;
 }
 
+/** The subject of a client instance's presence key in the `envoy_presence` bucket,
+ *  `$KV.envoy_presence.<envoyPresenceKey>`: the missing-instance key's for an empty
+ *  `clientInstanceId`. The Go twin is `native.PresenceKeySubject`. */
+export function presenceKeySubject(sid: string, clientInstanceId: string): string {
+  return `$KV.${ENVOY_PRESENCE_BUCKET}.${envoyPresenceKey(sid, clientInstanceId)}`;
+}
+
 function decodeTmuxPlace(reader: RecordReader): EnvoyTmuxPlace {
   reader.keys(
     [
@@ -468,9 +490,10 @@ export interface EnvoyLegacyPosition {
  * A native context's position, each field as the parent design's "Context admission and
  * eligibility" gives it: the mailbox stream's identity and the context's mailbox subject, the last
  * copy handled from it (`mailbox_seq`), the registration in force (`registration_seq`), the merged
- * view's cursor (`read_seq`), the highest source handled (`source_stream_id`, `source_seq`), the
- * retention watermark (`accounted_seq`, and `accounted_at`, a catch-up service time, absent until
- * the first watermark), why the last write advanced it (`outcome`) and the repeats it counted.
+ * view's cursor (`read_seq`), the highest source handled (`source_stream_id`, `source_seq`: empty
+ * and 0 together before the context handles its first copy, and neither alone), the retention
+ * watermark (`accounted_seq`, and `accounted_at`, a catch-up service time, absent until the first
+ * watermark), why the last write advanced it (`outcome`) and the repeats it counted.
  */
 export interface EnvoyNativePosition {
   readonly protocol: typeof ENVOY_POSITION_PROTOCOL;
@@ -494,6 +517,18 @@ export function envoyLegacyPositionKey(sid: string): string {
 export function envoyNativePositionKey(sid: string, ctx: string): string {
   if (!isContextId(ctx)) throw new Error(`not a context id: ${JSON.stringify(ctx)}`);
   return `${sessionId(sid)}.${ctx}`;
+}
+
+/** The subject of a session's legacy position key in the `envoy_session_positions` bucket,
+ *  `$KV.envoy_session_positions.<sid>.legacy`. The Go twin is `native.LegacyPositionKeySubject`. */
+export function legacyPositionKeySubject(sid: string): string {
+  return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyLegacyPositionKey(sid)}`;
+}
+
+/** The subject of a native context's position key in the `envoy_session_positions` bucket,
+ *  `$KV.envoy_session_positions.<sid>.<ctx>`. The Go twin is `native.NativePositionKeySubject`. */
+export function nativePositionKeySubject(sid: string, ctx: string): string {
+  return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyNativePositionKey(sid, ctx)}`;
 }
 
 export function decodeEnvoyLegacyPosition(text: string): EnvoyLegacyPosition {
@@ -539,6 +574,19 @@ export function decodeEnvoyNativePosition(text: string): EnvoyNativePosition {
   if (accountedSeq > 0 && accountedAt === undefined) {
     reader.fail("accounted_seq is above 0 with no accounted_at");
   }
+  const sourceStreamId = reader.matching(
+    "source_stream_id",
+    (value) => value === "" || isStreamId(value),
+    "a stream identity or empty"
+  );
+  const sourceSeq = reader.integer("source_seq");
+  // A context that has handled no copy yet names no source: an empty source_stream_id and
+  // source_seq 0, which only come together.
+  if ((sourceStreamId === "") !== (sourceSeq === 0)) {
+    reader.fail(
+      "source_stream_id is empty exactly when source_seq is 0, for a context that has handled no copy yet"
+    );
+  }
   return {
     protocol: ENVOY_POSITION_PROTOCOL,
     mailbox_stream_id: reader.streamIdentity("mailbox_stream_id"),
@@ -546,8 +594,8 @@ export function decodeEnvoyNativePosition(text: string): EnvoyNativePosition {
     mailbox_seq: reader.integer("mailbox_seq"),
     registration_seq: reader.integer("registration_seq"),
     read_seq: reader.integer("read_seq"),
-    source_stream_id: reader.streamIdentity("source_stream_id"),
-    source_seq: reader.integer("source_seq"),
+    source_stream_id: sourceStreamId,
+    source_seq: sourceSeq,
     accounted_seq: accountedSeq,
     ...(accountedAt === undefined ? {} : { accounted_at: accountedAt }),
     outcome,
