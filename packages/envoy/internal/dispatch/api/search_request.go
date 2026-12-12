@@ -92,9 +92,14 @@ type searchParameters struct {
 	// read it (the package's tests), and the read reads it then.
 	engine   *searchEngine
 	versions *store.TextVersions
-	who      model.Actor
-	viewer   model.Viewer
-	logKey   string
+	// missingIndexes is the set of search indexes a search of the present reads that are not built
+	// (server.searchIndexesMissing), which its statements read around (searchParameters.statements);
+	// its zero value, every index built, is the search of a server whose indexes are built and of
+	// a search at a past time, which reads none of them.
+	missingIndexes store.SearchIndexSet
+	who            model.Actor
+	viewer         model.Viewer
+	logKey         string
 }
 
 // projectScope is the form of the statements this search runs: several where it names a list of

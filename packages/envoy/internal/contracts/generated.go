@@ -236,6 +236,12 @@ const SearchDegradedEmbedderUnavailable = "embedder_unavailable"
 // SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
 const SearchDegradedMeaningTimeout = "meaning_timeout"
 
+// SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
+// search index it reads was missing or still being built: it answered from the indexes that were
+// built (the api package's searchIndexesValid). An answer already marked for its meaning half
+// keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING in packages/contracts.
+const SearchDegradedIndexesBuilding = "indexes_building"
+
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
 // quoted phrase, the OR between two words, and a -word it leaves out. Generated from

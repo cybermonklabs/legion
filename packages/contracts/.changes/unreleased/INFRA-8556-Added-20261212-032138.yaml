@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `SEARCH_DEGRADED_INDEXES_BUILDING` (`"indexes_building"`), the `SearchResponse.degraded` value of
+  a search of the present that ran while a search index it reads was missing or still being built
+  after a deploy, and so answered from the indexes that were built. An answer already marked
+  `embedder_unavailable` or `meaning_timeout` keeps that mark. Go reads it as
+  `contracts.SearchDegradedIndexesBuilding`.
+time: 2026-12-12T03:21:38Z
+custom:
+    Issue: INFRA-8556

@@ -957,35 +957,75 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 // statements of its own (search_as_of.go).
 func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
-	pair.once.Do(func() {
-		exclude := k.exclusion()
-		k = k.candidateKinds()
-		keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
-			return searchQOpenerIn(9, window, false) +
-				searchBM25QueryBody(projects, window, k, exclude, searchBM25ParamsFor(9, seen, window))
-		}
-		pair.keyword = keyword(searchOneProject, searchSince, searchSeenParam)
-		pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
-		pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
-		pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
-		pair.bm25Read = searchBM25ReadSQL(searchOneProject, searchSince, k)
-		pair.bm25ReadSeveral = searchBM25ReadSQL(searchSeveralProjects, searchSince, k)
-		pair.bm25ReadUntil = searchBM25ReadSQL(searchOneProject, searchUntil, k)
-		pair.bm25ReadSeveralUntil = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k)
-		meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
-			meaningKinds := k | searchMeaningUnindexedKinds
-			return searchQOpenerIn(12, window, true) + searchMeaningArms(seen, scope, window, meaningKinds) +
-				searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window))
-		}
-		pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
-		pair.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject)
-		pair.meaningJoined = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProjectJoined)
-		pair.meaningSeveral = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjects)
-		pair.meaningSeveralJoined = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjectsJoined)
-		pair.meaningJoinedUntil = meaning(searchOneProject, searchUntil, searchMeaningSeenParamUntil, meaningOneProjectJoined)
-		pair.meaningSeveralJoinedUntil = meaning(searchSeveralProjects, searchUntil, searchMeaningSeenParamUntil, meaningSeveralProjectsJoined)
-	})
+	pair.once.Do(func() { pair.build(k, 0) })
 	return pair
+}
+
+// searchStatementsAround holds the statements of a set of kinds read around a set of search
+// indexes that are not built (searchKinds.statementsAround), each built on the first search that
+// asks for it and kept while some index is missing; the first search that finds every index built
+// empties it (server.searchIndexesMissing), since no search asks for one again.
+var searchStatementsAround sync.Map
+
+// searchStatementsAroundKey is the key of searchStatementsAround: the set of kinds left out and
+// the set of search indexes missing.
+type searchStatementsAroundKey struct {
+	kinds   searchKinds
+	missing store.SearchIndexSet
+}
+
+// statementsAround answers the texts this set runs while the search indexes missing are not
+// built: its statements (statements) where every one is, and otherwise the ones that read none of
+// the missing indexes (searchBM25ReadSQL, searchBM25Totals), built on the first ask and kept in
+// searchStatementsAround.
+func (k searchKinds) statementsAround(missing store.SearchIndexSet) *searchStatements {
+	if missing == 0 {
+		return k.statements()
+	}
+	key := searchStatementsAroundKey{kinds: k, missing: missing}
+	if built, ok := searchStatementsAround.Load(key); ok {
+		return built.(*searchStatements)
+	}
+	built := &searchStatements{}
+	built.build(k, missing)
+	kept, _ := searchStatementsAround.LoadOrStore(key, built)
+	return kept.(*searchStatements)
+}
+
+// statements answers the texts this search runs: its kinds' statements, read around the search
+// indexes it found missing (searchKinds.statementsAround).
+func (p searchParameters) statements() *searchStatements {
+	return p.kinds.statementsAround(p.missingIndexes)
+}
+
+// build writes every statement of the set k, read around the search indexes missing.
+func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet) {
+	exclude := k.exclusion()
+	k = k.candidateKinds()
+	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
+		return searchQOpenerIn(9, window, false) +
+			searchBM25QueryBody(projects, window, k, exclude, searchBM25ParamsFor(9, seen, window), missing)
+	}
+	pair.keyword = keyword(searchOneProject, searchSince, searchSeenParam)
+	pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
+	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
+	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
+	pair.bm25Read = searchBM25ReadSQL(searchOneProject, searchSince, k, missing)
+	pair.bm25ReadSeveral = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing)
+	pair.bm25ReadUntil = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing)
+	pair.bm25ReadSeveralUntil = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing)
+	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
+		meaningKinds := k | searchMeaningUnindexedKinds
+		return searchQOpenerIn(12, window, true) + searchMeaningArms(seen, scope, window, meaningKinds) +
+			searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window), missing)
+	}
+	pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
+	pair.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject)
+	pair.meaningJoined = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProjectJoined)
+	pair.meaningSeveral = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjects)
+	pair.meaningSeveralJoined = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjectsJoined)
+	pair.meaningJoinedUntil = meaning(searchOneProject, searchUntil, searchMeaningSeenParamUntil, meaningOneProjectJoined)
+	pair.meaningSeveralJoinedUntil = meaning(searchSeveralProjects, searchUntil, searchMeaningSeenParamUntil, meaningSeveralProjectsJoined)
 }
 
 // searchParam is the placeholder of a numbered parameter, as the query bodies name theirs.
@@ -2619,9 +2659,11 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	trace.take(origin, parameters)
 	defer func() { trace.settle(ctx, response, err) }()
 	if parameters.versions == nil {
-		if err := s.prepareSearchOfThePresent(ctx); err != nil {
+		missing, err := s.prepareSearchOfThePresent(ctx)
+		if err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
+		parameters.missingIndexes = missing
 	}
 	step := trace.start(searchStepKeys)
 	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
@@ -2722,6 +2764,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	if busy && response.Total == 0 {
 		return displaymodel.SearchResponse{}, searchBusyError()
+	}
+	// An answer read around a search index still building says so, unless its meaning half
+	// already marked it: released clients read those two marks, and the web client holds a search
+	// whose meaning statement timed out, so neither gives way (contracts.SearchDegradedIndexesBuilding).
+	if parameters.missingIndexes != 0 && response.Degraded == "" {
+		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
 	step = trace.start(searchStepPostMarks)
 	err = s.stampSearchPostMarks(ctx, response.Results)
@@ -3041,7 +3089,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	statements := parameters.kinds.statements()
+	statements := parameters.statements()
 	several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil
 	statement := statements.keyword
 	switch {
@@ -3116,7 +3164,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// this search's own kinds, so a request naming a kind runs the scope it would have run
 		// anyway with that kind's rows left out, rather than one choice overriding the other.
 		filtered := parameters.filtered()
-		statements := parameters.kinds.statements()
+		statements := parameters.statements()
 		several := parameters.projectScope() == searchSeveralProjects
 		filled := !filtered && (parameters.project != "" || several) && embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)

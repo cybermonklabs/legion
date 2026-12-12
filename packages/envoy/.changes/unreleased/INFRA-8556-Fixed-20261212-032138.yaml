@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  A search of the present no longer refuses while its search indexes are still being built after
+  a deploy. After the deploy of 2026-12-12 that added them, production's background build ran 3.6
+  to 5 times slower under its load than on a fast host (the issues' index 3 min 4 s, the
+  documents' 20 min 57 s), over an hour in all, and every search of the present answered `503
+  SEARCH_ITEMS_NOT_FILLED`, saying "18 to 20 minutes", for all of it. It now answers from the
+  indexes that are built and marks its answer `degraded: indexes_building`, unless its meaning half
+  already marked it `embedder_unavailable` or `meaning_timeout`: a kind's keyword hits once that
+  kind's own bm25 index is built, issues and documents by their titles once the three name indexes
+  are, each candidate scored on its own kind's index until the index over every kind is built, a
+  `total` of the hits found until the GIN index is, and the newest items of a query of conditions
+  alone once their btree index is. The meaning half reads none of these indexes and answers as
+  before. `503 SEARCH_ITEMS_NOT_FILLED` remains only for a search table whose fill has not
+  finished or whose fill record is missing. The build's order is now the order search gets them
+  back in, cheapest first: the btree index of each kind's newest items, the three name indexes,
+  the asks', messages', issues', comments' and documents' text indexes, the GIN index, and last
+  the bm25 index over every kind's text (on a fast host the issues' index took 36.5 s, the
+  comments' 105.6 s, the documents' 350.0 s, the GIN index 98.6 s, the index over every kind
+  498.6 s, the rest seconds).
+time: 2026-12-12T03:21:38Z
+custom:
+    Issue: INFRA-8556
