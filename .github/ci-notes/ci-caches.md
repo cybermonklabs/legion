@@ -328,11 +328,11 @@ Job, infra8482-k4-cache-proof-rskhn, estimated it cold at 167.4 s against the 10
 
 go-envoy-test is filled on go-envoy's Go and runners, in a job of its own, so its restore comes
 before every build that writes what it restores: it restores its newest entry, then builds the
-listener and natsd as the envoy job does and starts the test binary of every package, and saves. Its
-entry holds go-envoy's objects too, built in that job on its own entry: envoy-go's tests build the
-listener and natsd, and the browser lane's jobs that restore this family build commands of the same
-module. In one job with the envoy fill, this restore unpacked over that fill's build and needed the
-module cache made writable first.
+listener, natsd and fixturebuckets as the envoy job does and starts the test binary of every
+package, and saves. Its entry holds go-envoy's objects too, built in that job on its own entry:
+envoy-go's tests build the listener, natsd and fixturebuckets, and the browser lane's jobs that
+restore this family build commands of the same module. In one job with the envoy fill, this
+restore unpacked over that fill's build and needed the module cache made writable first.
 
 ## The envoy race lane's family
 
@@ -687,7 +687,8 @@ check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 ## The go-browser-binaries family
 
 What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
-builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
+builds (six binaries, natsd, the bus of the alone job's `chromium-bus` leg, and fixturebuckets,
+which applies the topology table to that bus, among them) of its
 "Build the binaries the browser suite runs" step and the `go run` of its connections step. The
 job runs for every caller of that file - ci.yaml's dispatch-browser and
 dispatch-browser-pr jobs and dispatch-browser-nightly.yaml - and on

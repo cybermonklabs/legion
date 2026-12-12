@@ -132,8 +132,8 @@ if [ -z "$dispatch_bin" ]; then
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
-  fail "./internal/testnats/cmd/natsd did not build"
+go -C "$root/packages/envoy" build -o "$work/bin/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ||
+  fail "./internal/testnats/cmd/natsd and ./internal/testnats/cmd/fixturebuckets did not build"
 pass
 
 begin reset-database
@@ -151,6 +151,7 @@ await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$
 nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
   fail "natsd logged no client address; see $work/logs/nats.log"
 nats_url=nats://$nats_address
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
 note "JetStream on $nats_url"
 pass
 

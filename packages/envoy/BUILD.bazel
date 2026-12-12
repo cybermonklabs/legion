@@ -1165,6 +1165,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/internal/cipher/ciphertest/requestseed",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )

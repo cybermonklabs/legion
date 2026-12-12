@@ -10,8 +10,9 @@
 # <project> is this leg's Playwright project, the alone job's `${{ matrix.project }}`, one of
 # the three `-alone` ones or `chromium-bus`: it is the `--project` the run takes, and it names the
 # blob report this leg writes, the row count file beside it and the title of the sampler's
-# readings. `chromium-bus`'s stack starts a natsd of its own, the one the binaries job built
-# into the DISPATCH_E2E_BROKER_BIN_DIR exported below (packages/dispatch/e2e/harness-bus.ts).
+# readings. `chromium-bus`'s stack starts a natsd of its own and applies the topology table to it
+# with fixturebuckets, both the ones the binaries job built into the DISPATCH_E2E_BROKER_BIN_DIR
+# exported below (packages/dispatch/e2e/harness-bus.ts).
 # <connections> is the connection limit the stack's Postgres must allow, which the binaries job
 # reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
 # has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
@@ -68,9 +69,10 @@ export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
 # Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # What the binaries job built, which this leg executes instead of building: run-server.sh
-# executes the server by its path, and harness-bus.ts executes the natsd of the chromium-bus leg
-# from the directory that holds it. These projects select no row of broker-approval.e2e.ts, so
-# this leg starts no run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
+# executes the server by its path, and harness-bus.ts executes the natsd and the fixturebuckets of
+# the chromium-bus leg from the directory that holds them. These projects select no row of
+# broker-approval.e2e.ts, so this leg starts no run-broker.sh
+# (packages/dispatch/e2e/harness-real-broker.ts).
 export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
 export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
