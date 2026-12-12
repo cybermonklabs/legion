@@ -50,17 +50,22 @@
 -- still can: no statement names oauth_refresh_tokens_request, no on conflict infers it, and the
 -- previous release's reads by request_id read this index's leading key instead.
 --
+-- The migration builds the index itself, and first drops any index of that name, so no earlier
+-- build stands in for it: a failed or interrupted CREATE INDEX CONCURRENTLY leaves an INVALID index
+-- of the name, which `create index if not exists` would keep and the planner never uses, and an
+-- index of the name built another way has other keys. Kept, either would leave the drop of
+-- oauth_refresh_tokens_request below with no valid index that leads with request_id. Where an index
+-- of the name exists, its drop takes an ACCESS EXCLUSIVE lock on oauth_refresh_tokens, which holds
+-- off reads as well as writes until the migration transaction commits, the build included.
+-- squawk-ignore require-concurrent-index-deletion
+drop index if exists oauth_refresh_tokens_redeemable;
+--
 -- Plain create index, which holds off writes to oauth_refresh_tokens (inserts, updates and
 -- deletes) while it builds: the runner applies every pending migration in one transaction, where
 -- CONCURRENTLY is refused (0056_grants_live_expiry.up.sql and
--- 0057_grants_request_and_live_expiry.up.sql take the same approach for the same reason). An
--- operator may build the index CONCURRENTLY before the deploy, and the migration then skips it
--- (if not exists), though it still takes its brief SHARE lock on oauth_refresh_tokens, held until
--- the migration transaction commits. A failed or interrupted CREATE INDEX CONCURRENTLY leaves an
--- INVALID index of the same name, which `if not exists` skips and the planner never uses, so the
--- operator checks pg_index.indisvalid for the index and drops an invalid one before the deploy.
+-- 0057_grants_request_and_live_expiry.up.sql take the same approach for the same reason).
 -- squawk-ignore require-concurrent-index-creation
-create index if not exists oauth_refresh_tokens_redeemable on oauth_refresh_tokens (request_id, active, coalesce(grace_until, 'infinity'::timestamptz));
+create index oauth_refresh_tokens_redeemable on oauth_refresh_tokens (request_id, active, coalesce(grace_until, 'infinity'::timestamptz));
 --
 -- DROP INDEX takes an ACCESS EXCLUSIVE lock on oauth_refresh_tokens, which holds off reads as well
 -- as writes, until the migration transaction commits; it is this migration's last statement, so
