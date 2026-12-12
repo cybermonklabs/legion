@@ -435,6 +435,8 @@ if (busServers.length > 0) await readBusFrames();
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: harnessPorts().fakeEnvoy.port,
+  // Bun closes an idle keep-alive socket after 10 s, which the runner's fetch can reuse after a long synchronous step.
+  idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/v1/sessions") {

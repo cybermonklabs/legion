@@ -7,7 +7,7 @@ import { asUser } from "./users";
 
 // A bare email address in Markdown a document is written from - a spec an issue starts with, or
 // a line an agent inserts - is an autolink, and the server stores it as a link to the address
-// with the mail scheme: `[a@b.test](mailto:a@b.test)`. This family has no past-version reading
+// with the mail scheme, as an autolink: `<a@b.test>`. This family has no past-version reading
 // row of its own: its one browser row reads the stored document in a browser, and what it reads
 // is a link's href, which no paragraph reading holds. The editor and a past version's read-only
 // view render that link with the same href, and the editor's link opener (proof-sdk's
@@ -61,8 +61,8 @@ test("an email address written into a spec is a mailto link in the editor and in
   const written = await newestVersion();
 
   const stored = (await getIssueArtifactText(issue.key, "spec")).markdown;
-  expect(stored).toContain("[first@b.test](mailto:first@b.test)");
-  expect(stored).toContain("[second@b.test](mailto:second@b.test)");
+  expect(stored).toContain("<first@b.test>");
+  expect(stored).toContain("<second@b.test>");
 
   const alice = await asUser(browser, "alice");
   try {

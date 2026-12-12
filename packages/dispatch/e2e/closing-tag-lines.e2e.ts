@@ -30,6 +30,7 @@ import {
   listPriorities,
 } from "./api";
 import { documentEditor, placeCaretAtEnd } from "./editor";
+import { durableSource } from "./room-residency";
 import { expect, type Locator, type Page, test } from "./test";
 import { withAlice } from "./users";
 
@@ -333,10 +334,11 @@ test("priority description save keeps closing-tag lines after a hard break as te
 // An upload of a document that holds the later lines, and one that holds the first-line controls,
 // each stored with no refusal; the server's reading of each stored text and the page's drawing of
 // each document after a reload hold every paragraph.
-// SLOW(>=2s): an issue and two documents written, each read by the server and drawn twice.
+// SLOW(>=2s): an issue and two documents written, each room left to unload, then read and drawn.
 test("an uploaded document keeps closing-tag lines after a hard break as text", async ({
   browser,
 }) => {
+  test.setTimeout(10 * 60_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
@@ -370,38 +372,40 @@ test("an uploaded document keeps closing-tag lines after a hard break as text", 
     )
     .toEqual(uploads.map(({ name }) => ({ name, outcome: { taken: true } })));
 
-  await withAlice(browser, async (page) => {
-    for (const [at, { name, paragraphs }] of uploads.entries()) {
-      const stored = outcomes[at]?.stored;
-      if (stored === undefined) continue;
-      const { id, slug } = stored;
-      const names = paragraphs.map((paragraph) => paragraph.name);
-      const text = await getArtifactText(id, { headers: TREES });
-      await attach(`${name}: the stored text`, text.markdown);
-      await attach(`${name}: the server's tree`, text.markdown_tree);
-      expectBlocks(
-        treeBlocks(text.markdown_tree as DocumentJSON | undefined),
-        blocksOf(paragraphs),
-        names,
-        `the server's reading of ${name}`
-      );
+  for (const [at, { name, paragraphs }] of uploads.entries()) {
+    const stored = outcomes[at]?.stored;
+    if (stored === undefined) continue;
+    const { id, slug } = stored;
+    const names = paragraphs.map((paragraph) => paragraph.name);
+    await attach(`${name}: the source of the server's read`, await durableSource(id));
+    const text = await getArtifactText(id, { headers: TREES });
+    await attach(`${name}: the stored text`, text.markdown);
+    await attach(`${name}: the server's tree`, text.markdown_tree);
+    expectBlocks(
+      treeBlocks(text.markdown_tree as DocumentJSON | undefined),
+      blocksOf(paragraphs),
+      names,
+      `the server's reading of ${name}`
+    );
+    await withAlice(browser, async (page) => {
       expectBlocks(
         await drawnAfterReload(page, `/issues/${issue.key}/artifacts/${slug}`, paragraphs.length),
         blocksOf(paragraphs),
         names,
         `the page's drawing of ${name} after a reload`
       );
-    }
-  });
+    });
+  }
 });
 
 // An agent's doc-edit insert of each paragraph, one write each, at the end of an issue's spec, each
 // stored with no refusal; the server's reading of the spec and the page's drawing of it after a
 // reload hold every paragraph after the spec's own.
-// SLOW(>=2s): an issue written, ten inserts, the spec read by the server and drawn twice.
+// SLOW(>=2s): an issue written, ten inserts, the room left to unload, then read and drawn.
 test("an agent's doc-edit inserts keep closing-tag lines after a hard break as text", async ({
   browser,
 }) => {
+  test.setTimeout(5 * 60_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
@@ -430,6 +434,7 @@ test("an agent's doc-edit inserts keep closing-tag lines after a hard break as t
   const taken = PARAGRAPHS.filter((_, at) => "taken" in (outcomes[at]?.outcome ?? {}));
   const names = ["the spec's own paragraph", ...taken.map(({ name }) => name)];
   const expected = [plain("Context."), ...blocksOf(taken)];
+  await attach("the source of the server's read", await durableSource(issue.primary_artifact_id));
   const text = await getArtifactText(issue.primary_artifact_id, { headers: TREES });
   await attach("the stored spec", text.markdown);
   await attach("the server's tree of the spec", text.markdown_tree);

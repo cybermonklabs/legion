@@ -65,7 +65,7 @@ test("cells pasted onto a selection of cells are stored and read back after a re
 
     await expect
       .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
-      .toBe("| one | two |\n| --- | --- |\n| 1 | 2 |\n");
+      .toBe("| one | two |\n| --- | --- |\n| 1   | 2   |\n");
 
     await page.reload();
     await expect(documentEditor(page)).toContainText("one");
@@ -96,34 +96,44 @@ const emptyLastRow = {
 // Milkdown's header row can't hold, so ProseMirror would fit them as a new row and fixTables would
 // run again, forever, hanging the page. With an empty last row, preset-gfm's paste rule would count
 // the table's columns in that row, find none, and replace the table with an empty paragraph.
-const tableRows = (header: readonly string[], body: readonly string[], indent = "") =>
-  [header, header.map(() => "---"), body]
-    .map((cells) => `${indent}| ${cells.join(" | ")} |\n`)
-    .join("");
+const tableRows = (cells: readonly (readonly string[])[], indent: string) =>
+  cells.map((row) => `${indent}| ${row.join(" | ")} |\n`).join("");
+/** The rows as the writer stores them: each column padded to its widest cell, one character for
+ *  these cells, so an empty cell is one space, and the delimiter row written to that width. */
+const writtenRows = (header: readonly string[], body: readonly string[]) =>
+  tableRows(
+    [header, header.map(() => "-"), body].map((row) =>
+      row.map((cell) => (cell === "" ? " " : cell))
+    ),
+    ""
+  );
+const unpaddedRows = (header: readonly string[], body: readonly string[], indent: string) =>
+  tableRows([header, header.map(() => "---"), body], indent);
 for (const [row, clipboard, header, body] of [
   ["first", emptyFirstRow, ["", ""], ["a", "b"]],
   ["last", emptyLastRow, ["a", "b"], ["", ""]],
 ] as const) {
-  const rows = tableRows(header, body);
+  const rows = writtenRows(header, body);
+  const nestedRows = unpaddedRows(header, body, "    ");
   // Both readers give back the stored bytes exactly, except in a tight list item: a paragraph after
   // a table there is written after a blank line, so it does not read back as one more table row,
   // and the blank line reads back as a spread item, the canonicalisation markdown has for it, in Go
   // as in the engine (LEGION-290). There only the table's own rows are compared.
-  for (const [context, spec, stored, indent, readsBackExactly] of [
-    ["a paragraph", "Intro end.\n", `Intro\n\n${rows}\n&#32;end.\n`, "", true],
+  for (const [context, spec, stored, storedRows, readsBackExactly] of [
+    ["a paragraph", "Intro end.\n", `Intro\n\n${rows}\n&#x20;end.\n`, rows, true],
     [
       "a callout",
       ':::callout{#k1 kind="note"}\nIntro end.\n:::\n',
-      `:::callout{#k1 kind="note" title=""}\nIntro\n\n${rows}\n&#32;end.\n:::\n`,
-      "",
+      `:::callout{#k1 kind="note" title}\nIntro\n\n${rows}\n&#x20;end.\n:::\n`,
+      rows,
       true,
     ],
-    ["a heading", "# Intro end\n", `# Intro\n\n${rows}\n# &#32;end\n`, "", true],
+    ["a heading", "# Intro end\n", `# Intro\n\n${rows}\n# &#x20;end\n`, rows, true],
     [
       "a nested list",
       "- top\n  - Intro end\n",
-      `- top\n  - Intro\n${tableRows(header, body, "    ")}\n    &#32;end\n`,
-      "    ",
+      `- top\n  - Intro\n${nestedRows}\n    &#32;end\n`,
+      nestedRows,
       false,
     ],
   ] as const) {
@@ -146,7 +156,7 @@ for (const [row, clipboard, header, body] of [
         const [table] = engineTables(stored);
         const goRead = await goReadBack(stored);
         expect(table.slice(0, 2)).toEqual([header, body]);
-        expect(goRead).toContain(tableRows(header, body, indent));
+        expect(goRead).toContain(storedRows);
         expect(table.length === 2 && goRead === stored).toBe(readsBackExactly);
       } finally {
         await alice.close();
