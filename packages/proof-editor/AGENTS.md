@@ -24,7 +24,7 @@ Dispatch's document editor.
 - `bun run parity-fuzz`, run in `packages/proof-editor`, compares this package's markdown engine with the unpatched packages, which are its oracle.
   The four patched dependencies must give the same HTML and mdast tree as the unpatched packages.
   Go's `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse each document whose reading the block-nesting bound changes.
-  `--documents <n>` is how many documents the mixed family generates (default 52,000).
+  `--documents <n>` is how many documents each of the mixed and inline families generates (default 52,000).
   `--deep <n>` is how many documents the deep family generates (default 8,000).
   `--lazy <n>` is how many documents the lazy family generates (default 12,000).
   `--seed <n>` is the first seed (default 1).

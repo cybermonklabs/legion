@@ -31,7 +31,8 @@
  * docs/solutions/integration-patterns/replacing-a-micromark-construct-fuzzes-old-against-new-with-every-construct-its-lines-meet-pr2403.md:
  * every construct the rewritten lines meet, at several prefixes inside list items and quotes.
  *
- * Flags: `--documents <n>` how many documents the mixed family generates (default 52,000),
+ * Flags: `--documents <n>` how many documents each of the mixed and inline families generates
+ * (default 52,000),
  * `--deep <n>` how many the deep family generates (default 8,000), `--lazy <n>` how many the
  * lazy family generates (default 12,000), `--seed <n>` the first seed,
  * `--oracle <dir>` where the unpatched packages live, `--phase patches|all` to stop after the
@@ -92,6 +93,8 @@ const packages = [
     name: "micromark-core-commonmark",
     sources: [
       { file: "lib/label-end.js", marker: "_labelEndSeen" },
+      { file: "lib/label-end.js", marker: "_resourceTitleFailed" },
+      { file: "lib/attention.js", marker: "attentionBottom" },
       { file: "lib/list.js", marker: "markdownLineEnding" },
     ],
   },
@@ -325,6 +328,27 @@ function mixedDocument(seed: number): string {
   return out.join("\n") + (next() < 0.7 ? "\n" : "");
 }
 
+/**
+ * The title scanner's three closing markers and escapes, and attention's two markers, flanking
+ * characters and run lengths. Short random pieces put them beside one another inside one text
+ * tokenizer, including repeated failed title attempts and closers that failed before a match
+ * rewrote events below them.
+ */
+const inlinePieces = [
+  "*", "_", "**", "__", "***", "___", "a", " ", "  ", "\t", ")", "(", "[", "]", "![",
+  '"', "'", "\\", "\\\\", "\n", "\r\n", "x", "!", "`", "``", "<", ">",
+  "[a](x (", "](", '[a](u "', "[a](u '", "[a](u (", "t) ", '" ', "' ", ")_", "_)",
+  "*a*", "_a_", "~", "~~", "&amp;", "<u>", "[a]: /u\n\n",
+] as const;
+
+function inlineDocument(seed: number): string {
+  const next = random(seed);
+  const count = 1 + Math.floor(next() * (next() < 0.1 ? 120 : 30));
+  let text = pick(next, ["", ")_", ")*", "[a](x ("]).repeat(2 + Math.floor(next() * 12));
+  for (let index = 0; index < count; index++) text += pick(next, inlinePieces);
+  return text;
+}
+
 /** The containers a lazy document holds its blocks in. */
 const containers = ["> ", "- ", "  ", "> > ", "- > ", "1. ", "> - "] as const;
 
@@ -461,6 +485,15 @@ function heavyShapes(): [string, string][] {
     ["brackets", "[".repeat(1000) + "]".repeat(1000)],
     ["brackets-images", "![".repeat(700) + "](".repeat(300) + "]".repeat(700)],
     ["brackets-calls", "[a]".repeat(400) + "[^1]".repeat(400)],
+    ["titles-to-end", "[a](x (".repeat(300)],
+    ["titles-closed", `${"[a](x (".repeat(300)} [b](u) now.`],
+    ["titles-closed-spaces", `${"[a](x (".repeat(300)})${" ".repeat(300)}. [b](u) now.`],
+    ["titles-escaped", "[a](x (\\)".repeat(300)],
+    ["titles-quotes", '[a](x "'.repeat(300)],
+    ["titles-apostrophes", "[a](x '".repeat(300)],
+    ["attention-pairs", ")_".repeat(1000)],
+    ["attention-pairs-star", ")*".repeat(1000)],
+    ["attention-mixed", ")***a_**".repeat(300)],
     ["typed-brackets", `:::callout[${"[".repeat(1000)}${"]".repeat(989)}`],
     ["plain-list", "- x\n".repeat(1000)],
     ["plain-list-ordered", "1. x\n".repeat(1000)],
@@ -524,6 +557,7 @@ function* documents(settings: Settings): Generator<Document> {
   for (let index = 0; index < settings.documents; index++) {
     const seed = settings.seed + index;
     yield { label: `mixed#${seed}`, body: mixedDocument(seed) };
+    yield { label: `inline#${seed}`, body: inlineDocument(seed + 3_000_000) };
   }
   for (let index = 0; index < settings.deep; index++) {
     const seed = settings.seed + 1_000_000 + index;

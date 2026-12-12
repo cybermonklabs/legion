@@ -8,14 +8,14 @@
  *
  * Three things are asserted:
  *
- * 1. What each shape parses to, and what it costs. Every shape, at the longest body a caller may
- *    write, parses in the read-only engine and in the default mode to the text and the nesting
- *    its row names, within `parseCpuBudgetMs` of CPU time, and at a cost that grows no faster
- *    than its growing dimension does: a row reads the shape at its full size and at an eighth of
- *    that dimension, in CPU time rather than wall time (tests/cpu-time.ts). The one shape the
- *    default mode refuses is read the same way and then asked for its refusal. Which dependency
- *    patch holds which shape is in packages/proof-editor/docs/upstream.md, "Editor and parser
- *    patches".
+ * 1. What each shape parses to, and what it costs. Every shape, at its row's size (the body cap,
+ *    or a larger draft or document), parses in the read-only engine and in the default mode to
+ *    the text and the nesting its row names, within `parseCpuBudgetMs` of CPU time, and at a cost
+ *    that grows no faster than its growing dimension does: a row reads the shape at its full
+ *    size and at an eighth of that dimension, in CPU time rather than wall time
+ *    (tests/cpu-time.ts). The one shape the default mode refuses is read the same way and then
+ *    asked for its refusal. Which dependency patch holds which shape is in
+ *    packages/proof-editor/docs/upstream.md, "Editor and parser patches".
  * 2. The nesting bound, at the boundaries the document service draws them at
  *    (`maxNesting`, packages/envoy/internal/dispatch/pmdoc/nesting.go: a quote, a list, a list
  *    item, a typed block and a footnote definition each count one). A list opener opens a list and
@@ -88,7 +88,7 @@ type HeavyShape = CostShape & {
 /** The typed fence's opener, which its closers stop short by, so the body is twice the brackets. */
 const calloutLabel = ":::callout[";
 
-/** The shapes, each at the body cap, as a reader is sent them. */
+/** The shapes, at the body cap unless a larger draft or document exercises the cost. */
 const shapes: HeavyShape[] = [
   {
     name: "a plain list of 8,000 items",
@@ -123,6 +123,34 @@ const shapes: HeavyShape[] = [
     full: 15_000,
     expectDoc: (doc) => {
       expect(doc.textContent.length).toBe(30_000);
+    },
+  },
+  {
+    name: "8,000 resource titles with no closing marker",
+    grow: (size) => "[a](x (".repeat(size),
+    full: 8_000,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe("[a](x (".repeat(8_000));
+    },
+  },
+  {
+    name: "8,000 resource titles whose closing marker ends no resource",
+    grow: (size) => `${"[a](x (".repeat(size)} [@Alice](dispatch://agent/x) now.`,
+    full: 8_000,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe(`${"[a](x (".repeat(8_000)} @Alice now.`);
+      expect(doc.lastChild?.lastChild?.marks.map((mark) => mark.type.name)).toEqual([]);
+      expect(doc.lastChild?.child(1).marks[0]?.attrs.href).toBe("dispatch://agent/x");
+    },
+  },
+  {
+    name: "65,536 alternating parentheses and emphasis markers",
+    grow: (size) => ")_".repeat(size),
+    full: 65_536,
+    expectDoc: (doc) => {
+      expect(doc.textContent).toBe(")".repeat(65_536));
+      expect(doc.lastChild?.childCount).toBe(65_536);
+      expect(doc.lastChild?.child(1).marks.map((mark) => mark.type.name)).toEqual(["emphasis"]);
     },
   },
   {
