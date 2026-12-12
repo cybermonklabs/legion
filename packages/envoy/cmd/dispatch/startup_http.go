@@ -185,7 +185,7 @@ func (state *startupState) serve() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
@@ -213,14 +213,15 @@ func (state *startupState) serve() {
 	// registered (vectorsets.Sets.IDs), the sets it names, which no queue's recheck drops while
 	// the row is live (vectorsets.Drop).
 	registration, err := joinRegistry(ctx, database, processes.Instance{
-		Commit:           buildCommit,
-		DashboardBuild:   dashboardBuild.Build,
-		SigningKeys:      signingKey.Fingerprints(),
-		SchemaVersion:    pmdoc.SchemaVersion(),
-		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: vectorSets.CurrentIdentity(),
-		FileStore:        fileStore != nil,
-		VectorSetIDs:     vectorSets.IDs(),
+		Commit:             buildCommit,
+		DashboardBuild:     dashboardBuild.Build,
+		SigningKeys:        signingKey.Fingerprints(),
+		SchemaVersion:      pmdoc.SchemaVersion(),
+		SchemaCreatable:    pmdoc.SchemaCreatable(),
+		EmbedderIdentity:   vectorSets.CurrentIdentity(),
+		FileStore:          fileStore != nil,
+		VectorSetIDs:       vectorSets.IDs(),
+		MergeableReadSince: state.mergeableReadSince,
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's

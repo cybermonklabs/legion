@@ -34,6 +34,7 @@ harness_test(
         "//packages/envoy/internal/cipher/proxyrules:all_files",
         "//packages/envoy/internal/cipher/secrets:all_files",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the apply test for
@@ -48,6 +49,7 @@ harness_test(
         "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/cipher/requests:all_files",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the count test for
@@ -56,6 +58,7 @@ harness_test(
     name = "airlock_mutants_test",
     src = "airlock-mutants.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the exit test for approve-check.sh
@@ -72,6 +75,7 @@ harness_test(
         "//packages/envoy/internal/dispatch/api:all_files",
         "//packages/envoy/scripts/approve:all_files",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the count test for backend-count.sh
@@ -84,6 +88,7 @@ harness_test(
         ":files",
         "//packages/envoy/internal/cipher/secretstore/backends:all_files",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for callout-check.sh
@@ -92,6 +97,7 @@ harness_test(
     name = "callout_check_test",
     src = "callout-check.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the restore source, migration and
@@ -102,6 +108,7 @@ harness_test(
     name = "corpus_copy_test",
     src = "corpus-copy.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
@@ -114,6 +121,7 @@ harness_test(
     data = [":files"],
     parts = "--groups",
     shard_count = 2,
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for dev-airlock.sh
@@ -122,6 +130,7 @@ harness_test(
     name = "dev_airlock_test",
     src = "dev-airlock.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for dev-broker.sh
@@ -130,6 +139,7 @@ harness_test(
     name = "dev_broker_test",
     src = "dev-broker.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the reuse test for dev-postgres.sh
@@ -138,6 +148,7 @@ harness_test(
     name = "dev_postgres_test",
     src = "dev-postgres.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the credential-isolation test for
@@ -150,6 +161,7 @@ harness_test(
         ":files",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the version-read test for
@@ -159,6 +171,7 @@ harness_test(
     name = "dispatch_export_test",
     src = "dispatch-export.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the capture and unpack tests for
@@ -210,6 +223,7 @@ harness_test(
         ":files",
         "//packages/envoy/internal/cipher/policy:all_files",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
@@ -225,6 +239,7 @@ harness_test(
     ],
     parts = "--groups",
     shard_count = 2,
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
@@ -233,6 +248,7 @@ harness_test(
     name = "legacy_subjects_purge_test",
     src = "legacy-subjects-purge.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
@@ -241,6 +257,7 @@ harness_test(
     name = "listener_deploy_probe_test",
     src = "listener-deploy-probe.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
@@ -249,6 +266,7 @@ harness_test(
     name = "project_secrets_check_test",
     src = "project-secrets-check.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
@@ -258,6 +276,7 @@ harness_test(
     name = "proxy_chain_check_test",
     src = "proxy-chain-check.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
@@ -266,6 +285,7 @@ harness_test(
     name = "store_live_check_test",
     src = "store-live-check.test.sh",
     data = [":files"],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the night layout test for
@@ -308,14 +328,14 @@ harness_test(
 
 # The packages database-skips.test.sh's cases run go test over: their go_test targets, each of
 # which holds its test files, its library and every package both import (their visibility names
-# this package).
+# this package). The API's is api_test_inner, the go_test its api_test runs with its tools.
 go_srcs(
     name = "database_skips_go_srcs",
     testonly = True,
     deps = [
         "//packages/envoy/cmd/cipherd:cipherd_test",
         "//packages/envoy/internal/cipher/api:api_test",
-        "//packages/envoy/internal/dispatch/api:api_test",
+        "//packages/envoy/internal/dispatch/api:api_test_inner",
         "//packages/envoy/internal/fold:fold_test",
         "//packages/envoy/internal/holdrecord:holdrecord_test",
     ],
@@ -559,6 +579,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -585,6 +606,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -817,6 +839,7 @@ exports_files(
             "no-cache",
             "no-sandbox",
             "requires-network",
+            "x86_64",
         ],
     )
     for name, commit, out in [

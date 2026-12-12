@@ -1,0 +1,64 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": { "labels": {}, "annotations": {} },
+  "spec": {
+    "backoffLimit": 0,
+    "activeDeadlineSeconds": 10800,
+    "ttlSecondsAfterFinished": 86400,
+    "podFailurePolicy": {
+      "rules": [
+        { "action": "Count", "onPodConditions": [{ "status": "True", "type": "DisruptionTarget" }] }
+      ]
+    },
+    "template": {
+      "metadata": { "labels": {}, "annotations": {} },
+      "spec": {
+        "activeDeadlineSeconds": 10800,
+        "automountServiceAccountToken": false,
+        "restartPolicy": "Never",
+        "securityContext": {
+          "fsGroup": 1001,
+          "runAsGroup": 1001,
+          "runAsNonRoot": true,
+          "runAsUser": 1001,
+          "seccompProfile": { "type": "RuntimeDefault" }
+        },
+        "containers": [
+          {
+            "name": "cases",
+            "image": "",
+            "command": ["/bin/bash", "-c"],
+            "args": [],
+            "env": [
+              { "name": "POD_NAME", "valueFrom": { "fieldRef": { "fieldPath": "metadata.name" } } },
+              {
+                "name": "NODE_NAME",
+                "valueFrom": { "fieldRef": { "fieldPath": "spec.nodeName" } }
+              },
+              { "name": "HOME", "value": "/work/home" },
+              { "name": "TMPDIR", "value": "/work/tmp" },
+              { "name": "BUN_INSTALL_CACHE_DIR", "value": "/work/bun-cache" }
+            ],
+            "resources": {
+              "requests": { "cpu": "2", "memory": "8Gi", "ephemeral-storage": "15Gi" },
+              "limits": { "cpu": "2", "memory": "8Gi", "ephemeral-storage": "15Gi" }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": { "drop": ["ALL", "NET_RAW"] }
+            },
+            "volumeMounts": [
+              { "mountPath": "/work", "name": "work" },
+              { "mountPath": "/dev/shm", "name": "shm" }
+            ]
+          }
+        ],
+        "volumes": [
+          { "name": "work", "emptyDir": { "sizeLimit": "14Gi" } },
+          { "name": "shm", "emptyDir": { "medium": "Memory", "sizeLimit": "512Mi" } }
+        ]
+      }
+    }
+  }
+}
