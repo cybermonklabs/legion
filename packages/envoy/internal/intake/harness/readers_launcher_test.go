@@ -1133,7 +1133,13 @@ func readersDaemonBinary(t testing.TB, repoRoot string) string {
 		return prebuilt
 	}
 	readersDaemonBuildOnce.Do(func() {
-		out := filepath.Join(os.TempDir(), "readers-daemon-intake-harness.test")
+		// The harness's TestMain points TMPDIR at its private build root, which it removes at exit.
+		dir, err := os.MkdirTemp("", "readers-daemon-")
+		if err != nil {
+			readersDaemonBuildErr = fmt.Errorf("make the daemon native reader build directory: %w", err)
+			return
+		}
+		out := filepath.Join(dir, "readers-daemon-intake-harness.test")
 		cmd := exec.Command("go", "test", "-p=1", "-c", "-tags=intake_harness", "-o", out, "./internal/daemon")
 		cmd.Dir = filepath.Join(repoRoot, "packages", "daemon")
 		cmd.Env = append(os.Environ(), "GOWORK="+filepath.Join(repoRoot, "go.work"), "GOMAXPROCS=2", "GOGC=20")

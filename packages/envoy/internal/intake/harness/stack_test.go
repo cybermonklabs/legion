@@ -97,8 +97,8 @@ type Stack struct {
 // Main runs a package's TestMain through cmdtest in a private scratch directory,
 // so its stale-build sweep cannot remove another test process's files.
 func Main(m *testing.M) int {
-	parent := os.TempDir()
-	dir, err := os.MkdirTemp(parent, "intake-harness-builds-")
+	parent, hadParent := os.LookupEnv("TMPDIR")
+	dir, err := os.MkdirTemp("", "intake-harness-builds-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "harness: create private build root:", err)
 		return 1
@@ -108,7 +108,11 @@ func Main(m *testing.M) int {
 		return 1
 	}
 	code := cmdtest.Main(m)
-	_ = os.Setenv("TMPDIR", parent)
+	if hadParent {
+		_ = os.Setenv("TMPDIR", parent)
+	} else {
+		_ = os.Unsetenv("TMPDIR")
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		fmt.Fprintln(os.Stderr, "harness: remove private build root:", err)
 		return 1
