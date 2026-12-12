@@ -15,6 +15,7 @@ default) also holds the node_modules repository and //:bun_install_inputs (bun.l
 manifests, patches/ and .bun-version), so a change to any of them reaches it.
 """
 
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/sh:defs.bzl", "wrap_non_go_service_test")
 
 _PINS = [
@@ -55,7 +56,7 @@ if [ "$got" != '{want}' ]; then
 fi
 """.format(package = package, want = want)
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, services = [], service_aliases = {}, tools = [], cacheable = False, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, services = [], service_aliases = {}, tools = [], cacheable = False, output_files = [], **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -71,6 +72,10 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if not install:
             fail("%s: store_in_copy places the install's store, so it takes install = True" % name)
         options.append("--store-in-copy")
+    for path in output_files:
+        # As in bazel/sh/defs.bzl, quote one word for Bazel's tokenizing of args.
+        # These paths are literal: escape $ against Make-variable expansion too.
+        options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
     if before:
         # Native sh_test env expands Make variables, so escape each $ as $$.
@@ -121,6 +126,7 @@ def bun_test(
         service_aliases = {},
         tools = [],
         cacheable = False,
+        output_files = [],
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -149,10 +155,14 @@ def bun_test(
       service_aliases: exported URL variable names mapped to services; replaces their defaults.
       tools: pinned tools declared by bazel/tools/defs.bzl.
       cacheable: opt out of automatic external tagging for this target only.
+      output_files: files relative to the command's directory to keep in Bazel's undeclared
+        outputs, under the same paths, after the command, pass or fail. Paths must be relative
+        with no .. component. A missing, unreadable or uncopied file fails an otherwise
+        successful command; a command's own nonzero status is preserved. Empty keeps no files.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, services = services, service_aliases = service_aliases, tools = tools, cacheable = cacheable, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, services = services, service_aliases = service_aliases, tools = tools, cacheable = cacheable, output_files = output_files, **kwargs)
 
 def bun_script_test(
         name,
