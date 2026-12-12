@@ -55,13 +55,14 @@ def _unpack(rctx, archive, top):
     rctx.delete(_DOWNLOADS)
     rctx.file("BUILD.bazel", rctx.attr.build_file_content)
 
-def _ghcr_pull_token(rctx, url):
+def ghcr_pull_token(rctx, url, downloads = None):
     """The anonymous pull token the token request `url` answers, or None where it answers none.
 
     The package is public to read, but ghcr.io refuses a blob without a bearer; this is the
     request ci_tools_ghcr_token in .github/scripts/ci-tools.sh makes with its defaults.
+    `downloads` is the caller's scratch directory, which it deletes when it is done.
     """
-    answer = "%s/ghcr-token.json" % _DOWNLOADS
+    answer = "%s/ghcr-token.json" % (downloads or _DOWNLOADS)
     if not rctx.download(url = url, output = answer, allow_fail = True).success:
         return None
     decoded = json.decode(rctx.read(answer), default = None)
@@ -129,7 +130,7 @@ def _ci_tools_archive_impl(rctx):
         if word == "ghcr-mirror":
             # Bazel applies an auth entry to its exact URL alone, so the redirect ghcr.io answers
             # to the store that holds the blob carries no token, as ci-tools.sh follows it.
-            token = _ghcr_pull_token(rctx, token_url)
+            token = ghcr_pull_token(rctx, token_url)
             if token == None:
                 failures.append("%s %s (its pull token request %s answered no token)" % (word, url, token_url))
                 continue

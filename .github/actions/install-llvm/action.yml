@@ -1,0 +1,77 @@
+name: Prepare a host cgo build of the Markdown engine
+description: >-
+  Extracts /opt/llvm, the last layer of the image .github/ci-images.yaml pins for
+  .github/llvm/llvm.Dockerfile: clang, lld, llvm-ar and clang's resource headers, about 170 MB
+  to download rather than the 2 GB upstream release archive. Bazel's C toolchain and the Envoy
+  Docker build read the same image. Host Go builds find it at /tmp/legion-llvm; a fixed path
+  keeps their build cache keys equal between a job and its cache fill. Then, by default, it
+  builds packages/envoy/internal/dispatch/mdengine/engine.js from this checkout with the pinned
+  Bun: engine_v8.go embeds that bundle, which no commit holds, so every cgo build of mdengine
+  needs it first.
+inputs:
+  export-go-env:
+    description: >-
+      'true' to export CGO_ENABLED=1, CC, CXX, CGO_CXXFLAGS and CGO_LDFLAGS for later steps.
+      'false' for a job whose commands name their Go environment inline (the browser binaries
+      job and its cache fill), or a cache fill that compiles both cgo and non-cgo commands.
+    default: 'true'
+    required: false
+  engine-bundle:
+    description: >-
+      'true' to set up the pinned Bun, install the root, proof-editor and contracts workspaces,
+      and write the engine bundle mdengine embeds. 'false' only for a job none of whose cgo builds
+      links mdengine.
+    default: 'true'
+    required: false
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/install-crane
+    - name: Extract the LLVM image's toolchain
+      shell: bash
+      env:
+        EXPORT_GO_ENV: ${{ inputs.export-go-env }}
+      run: |
+        set -euo pipefail
+        image=$(python3 - <<'PY'
+        from pathlib import Path
+        import yaml
+        document = yaml.safe_load(Path('.github/ci-images.yaml').read_text())
+        rows = [row for row in document['images'] if row.get('built') == '.github/llvm/llvm.Dockerfile']
+        if len(rows) != 1:
+            raise SystemExit('install-llvm: .github/ci-images.yaml must hold one built: .github/llvm/llvm.Dockerfile row; publish the image first, then record its digest')
+        print(f"{document['registry']}@{rows[0]['digest']}")
+        PY
+        )
+        case "$(uname -m)" in
+          x86_64) platform=linux/amd64 ;;
+          aarch64 | arm64) platform=linux/arm64 ;;
+          *) echo "install-llvm: the LLVM image is built for linux/amd64 and linux/arm64" >&2; exit 1 ;;
+        esac
+        started=$SECONDS
+        mkdir -p /tmp/legion-llvm
+        layer=$(crane manifest --platform "$platform" "$image" | jq -r '.layers[-1].digest')
+        crane blob "${image%@*}@$layer" | tar -xzf - --strip-components=2 -C /tmp/legion-llvm opt/llvm
+        /tmp/legion-llvm/bin/clang --version
+        /tmp/legion-llvm/bin/ld.lld --version
+        echo "install-llvm: $image for $platform extracted in $((SECONDS - started)) s; $(du -sk /tmp/legion-llvm | cut -f1) KiB installed"
+        if [ "$EXPORT_GO_ENV" = true ]; then
+          {
+            echo 'CGO_ENABLED=1'
+            echo 'CC=/tmp/legion-llvm/bin/clang'
+            echo 'CXX=/tmp/legion-llvm/bin/clang++'
+            echo 'CGO_CXXFLAGS=-O2 -g -nostdinc++'
+            echo 'CGO_LDFLAGS=-O2 -g -fuse-ld=lld -nostdlib++'
+          } >> "$GITHUB_ENV"
+        fi
+    - if: inputs.engine-bundle == 'true'
+      uses: ./.github/actions/setup-bun
+    - name: Build the Markdown engine bundle mdengine embeds
+      if: inputs.engine-bundle == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        started=$SECONDS
+        bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/proof-editor' --filter './packages/contracts'
+        bun packages/proof-editor/scripts/build-engine-bundle.ts
+        echo "install-llvm: the engine bundle built in $((SECONDS - started)) s"

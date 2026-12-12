@@ -1,0 +1,5 @@
+# The 1 MB engine bundle is built from the same commit's proof-editor sources: by Bazel's
+# :engine_js, by `go generate ./internal/dispatch/mdengine/`, by `bun run build:engine`, and by
+# the Envoy image's web stage. A committed copy would be rewritten by every editor change and
+# conflict between branches.
+/engine.js
