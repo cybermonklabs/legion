@@ -2,10 +2,11 @@
 -- A delivery and its completion record name the revision they belong to.
 --
 -- Each check is added NOT VALID, in an ALTER TABLE of its own, so PostgreSQL holds every row
--- written after this migration to it and reads none of the rows already there. A check added valid
--- would read the whole table under the migration's exclusive lock, inside the daemon's 30 s boot
--- (internal/daemon's bootTimeout), and INFRA's claims heap is 3.49 GB. A row already there takes
--- the column's default, 0, which meets its check, so a VALIDATE CONSTRAINT, which reads the table,
+-- written after this migration to it and reads none of the rows already there. The daemon runs
+-- this migration at boot, before it serves, under an ACCESS EXCLUSIVE lock on claims and
+-- pending_task_deliveries, so a check added valid, which reads every row, would hold both tables
+-- and the boot for the whole read: INFRA's claims heap is 3.49 GB. A row already there takes the
+-- column's default, 0, which meets its check, so a VALIDATE CONSTRAINT, which reads the table,
 -- runs outside the boot or not at all.
 --
 -- A release that does not read the revision leaves these columns unchanged. It cannot

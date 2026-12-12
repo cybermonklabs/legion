@@ -22,8 +22,8 @@ import (
 
 // The migration adds its three checks NOT VALID, so it reads no row of claims or of
 // pending_task_deliveries. A check added valid reads every row of its table under the migration's
-// exclusive lock, and a daemon runs its migrations inside the boot's 30 s (internal/daemon's
-// bootTimeout): INFRA's claims table is 3.5 GB. The test counts each table's sequential scans in
+// ACCESS EXCLUSIVE lock, and a daemon runs its migrations at boot, before it serves: INFRA's
+// claims heap is 3.49 GB. The test counts each table's sequential scans in
 // the migration's own transaction (phaseWorkScans), over tables of many rows. The control, in the
 // same transaction, adds each check again valid under another name, as the migration's text before
 // NOT VALID added it: each counts one scan of its table that reads every row, so a count that
@@ -188,7 +188,7 @@ type phaseWorkShapeResult struct {
 // time the control (phaseWorkInlineChecks) and the migration's text, each in a transaction rolled
 // back, then the daemon applies the migration (Store.apply) and that is timed. The control reads
 // every row of both tables and takes longer than any run of the migration's text, which reads none
-// (pg_stat_xact_user_tables, phaseWorkScans), and the migration's apply ends inside the boot's 30 s.
+// (pg_stat_xact_user_tables, phaseWorkScans), and the migration's apply ends inside 30 s.
 // The results go to the build Job's artifacts as phase-work-revision-shapes.json.
 func TestPhaseWorkRevisionTimeAtProductionClaimShapes(t *testing.T) {
 	// Not parallel: it times migrations over gigabytes of heap, and a test beside it would share the
