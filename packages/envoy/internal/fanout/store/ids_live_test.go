@@ -12,11 +12,11 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -44,13 +44,13 @@ type writeKindRow struct {
 	pending string
 }
 
-// Every kind of write the prototypes make, in a closed list, has a row naming its id form and its
-// condition, and a write of each kind, made through the code that writes it and read back at its
-// stream's leader, carries that id form and that condition: a session copy and each marker kind
-// under envoy-fanout: and its copy or marker id, conditional on the partition's mailbox fence;
-// each fence record with no Nats-Msg-Id, conditional on its own subject's last sequence. The
-// control records of the authority writer and of absence retirement are rows whose writer the
-// plan's task f-control builds; each is skipped by name until then.
+// Every kind of write the prototypes make, in their closed list (fanouttest.WriteKinds), has a row
+// naming its id form and its condition, and a write of each kind, made through the code that
+// writes it and read back at its stream's leader, carries that id form and that condition: a
+// session copy and each marker kind under envoy-fanout: and its copy or marker id, conditional on
+// the partition's mailbox fence; each fence record with no Nats-Msg-Id, conditional on its own
+// subject's last sequence. The control records of the authority writer and of absence retirement
+// are rows whose writer the plan's task f-control builds; each is skipped by name until then.
 func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -126,12 +126,7 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 		"owner retirement":     {form: idNone, condition: "the partition's copy fence", pending: controlTask},
 	}
 
-	kinds := []string{"session copy"}
-	for _, kind := range listenerwire.FanoutMarkerKinds {
-		kinds = append(kinds, kind+" marker")
-	}
-	kinds = append(kinds, "copy-fence record", "mailbox-fence record", "authority change", "pass record", "context rewrite", "owner retirement")
-	for _, kind := range kinds {
+	for _, kind := range fanouttest.WriteKinds() {
 		t.Run(kind, func(t *testing.T) {
 			row, ok := rows[kind]
 			if !ok || row.form == "" || row.condition == "" {

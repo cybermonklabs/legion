@@ -1,0 +1,21 @@
+Control fence-from-reserve of fanout-v-soft-limit, the inverse of the rule that fan-out's fences
+settle from the reserve: each creation and replacement of the copy fence and of the mailbox fence
+is admitted as an ordinary write, which stops at its stream's soft limit, so at a soft limit an
+owner cannot replace its fences and a contender cannot install them, and the partition stops.
+It must fail TestATakeoverAtBothSoftLimitsInstallsBothFencesWithinFifteenSeconds,
+TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence and
+TestEveryFanoutWriteKindIsAdmittedAsItsClassSays:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestATakeoverAtBothSoftLimitsInstallsBothFencesWithinFifteenSeconds|TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence|TestEveryFanoutWriteKindIsAdmittedAsItsClassSays)$' ./internal/softlimit/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -60,7 +60,8 @@ func install(ctx context.Context, js jetstream.JetStream, f Fence, version liste
+ 		if err != nil {
+ 			return 0, err
+ 		}
+-		admitted, err := admission.Admit(softlimit.Settling, "", conditionedSize(f, body, version.FenceSeq))
++		// Control fence-from-reserve: a fence version is an ordinary write.
++		admitted, err := admission.Admit(softlimit.Ordinary, "", conditionedSize(f, body, version.FenceSeq))
+ 		if err != nil {
+ 			return 0, fmt.Errorf("admit a version of %s: %w", f.Subject, err)
+ 		}

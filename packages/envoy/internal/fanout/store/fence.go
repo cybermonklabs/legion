@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -30,11 +32,14 @@ type fenceVersion struct {
 // fails. A store refused because the subject moved since the read reads again and writes again,
 // maxAttempts times in all. It answers the sequence it stored.
 //
-// The store carries no Nats-Msg-Id and no TTL (bus.PublishIfLastSubjectSequence): a fence
-// version must never be dropped as a duplicate of a message another writer stored under an id it
-// could predict, nor expire out of ENVOY_MAILBOXES, which keeps every message without a TTL for
-// ever.
-func install(ctx context.Context, js jetstream.JetStream, f Fence, version listenerwire.FanoutFence, log *slog.Logger) (uint64, error) {
+// Each store is a settling write from the stream's reserve, admitted through admission, the
+// owner's writer of f's stream: so at the stream's soft limit an owner still refreshes its fences
+// before the copy fence ages out, and a contender still installs both, while every ordinary write
+// of the partition waits. The store carries no Nats-Msg-Id and no TTL
+// (bus.PublishIfLastSubjectSequence): a fence version must never be dropped as a duplicate of a
+// message another writer stored under an id it could predict, nor expire out of ENVOY_MAILBOXES,
+// which keeps every message without a TTL for ever.
+func install(ctx context.Context, js jetstream.JetStream, f Fence, version listenerwire.FanoutFence, admission *softlimit.Writer, log *slog.Logger) (uint64, error) {
 	var moved error
 	for range maxAttempts {
 		current, err := currentVersion(ctx, js, f)
@@ -55,7 +60,12 @@ func install(ctx context.Context, js jetstream.JetStream, f Fence, version liste
 		if err != nil {
 			return 0, err
 		}
+		admitted, err := admission.Admit(softlimit.Settling, "", conditionedSize(f, body, version.FenceSeq))
+		if err != nil {
+			return 0, fmt.Errorf("admit a version of %s: %w", f.Subject, err)
+		}
 		seq, err := bus.PublishIfLastSubjectSequence(ctx, js, f.Stream, &nats.Msg{Subject: f.Subject, Data: body}, "", version.FenceSeq)
+		answer(admitted, err)
 		if errors.Is(err, bus.ErrWrongLastSequence) {
 			moved = err
 			continue
@@ -72,6 +82,30 @@ func install(ctx context.Context, js jetstream.JetStream, f Fence, version liste
 		return seq, nil
 	}
 	return 0, fmt.Errorf("%s moved before each of %d stores: %w", f.Subject, maxAttempts, moved)
+}
+
+// conditionedSize is the stored size of body on f's subject with the headers
+// bus.PublishIfLastSubjectSequence sends it under: the expected stream, and last, the expected last
+// sequence of the subject.
+func conditionedSize(f Fence, body []byte, last uint64) uint64 {
+	return softlimit.StoredSize(f.Subject, nats.Header{
+		jetstream.ExpectedStreamHeader:      {f.Stream},
+		jetstream.ExpectedLastSubjSeqHeader: {strconv.FormatUint(last, 10)},
+	}, body)
+}
+
+// answer reports a publication's answer, err, to its admission: stored where it was stored,
+// not stored where the stream refused it (an API error, the wrong last sequence among them), and
+// neither where no answer came, which leaves the write counted until its retry or a read-back
+// resolves it.
+func answer(admitted *softlimit.Write, err error) {
+	var refusal *jetstream.APIError
+	switch {
+	case err == nil:
+		admitted.Stored()
+	case errors.As(err, &refusal):
+		admitted.NotStored()
+	}
 }
 
 // currentVersion is f's newest version, read at the stream's leader, or nil where the fence holds

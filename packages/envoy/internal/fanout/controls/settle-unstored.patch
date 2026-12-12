@@ -1,0 +1,19 @@
+Control settle-unstored of fanout-v-soft-limit: the copy writer answers a copy or marker its
+admission refused as stored, with no error, so its caller settles a source whose copy it did not
+store, and that copy is lost.
+It must fail TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence$' ./internal/softlimit/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -378,6 +378,10 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
+ 	}
+ 	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
+ 	admitted, err := w.owner.cfg.Mailboxes.Admit(mw.class, h.Get(jetstream.MsgIDHeader), softlimit.StoredSize(pub.Subject, pub.Header, pub.Data))
++	// Control settle-unstored: a refused write is answered as stored.
++	if errors.Is(err, softlimit.ErrRefused) {
++		return 0, nil
++	}
+ 	if err != nil {
+ 		return 0, fmt.Errorf("store: store %s on %s: %w", mw.id, mw.mailbox, err)
+ 	}

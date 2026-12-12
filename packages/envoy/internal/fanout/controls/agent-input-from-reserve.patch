@@ -1,0 +1,18 @@
+Control agent-input-from-reserve of fanout-v-soft-limit: a copy of the daemon's agent-input
+family is admitted as a settling write, stored from the reserve past the soft limit, in place of
+waiting unsettled as an ordinary write.
+It must fail the agent-input row of TestOrdinaryAdmissionDecidesEachCase:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestOrdinaryAdmissionDecidesEachCase$/^over_S:_an_agent-input_copy_waits_unsettled_and_uses_no_reserve$' ./internal/softlimit/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -289,7 +289,8 @@ func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxW
+ 		return mailboxWrite{}, fmt.Errorf("store: the copy id of the source at %d in %s: %w", write.Source.Seq, in.MailboxSubject, err)
+ 	}
+ 	class := softlimit.Ordinary
+-	if write.Settling {
++	// Control agent-input-from-reserve: a copy of the agent-input family settles.
++	if write.Settling || native.ParseAgentInputSubject(write.OriginSubject).Class == native.AgentInputInFamily {
+ 		class = softlimit.Settling
+ 	}
+ 	return mailboxWrite{

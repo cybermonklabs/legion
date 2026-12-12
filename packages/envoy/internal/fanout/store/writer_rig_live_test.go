@@ -412,7 +412,8 @@ func (w *world) restoreWithIdentity(t *testing.T, stream, identity string) {
 
 // acquireReconnecting is cfg's owner, acquired in all its steps through member on a connection of
 // its own that reconnects after a drop, as a deployment's storage connection does, a tenth of a
-// second apart, with that connection and its proxy. A test connection reconnects by no default.
+// second apart, with the admission admitted gives it, and that connection and its proxy. A test
+// connection reconnects by no default.
 func (w *world) acquireReconnecting(t *testing.T, member int, cfg store.Config) (*store.Owner, *natsgo.Conn, *testnats.Proxy) {
 	t.Helper()
 	allowReconnect := func(o *natsgo.Options) error {
@@ -420,7 +421,7 @@ func (w *world) acquireReconnecting(t *testing.T, member int, cfg store.Config) 
 		return nil
 	}
 	conn, proxy := w.rig.ConnectFanout(t, member, allowReconnect, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond))
-	owner, err := store.Acquire(testnats.Context(t), conn, cfg)
+	owner, err := store.Acquire(testnats.Context(t), conn, admitted(t, jetStream(t, conn), cfg))
 	if err != nil {
 		t.Fatalf("acquire partition %d as %s: %v", cfg.Partition, cfg.Holder, err)
 	}

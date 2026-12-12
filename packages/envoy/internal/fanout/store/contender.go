@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -33,6 +34,44 @@ type Config struct {
 	// a replaced fence version it could not delete, which the fence's next write deletes before it
 	// stores; nil is slog.Default.
 	Logger *slog.Logger
+	// Mailboxes and Notifications are the soft-limit admission of ENVOY_MAILBOXES and of
+	// ENVOY_NOTIFICATIONS: each the one declared writer of its stream that this contender, and the
+	// owner it becomes, is (softlimit.Writer), which its caller makes for it and runs; both
+	// required. Every write into either stream is admitted through its stream's writer first, as
+	// its class says: each fence creation and replacement a settling write from the stream's
+	// reserve, and each copy, marker and copy stored again under a nonce an ordinary write, but the
+	// copy of a sender notice, which settles.
+	Mailboxes, Notifications *softlimit.Writer
+}
+
+// check refuses a configuration whose admission of either stream is missing or is a writer of
+// another stream, so no write of the owner goes unadmitted.
+func (cfg Config) check() error {
+	for _, admission := range []struct {
+		name   string
+		writer *softlimit.Writer
+		stream string
+	}{
+		{"Mailboxes", cfg.Mailboxes, native.MailboxStream},
+		{"Notifications", cfg.Notifications, bus.Stream},
+	} {
+		if admission.writer == nil {
+			return fmt.Errorf("store: partition %d's configuration has no %s admission of %s", cfg.Partition, admission.name, admission.stream)
+		}
+		if admission.writer.Stream() != admission.stream {
+			return fmt.Errorf("store: partition %d's %s admission is a writer of %s, not %s", cfg.Partition, admission.name, admission.writer.Stream(), admission.stream)
+		}
+	}
+	return nil
+}
+
+// admission is cfg's admission of stream: Mailboxes for ENVOY_MAILBOXES, Notifications for
+// ENVOY_NOTIFICATIONS.
+func (cfg Config) admission(stream string) *softlimit.Writer {
+	if stream == native.MailboxStream {
+		return cfg.Mailboxes
+	}
+	return cfg.Notifications
 }
 
 // maxAttempts is how often a contender writes a key or a fence version again after the stream
@@ -96,8 +135,12 @@ type Contender struct {
 	copySeq, mailboxSeq uint64
 }
 
-// NewContender is cfg's contender on conn, a connection as fan-out's storage user.
+// NewContender is cfg's contender on conn, a connection as fan-out's storage user. A configuration
+// with no admission of either stream refuses it.
 func NewContender(ctx context.Context, conn *nats.Conn, cfg Config) (*Contender, error) {
+	if err := cfg.check(); err != nil {
+		return nil, err
+	}
 	h, err := open(ctx, conn)
 	if err != nil {
 		return nil, err
@@ -183,7 +226,8 @@ func (c *Contender) TakeOwnerKey(ctx context.Context) error {
 
 // InstallCopyFence is the first half of step 2: it installs this term's copy fence,
 // notifications.envoy.fanout.owner.<partition> in ENVOY_NOTIFICATIONS, which guards the owner's
-// control records (install). A fence that holds a higher term's version refuses it.
+// control records (install), a settling write from that stream's reserve. A fence that holds a
+// higher term's version refuses it.
 func (c *Contender) InstallCopyFence(ctx context.Context) error {
 	seq, err := c.install(ctx, copyFenceOf(c.cfg.Partition))
 	if err != nil {
@@ -195,7 +239,8 @@ func (c *Contender) InstallCopyFence(ctx context.Context) error {
 
 // InstallMailboxFence is the second half of step 2: it installs this term's mailbox fence,
 // notifications.envoy.mailbox.fence.<partition> in ENVOY_MAILBOXES, which guards the owner's copies
-// and markers (install). A fence that holds a higher term's version refuses it.
+// and markers (install), a settling write from that stream's reserve. A fence that holds a higher
+// term's version refuses it.
 func (c *Contender) InstallMailboxFence(ctx context.Context) error {
 	seq, err := c.install(ctx, mailboxFenceOf(c.cfg.Partition))
 	if err != nil {
@@ -210,7 +255,7 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, error) {
 		return 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
 	}
 	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: listenerwire.FanoutPhaseAcquiring}
-	seq, err := install(ctx, c.h.js, f, version, logger(c.cfg))
+	seq, err := install(ctx, c.h.js, f, version, c.cfg.admission(f.Stream), logger(c.cfg))
 	if err != nil {
 		return 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
 	}

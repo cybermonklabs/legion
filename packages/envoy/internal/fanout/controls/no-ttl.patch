@@ -5,12 +5,12 @@ It must fail TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -354,6 +354,8 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
+@@ -376,6 +376,8 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
  	if w.ttl != "" {
  		h.Set(native.HeaderNatsTTL, w.ttl)
  	}
 +	// Control no-ttl: a session copy or marker is stored with no Nats-TTL.
 +	h.Del(native.HeaderNatsTTL)
- 	ack, err := w.js.PublishMsg(ctx, &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data})
+ 	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
+ 	admitted, err := w.owner.cfg.Mailboxes.Admit(mw.class, h.Get(jetstream.MsgIDHeader), softlimit.StoredSize(pub.Subject, pub.Header, pub.Data))
  	if err != nil {
- 		return 0, fmt.Errorf("store: store %s on %s: %w", mw.id, mw.mailbox, bus.Reconnecting(err))

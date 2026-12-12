@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "softlimit",
+    srcs = ["softlimit.go"],
+    importpath = "github.com/sjawhar/envoy/internal/softlimit",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "softlimit_test",
+    srcs = [
+        "rig_live_test.go",
+        "softlimit_live_test.go",
+    ],
+    deps = [
+        ":softlimit",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

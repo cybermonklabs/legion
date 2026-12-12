@@ -6,7 +6,7 @@ It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects, a fence-ve
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -300,6 +300,9 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
+@@ -301,6 +301,9 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
  		{copyFenceOf(o.cfg.Partition), &record.CopyFenceSeq},
  		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
  	} {
@@ -14,5 +14,5 @@ It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects, a fence-ve
 +		// owner recorded, by that sequence alone, with no read at the stream's leader first.
 +		_ = deleteBySequence(ctx, o.h.js, fence.f.Stream, *fence.seq)
  		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
- 		seq, err := install(ctx, o.h.js, fence.f, version, o.log)
+ 		seq, err := install(ctx, o.h.js, fence.f, version, o.cfg.admission(fence.f.Stream), o.log)
  		if err != nil {

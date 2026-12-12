@@ -46,6 +46,7 @@ go_test(
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
         "//packages/envoy/internal/fanout:tree",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
+        "//packages/envoy/internal/softlimit:all_files",  # keep
         "//packages/envoy/listenerwire/native:all_files",  # keep
         "//packages/envoy/modelreplay/deliverypromise:all_files",  # keep
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep

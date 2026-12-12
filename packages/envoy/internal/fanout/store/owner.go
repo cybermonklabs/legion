@@ -278,11 +278,12 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 // RefreshFences stores a new version of both fences, the copy fence and then the mailbox fence,
 // through the protocol that installed them. It confirms first that the owner key is still at the
 // owner's revision, by writing the owner's record again at that revision, which the key's leader
-// alone judges; installs each fence as a contender does (install), deleting every older version
-// before it stores and the version it replaced after; and records both new sequences in the owner
-// key. The same call repairs a fence whose versions are gone, or whose current version is a former
-// owner's late install. A write it cannot make stops the owner (ErrFenceWriteFailed); a fence that
-// holds a higher term's version, or an owner key that moved, stops it superseded.
+// alone judges; installs each fence as a contender does (install), a settling write from its
+// stream's reserve, deleting every older version before it stores and the version it replaced
+// after; and records both new sequences in the owner key. The same call repairs a fence whose
+// versions are gone, or whose current version is a former owner's late install. A write it cannot
+// make stops the owner (ErrFenceWriteFailed); a fence that holds a higher term's version, or an
+// owner key that moved, stops it superseded.
 func (o *Owner) RefreshFences(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -301,7 +302,7 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
 	} {
 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
-		seq, err := install(ctx, o.h.js, fence.f, version, o.log)
+		seq, err := install(ctx, o.h.js, fence.f, version, o.cfg.admission(fence.f.Stream), o.log)
 		if err != nil {
 			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
 		}

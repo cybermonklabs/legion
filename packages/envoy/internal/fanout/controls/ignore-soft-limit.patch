@@ -1,0 +1,18 @@
+Control ignore-soft-limit of fanout-v-soft-limit: the admitter weighs no write against the soft
+limit S, so an ordinary write is admitted past it while its reading is fresh and its writer's
+unreflected bytes stay within B_w, and fan-out's copies fill the stream's reserve.
+It must fail TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence$' ./internal/softlimit/
+
+--- a/packages/envoy/internal/softlimit/softlimit.go
++++ b/packages/envoy/internal/softlimit/softlimit.go
+@@ -370,8 +370,7 @@ func (w *Writer) refusalLocked(beside, size uint64) error {
+ 		r.Cause = ErrStaleReading
+ 	case sum(beside, size) > w.settings.WriterBytes:
+ 		r.Cause = ErrWriterBytes
+-	case sum(sum(r.Reading, beside), size) > w.settings.SoftLimit:
+-		r.Cause = ErrSoftLimit
++	// Control ignore-soft-limit: no write is weighed against S.
+ 	default:
+ 		return nil
+ 	}

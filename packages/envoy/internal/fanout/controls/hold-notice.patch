@@ -1,0 +1,19 @@
+Control hold-notice of fanout-v-soft-limit: the copy writer admits a sender notice's copy as an
+ordinary write, so the notice is held at the soft limit when no earlier source of its session
+waits.
+It must fail the first sender-notice row of TestOrdinaryAdmissionDecidesEachCase:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestOrdinaryAdmissionDecidesEachCase$/^over_S:_a_sender_notice.s_copy_with_no_earlier_unsettled_source' ./internal/softlimit/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -289,9 +289,7 @@ func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxW
+ 		return mailboxWrite{}, fmt.Errorf("store: the copy id of the source at %d in %s: %w", write.Source.Seq, in.MailboxSubject, err)
+ 	}
+ 	class := softlimit.Ordinary
+-	if write.Settling {
+-		class = softlimit.Settling
+-	}
++	// Control hold-notice: a sender notice's copy is an ordinary write.
+ 	return mailboxWrite{
+ 		class:   class,
+ 		mailbox: write.Mailbox,

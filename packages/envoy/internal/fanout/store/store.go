@@ -46,6 +46,16 @@
 // first and purges, by a marker that leaves after a second, once its checkpoint settles the source
 // that owed the write, so no count of such nonces stalls a partition.
 //
+// # Soft-limit admission
+//
+// Every write into ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS is admitted first through the owner's
+// writer of that stream (internal/softlimit; Config.Mailboxes and Config.Notifications), by its
+// stored size. Each fence creation and replacement is a settling write from the stream's reserve,
+// so at a soft limit an owner still refreshes its fences and a contender still installs both. Each
+// copy, marker and store again under a nonce is an ordinary write, which stops at the soft limit,
+// but a sender notice's copy, which settles. A refused ordinary write is not published, and its
+// store answers the *softlimit.Refusal, so the arm keeps the source unsettled under its copy id.
+//
 // # Stops
 //
 // A state batch the stream does not commit, a fence write the owner cannot make and a refused

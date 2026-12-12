@@ -5,14 +5,14 @@ It must fail TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedN
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -361,7 +361,9 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
- 	if ack.Stream != native.MailboxStream {
+@@ -390,7 +390,9 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
+ 		admitted.NotStored()
  		return 0, fmt.Errorf("store: %s on %s was stored in %s, not %s", mw.id, mw.mailbox, ack.Stream, native.MailboxStream)
  	}
 -	if !ack.Duplicate {
 +	// Control duplicate-is-stored: a duplicate answer counts as stored, with no read of the
 +	// answered sequence.
 +	if !ack.Duplicate || ack.Duplicate {
+ 		admitted.Stored()
  		return ack.Sequence, nil
  	}
- 	msg, err := bus.NextBySubject(ctx, w.js, native.MailboxStream, mw.mailbox, ack.Sequence)
