@@ -14,7 +14,8 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 
 /**
  * The `dispatch` command surface: one command per Dispatch tool spec and one flag per field, all
- * derived from each spec's JSON schema, so a new field or tool needs no edit here. The commands
+ * derived from each spec's JSON schema, so a new field or tool needs no edit here. A command's name
+ * is one word, or the words `MULTI_WORD_COMMANDS` gives it. The commands
  * that no spec defines, `dispatch proxy` and `dispatch login`, are `COMMANDS_OUTSIDE_THE_SPECS`:
  * each one's help is its own module's (`dispatch-proxy-command.ts`, `dispatch-login-command.ts`),
  * and `commandsHelp`, the refusal of an unknown command and the docs generator read them here.
@@ -205,9 +206,22 @@ const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
  */
 const LOCAL_PICTURES_FIELD = "images";
 
-/** `dispatch_issue_update` → `issue-update`. */
+/**
+ * Every command whose name is more than one word, by the spec it runs. Every other spec's command
+ * is one word: the spec's name without `dispatch_`, with `-` for each `_` (`commandName`). The one
+ * table of such names: `commandName`, `commandAt` and `commandNamePattern` read it, and through
+ * them the command line, its help and refusals, Codex's command inventory and the scenario scorer.
+ */
+export const MULTI_WORD_COMMANDS: Readonly<Record<string, string>> = {
+  dispatch_issue_blocker_add: "issue blocker add",
+  dispatch_issue_blocker_remove: "issue blocker remove",
+};
+
+/** `dispatch_issue_update` → `issue-update`, `dispatch_issue_blocker_add` → `issue blocker add`. */
 export function commandName(tool: string): string {
-  return tool.replace(/^dispatch_/, "").replaceAll("_", "-");
+  // `Object.hasOwn`, so a name on Object's prototype (`constructor`) is no command of the table.
+  const name = Object.hasOwn(MULTI_WORD_COMMANDS, tool) ? MULTI_WORD_COMMANDS[tool] : undefined;
+  return name ?? tool.replace(/^dispatch_/, "").replaceAll("_", "-");
 }
 
 /** `reply_to_ask` → `reply-to-ask`. */
@@ -222,6 +236,46 @@ const toolsByCommand = new Map(
 /** The spec name a command runs, or undefined for a command no spec defines. */
 export function toolForCommand(command: string): string | undefined {
   return toolsByCommand.get(command);
+}
+
+/** A spec command at the start of an argv, as `commandAt` reads it. */
+export interface CommandAt {
+  readonly tool: string;
+  /** The command's name as `commandName` writes it. */
+  readonly command: string;
+  /** How many words of the argv the name takes. */
+  readonly words: number;
+}
+
+/**
+ * The spec command `argv` (the words after the program) begins with: a name of more than one word
+ * whose every word begins it (`issue blocker add --issue K`), else its first word, so
+ * `issue --project K` and `issue blocker` both name `issue`. Undefined when that first word names
+ * no spec command, a word holding a space among them: a name of more than one word is its words.
+ */
+export function commandAt(argv: readonly (string | undefined)[]): CommandAt | undefined {
+  for (const [tool, command] of Object.entries(MULTI_WORD_COMMANDS)) {
+    const words = command.split(" ");
+    if (words.every((word, index) => argv[index] === word)) {
+      return { tool, command, words: words.length };
+    }
+  }
+  const [first] = argv;
+  if (first === undefined || first.includes(" ")) return undefined;
+  const tool = toolForCommand(first);
+  return tool === undefined ? undefined : { tool, command: first, words: 1 };
+}
+
+/**
+ * The source of a regular expression that matches one command name as the CLI prints it: each
+ * name of more than one word, its words joined by `space` (the source of what may stand between
+ * them) and no letter or `-` after its last word, else one word.
+ */
+export function commandNamePattern(space: string): string {
+  const names = Object.values(MULTI_WORD_COMMANDS).map(
+    (name) => `${name.split(" ").join(space)}(?![a-z-])`
+  );
+  return `(?:${[...names, "[a-z][a-z-]*"].join("|")})`;
 }
 
 /** Every flag spelling the command accepts, `--help` and `--dry-run` included. */
@@ -490,15 +544,44 @@ function flagTable(
   return flags;
 }
 
+/** Why `dispatch issue-update` takes no blocked-by flag, and the commands that replaced it. */
+const BLOCKED_BY_RETIRED = `is no flag of dispatch issue-update any more: it replaced the issue's whole list of blocked-by links, and a link left out of the list was dropped. dispatch ${commandName("dispatch_issue_blocker_add")} --issue <KEY> --blocked-by <KEY> adds a link and dispatch ${commandName("dispatch_issue_blocker_remove")} --issue <KEY> --blocked-by <KEY> removes one, and each keeps every other link`;
+
+/**
+ * Flags a command took in an earlier release and takes no more, each with why and what replaced
+ * it, so a caller who learned the old flag is refused with the command to run instead of a bare
+ * `unknown flag`. `takesValue` says whether the flag read the next word, which the refusal then
+ * does not read as an argument of its own. Each spelling the field's flags had is here.
+ */
+const RETIRED_FLAGS: readonly {
+  readonly tool: string;
+  readonly flag: string;
+  readonly takesValue: boolean;
+  readonly why: string;
+}[] = [
+  {
+    tool: "dispatch_issue_update",
+    flag: "--blocked-by",
+    takesValue: true,
+    why: BLOCKED_BY_RETIRED,
+  },
+  {
+    tool: "dispatch_issue_update",
+    flag: "--clear-blocked-by",
+    takesValue: false,
+    why: BLOCKED_BY_RETIRED,
+  },
+];
+
 /** Parses `dispatch` argv (without the program name) into the arguments the tool takes. */
 export function parseCommand(
   argv: readonly string[],
   io: { readText(path: string): string }
 ): ParsedCommand {
-  const [command, ...rest] = argv;
+  const [command] = argv;
   if (command === undefined || command === "--help") return { kind: "help" };
-  const tool = toolForCommand(command);
-  if (tool === undefined) {
+  const named = commandAt(argv);
+  if (named === undefined) {
     const commands = [
       ...toolsByCommand.keys(),
       ...COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name),
@@ -508,6 +591,8 @@ export function parseCommand(
       problems: [`unknown command ${quoteWord(command)}; the commands are: ${commands}`],
     };
   }
+  const { tool } = named;
+  const rest = argv.slice(named.words);
   const surface = surfaceFor(tool);
 
   const args: Record<string, unknown> = {};
@@ -617,9 +702,11 @@ export function parseCommand(
     const inline = eq === -1 ? undefined : token.slice(eq + 1);
     const entry = surface.flags.get(flag);
     if (entry === undefined) {
-      problems.push(`unknown flag ${flag}`);
+      const retired = RETIRED_FLAGS.find((old) => old.tool === tool && old.flag === flag);
+      problems.push(retired === undefined ? `unknown flag ${flag}` : `${flag} ${retired.why}`);
       const next = rest[index + 1];
-      if (inline === undefined && next !== undefined && !next.startsWith("--")) index++;
+      const readsNext = inline === undefined && (retired?.takesValue ?? true);
+      if (readsNext && next !== undefined && !next.startsWith("--")) index++;
       continue;
     }
     const { field, action } = entry;

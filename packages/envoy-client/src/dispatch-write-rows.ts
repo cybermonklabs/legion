@@ -198,7 +198,16 @@ export function rowStores(row: z.ZodType): boolean {
 const advance = z.looseObject(issueFields.advances.unwrap().unwrap().element.unwrap().shape);
 const externalLink = z.looseObject(ExternalLinkSchema.unwrap().shape);
 
-/** An issue as `issueUpdateCommand` reads the answer of its PATCH (`WRITE_ROWS.updateIssue`). */
+/** What a write of `needs_add` or `needs_remove` did to the issue's blocked-by links, as Dispatch
+ *  answers it (`needs_change`): the keys the write added and the keys it removed. The blocker
+ *  commands read each list behind a `?? []` of their own. */
+const needsChange = z.looseObject({
+  added: z.array(z.string()).nullish(),
+  removed: z.array(z.string()).nullish(),
+});
+
+/** An issue as `issueUpdateCommand` reads the answer of its PATCH (`WRITE_ROWS.updateIssue`), and
+ *  the blocker commands (`dispatch-commands/blockers.ts`) read the answer of theirs. */
 const updatedIssue = z.looseObject({
   key: issueFields.key,
   status: issueFields.status,
@@ -213,10 +222,20 @@ const updatedIssue = z.looseObject({
   due_date: issueFields.due_date,
   labels: issueFields.labels.nullish(),
   blocked_by: issueFields.blocked_by.nullish(),
+  /** The issue's blocked-by links as a Dispatch that names them `needs` answers them, which the
+   *  blocker commands read in place of `blocked_by` where the answer holds it. */
+  needs: z.array(z.string()).nullish(),
+  /** Absent from the answer to a write that names neither `needs_add` nor `needs_remove`, and
+   *  from every answer of a Dispatch older than those members, which the blocker commands refuse
+   *  (`needsChangeFrom`). */
+  needs_change: needsChange.optional(),
   advances: z.array(advance).nullable().optional(),
   external_links: z.array(externalLink).nullish(),
   advice,
 });
+
+/** The members of an issue update's answer the blocker commands read beside the issue's own. */
+export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "needs_change">;
 
 export const WRITE_ROWS = {
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
@@ -237,7 +256,8 @@ export const WRITE_ROWS = {
   fileRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),
   related: storesNothing(z.looseObject({ outcome: z.string() })),
   /** `issueUpdateCommand` reads the key and the status on every path, and each other member only
-   *  where the call wrote it, so those are optional. */
+   *  where the call wrote it. The blocker commands also read `needs_change`, behind their own
+   *  older-server check, and the whole list as `needs` or `blocked_by`, behind their own `?? []`. */
   updateIssue: updatedIssue,
   /** The same write where the call wrote `components`: `componentsChange` reads them with no guard
    *  of its own, so this row requires them (`DispatchClient.updateIssue` picks it). */

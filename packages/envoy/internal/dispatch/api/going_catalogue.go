@@ -104,6 +104,8 @@ var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_spec_source", "dispatch_spec_source names which repositories' approved spec a project holds (its spec sources)"},
 	{"dispatch_architecture_source", "dispatch_architecture_source names which repositories' architecture model a project holds (its architecture sources)"},
 	{"dispatch_api", "dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them"},
+	{"dispatch_issue_blocker_add", "dispatch_issue_blocker_add would send its blocked_by list as the body member of that name, since the catalogue's caller sends each argument as the member of its own name (GoingCaller.Do), and that member replaces the issue's whole list of blocked-by links"},
+	{"dispatch_issue_blocker_remove", "dispatch_issue_blocker_remove would send its list the same way, so the catalogue has no action that changes an issue's blocked-by links"},
 }
 
 // goingToolsLeftOutNames lists the tools goingToolsLeftOut names as a sentence does.
@@ -180,7 +182,7 @@ var goingToolRoutes = map[string][]goingToolRoute{
 		{
 			Method: http.MethodPatch, Pattern: "/api/v1/issues/{key}",
 			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"child_of", "blocked_by", "affects"},
+			Relations: []string{"child_of", "affects"},
 		},
 	},
 	"dispatch_claim": {
@@ -427,7 +429,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_issue_update": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}",
 		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"child_of", "blocked_by", "affects"},
+		Relations: []string{"child_of", "affects"},
 	}},
 	"dispatch_claim": {
 		{

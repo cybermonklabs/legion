@@ -1,10 +1,12 @@
 // packages/envoy-client/src/dispatch-commands/older-server.ts
 //
-// The checks `dispatch issue` and `dispatch issue-update` make of a Dispatch server older than a
-// field the call names: a read or a write's answer without the field says the server predates it,
-// and the call refuses rather than pass a write the server did not make as a success.
+// The checks issue commands make of a Dispatch server older than a field the call names: a read
+// or a write's answer without the field says the server predates it, and the call refuses rather
+// than pass a write the server did not make as a success.
 
 import type { IssueDetails } from "@legion/contracts";
+import type { IssueNeedsMember } from "../dispatch-http";
+import type { IssueNeedsAnswer } from "../dispatch-write-rows";
 
 /** A Dispatch server from before the repository fields that takes a write naming `repo` answers
  *  without the field: it did not save the repository, and that must not pass as a success. The
@@ -59,5 +61,21 @@ export function refuseServerWithoutDueDate(issue: IssueDetails): void {
   if (issue.due_date !== undefined) return;
   throw new Error(
     `Dispatch read ${issue.key} without its due date: this Dispatch server predates due dates, so nothing was sent; upgrade the server`
+  );
+}
+
+/** The `needs_change` of the answer to `dispatch <command>`'s write of `member`. A Dispatch server
+ *  from before `needs_add` and `needs_remove` ignores the member, as it ignores every member it
+ *  does not know, and answers the issue unchanged and without `needs_change`: its list can still
+ *  show the asked change, where the issue held it already, so only `needs_change` says the server
+ *  took the member, and its absence must not pass as the change. */
+export function needsChangeFrom(
+  command: string,
+  issue: { readonly key: string } & IssueNeedsAnswer,
+  member: IssueNeedsMember
+): NonNullable<IssueNeedsAnswer["needs_change"]> {
+  if (issue.needs_change !== undefined) return issue.needs_change;
+  throw new Error(
+    `Dispatch answered ${issue.key} without needs_change: this Dispatch server is older than dispatch ${command} and did not take ${member}, so the links of ${issue.key} did not change; upgrade the server`
   );
 }

@@ -111,6 +111,8 @@ const BODY_WRITING_TOOLS = [
 const validCalls = {
   dispatch_issue: { project: "DSP", title: "Native workspace" },
   dispatch_issue_update: { issue: "DSP-1", status: "in_progress" },
+  dispatch_issue_blocker_add: specFor("dispatch_issue_blocker_add").example,
+  dispatch_issue_blocker_remove: specFor("dispatch_issue_blocker_remove").example,
   dispatch_claim: { issue: "DSP-1" },
   dispatch_ask: specFor("dispatch_ask").example,
   dispatch_edit_ask: { ...specFor("dispatch_edit_ask").example, multiple: false, urgency: "high" },
@@ -216,7 +218,7 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
 }
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note.";
 const reasonOnlyWithDone = (status: string): string =>
@@ -279,6 +281,8 @@ describe("dispatchToolSpecs", () => {
     expect(dispatchToolSpecs.map((spec) => spec.name)).toEqual([
       "dispatch_issue",
       "dispatch_issue_update",
+      "dispatch_issue_blocker_add",
+      "dispatch_issue_blocker_remove",
       "dispatch_claim",
       "dispatch_ask",
       "dispatch_edit_ask",
@@ -1163,8 +1167,6 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", parent: "DSP-2" },
       { issue: "DSP-1", parent: null },
       { issue: "DSP-1", parent: "" },
-      { issue: "DSP-1", blocked_by: ["DSP-2"] },
-      { issue: "DSP-1", blocked_by: [] },
       { issue: "DSP-1", advances: ["ship-the-daemon"] },
       { issue: "DSP-1", advances: [] },
       { issue: "DSP-1", components: { mode: "inherit" } },
@@ -1196,6 +1198,33 @@ describe("dispatchToolSpecs", () => {
     }
     expect(schema.safeParse({ issue: "DSP-1", repo: 42 }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", before: 42 }).success).toBe(false);
+  });
+
+  // blocked_by replaced the issue's whole list, so dispatch_issue_update no longer takes it: the
+  // two blocker tools change the named links alone, each from one key to MAX_ISSUE_BLOCKERS.
+  test("dispatch_issue_update takes no blocked_by, and the blocker tools take one key to the bound", () => {
+    const update = schemaFor("dispatch_issue_update");
+    for (const blocked_by of [["DSP-2"], []]) {
+      const args = { issue: "DSP-1", blocked_by };
+      expect(update.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
+    const keys = Array.from({ length: MAX_ISSUE_BLOCKERS }, (_, index) => `DSP-${index + 2}`);
+    for (const name of ["dispatch_issue_blocker_add", "dispatch_issue_blocker_remove"] as const) {
+      const schema = schemaFor(name);
+      expect(schema.safeParse({ issue: "DSP-1", blocked_by: keys }).success, name).toBe(true);
+      for (const args of [
+        { issue: "DSP-1", blocked_by: [] },
+        { issue: "DSP-1", blocked_by: [...keys, "DSP-99"] },
+        { issue: "DSP-1", blocked_by: [""] },
+        { blocked_by: ["DSP-2"] },
+        { issue: "DSP-1", blocked_by: ["DSP-2"], status: "todo" },
+      ]) {
+        expect(schema.safeParse(args).success, `${name} ${JSON.stringify(args)}`).toBe(false);
+      }
+    }
+    const commands = ["dispatch issue blocker add", "dispatch issue blocker remove"];
+    expect(namesMissing(specFor("dispatch_issue_update").description, commands)).toEqual([]);
+    expect(namesMissing(argumentDescription("dispatch_issue", "blocked_by"), commands)).toEqual([]);
   });
 
   // A due date is a day of the calendar or null, which clears it. The tools take a day as the
@@ -2455,7 +2484,13 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
     ["dispatch_issue", "advances", [`Max:${MAX_ISSUE_ADVANCES}`], ["Min:1"]],
     ["dispatch_issue_update", "advances", [`Max:${MAX_ISSUE_ADVANCES}`], ["Min:1"]],
     ["dispatch_issue", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
-    ["dispatch_issue_update", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
+    ["dispatch_issue_blocker_add", "blocked_by", ["Min:1", `Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
+    [
+      "dispatch_issue_blocker_remove",
+      "blocked_by",
+      ["Min:1", `Max:${MAX_ISSUE_BLOCKERS}`],
+      ["Min:1"],
+    ],
     ["dispatch_issue", "labels", [`Max:${MAX_ISSUE_LABELS}`], ["Min:1", `Max:${ISSUE_LABEL_MAX}`]],
     [
       "dispatch_issue_update",

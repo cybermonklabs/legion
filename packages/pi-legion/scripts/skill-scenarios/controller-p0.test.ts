@@ -2578,6 +2578,13 @@ const credentialEvidenceCases = [
     false,
     "dispatch login --device --scope [redacted]",
   ],
+  // A command whose name is three words keeps its name and its own flags, whose values are
+  // redacted, rather than reading as `issue` with two unknown words.
+  [
+    "DISPATCH_TOKEN_BROKER=1 dispatch issue blocker add --issue DSP-1 --blocked-by DSP-2",
+    true,
+    "dispatch issue blocker add --issue [redacted] --blocked-by [redacted] (broker mode)",
+  ],
 ] as const;
 test.each(
   credentialEvidenceCases.map(

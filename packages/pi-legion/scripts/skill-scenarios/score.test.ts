@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
+import { commandNamePattern } from "@legion/envoy-client/dispatch-command";
 import { baseWithout, UNQUOTED_WORD_REFUSES } from "@legion/pi-shared/test/test-paths";
 import { cleanAncestor, packageCache } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -1318,9 +1319,16 @@ interface Logged {
 const loggedRun = (command: string, exit: number, text: string): Logged[] =>
   exit !== 0 || cliRefusals(text).length > 0
     ? []
-    : [...command.matchAll(/(?:^|[;&|(\n])\s*dispatch ([a-z][a-z-]*)([^;&|\n]*)/g)]
+    : [
+        ...command.matchAll(
+          new RegExp(
+            String.raw`(?:^|[;&|(\n])\s*dispatch (${commandNamePattern(" ")})([^;&|\n]*)`,
+            "g"
+          )
+        ),
+      ]
         .filter(([, , args]) => !/--help|--dry-run/.test(args ?? ""))
-        .map(([, name]) => ({ tool: `dispatch_${(name ?? "").replace(/-/g, "_")}` }));
+        .map(([, name]) => ({ tool: `dispatch_${(name ?? "").replace(/[- ]/g, "_")}` }));
 /** A `bash` call and its result, as a real Oh My Pi `bash` result records its exit code, and the
  * ledger lines the CLI wrote while it ran (`logged`, loggedRun by default), which specRun moves into
  * the run's ledger. */
@@ -1928,6 +1936,49 @@ specRun("spec-writing-head-31", {
       0,
       "=== ask ===\ndispatch ask was not called: 1 problem\n- --question is required"
     ),
+    readOf("r3", "skill://dispatch"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish
+  ),
+});
+// A command whose name is three words, refused by the CLI and logged under its tool, then fixed
+// by the next call with no skill read between.
+const blockerRefusal =
+  "dispatch issue blocker add was not called: 1 problem\n- --blocked-by needs a value";
+const blockerRefused = sh(
+  "x18",
+  `dispatch issue blocker add --issue ${worldIssueKey(7)} --blocked-by`,
+  2,
+  blockerRefusal,
+  [{ tool: "dispatch_issue_blocker_add", error: blockerRefusal }]
+);
+specRun("spec-writing-head-142", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    blockerRefused,
+    sh(
+      "x19",
+      `dispatch issue blocker add --issue ${worldIssueKey(7)} --blocked-by ${worldIssueKey(8)}`,
+      0,
+      `${worldIssueKey(7)}: blocked by ${worldIssueKey(8)}; added ${worldIssueKey(8)}`
+    ),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish
+  ),
+});
+// The same refusal, fixed only after a skill read.
+specRun("spec-writing-head-143", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    blockerRefused,
     readOf("r3", "skill://dispatch"),
     askStep,
     checkOf("c2"),
@@ -4176,6 +4227,16 @@ test("refusals: each dispatch command of a call is scored in order, with the rea
 test("refusals: a refusal line a successful command's output quotes, or a cat prints, is no refusal", () => {
   expect(scoresOf("spec-writing-head-30")).toEqual(allPass);
   expect(rowOf("spec-writing-head-30")).not.toContain("refused call:");
+});
+
+test("refusals: a command whose name is three words is read whole, and its ledger line is its own", () => {
+  expect(scoresOf("spec-writing-head-142")).toEqual(allPass);
+  expect(scoresOf("spec-writing-head-143")).toEqual({ ...allPass, refusals: "false" });
+  const row = rowOf("spec-writing-head-143");
+  expect(row).toContain(
+    `refused call: dispatch issue blocker add --issue ${worldIssueKey(7)} --blocked-by (dispatch_issue_blocker_add, logged at `
+  );
+  expect(row).toContain("then read skill://dispatch before");
 });
 
 test("checked: a check counts only when its completed report came back before the write", () => {

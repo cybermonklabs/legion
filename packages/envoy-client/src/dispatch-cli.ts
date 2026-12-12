@@ -14,6 +14,7 @@ import { newAskCount } from "./askgate-new-asks";
 import {
   commandHelp,
   commandName,
+  commandNamePattern,
   commandsHelp,
   type ParsedCommand,
   parseCommand,
@@ -180,7 +181,7 @@ const LITERAL_FORM =
  *  (`dispatch login: …`) are of neither form. The CLI's other `dispatch: ` lines refuse nothing:
  *  a result's warning (`dispatch: warning: `), the note that the session's state was not written
  *  (STATE_WRITE_FAILED), and the notice of a file that is not read, printed beside a result. */
-const NOT_CALLED = /^dispatch ([a-z][a-z-]*) was not called: /;
+const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not called: `);
 const NOT_A_REFUSAL = [
   "dispatch: warning: ",
   STATE_WRITE_FAILED,

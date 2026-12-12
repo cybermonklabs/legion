@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import { delimiter, isAbsolute, join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import { MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
   activeDispatchSettings,
@@ -321,6 +322,8 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "handoff-write": SESSION_COMMAND,
   inbox: SESSION_COMMAND,
   issue: SESSION_COMMAND,
+  "issue blocker add": SESSION_COMMAND,
+  "issue blocker remove": SESSION_COMMAND,
   "issue-update": SESSION_COMMAND,
   issues: SESSION_COMMAND,
   lens: SESSION_COMMAND,
@@ -382,14 +385,36 @@ export function dispatchCommandAllowed(entry: DispatchToolCommand): boolean {
 }
 
 /**
+ * The subcommand `args` names, and the words after it: a name of more than one word
+ * (`MULTI_WORD_COMMANDS`) whose words begin `args`, and otherwise the first word. Words that begin
+ * such a name but for its last word (`issue blocker`, `issue blocker move`) name that unfinished
+ * subcommand, the words given up to the one that differs, which no entry holds, so the tool
+ * refuses it as unknown rather than run it as the one-word command its first word is.
+ */
+function toolSubcommand(args: readonly string[]): {
+  readonly subcommand: string
+  readonly rest: readonly string[]
+} {
+  const names = Object.values(MULTI_WORD_COMMANDS).map((name) => name.split(" "))
+  const whole = names.find((words) => words.every((word, index) => args[index] === word))
+  if (whole !== undefined) return { subcommand: whole.join(" "), rest: args.slice(whole.length) }
+  const group = names.find(
+    (words) => words.length > 2 && words.slice(0, -1).every((word, index) => args[index] === word),
+  )
+  const length = group === undefined ? 1 : Math.min(group.length, args.length)
+  return { subcommand: args.slice(0, length).join(" "), rest: args.slice(length) }
+}
+
+/**
  * Checks `args` against {@link DISPATCH_TOOL_COMMANDS} before running `dist/dispatch.js`. Returns
  * the refusal line to answer with when the subcommand is not allowed, is unknown, or carries a
  * refused option, and `undefined` when the call may run. Empty `args` and a leading `--help` only
  * print the command list and are allowed.
  */
 export function dispatchToolRefusal(args: readonly string[]): string | undefined {
-  const [subcommand, ...rest] = args
-  if (subcommand === undefined || subcommand === "--help") return undefined
+  const [first] = args
+  if (first === undefined || first === "--help") return undefined
+  const { subcommand, rest } = toolSubcommand(args)
   const entry = Object.hasOwn(DISPATCH_TOOL_COMMANDS, subcommand)
     ? DISPATCH_TOOL_COMMANDS[subcommand]
     : undefined

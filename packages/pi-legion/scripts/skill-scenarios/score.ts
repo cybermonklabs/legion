@@ -127,6 +127,7 @@ import {
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
+import { commandName, commandNamePattern } from "@legion/envoy-client/dispatch-command";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type * as TypeScript from "typescript";
@@ -1275,9 +1276,10 @@ interface DispatchCall {
   text: string;
   flag: (name: string) => string | undefined;
 }
-/** A `dispatch` command at a command's place: its text from `dispatch` on, and its command. */
+/** A `dispatch` command at a command's place: its text from `dispatch` on, and its command, a
+ *  name of more than one word with any blanks between its words (commandNamePattern). */
 const DISPATCH_COMMAND = new RegExp(
-  String.raw`${AT_COMMAND}(dispatch[ \t]+([a-z][a-z-]*)${COMMAND_REST})`,
+  String.raw`${AT_COMMAND}(dispatch[ \t]+(${commandNamePattern(String.raw`[ \t]+`)})${COMMAND_REST})`,
   "gm"
 );
 /** A skill file a command names: a skill:// target, or a `.md` file under `skills/<name>/`. */
@@ -1304,8 +1306,10 @@ const ANSWER: Readonly<Record<string, RegExp>> = {
 /** The exit code an eval cell often prints before the CLI's line (`print(r.returncode, r.stdout)`):
  * before an answer ("0 Applied 1 ops (version 2)") or a refusal ("1 dispatch ask was not called:
  * …", "2 dispatch: DISPATCH_HOST is not set…"). The line is the CLI's with it taken off. */
-const EVAL_EXIT =
-  /^-?\d+ (?=(?:Applied|Uploaded|Created) |dispatch(?::| [a-z][a-z-]* was not called:))/gm;
+const EVAL_EXIT = new RegExp(
+  String.raw`^-?\d+ (?=(?:Applied|Uploaded|Created) |dispatch(?::| ${commandNamePattern(" ")} was not called:))`,
+  "gm"
+);
 
 /** A `dispatch` command's flags, read from its text. */
 function shellCall(text: string, command: string): DispatchCall {
@@ -1322,9 +1326,9 @@ function shellCall(text: string, command: string): DispatchCall {
   };
 }
 /** A Dispatch tool a host calls by name (`dispatch_doc_edit`), as the `dispatch` command it is. */
-function nativeCall(step: Step, tool: string): DispatchCall {
+function nativeCall(step: Step): DispatchCall {
   return {
-    command: tool.replace(/_/g, "-"),
+    command: commandName(step.tool),
     text: `${step.tool} ${JSON.stringify(step.args)}`,
     flag: (name: string) => {
       const value = step.args[name.replace(/-/g, "_")];
@@ -1472,7 +1476,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     outcome?.failed === true && (step.tool !== "bash" || outcome.exit === 1 || outcome.exit === 2);
   const native = /^dispatch_([a-z_]+)$/.exec(step.tool)?.[1];
   if (native !== undefined) {
-    const call = nativeCall(step, native);
+    const call = nativeCall(step);
     const answer = lines.find((line) => ANSWER[call.command]?.test(line)) ?? "";
     const refusal = failed ? output : undefined;
     return [{ kind: "dispatch", step, call, answer, refusal }];
@@ -1487,7 +1491,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
   const spans = [...code.matchAll(DISPATCH_COMMAND)].map((hit) => ({
     at: hit.index,
     end: hit.index + hit[0].length,
-    command: hit[2] ?? "",
+    command: (hit[2] ?? "").replace(/[ \t]+/g, " "),
     text: (hit[1] ?? "").trim(),
   }));
   const inside = (at: number) => spans.some((span) => at >= span.at && at < span.end);
@@ -1675,7 +1679,7 @@ function ledgerOf(runDir: string, session: string): LedgerLine[] {
   return parsed(file, LedgerLine);
 }
 /** The ledger's name of a `dispatch` command's tool. */
-const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_")}`;
+const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/[- ]/g, "_")}`;
 /** refusals: one block per refused call that no later call fixed from its refusal alone.
  * - The refusals: each ledger line with an `error`, and each refusal a call's output shows
  *   (operationsOf) that no ledger line belongs to, which is a refusal the CLI printed and did not

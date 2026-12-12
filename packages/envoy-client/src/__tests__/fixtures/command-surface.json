@@ -1,5 +1,5 @@
 {
-  "commands": 62,
+  "commands": 64,
   "refusals": 38,
   "runs": [
     {
@@ -1473,6 +1473,88 @@
         "Created DSP-216: Native workspace → http://dispatch.test/issues/DSP-216; assigned to person@example.com",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Native workspace'",
         "Project DSP has an architecture model, but this issue is not linked to any of its current components. Review the `dispatch` skill, \"Architecture components\", to attach it to the parts it changes or mark it as non-architectural with a reason."
+      ]
+    },
+    {
+      "tool": "dispatch_issue_blocker_add",
+      "call": "valid",
+      "args": {
+        "blocked_by": [
+          "DSP-2"
+        ],
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "PATCH",
+          "path": "/api/v1/issues/DSP-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "needs_add": [
+              "DSP-2"
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "DSP-1: blocked by DSP-2, DSP-7; added DSP-2"
+      ]
+    },
+    {
+      "tool": "dispatch_issue_blocker_remove",
+      "call": "valid",
+      "args": {
+        "blocked_by": [
+          "DSP-2"
+        ],
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "PATCH",
+          "path": "/api/v1/issues/DSP-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "needs_remove": [
+              "DSP-2"
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "DSP-1: blocked by DSP-7; removed DSP-2"
       ]
     },
     {

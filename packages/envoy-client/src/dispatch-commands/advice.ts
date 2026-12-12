@@ -145,6 +145,8 @@ export function renderAdvice(
     (tool === "dispatch_message" ||
       tool === "dispatch_doc_edit" ||
       tool === "dispatch_issue_update" ||
+      tool === "dispatch_issue_blocker_add" ||
+      tool === "dispatch_issue_blocker_remove" ||
       (tool === "dispatch_comment" && opts.replyToOwnAsk !== true))
   ) {
     const askCount = Math.min(openAsks.length, 2);

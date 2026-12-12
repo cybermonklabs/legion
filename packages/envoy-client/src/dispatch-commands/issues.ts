@@ -273,12 +273,11 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const assignee = optionalNullableString(args, "assignee");
   const labels = Array.isArray(args.labels) ? (args.labels as string[]) : undefined;
   const labelsAdd = optionalStringArray(args, "labels_add");
-  const blockedBy = Array.isArray(args.blocked_by) ? (args.blocked_by as string[]) : undefined;
   const advances = optionalStringArray(args, "advances");
   const advancesRevision = optionalNumber(args, "advances_revision");
   // The sequence is the caller's own read of the issue, never this command's: the read below comes
-  // after the caller decided, so a write fenced on it would still replace a blocked_by list another
-  // session changed in between.
+  // after the caller decided, so a write fenced on it would still overwrite what another session
+  // changed in between.
   const expectedSequence = optionalNumber(args, "expected_sequence");
   const requestedLinks = Array.isArray(args.external_links)
     ? [...new Set(args.external_links as string[])]
@@ -383,7 +382,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       // refuses a blank one (400 PARENT_INPUT), so an empty value goes out as null. The tool's
       // description names only null, since the going catalogue sends `""` as given.
       ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
-      ...(blockedBy === undefined ? {} : { blocked_by: blockedBy }),
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
@@ -480,13 +478,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     ...(parent === undefined
       ? []
       : [after.parent === null ? "parent cleared" : `parent -> ${after.parent}`]),
-    ...(blockedBy === undefined
-      ? []
-      : [
-          (after.blocked_by ?? []).length === 0
-            ? "blocked_by cleared"
-            : `blocked by ${(after.blocked_by ?? []).join(", ")}`,
-        ]),
     ...(advances === undefined
       ? []
       : [stated.length === 0 ? "advances cleared" : `advances ${stated.join(", ")}`]),

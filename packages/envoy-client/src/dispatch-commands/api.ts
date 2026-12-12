@@ -81,7 +81,11 @@ export interface WriteRoute {
  */
 export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
-  { method: "PATCH", pattern: "/api/v1/issues/{key}", commands: ["issue-update"] },
+  {
+    method: "PATCH",
+    pattern: "/api/v1/issues/{key}",
+    commands: ["issue-update", "issue blocker add", "issue blocker remove"],
+  },
   { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
   { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },

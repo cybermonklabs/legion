@@ -485,7 +485,7 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
@@ -521,7 +521,6 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "external_links",
   "route",
   "parent",
-  "blocked_by",
   "advances",
   "advances_revision",
   "components",
@@ -613,7 +612,6 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly external_links?: unknown;
     readonly route?: unknown;
     readonly parent?: unknown;
-    readonly blocked_by?: unknown;
     readonly advances?: unknown;
     readonly components?: unknown;
     readonly repo?: unknown;
@@ -647,7 +645,6 @@ function issueUpdateProblem(value: unknown): string | undefined {
     typeof input.route === "string" ||
     typeof input.parent === "string" ||
     input.parent === null ||
-    Array.isArray(input.blocked_by) ||
     Array.isArray(input.advances) ||
     (typeof input.components === "object" && input.components !== null) ||
     typeof input.repo === "string" ||
@@ -1429,7 +1426,7 @@ export const dispatchToolSpecs = [
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
         .describe(
-          "Issue keys this issue waits on; a key of any project, so work tracked elsewhere can be named. Dispatch refuses a dependency cycle."
+          "The first list of issue keys a new issue waits on; a key of any project, so work tracked elsewhere can be named. Dispatch refuses a dependency cycle. After the issue exists, dispatch issue blocker add and dispatch issue blocker remove change only the named links."
         )
         .optional(),
       advances: z
@@ -1507,8 +1504,7 @@ export const dispatchToolSpecs = [
       "replace its labels, set " +
       "its priority, set or clear its assignee, link a URL (the pull request that delivers it, a " +
       "run, a document), set its " +
-      "route, set or clear its parent (--clear-parent clears it), replace the issues it is " +
-      "blocked by, replace the priorities it advances, attach it to " +
+      "route, set or clear its parent (--clear-parent clears it), replace the priorities it advances, attach it to " +
       "architecture components, set the repository it targets, set or clear its due date, or move " +
       "it on its project's board. expected_sequence, the issue's last_seq as your own read of it " +
       "gave it, makes Dispatch refuse the write with 409 ISSUE_CHANGED when the issue has had an " +
@@ -1516,8 +1512,8 @@ export const dispatchToolSpecs = [
       "include_children, unlink_children or include_parent, the status change route checks it " +
       "again at each step, so another writer's event on the issue between steps stops the call " +
       "at the next step with 409 ISSUE_CHANGED, and the steps that committed before it stay, " +
-      "which the refusal names. expected_sequence suits blocked_by, which replaces the whole " +
-      "list, and it never goes with reason or status done. Status is one of " +
+      "which the refusal names. expected_sequence never goes with reason or status done. " +
+      "Change blocked-by links with dispatch issue blocker add and dispatch issue blocker remove. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
@@ -1655,12 +1651,6 @@ export const dispatchToolSpecs = [
             "controller of the moved issue's project uses its own broker credential. The controller's credential must prove " +
             "the registered session. A move that leaves priorities unchanged or sets no parent needs neither."
         ),
-      blocked_by: z
-        .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
-        .describe(
-          "Replacement list of issue keys this issue waits on, of any project; [] clears it. Dispatch refuses a dependency cycle."
-        )
-        .optional(),
       advances: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_ADVANCES })
         .describe(
@@ -1676,7 +1666,7 @@ export const dispatchToolSpecs = [
       expected_sequence: z
         .number({ int: true, min: 1 })
         .describe(
-          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children, unlink_children or include_parent, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It suits blocked_by, which replaces the whole list, so the write never drops a link another session added after your read. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
+          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children, unlink_children or include_parent, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
         )
         .optional(),
       components: componentsArgument(z).optional(),
@@ -1712,6 +1702,54 @@ export const dispatchToolSpecs = [
       message: ISSUE_UPDATE_RULE,
       refusal: (value) => issueUpdateProblem(value) ?? ISSUE_UPDATE_RULE,
     },
+    strict: true,
+  },
+  {
+    name: "dispatch_issue_blocker_add",
+    example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
+    description:
+      "Add the named blocked-by links to an issue; it changes only those links, and every other " +
+      "link of the issue stays. Dispatch applies the change inside its own write, so a writer " +
+      "changing the issue's links at the same time loses nothing. A key the issue is already " +
+      "blocked by changes nothing. It prints the issue's whole list after the write, the keys it " +
+      "added, and each named key the issue was already blocked by. 400 BLOCKED_BY_INPUT: a named " +
+      "key is the issue itself, names no issue or one the credential cannot see, or the write " +
+      `would leave more than ${MAX_ISSUE_BLOCKERS} links. 409 DEPENDENCY_CYCLE: a named key ` +
+      "would make the issue wait on itself. 409 ISSUE_CLOSED: the issue is closed; reopen it " +
+      "first. A refusal changes no link. On a Dispatch server older than this command it exits 1 " +
+      "and changes nothing. To move a wait to another issue, add the new link first, then remove " +
+      `the old one with dispatch issue blocker remove. ${ISSUE_REFERENCE}`,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE),
+      blocked_by: z
+        .array(z.string({ min: 1 }), { min: 1, max: MAX_ISSUE_BLOCKERS })
+        .describe(
+          `Issue keys whose blocked-by links to add, from 1 to ${MAX_ISSUE_BLOCKERS}; a key already linked changes nothing.`
+        ),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_issue_blocker_remove",
+    example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
+    description:
+      "Remove the named blocked-by links from an issue; it changes only those links, and every " +
+      "other link of the issue stays. Dispatch applies the change inside its own write, so a " +
+      "writer changing the issue's links at the same time loses nothing. A key the issue is not " +
+      "blocked by changes nothing, and Dispatch checks no removed key. It prints the issue's whole " +
+      "list after the write, the keys it removed, and each named key the issue was not blocked " +
+      "by. 409 ISSUE_CLOSED: the issue is closed; reopen it first. A refusal changes no link. On " +
+      "a Dispatch server older than this command it exits 1 and changes nothing. To move a wait " +
+      "to another issue, add the new link with dispatch issue blocker add first, then remove the " +
+      `old one. ${ISSUE_REFERENCE}`,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE),
+      blocked_by: z
+        .array(z.string({ min: 1 }), { min: 1, max: MAX_ISSUE_BLOCKERS })
+        .describe(
+          `Issue keys whose blocked-by links to remove, from 1 to ${MAX_ISSUE_BLOCKERS}; a key not linked changes nothing.`
+        ),
+    }),
     strict: true,
   },
   {
