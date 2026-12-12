@@ -47,6 +47,7 @@ Side A's runner refuses an unknown observer rather than omit it.
 Side B's counter, recipient, traffic and probe run files select `core,counters` themselves.
 
 Side B also changes code of the two changes, behind tags and in patches, never in a normal build: the observation gate `relay-before-first-start`, the barriers `registration-before-confirm` and `relay-after-exit-before-done`, the read-only report `recipient-row-observed`, the binding report's generation, the refusal faults `cmd/listener/fault_refusal_<cause>.go`, the test-only API proof export of `cmd/dispatch` and `internal/bus/jsapi_catalogue_capture_test.go`.
+In a normal build side B adds one export and nothing else: `webhook.ListedActions` (`internal/webhook/githubactions.go`), a copy of the action list, from which the series counts declare the `action` values of `envoy_webhook_deliveries_total`.
 `internal/replyholdrelay` is the one response-hold core, extracted from `testnats.StartReplyHoldRelay`, whose testing wrapper keeps its signature.
 
 ## Literals and their sources
@@ -636,6 +637,8 @@ Each class needs its evidence; a missing own-head proof is no `no-outside-count`
 | Its clauses | `traffic.api-coherent`, `traffic.api-cumulative`, `traffic.api-interval`, `traffic.api-attribution`, `traffic.operation-outcomes`, `traffic.next-excluded` | `api-accounting.head`, `api-accounting.cases`, `api-accounting.native-exact`, `api-accounting.completeness`, `api-accounting.controls`, `api-accounting.artifacts` |
 
 Each of `counters.api-source-proof`, `recipients.api-source-proof`, `traffic.api-source-proof` and `probe.api-source-proof` requires a passing `h-v-api-accounting` result of the same consumer head; load bounds never replace it.
+`api_proof.go` reads each from `comparison.api.proof`: it passes only with the proof's verdict `pass`, all ten cases passed, and its `source_commit` equal to the harness commit of the record the clause judges; another head's proof fails, and a null `comparison.api` or an incomplete proof is incomplete.
+The comparison writer fills `comparison.api.proof` with `APIProofOf` from the `h-v-api-accounting` end record of that head.
 
 ### The own-head proof
 
@@ -732,6 +735,22 @@ Every control is committed: `runs/controls/api-proof-<id>.yaml`, with `controls/
 The proof Job's driver records the native command's exit and the per-case ledger, then runs the consumer-reader copies with the normal `envoy-judge`.
 `TestAPIProofRejectsAnUnmatchedControlFailure` rejects an unrelated apply, compile or missing-evidence failure for every native control.
 
+### The clauses of h-v-api-accounting
+
+Side A's external-test primitive writes no `comparison` for this run, so `api_proof.go` judges the six clauses from the end record: the record of the finalizer `api_accounting.proof` (the ledger, the archive, the J9 completeness copies and a control's match) and `execution.extension`.
+Plan v52 (line 1320) requires of the normal run "the exact native command, all J1-J10/counts-off rows, every native assertion passing, complete artifacts, this exact head and all declared controls"; the clauses split that so:
+
+| Clause | Passes when | Otherwise |
+| --- | --- | --- |
+| `api-accounting.head` | the record's harness commit is a full commit, and the finalizer's and the extension's `source_commit` are that same consumer head | another head's result fails; a harness commit that is not a full commit is incomplete |
+| `api-accounting.cases` | J1 to J10 and the counts-off rows all executed in go test's output and the export, none skipped or absent, and `go test` ran the named test | a case absent, skipped or not run to its end, or no test run, fails; no exit or no export is incomplete |
+| `api-accounting.native-exact` | the command exited 0, its root test and every case passed, and no native assertion failed | any of those fails |
+| `api-accounting.completeness` | the J9 completeness copies read pass: on the run's own native cuts, on a source control's unmodified run's, and on an input copy only where its named check passes | a check that fails fails, and an input copy whose named check does not pass fails, as that control expects; an incomplete reading is incomplete |
+| `api-accounting.controls` | a normal run applies no control: no control in the record, the extension or the knobs; a control run's named control matched, its target case ran and its named assertion failed while the unmodified run passed | a control on a normal run, or an unmatched control, fails, so an unrelated failure never satisfies `expect_fail`; a control whose evidence is missing is incomplete |
+| `api-accounting.artifacts` | the export's archive is stored, the export started, finished and complete, every expected artifact stored, and the stored export holds a binary record, hashed before cleanup, of the listener's observation build, Dispatch and the counts-off listener, and S evidence of each of J1 to J10 | any missing fails; a judge with no reader of the attempt's store is incomplete |
+
+A record with no finalizer `api_accounting.proof` leaves every clause incomplete.
+
 ### The four ordinary-load controls
 
 Each runs an isolated stated fixture with the same-head native proof as its prerequisite, and saves the unmodified row's attempt slack (A − F) − (Q_lo + D_lo), answer slack Q_hi − R and per-code slack P_hi,k − R_k, and the actual induced change.
@@ -751,6 +770,13 @@ The exact double-attempt, omitted late F and excluded-operation faults stay in t
 Each mutates the saved real cut fields or raw samples of an immutable successful same-head `h-v-traffic` result, with the source's hash and the exact transformation recorded; each is a labelled derived fixture, never a real capture.
 `envoy-judge -copy <id>` applies it, and `TestAPICutsKeepTheirLifetimeAndRejectIncompleteEvidence` and the traffic judge report each invalid form incomplete.
 These copies are added consumer checks: they never replace the compiled native J controls.
+
+Each file is the copy's definition, which `api_compare.go` embeds and registers as the copy kind of its `id`: its `check`, its `expected_clause` and its `transformation.op` (`mix_cuts`, `remove_part`, `duplicate_part`, `part_out_of_range`, `remove_cut`, `decrease_counter`, `raise_balance`, `clamp_balance`, `change_identity` or `cut_time_past_host`).
+The op changes the closing cut of the first interval of two complete cuts that it can change, and leaves every status, verdict and slack the reader wrote; the copy expects exactly its clause.
+The readers judge each cut, interval and sample again from its fields: the cut's reasons from its parts, times, validity, families and totals; the interval from its lifetime's cuts by index; the sample from its values and its cut.
+Evidence the record reports complete or a pass that its fields make incomplete fails, so the copy fails its clause and the clauses that need it (`clauses.go`); evidence the record itself calls incomplete stays incomplete.
+An interval whose endpoints carry two lifetimes' parts or served starts is `endpoint_incomplete`: comparison-v1 holds no reason of its own for a join.
+`TestTheTrafficReaderCopiesFailTheirClause` judges each committed copy of a record made from the contract capture's lifetimes: its clause fails, the clauses its failure blocks fail, and every other API clause passes.
 
 | Copy | Mutation | Expected failing clause |
 | --- | --- | --- |
@@ -1329,7 +1355,12 @@ The three schemas refer to each other by their `$id` (`urn:envoyload:comparison-
   The judge decides `counters.minute-stored`, `counters.minute-delivered`, `counters.minute-refused`, `counters.minute-again` and `counters.minute-deadletter` from the minute windows of their reading, `traffic.role-caller-log` from `role_sends` and `traffic.cardinality` from `cardinality`, never from a verdict the record wrote: each passes where every row passes, fails on a failed row, and is incomplete where its field is null, holds no row, or a row lacks a value.
   A minute window's served value is the increase over the window, summed over the listeners, of the reading's series: `envoy_stream_messages_stored_total{family}` for `stored`, and `envoy_session_delivery_outcomes_total` with `outcome` `received` for `delivered`, `refused` for `refused`, `nak` and `redelivered` for `again`, and `dead_letter` for `deadletter`; the harness's count is its own events of the window; the two agree within 1%.
   A role send fails where no line, or the line of another send, is matched to it, and a line no send is matched to fails; with `log_complete` false a missing line is no evidence, and the comparison is incomplete.
-  A metric fails where it serves more series, distinct label sets of each sample, in the phase with ten times the sessions; a phase with no session count, or a second phase with no more sessions than the first, is incomplete.
+  The series counts check each series the phase with ten times the sessions serves and the other does not, label by label: a value of the metric's declared list, `other` included where the list in code takes it, passes as `declared`; a value of a label kept whole (a plugin, a plugin version, a webhook's route, event or hook, and the labels below with no list in code) passes as `offered` only where the harness offered it in both phases, from the run's own script; a histogram bucket's `le` passes as `bucket`; any other value, a label the metric does not declare, a metric the reader holds no declaration of, and growth beyond the added series the record lists each fail the metric, naming the added series and the value no rule passed.
+  The declared lists are the pinned catalogue's (`internal/bus/testdata/jetstream-api-catalogue.json`) for the JetStream API series and the series table's of `docs/architecture.md`, "Delivery and traffic series", for the others, with the lists in code it names: the subject families, the service-durable values, the refusal causes, the delivery statuses and the webhook action list (`webhook.ListedActions`).
+  Every other metric a served-series file lists, and every series of Dispatch's own that its head capture answers, has a declaration too, from the list in code its callers pass: `envoy_listener_requests_total`'s `credential`, `envoy_role_kept_expired_total`'s `kept_by` and `stale`, the `result` of the dead letters and expiry notices, the legacy subjects' `kind`, the issuer gauge's `issuer`, the delivery duration's `delivery_status`, and Dispatch's publish-failure `reason`, held forwards' `holder_state`, named roles' `held` and CSP reports' `directive`, `format` and refusal `reason`; a plain counter's list takes no `other`.
+  A label with no list in code is kept whole: the requests' `path`, the received messages' `source` and `topic_prefix`, the start time's `machine` and the refused bodies' `path`.
+  `TestEveryLabelTheHeadCaptureServesIsDeclared` reads every `/metrics` answer of the head captures against the declarations.
+  A phase with no session count, or a second phase with no more sessions than the first, is incomplete.
 
 | Section | What it holds | Writers |
 | --- | --- | --- |
@@ -1346,7 +1377,7 @@ The three schemas refer to each other by their `$id` (`urn:envoyload:comparison-
 | `probe` | the pacer's generations and moves, the stops P1 to P5, the run's evaluator's intervals, and each path's sends, receipts and overdue counts from the probe's lines | `probe_clock.go`, `probe_control.go` |
 | `minutes` | each minute window of each per-minute reading: the reading, the window, the labels, the served increase, the harness's count, the class, tolerance and verdict | `compare.go` |
 | `role_sends` | whether every listener output was read whole, each role send the harness made with its matched log line or none, and each line no send is matched to | `compare.go` |
-| `cardinality` | the two phases with their live sessions, and each program's metric with its series count in each | `compare.go` |
+| `cardinality` | the two phases with their live sessions and the values the harness offered of each label kept whole, and each program's metric with its series count in each and each series the second added, its labels and the rule that passed each | `compare.go`; the comparison writer fills each phase's `offered` from the run's own script, the values its drivers offered of every label kept whole, and a value it does not write passes no rule |
 
 ### Stable field paths
 
@@ -1387,7 +1418,7 @@ Downstream readings of the move excess, of the moves and of the API attribution,
 
 - `comparison.role_sends.log_complete`, `.sends[].path`, `.sends[].caller_class`, `.sends[].caller`, `.sends[].line`, `.sends[].verdict`, `.unmatched_lines[]`, `.verdict`
 
-- `comparison.cardinality.low.phase`, `.low.live_sessions`, `.high.phase`, `.high.live_sessions`, `.metrics[].program`, `.metrics[].metric`, `.metrics[].low_series`, `.metrics[].high_series`, `.metrics[].verdict`
+- `comparison.cardinality.low.phase`, `.low.live_sessions`, `.low.offered[]`, `.high.phase`, `.high.live_sessions`, `.high.offered[]`, `.metrics[].program`, `.metrics[].metric`, `.metrics[].low_series`, `.metrics[].high_series`, `.metrics[].added[].series`, `.metrics[].added[].labels`, `.metrics[].added[].rules`, `.metrics[].added[].verdict`, `.metrics[].verdict`
 
 - `comparison.probe.intervals.probe_scrape_s`, `.intervals.listener_scrape_s`, `.intervals.evaluation_s`, `.paths[].path`, `.paths[].sends[].generation`, `.paths[].sends[].sent_at`, `.paths[].receipts[].at`, `.paths[].overdue[].sent_at`, `.paths[].overdue[].at`, `.stops[].stop`, `.stops[].action_at`, `.stops[].ended_at`, `.stops[].receipts[].receipt.path`, `.stops[].receipts[].receipt.sent_at`, `.stops[].receipts[].receipt.at`, `.stops[].restart_event.end.killed_at`, `.stops[].restart_event.start.resume.answer_at`
 

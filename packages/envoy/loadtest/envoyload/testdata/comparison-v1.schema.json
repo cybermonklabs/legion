@@ -799,29 +799,54 @@
       }
     },
     "cardinality_run": {
-      "$comment": "One of the two phases the series counts are read in: its name and the harness's measure of its live sessions.",
+      "$comment": "One of the two phases the series counts are read in: its name, the harness's measure of its live sessions, and each value the harness offered, from the run's own script, of each label kept whole.",
       "type": "object",
-      "required": ["phase", "live_sessions"],
+      "required": ["phase", "live_sessions", "offered"],
       "properties": {
         "phase": { "type": "string", "minLength": 1 },
-        "live_sessions": { "$ref": "#/$defs/nullable_number" }
+        "live_sessions": { "$ref": "#/$defs/nullable_number" },
+        "offered": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["metric", "label", "values"],
+            "properties": {
+              "metric": { "type": "string", "pattern": "^[a-zA-Z_:][a-zA-Z0-9_:]*$" },
+              "label": { "type": "string", "minLength": 1 },
+              "values": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
+    "cardinality_added": {
+      "$comment": "One series the phase with more sessions served and the other did not: its sample name and labels, the rule that passed each label's value (declared: in the metric's declared list, other included; offered: a label kept whole whose value the harness offered in both phases; bucket: a histogram bucket's le; none: no rule), and its verdict.",
+      "type": "object",
+      "required": ["series", "labels", "rules", "verdict", "reason"],
+      "properties": {
+        "series": { "type": "string", "pattern": "^[a-zA-Z_:][a-zA-Z0-9_:]*$" },
+        "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+        "rules": { "type": "object", "additionalProperties": { "enum": ["declared", "offered", "bucket", "none"] } },
+        "verdict": { "$ref": "#/$defs/verdict" },
+        "reason": { "type": ["string", "null"] }
       }
     },
     "cardinality_metric": {
-      "$comment": "One metric of one program: its count of series, distinct label sets of each sample, in each phase, null where that phase's scrape was not read, and its verdict.",
+      "$comment": "One metric of one program: its count of series, distinct label sets of each sample, in each phase, null where that phase's scrape was not read, each series the phase with more sessions added, and its verdict.",
       "type": "object",
-      "required": ["program", "metric", "low_series", "high_series", "verdict", "reason"],
+      "required": ["program", "metric", "low_series", "high_series", "added", "verdict", "reason"],
       "properties": {
         "program": { "type": "string", "minLength": 1 },
         "metric": { "type": "string", "pattern": "^[a-zA-Z_:][a-zA-Z0-9_:]*$" },
         "low_series": { "$ref": "#/$defs/nullable_count" },
         "high_series": { "$ref": "#/$defs/nullable_count" },
+        "added": { "type": "array", "items": { "$ref": "#/$defs/cardinality_added" } },
         "verdict": { "$ref": "#/$defs/verdict" },
         "reason": { "type": ["string", "null"] }
       }
     },
     "cardinality": {
-      "$comment": "The series counts of h-v-traffic at two session cardinalities: the phase with the run's sessions, the phase with ten times them, and each metric's series count in both; no metric may serve more series in the second.",
+      "$comment": "The series counts of h-v-traffic at two session cardinalities: the phase with the run's sessions, the phase with ten times them, and each metric's series count in both with the series the second added; a metric fails on an added series with a label value no rule passes, or on growth beyond the added series it lists.",
       "type": "object",
       "required": ["low", "high", "metrics", "verdict"],
       "properties": {

@@ -79,3 +79,10 @@ func listedActions() []string {
 	slices.Sort(actions)
 	return slices.Compact(actions)
 }
+
+// ListedActions is listedActions for a reader outside the package: the load harness's series
+// comparison (loadtest/envoyload) declares the `action` values of envoy_webhook_deliveries_total
+// from it. Each call builds a new slice, so a caller may keep or change it.
+func ListedActions() []string {
+	return listedActions()
+}

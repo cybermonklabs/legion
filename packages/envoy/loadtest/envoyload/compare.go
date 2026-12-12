@@ -23,11 +23,14 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/servicedurables"
 )
 
 // ComparisonClass is a row's class: the rule its program value is held to (COUNTERS.md,
@@ -1447,39 +1450,341 @@ func (m MinuteReading) name() string {
 	return fmt.Sprintf("the %s minute from %s%s", m.Reading, m.From.Format(time.RFC3339), seriesName("", m.Labels))
 }
 
-// CardinalityRun is one of the two phases the series counts are read in: its name and its live
-// sessions, the harness's measure of the phase.
+// The rules that pass a label value of a series the phase with more sessions added.
+const (
+	// RuleDeclared: the value is in the metric's declared list, `other` included.
+	RuleDeclared = "declared"
+	// RuleOffered: the label is kept whole, with no list, and the harness offered the value in both
+	// phases, from the run's own script.
+	RuleOffered = "offered"
+	// RuleBucket: the label is a histogram bucket's `le`, whose bounds the histogram declares.
+	RuleBucket = "bucket"
+	// RuleNone: no rule passes the value.
+	RuleNone = "none"
+)
+
+// labelDecl is how the cardinality comparison takes one label's values: a fixed list, or kept
+// whole, whose values only the harness's offer in both phases declares.
+type labelDecl struct {
+	values    []string
+	keptWhole bool
+}
+
+// fixedLabel is a label of the metrics package's fixed kinds, whose values are values and `other`
+// for a value outside them (metrics.Other).
+func fixedLabel(values ...string) labelDecl {
+	if !slices.Contains(values, "other") {
+		values = append(slices.Clone(values), "other")
+	}
+	return labelDecl{values: values}
+}
+
+// listedLabel is a label of a plain counter, gauge set or histogram, which takes no `other`: its
+// values are exactly the list in code its callers pass.
+func listedLabel(values ...string) labelDecl {
+	return labelDecl{values: values}
+}
+
+var labelKeptWhole = labelDecl{keptWhole: true}
+
+// apiCodes is the code label of the JetStream API answers and operation outcomes, as the pinned
+// catalogue lists it: none, each err_code 10002 to 10228 of nats-server v2.15.1's schema, the
+// DIRECT.GET statuses and other.
+func apiCodes() []string {
+	codes := []string{"none"}
+	for code := 10002; code <= 10228; code++ {
+		codes = append(codes, strconv.Itoa(code))
+	}
+	return append(codes, "404", "408", "412", "413", "500", "other")
+}
+
+// declaredLabels is each metric the head serves (the served-series files, and Dispatch's series of
+// docs/architecture.md's "Delivery and traffic series") with its labels' declarations: the pinned
+// catalogue's values for the JetStream API series (internal/bus/testdata/jetstream-api-catalogue.json),
+// the table's own lists for the other series it names, the lists in code the table names
+// (bus.SubjectFamilies, servicedurables.Values, the refusal causes of "Registration refusals", the
+// delivery statuses of the table above it, internal/webhook's action list), and for a series the
+// table does not name the list in code its callers pass. A label with no list in code is kept
+// whole. A metric with no labels has an empty map.
+var declaredLabels = func() map[string]map[string]labelDecl {
+	families := fixedLabel(bus.SubjectFamilies()...)
+	durables := fixedLabel(servicedurables.Values()...)
+	recipientKinds := fixedLabel("session", "role", "service_durable")
+	route, path := labelKeptWhole, fixedLabel("direct", "role")
+	deliveryStatus := fixedLabel("delivered", "skipped", "dedupe", "kept", "failed", "handed_off", "wake_reported", "unresponsive", "wake_left_to_shared")
+	keptResult := listedLabel("stored", "refused")
+	producer := fixedLabel("listener_publish", "listener_send", "webhook", "dispatch_outbox")
+	apiFamily := fixedLabel(apiFamilies...)
+	apiCaller, rawCaller := fixedLabel(append([]string{"none"}, apiRawCallers...)...), fixedLabel(apiRawCallers...)
+	origin, code := fixedLabel(apiOrigins...), fixedLabel(apiCodes()...)
+	none := map[string]labelDecl{}
+	return map[string]map[string]labelDecl{
+		"envoy_session_delivery_outcomes_total": {"outcome": fixedLabel("sent", "received", "done", "nak", "redelivered", "refused", "expired", "dead_letter", "gap")},
+		"envoy_session_delivery_refusals_total": {"reason": fixedLabel("too_large", "not_in_project", "project_not_held", "ambiguous_key",
+			"prototype_key", "dispatch_project_unread", "answer_unknown")},
+		"envoy_session_delivery_expiries_total":             {"reason": fixedLabel("kept_hour", "stream_removed", "session_gone")},
+		"envoy_session_delivery_handover_receipts_total":    none,
+		"envoy_session_delivery_open_receipts_total":        none,
+		"envoy_session_delivery_open_receipts":              none,
+		"envoy_session_relay_moves_total":                   {"kind": fixedLabel("machine", "binding")},
+		"envoy_session_delivery_awaiting_receipt":           none,
+		"envoy_session_delivery_owed_oldest_seconds":        {"recipient_state": fixedLabel("live", "unresponsive")},
+		"envoy_session_delivery_presence_backlog":           none,
+		"envoy_registrations_refused_total":                 {"cause": fixedLabel(slices.Sorted(maps.Keys(refusalMakers))...)},
+		"envoy_sessions_without_consumer":                   none,
+		"envoy_session_consumer_missing_total":              none,
+		"envoy_session_consumer_restarts_total":             {"reason": fixedLabel("redeliver", "lost", "repair")},
+		"envoy_listener_durable_outcomes_total":             {"delivery_status": deliveryStatus},
+		"envoy_stream_messages_stored_total":                {"family": families},
+		"envoy_stream_message_recipients":                   {"family": families, "kind": recipientKinds},
+		"envoy_stream_message_recipients_max":               {"family": families, "kind": recipientKinds},
+		"envoy_stream_message_size_bytes":                   {"family": families},
+		"envoy_stream_message_size_bytes_max":               {"family": families},
+		"envoy_stream_messages_uncounted_total":             none,
+		"envoy_stream_census_baseline_sequence":             none,
+		"envoy_stream_census_baseline_timestamp_seconds":    none,
+		"envoy_stream_census_resets_total":                  none,
+		"envoy_stream_census_pending":                       none,
+		"envoy_stream_census_list_reads_total":              none,
+		"envoy_service_durable_acknowledgements_total":      {"durable": durables, "outcome": fixedLabel("acked", "terminal")},
+		"envoy_dispatch_intake_give_ups_total":              {"durable": durables},
+		"envoy_service_durable_floor_passed_messages_total": {"durable": durables},
+		"envoy_service_durable_uncounted_total":             {"durable": durables, "reason": fixedLabel("unread", "bound", "recreated")},
+		"envoy_service_durable_pending_sequences":           none,
+		"envoy_service_durable_ack_floor":                   {"durable": durables},
+		"envoy_census_record_sequence_issued":               none,
+		"envoy_jetstream_api_lifetime_id":                   {"part": fixedLabel("0", "1", "2", "3")},
+		"envoy_jetstream_api_lifetime_start_seconds":        none,
+		"envoy_webhook_deliveries_total": {"route": route, "event": labelKeptWhole, "hook": labelKeptWhole,
+			"action": fixedLabel(append(webhook.ListedActions(), "none")...),
+			"result": fixedLabel("published", "ci_recorded", "ignored", "refused", "failed")},
+		"envoy_webhook_refused_total":         {"route": route, "reason": fixedLabel("missing_headers", "invalid_signature")},
+		"envoy_webhook_body_bytes":            {"route": route},
+		"envoy_webhook_body_bytes_max":        {"route": route},
+		"envoy_ci_observations_total":         {"outcome": fixedLabel("new", "transition", "repeat")},
+		"envoy_registrations_total":           {"plugin": labelKeptWhole, "plugin_version": labelKeptWhole, "resume": fixedLabel("yes", "no")},
+		"envoy_session_deregistrations_total": {"result": fixedLabel("deleted", "kept_another_instance", "kept_later_registration", "kept_lost_race", "refused", "unavailable", "abandoned"), "caller": fixedLabel("daemon_clean_stop", "session")},
+		"envoy_live_sessions":                 {"plugin": labelKeptWhole, "plugin_version": labelKeptWhole},
+		"envoy_roles_held":                    none,
+		"envoy_session_starts_total":          none,
+		"envoy_session_ends_total":            {"how": fixedLabel("clean_stop", "reaped")},
+		"envoy_session_topics":                none,
+		"envoy_session_topics_max":            none,
+		"envoy_role_sends_total":              {"path": fixedLabel(roleSendPaths...), "caller": fixedLabel(roleSendClasses...)},
+		"envoy_relay_replies_total":           {"word": fixedLabel("received", "progress", "done", "nak")},
+		"envoy_logical_publishes_total":       {"producer": producer, "transport": fixedLabel("core", "jetstream")},
+		"envoy_logical_publish_records_total": {"producer": producer},
+		"envoy_logical_publish_retries_total": {"producer": producer},
+		"envoy_jetstream_api_attempts_total":  {"family": apiFamily, "origin": origin, "caller": apiCaller},
+		"envoy_jetstream_api_answers_total":   {"family": apiFamily, "origin": origin, "caller": apiCaller, "code": code},
+		"envoy_jetstream_api_raw_refusals_total": {"family": apiFamily, "caller": rawCaller,
+			"cause": fixedLabel("draining", "max_payload", "reconnect_buffer")},
+		"envoy_jetstream_operation_outcomes_total": {"caller": rawCaller, "kind": fixedLabel("api", "publish"),
+			"outcome": fixedLabel("success", "coded_error", "returned_error"), "code": code},
+		"envoy_jetstream_api_unresolved_balance":               {"family": apiFamily},
+		"envoy_jetstream_api_cut_timestamp_seconds":            none,
+		"envoy_jetstream_api_cut_valid":                        none,
+		"envoy_probe_last_send_timestamp_seconds":              {"path": path},
+		"envoy_probe_oldest_unreceived_send_timestamp_seconds": {"path": path},
+		"envoy_probe_overdue_messages_total":                   {"path": path},
+		"envoy_probe_overdue_messages":                         {"path": path},
+		"envoy_probe_send_to_receipt_seconds":                  {"path": path},
+		"envoy_probe_send_to_receipt_seconds_max":              {"path": path},
+		"envoy_probe_sends_total":                              {"path": path, "result": fixedLabel("accepted", "refused", "failed")},
+		"envoy_probe_duplicate_receipts_total":                 {"path": path},
+		// The listener's series the docs' table does not name, each with the labels its callers
+		// pass (cmd/listener): a credential of apiauth.go's list and the route a request reached;
+		// a message's envelope source and topic prefix (metrics.TopicPrefix), neither from a list;
+		// a delivery attempt's status; a kept copy's keeper (keptCopyKeptBy) and staleness; a dead
+		// letter's or expiry notice's result; an old-form name's kind (internal/store's
+		// countLegacy); the process's machine id; an identity token issuer (issuer_health.go); and
+		// the webhook route path the body budget refused (internal/webhook's BodyBudget).
+		"envoy_listener_requests_total": {"credential": listedLabel("shared_token", "none", "none_broker_token", "oidc", "google", "broker"),
+			"path": labelKeptWhole},
+		"envoy_messages_received_total":                       {"source": labelKeptWhole, "topic_prefix": labelKeptWhole},
+		"envoy_delivery_duration_seconds":                     {"delivery_status": deliveryStatus},
+		"envoy_role_kept_expired_total":                       {"kept_by": listedLabel("listener", "dispatch_outbox", "dispatch_keep_for"), "stale": listedLabel("true", "false")},
+		"envoy_role_dead_letters_total":                       {"result": keptResult},
+		"envoy_role_kept_expiry_notices_total":                {"result": keptResult},
+		"envoy_listener_legacy_subjects_total":                {"kind": listedLabel("interest", "role", "role_read")},
+		"envoy_listener_start_time_seconds":                   {"machine": labelKeptWhole},
+		"envoy_listener_oidc_issuer_discovered":               {"issuer": listedLabel("cluster", "google")},
+		"envoy_webhook_body_refused_total":                    {"path": labelKeptWhole},
+		"envoy_active_interests":                              none,
+		"envoy_active_sessions":                               none,
+		"envoy_fanout_unresponsive_skipped_total":             none,
+		"envoy_interest_chunks_collected_total":               none,
+		"envoy_interest_reaper_deleted_total":                 none,
+		"envoy_interest_reaper_stopped_total":                 none,
+		"envoy_known_session_chunks_collected_total":          none,
+		"envoy_known_session_refreshes_total":                 none,
+		"envoy_messages_naked_total":                          none,
+		"envoy_role_claim_repair_completed_timestamp_seconds": none,
+		"envoy_role_claim_repair_put_back":                    none,
+		"envoy_role_claim_repair_took_out":                    none,
+		"envoy_role_forwards_outstanding":                     none,
+		"envoy_role_kept_expired_unaccounted_total":           none,
+		"envoy_role_kept_sweep_hold_age_seconds":              none,
+		"envoy_role_kept_sweep_passes_total":                  none,
+		"envoy_role_kept_sweep_walked_total":                  none,
+		"envoy_role_kept_undecodable_total":                   none,
+		"envoy_role_lane_slow_consumers":                      none,
+		"envoy_sends_unresponsive_total":                      none,
+		"envoy_session_messages_stored_after_last_seen_total": none,
+		"envoy_sessions_reaped_total":                         none,
+		"envoy_stopped_interests":                             none,
+		// Dispatch's series of its own, which no served-series file lists and the head capture's
+		// Dispatch answers: a publish failure's reason and a held role forward's holder state
+		// (internal/dispatch/outbox), a result write's named role (held), and the CSP report
+		// route's directive of CSP Level 3, format and refusal reason (internal/dispatch/routes).
+		"envoy_dispatch_outbox_publish_failures_total":            {"reason": listedLabel("denied", "refused", "unanswered", "holder", "failed")},
+		"envoy_dispatch_outbox_role_forwards_held_total":          {"holder_state": listedLabel("unresponsive", "undated", "unresolved")},
+		"envoy_dispatch_result_roles_named_total":                 {"held": listedLabel("yes", "no")},
+		"envoy_dispatch_csp_reports_total":                        {"directive": fixedLabel(cspDirectives...), "format": listedLabel("csp-report", "reports+json")},
+		"envoy_dispatch_csp_reports_refused_total":                {"reason": listedLabel("content_type", "too_large", "not_a_report", "rate")},
+		"envoy_dispatch_agent_frame_relay_seconds":                none,
+		"envoy_dispatch_delivery_accept_seconds":                  none,
+		"envoy_dispatch_document_replacements_unguarded_total":    none,
+		"envoy_dispatch_file_replacements_unguarded_total":        none,
+		"envoy_dispatch_search_record_failures_total":             none,
+		"envoy_dispatch_mention_sends_held":                       none,
+		"envoy_dispatch_mention_send_held_oldest_seconds":         none,
+		"envoy_dispatch_outbox_fallback_copies_held":              none,
+		"envoy_dispatch_outbox_fallback_copy_held_oldest_seconds": none,
+		"envoy_dispatch_question_blocks_cache_bytes":              none,
+		"envoy_dispatch_question_blocks_cache_entries":            none,
+	}
+}()
+
+// cspDirectives are the directive names of CSP Level 3, the values the CSP report counter's
+// directive takes besides other (internal/dispatch/routes' cspDirectives, unexported).
+var cspDirectives = []string{
+	"base-uri", "child-src", "connect-src", "default-src", "fenced-frame-src", "font-src", "form-action",
+	"frame-ancestors", "frame-src", "img-src", "manifest-src", "media-src", "object-src", "prefetch-src",
+	"require-trusted-types-for", "script-src", "script-src-attr", "script-src-elem", "style-src",
+	"style-src-attr", "style-src-elem", "trusted-types", "webrtc", "worker-src",
+}
+
+// CardinalityOffered is one label kept whole of one metric, with each value the harness offered
+// in a phase, from the run's own script.
+type CardinalityOffered struct {
+	Metric string   `json:"metric"`
+	Label  string   `json:"label"`
+	Values []string `json:"values"`
+}
+
+// CardinalityRun is one of the two phases the series counts are read in: its name, its live
+// sessions, the harness's measure of the phase, and the values the harness offered of each label
+// kept whole.
 type CardinalityRun struct {
-	Phase        string   `json:"phase"`
-	LiveSessions *float64 `json:"live_sessions"`
+	Phase        string               `json:"phase"`
+	LiveSessions *float64             `json:"live_sessions"`
+	Offered      []CardinalityOffered `json:"offered"`
+}
+
+// offers is whether the harness offered value of metric's label in the phase.
+func (r CardinalityRun) offers(metric, label, value string) bool {
+	return slices.ContainsFunc(r.Offered, func(o CardinalityOffered) bool {
+		return o.Metric == metric && o.Label == label && slices.Contains(o.Values, value)
+	})
+}
+
+// CardinalityAdded is one series the phase with more sessions served and the other did not: its
+// sample name and labels, the rule that passed each label's value, RuleNone where none did, and
+// its verdict.
+type CardinalityAdded struct {
+	Series  string            `json:"series"`
+	Labels  map[string]string `json:"labels"`
+	Rules   map[string]string `json:"rules"`
+	Verdict RowVerdict        `json:"verdict"`
+	Reason  *string           `json:"reason"`
+}
+
+// judge sorts the added series of metric label by label: a value of the metric's declared list,
+// a value of a label kept whole that the harness offered in both phases, or a histogram bucket's
+// bound passes; any other value, a label the metric does not declare, or a metric the reader holds
+// no declaration of fails, naming the value no rule passed.
+func (a CardinalityAdded) judge(metric string, low, high CardinalityRun) (map[string]string, RowVerdict, string) {
+	decls, known := declaredLabels[metric]
+	rules := map[string]string{}
+	var unsorted []string
+	for _, label := range slices.Sorted(maps.Keys(a.Labels)) {
+		value := a.Labels[label]
+		decl, declared := decls[label]
+		rule, why := RuleNone, ""
+		switch {
+		case label == "le" && strings.HasSuffix(a.Series, histogramBucketPart):
+			rule = RuleBucket
+		case !known:
+			why = fmt.Sprintf("%s declares no label values", metric)
+		case !declared:
+			why = fmt.Sprintf("%s declares no label %s", metric, label)
+		case decl.keptWhole && low.offers(metric, label, value) && high.offers(metric, label, value):
+			rule = RuleOffered
+		case decl.keptWhole:
+			why = fmt.Sprintf("the harness did not offer it in both %s and %s", low.Phase, high.Phase)
+		case slices.Contains(decl.values, value):
+			rule = RuleDeclared
+		default:
+			why = "it is in no declared list of the label"
+		}
+		rules[label] = rule
+		if rule == RuleNone {
+			unsorted = append(unsorted, fmt.Sprintf("the value %q of label %s: %s", value, label, why))
+		}
+	}
+	name := seriesName(a.Series, a.Labels)
+	switch {
+	case histogramFamily(a.Series, "histogram") != metric && a.Series != metric:
+		return rules, RowFail, fmt.Sprintf("the added series %s is no series of %s", name, metric)
+	case len(unsorted) > 0:
+		return rules, RowFail, fmt.Sprintf("the added series %s: %s", name, strings.Join(unsorted, "; "))
+	case !known:
+		return rules, RowFail, fmt.Sprintf("the added series %s: %s declares no label values", name, metric)
+	}
+	return rules, RowPass, fmt.Sprintf("the added series %s: each label value passed by its rule", name)
 }
 
 // CardinalityMetric is one metric of one program with its series count in each phase, nil where
-// that phase's scrape was not read, and its verdict.
+// that phase's scrape was not read, each series the phase with more sessions added, and its
+// verdict.
 type CardinalityMetric struct {
-	Program    string     `json:"program"`
-	Metric     string     `json:"metric"`
-	LowSeries  *int       `json:"low_series"`
-	HighSeries *int       `json:"high_series"`
-	Verdict    RowVerdict `json:"verdict"`
-	Reason     *string    `json:"reason"`
+	Program    string             `json:"program"`
+	Metric     string             `json:"metric"`
+	LowSeries  *int               `json:"low_series"`
+	HighSeries *int               `json:"high_series"`
+	Added      []CardinalityAdded `json:"added"`
+	Verdict    RowVerdict         `json:"verdict"`
+	Reason     *string            `json:"reason"`
 }
 
-// judge is the metric's verdict from its counts and why: incomplete where a phase's count is
-// missing, a fail where it serves more series with more sessions.
+// judge is the metric's verdict and why: incomplete where a phase's count is missing; a fail where
+// an added series has a label value no rule passes, or where the count grew by more than the added
+// series the record lists, growth no rule can sort.
 func (m CardinalityMetric) judge(low, high CardinalityRun) (RowVerdict, string) {
-	switch {
-	case m.LowSeries == nil || m.HighSeries == nil:
+	if m.LowSeries == nil || m.HighSeries == nil {
 		return RowIncomplete, fmt.Sprintf("%s of %s: a phase's series count has no value", m.Metric, m.Program)
-	case *m.HighSeries > *m.LowSeries:
-		return RowFail, fmt.Sprintf("%s of %s serves %d series in %s and %d in %s, which ran more sessions", m.Metric, m.Program, *m.LowSeries, low.Phase, *m.HighSeries, high.Phase)
 	}
-	return RowPass, fmt.Sprintf("%s of %s serves %d series in %s and %d in %s", m.Metric, m.Program, *m.LowSeries, low.Phase, *m.HighSeries, high.Phase)
+	if *m.HighSeries-len(m.Added) > *m.LowSeries {
+		return RowFail, fmt.Sprintf("%s of %s serves %d series in %s and %d in %s, more than the %d added series the record lists", m.Metric, m.Program,
+			*m.LowSeries, low.Phase, *m.HighSeries, high.Phase, len(m.Added))
+	}
+	var failed []string
+	for _, a := range m.Added {
+		if _, verdict, reason := a.judge(m.Metric, low, high); verdict != RowPass {
+			failed = append(failed, reason)
+		}
+	}
+	if len(failed) > 0 {
+		return RowFail, fmt.Sprintf("%s of %s: %s", m.Metric, m.Program, strings.Join(failed, "; "))
+	}
+	return RowPass, fmt.Sprintf("%s of %s serves %d series in %s and %d in %s, each added series passed by its rules", m.Metric, m.Program,
+		*m.LowSeries, low.Phase, *m.HighSeries, high.Phase)
 }
 
 // Cardinality is comparison.cardinality (Verification, h-v-traffic: "no metric's series count grows
 // with the live sessions"): the phase with the run's session count and the phase with ten times it,
-// each metric's series count in both, and the verdict.
+// each metric's series count in both with the series the second added, and the verdict.
 type Cardinality struct {
 	Low     CardinalityRun      `json:"low"`
 	High    CardinalityRun      `json:"high"`
@@ -1488,33 +1793,57 @@ type Cardinality struct {
 }
 
 // CardinalityRecord counts each metric's series, its distinct samples of each label set, of each
-// program in the two phases' scrapes, a metric a phase did not serve at 0 there, and judges them.
-// A phase whose scrape was not read has nil samples, and every count of it is missing.
+// program in the two phases' scrapes, a metric a phase did not serve at 0 there; lists each series
+// the phase with more sessions added, each label value with the rule that passed it; and judges
+// them. A phase whose scrape was not read has nil samples, and every count of it is missing.
 func CardinalityRecord(low CardinalityRun, lowSamples []ServedSample, high CardinalityRun, highSamples []ServedSample) Cardinality {
+	for _, run := range []*CardinalityRun{&low, &high} {
+		run.Offered = nonNilSlice(slices.Clone(run.Offered))
+		for i := range run.Offered {
+			run.Offered[i].Values = nonNilSlice(run.Offered[i].Values)
+		}
+	}
 	type metric struct{ program, name string }
-	count := func(samples []ServedSample) map[metric]map[string]bool {
-		out := map[metric]map[string]bool{}
+	count := func(samples []ServedSample) map[metric]map[string]ServedSample {
+		out := map[metric]map[string]ServedSample{}
 		for _, s := range samples {
 			m := metric{s.Program, histogramFamily(s.Series, s.Type)}
 			if out[m] == nil {
-				out[m] = map[string]bool{}
+				out[m] = map[string]ServedSample{}
 			}
-			out[m][seriesName(s.Series, s.Labels)] = true
+			out[m][seriesName(s.Series, s.Labels)] = s
 		}
 		return out
 	}
 	lows, highs := count(lowSamples), count(highSamples)
-	union := maps.Clone(lows)
-	maps.Copy(union, highs)
+	union := map[metric]bool{}
+	for m := range lows {
+		union[m] = true
+	}
+	for m := range highs {
+		union[m] = true
+	}
 	metrics := slices.SortedFunc(maps.Keys(union), func(a, b metric) int { return cmp.Or(cmp.Compare(a.program, b.program), cmp.Compare(a.name, b.name)) })
 	c := Cardinality{Low: low, High: high, Metrics: make([]CardinalityMetric, 0, len(metrics))}
 	for _, m := range metrics {
-		row := CardinalityMetric{Program: m.program, Metric: m.name}
+		row := CardinalityMetric{Program: m.program, Metric: m.name, Added: []CardinalityAdded{}}
 		if lowSamples != nil {
 			row.LowSeries = new(len(lows[m]))
 		}
 		if highSamples != nil {
 			row.HighSeries = new(len(highs[m]))
+		}
+		if lowSamples != nil && highSamples != nil {
+			for _, name := range slices.Sorted(maps.Keys(highs[m])) {
+				if _, served := lows[m][name]; served {
+					continue
+				}
+				s := highs[m][name]
+				added := CardinalityAdded{Series: s.Series, Labels: nonNilMap(maps.Clone(s.Labels))}
+				rules, verdict, reason := added.judge(m.name, low, high)
+				added.Rules, added.Verdict, added.Reason = rules, verdict, new(reason)
+				row.Added = append(row.Added, added)
+			}
 		}
 		verdict, reason := row.judge(low, high)
 		row.Verdict, row.Reason = verdict, new(reason)
@@ -1526,7 +1855,8 @@ func CardinalityRecord(low CardinalityRun, lowSamples []ServedSample, high Cardi
 
 // judge is the series counts' verdict and why they do not pass: incomplete where a phase names no
 // live sessions, or the second ran no more sessions than the first, so no growth can show, or where
-// no metric is counted; else the worst of its metrics, each judged from its counts.
+// no metric is counted; else the worst of its metrics, each judged again from its counts and its
+// added series.
 func (c Cardinality) judge() (RowVerdict, []string) {
 	switch {
 	case c.Low.LiveSessions == nil || c.High.LiveSessions == nil:
@@ -1662,6 +1992,10 @@ type ComparisonRecord struct {
 	Minutes        []MinuteReading   `json:"minutes"`
 	RoleSends      *RoleSendLog      `json:"role_sends"`
 	Cardinality    *Cardinality      `json:"cardinality"`
+
+	// consumerHead is the harness commit of the run the record belongs to, which the judge sets
+	// from the end record: the head an *.api-source-proof clause holds the native proof to.
+	consumerHead string
 }
 
 // comparisonSchema is the version of comparison-v1.

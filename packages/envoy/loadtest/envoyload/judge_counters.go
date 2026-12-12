@@ -70,21 +70,9 @@ var alertClauses = []string{
 // whose reader of a section of the record gives its verdict, or why comparison-v1 holds no field
 // for it yet. Its detail is the incomplete verdict until that reader is registered.
 var countersClauseOwners = map[string]string{
-	"counters.api-source-proof":   "api_proof.go, from comparison.api.proof",
-	"recipients.eligibility":      "census_compare.go, from comparison.census",
-	"recipients.full-erasure":     "census_compare.go, from comparison.census",
-	"recipients.api-source-proof": "api_proof.go, from comparison.api.proof",
-	"api-accounting.head":         "api_proof.go, from comparison.api.proof",
-	"api-accounting.cases":        "api_proof.go, from comparison.api.proof",
-	"api-accounting.native-exact": "api_proof.go, from comparison.api.proof",
-	"api-accounting.completeness": "api_proof.go, from comparison.api.proof",
-	"api-accounting.controls":     "api_proof.go, from comparison.api.proof",
-	"api-accounting.artifacts":    "api_proof.go, from comparison.api.proof",
-	"traffic.api-attribution":     "api_compare.go, from comparison.api (denial attributions)",
-	"traffic.api-source-proof":    "api_proof.go, from comparison.api.proof",
-	"traffic.next-excluded":       "api_compare.go, from comparison.api (the excluded NEXT and publishes)",
-	"traffic.binding-freshness":   "binding_gauges.go, from comparison.binding_gauges",
-	"probe.api-source-proof":      "api_proof.go, from comparison.api.proof",
+	"recipients.eligibility":    "census_compare.go, from comparison.census",
+	"recipients.full-erasure":   "census_compare.go, from comparison.census",
+	"traffic.binding-freshness": "binding_gauges.go, from comparison.binding_gauges",
 }
 
 // CountersClauseReader gives one clause's verdict from a section of the record.
@@ -134,6 +122,11 @@ var countersCopyKinds = []string{CopyOwnMoves, CopyBranchNone, CopyZeroDelivered
 
 func init() {
 	for _, c := range countersChecks {
+		// h-v-api-accounting's record is an external test's, with no comparison: api_proof.go
+		// registers its judge, which reads the executor's finalizer and extension.
+		if c.check == apiProofCheck {
+			continue
+		}
 		RegisterCheckClausesJudge(c.check, SideB, judgeCountersCheck(c.check))
 	}
 	for _, kind := range countersCopyKinds {
@@ -208,6 +201,7 @@ func judgeCountersCheck(check string) CheckJudgeFunc {
 		if err != nil {
 			return nil, err
 		}
+		rec.consumerHead = in.Record.Harness.Commit
 		if !slices.Contains(rec.Checks, check) {
 			return nil, fmt.Errorf("the comparison serves the checks %v, not %s", rec.Checks, check)
 		}

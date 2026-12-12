@@ -534,31 +534,110 @@ func TestTheJudgeReadsTheRoleSendLogFromItsMatchedLines(t *testing.T) {
 	read("a send with no caller class", unnamed, ClauseIncomplete, "caller class")
 }
 
-// The judge decides traffic.cardinality from the series counts at the two session cardinalities: a
-// pass where no metric serves more series with ten times the sessions, a fail on a metric that does
-// (a series labelled by session), whatever verdict the record wrote, and incomplete where the
-// record holds no counts, the second run did not run more sessions, or a metric's count is missing.
+// The judge decides traffic.cardinality from the series the phase with ten times the sessions
+// added, label by label: a series added only from a metric's declared values passes, as does a
+// value of a label kept whole that the harness offered in both phases; a value no rule passes (a
+// series labelled by session), a label value of a metric that declares none, a kept-whole value
+// offered in one phase alone, and growth beyond the added series the record lists each fail, naming
+// the added series and the value, whatever verdict the record wrote; and the record is incomplete
+// where it holds no counts, the second phase ran no more sessions, or a phase's count is missing.
 func TestTheJudgeReadsTheSeriesCountsAtTwoCardinalities(t *testing.T) {
 	t.Parallel()
 	const id = "traffic.cardinality"
 	low, high := CardinalityRun{Phase: "one-times", LiveSessions: f64(400)}, CardinalityRun{Phase: "ten-times", LiveSessions: f64(4000)}
-	read := func(name string, c *Cardinality, want ClauseStatus, detail string) {
+	read := func(name string, c *Cardinality, want ClauseStatus, details ...string) {
 		t.Helper()
 		verdicts := fieldVerdicts(t, "h-v-traffic", func(rec *ComparisonRecord) { rec.Cardinality = c })
-		requireStatuses(t, name, verdicts, map[string]ClauseStatus{id: want}, detail)
+		if len(details) == 0 {
+			details = []string{""}
+		}
+		for _, detail := range details {
+			requireStatuses(t, name, verdicts, map[string]ClauseStatus{id: want}, detail)
+		}
 	}
 	record := func(low CardinalityRun, lowSamples []ServedSample, high CardinalityRun, highSamples []ServedSample) *Cardinality {
 		c := CardinalityRecord(low, lowSamples, high, highSamples)
+		if err := comparisonSchemaError(t, "#/$defs/cardinality", c); err != nil {
+			t.Errorf("the series counts violate comparison-v1: %v", err)
+		}
 		return &c
 	}
-	read("no metric grows", record(low, cardinalitySamples(0), high, cardinalitySamples(0)), ClausePass, "")
-	read("a series labelled by session", record(low, cardinalitySamples(2), high, cardinalitySamples(20)), ClauseFail, "envoy_relay_replies_total")
+	sample := func(series string, labels ...string) ServedSample {
+		s := ServedSample{Program: cmdListener, InstanceID: "m0a", Series: series, Type: "counter", Labels: map[string]string{}, Value: 1}
+		for i := 0; i+1 < len(labels); i += 2 {
+			s.Labels[labels[i]] = labels[i+1]
+		}
+		return s
+	}
+	read("no metric grows", record(low, cardinalitySamples(0), high, cardinalitySamples(0)), ClausePass)
+
+	outcomes := "envoy_session_delivery_outcomes_total"
+	fixed := record(low, []ServedSample{sample(outcomes, "outcome", "sent")},
+		high, []ServedSample{sample(outcomes, "outcome", "sent"), sample(outcomes, "outcome", "received"), sample(outcomes, "outcome", "other")})
+	read("a series added only from fixed values", fixed, ClausePass)
+	if added := fixed.Metrics[0].Added; len(added) != 2 || added[0].Rules["outcome"] != RuleDeclared || added[0].Verdict != RowPass ||
+		added[0].Labels["outcome"] != "other" || added[1].Labels["outcome"] != "received" {
+		t.Errorf("the added series read %+v, want other and received, each passed as declared", added)
+	}
+
+	session := record(low, cardinalitySamples(2), high, cardinalitySamples(20))
+	read("a series labelled by session", session, ClauseFail, `envoy_relay_replies_total{session="10",word="received"}`, `the value "10" of label session`)
+	if added := session.Metrics[0].Added; len(added) != 18 || added[0].Rules["session"] != RuleNone || added[0].Rules["word"] != RuleDeclared {
+		t.Errorf("the session-labelled series read %+v, want 18 added, session passed by no rule and word declared", added)
+	}
 	hidden := record(low, cardinalitySamples(2), high, cardinalitySamples(20))
 	for i := range hidden.Metrics {
 		hidden.Metrics[i].Verdict = RowPass
+		for j := range hidden.Metrics[i].Added {
+			hidden.Metrics[i].Added[j].Verdict = RowPass
+		}
 	}
 	hidden.Verdict = RowPass
-	read("a written verdict that hides the growth", hidden, ClauseFail, "envoy_relay_replies_total")
+	read("a written verdict that hides the session label", hidden, ClauseFail, `the value "10" of label session`)
+	unlisted := record(low, cardinalitySamples(2), high, cardinalitySamples(20))
+	unlisted.Metrics[0].Added = nil
+	read("growth the record does not list", unlisted, ClauseFail, "more than the 0 added series the record lists")
+
+	registrations := "envoy_registrations_total"
+	offered := func(phase string, versions ...string) CardinalityRun {
+		return CardinalityRun{Phase: phase, LiveSessions: f64(400), Offered: []CardinalityOffered{
+			{Metric: registrations, Label: "plugin", Values: []string{"pi-envoy"}}, {Metric: registrations, Label: "plugin_version", Values: versions}}}
+	}
+	both, highOnly := offered("one-times", "1.4.0", "1.5.0"), offered("ten-times", "1.4.0", "1.5.0")
+	highOnly.LiveSessions = f64(4000)
+	lowRegistration := []ServedSample{sample(registrations, "plugin", "pi-envoy", "plugin_version", "1.4.0", "resume", "no")}
+	highRegistration := append(slices.Clone(lowRegistration), sample(registrations, "plugin", "pi-envoy", "plugin_version", "1.5.0", "resume", "no"))
+	read("a kept-whole value offered in both phases", record(both, lowRegistration, highOnly, highRegistration), ClausePass)
+	read("a kept-whole value offered in one phase alone", record(offered("one-times", "1.4.0"), lowRegistration, highOnly, highRegistration),
+		ClauseFail, `the value "1.5.0" of label plugin_version`)
+	read("a metric that declares no label values", record(low, cardinalitySamples(0), high,
+		append(cardinalitySamples(0), sample("envoy_made_up_total", "route", "/v1/sessions"))), ClauseFail, "envoy_made_up_total declares no label values")
+	requests := "envoy_listener_requests_total"
+	routes := func(phase string, sessions float64) CardinalityRun {
+		return CardinalityRun{Phase: phase, LiveSessions: f64(sessions), Offered: []CardinalityOffered{{Metric: requests, Label: "path", Values: []string{"POST /v1/interests/subscribe"}}}}
+	}
+	request := func(credential string) ServedSample {
+		return sample(requests, "credential", credential, "path", "POST /v1/interests/subscribe")
+	}
+	read("a plain counter's credential of its callers' list", record(routes("one-times", 400), []ServedSample{request("shared_token")}, routes("ten-times", 4000),
+		[]ServedSample{request("shared_token"), request("oidc")}), ClausePass)
+	read("a plain counter takes no other", record(routes("one-times", 400), []ServedSample{request("shared_token")}, routes("ten-times", 4000),
+		[]ServedSample{request("shared_token"), request("other")}), ClauseFail, `the value "other" of label credential`)
+	webhooks := "envoy_webhook_deliveries_total"
+	whole := func(phase string, sessions float64) CardinalityRun {
+		return CardinalityRun{Phase: phase, LiveSessions: f64(sessions), Offered: []CardinalityOffered{
+			{Metric: webhooks, Label: "route", Values: []string{"github"}}, {Metric: webhooks, Label: "event", Values: []string{"issues"}},
+			{Metric: webhooks, Label: "hook", Values: []string{"1"}}}}
+	}
+	delivery := func(action string) ServedSample {
+		return sample(webhooks, "route", "github", "event", "issues", "hook", "1", "action", action, "result", "published")
+	}
+	read("a webhook action other", record(whole("one-times", 400), []ServedSample{delivery("none")}, whole("ten-times", 4000),
+		[]ServedSample{delivery("none"), delivery("other")}), ClausePass)
+	read("a webhook action of the action list", record(whole("one-times", 400), []ServedSample{delivery("none")}, whole("ten-times", 4000),
+		[]ServedSample{delivery("none"), delivery("opened")}), ClausePass)
+	read("a webhook action outside the action list", record(whole("one-times", 400), []ServedSample{delivery("none")}, whole("ten-times", 4000),
+		[]ServedSample{delivery("none"), delivery("made_up")}), ClauseFail, `the value "made_up" of label action`)
 
 	read("no series counts", nil, ClauseIncomplete, "cardinalit")
 	read("the second run with no more sessions", record(low, cardinalitySamples(0), CardinalityRun{Phase: "ten-times", LiveSessions: f64(400)}, cardinalitySamples(0)), ClauseIncomplete, "sessions")

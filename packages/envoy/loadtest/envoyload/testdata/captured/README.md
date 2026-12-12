@@ -176,6 +176,7 @@ The `contract` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-con
 - Storage: `artifacts/contract.tgz` (`6,763,615` bytes, generation `1797063554020316`, SHA-256 `29212bc1330408c56a32df9c7aa3fdb5d566c7178a9ff0d231f8186d45cb1085`), read back by the issue pod
 - Scrubbed with the command below and the private rules file, at `a2b24afe8c7c5cbb1f2d4ef7ba60fbeeae0ce135`: `78` credentials removed and no other replacement
 - Not committed: the 876 `/metrics` answers of the API proof export under `metrics/` (34 MiB), which stay in `artifacts/contract.tgz`; `api-proof.jsonl.gz` names each by its path and SHA-256
+- Committed of those: `metrics/000871.prom.gz` and `metrics/000872.prom.gz` (24,166 bytes together), the J9 restart's old cut and closing cut, which side B's J9 completeness copies read in `TestAPIProofRequiresEveryNativeCaseAndArtifact`
 
 ## Large files of side B's captures
 

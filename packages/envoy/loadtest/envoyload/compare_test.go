@@ -2,9 +2,13 @@ package envoyload
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -844,6 +848,239 @@ func TestThePresenceBacklogIsZeroWithoutDeletesAndBoundedByTheOwedMessages(t *te
 			}
 			if err := comparisonSchemaError(t, "#/$defs/series_row", r); err != nil {
 				t.Errorf("%s: the row violates comparison-v1: %v", row.name, err)
+			}
+		}
+	}
+}
+
+// withoutOther is values with other left out, sorted.
+func withoutOther(values []string) []string {
+	return slices.Sorted(slices.Values(slices.DeleteFunc(slices.Clone(values), func(v string) bool { return v == "other" })))
+}
+
+// The cardinality rule declares each label's values as the pinned catalogue, docs/architecture.md
+// and the code do: each JetStream API series' labels with exactly the catalogue's values; each
+// other metric of the Delivery and traffic series with exactly the labels its row names, each label
+// the row or the table of "Labels kept whole" keeps whole kept whole, each list the row writes out
+// the same values, and the delivery statuses of the table above it; and every series a program's
+// served-series file lists, the table's or not, with a declaration.
+func TestTheCardinalityRuleTakesTheDocsAndCatalogueDeclarations(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "bus", "testdata", "jetstream-api-catalogue.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalogue struct {
+		Series map[string]struct {
+			Labels      []string            `json:"labels"`
+			LabelValues map[string][]string `json:"label_values"`
+		} `json:"series"`
+	}
+	if err := json.Unmarshal(data, &catalogue); err != nil {
+		t.Fatal(err)
+	}
+	for series, entry := range catalogue.Series {
+		decls, ok := declaredLabels[series]
+		if !ok || len(decls) != len(entry.Labels) {
+			t.Errorf("%s declares %v, the catalogue the labels %v", series, slices.Sorted(maps.Keys(decls)), entry.Labels)
+			continue
+		}
+		for _, label := range entry.Labels {
+			if got, want := slices.Sorted(slices.Values(decls[label].values)), slices.Sorted(slices.Values(entry.LabelValues[label])); !slices.Equal(got, want) {
+				t.Errorf("%s's %s declares %d values, the catalogue %d: %v against %v", series, label, len(got), len(want), got, want)
+			}
+		}
+	}
+
+	docs, err := os.ReadFile(filepath.Join("..", "..", "docs", "architecture.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, statuses, _ := strings.Cut(string(docs), "\n| `delivery_status` | Outcome it counts |\n| --- | --- |\n")
+	statuses, _, _ = strings.Cut(statuses, "\n\n")
+	var statusValues []string
+	for line := range strings.Lines(statuses) {
+		statusValues = append(statusValues, backtickedTokens(line)[0])
+	}
+	if got := withoutOther(declaredLabels["envoy_listener_durable_outcomes_total"]["delivery_status"].values); !slices.Equal(got, withoutOther(statusValues)) {
+		t.Errorf("delivery_status declares %v, docs/architecture.md lists %v", got, statusValues)
+	}
+	_, keptWhole, _ := strings.Cut(string(docs), "\n### Labels kept whole\n")
+	_, keptWhole, _ = strings.Cut(keptWhole, "\n| Label | Its values | Expected count |\n| --- | --- | --- |\n")
+	keptWhole, _, _ = strings.Cut(keptWhole, "\n\n")
+	wholeLabels := map[string]bool{}
+	for line := range strings.Lines(keptWhole) {
+		wholeLabels[backtickedTokens(line)[0]] = true
+	}
+	if len(wholeLabels) == 0 {
+		t.Fatal(`docs/architecture.md holds no table of "Labels kept whole"`)
+	}
+	_, section, _ := strings.Cut(string(docs), "\n## Delivery and traffic series\n")
+	section, _, _ = strings.Cut(section, "\n### ")
+	inTable := map[string]bool{}
+	for line := range strings.Lines(section) {
+		if !strings.HasPrefix(line, "| `envoy_") {
+			continue
+		}
+		cells := strings.Split(line, " | ")
+		metric, cell := strings.Trim(strings.TrimPrefix(cells[0], "| "), "`"), cells[3]
+		inTable[metric] = true
+		decls, ok := declaredLabels[metric]
+		if !ok {
+			t.Errorf("%s of docs/architecture.md declares no labels", metric)
+			continue
+		}
+		named, whole, inline := map[string]bool{}, map[string]bool{}, map[string][]string{}
+		if cell != "none" {
+			for _, segment := range strings.Split(cell, "; ") {
+				head, values, listed := strings.Cut(segment, ": ")
+				labels := backtickedTokens(head)
+				for _, label := range labels {
+					named[label] = true
+					if wholeLabels[label] || strings.Contains(segment, "kept whole") {
+						whole[label] = true
+					}
+				}
+				if listed && len(labels) == 1 && strings.Trim(backticked.ReplaceAllString(values, ""), ", and") == "" {
+					inline[labels[0]] = backtickedTokens(values)
+				}
+			}
+		}
+		for label, values := range inline {
+			if got := withoutOther(decls[label].values); !whole[label] && !slices.Equal(got, withoutOther(values)) {
+				t.Errorf("%s's %s declares %v, docs/architecture.md lists %v", metric, label, got, values)
+			}
+		}
+		for label := range named {
+			decl, declared := decls[label]
+			switch {
+			case !declared:
+				t.Errorf("%s's label %s, which docs/architecture.md names, is not declared", metric, label)
+			case decl.keptWhole != whole[label]:
+				t.Errorf("%s's label %s is kept whole: %v, docs/architecture.md says %v", metric, label, decl.keptWhole, whole[label])
+			case !decl.keptWhole && len(decl.values) == 0:
+				t.Errorf("%s's label %s declares no value", metric, label)
+			}
+		}
+		for label := range decls {
+			if !named[label] {
+				t.Errorf("%s declares the label %s, which docs/architecture.md does not name", metric, label)
+			}
+		}
+	}
+	served := map[string]bool{}
+	for _, f := range servedSeriesFiles {
+		for name := range compareTypeLines(t, f.path) {
+			served[name] = true
+			if _, ok := declaredLabels[name]; !ok {
+				t.Errorf("%s, which %s lists, has no label declaration", name, f.path)
+			}
+		}
+	}
+	answered := map[string]bool{}
+	for _, exp := range headCaptureAnswers(t) {
+		for name := range exp.types {
+			answered[name] = true
+		}
+	}
+	for name := range declaredLabels {
+		if !served[name] && !inTable[name] && !answered[name] {
+			t.Errorf("%s is declared, but no served-series file lists it, docs/architecture.md's table does not name it and no head capture answers it", name)
+		}
+	}
+}
+
+// backtickedTokens is each token written in backticks in text, in order.
+func backtickedTokens(text string) []string {
+	var out []string
+	for _, m := range backticked.FindAllStringSubmatch(text, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// capturedUnzipped reads one committed file under testdata/captured, gunzipped where its name ends
+// in .gz.
+func capturedUnzipped(t *testing.T, rel string) []byte {
+	t.Helper()
+	data := capturedBytes(t, rel)
+	if !strings.HasSuffix(rel, ".gz") {
+		return data
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("%s: %v", rel, err)
+	}
+	out, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatalf("%s: %v", rel, err)
+	}
+	return out
+}
+
+// headCaptureAnswers is every /metrics answer the head captures under testdata/captured/head-*
+// hold, by its path under testdata/captured.
+func headCaptureAnswers(t *testing.T) map[string]exposition {
+	t.Helper()
+	root := filepath.Join("testdata", "captured")
+	heads, err := filepath.Glob(filepath.Join(root, "head-*"))
+	if err != nil || len(heads) == 0 {
+		t.Fatalf("no head capture under %s (%v)", root, err)
+	}
+	answers := map[string]exposition{}
+	for _, head := range heads {
+		err := filepath.WalkDir(head, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !(strings.HasSuffix(path, ".prom") || strings.HasSuffix(path, ".prom.gz")) {
+				return err
+			}
+			rel, _ := filepath.Rel(root, path)
+			exp, err := parseExposition(capturedUnzipped(t, filepath.ToSlash(rel)))
+			if err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
+			}
+			answers[filepath.ToSlash(rel)] = exp
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(answers) == 0 {
+		t.Fatalf("the head captures %v hold no /metrics answer", heads)
+	}
+	return answers
+}
+
+// Every sample of every /metrics answer the head captures hold has a declaration of its metric, and
+// each label value of it passes the declaration: a value of its fixed or listed label's list, any
+// value of a label kept whole, or a histogram bucket's bound.
+func TestEveryLabelTheHeadCaptureServesIsDeclared(t *testing.T) {
+	t.Parallel()
+	for rel, exp := range headCaptureAnswers(t) {
+		for _, s := range exp.samples {
+			if !strings.HasPrefix(s.name, "envoy_") {
+				continue
+			}
+			metric := s.name
+			if _, typed := exp.types[metric]; !typed {
+				for _, part := range []string{histogramBucketPart, "_count", "_sum"} {
+					metric = strings.TrimSuffix(metric, part)
+				}
+			}
+			decls, ok := declaredLabels[metric]
+			if !ok {
+				t.Errorf("%s serves %s, which has no label declaration", rel, s.name)
+				continue
+			}
+			for label, value := range s.labels {
+				decl, declared := decls[label]
+				switch {
+				case label == "le" && strings.HasSuffix(s.name, histogramBucketPart):
+				case !declared:
+					t.Errorf("%s serves %s with the label %s, which its declaration lacks", rel, s.name, label)
+				case !decl.keptWhole && !slices.Contains(decl.values, value):
+					t.Errorf("%s serves %s with %s=%q, outside the declared %v", rel, s.name, label, value, decl.values)
+				}
 			}
 		}
 	}

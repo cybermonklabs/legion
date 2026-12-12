@@ -2623,6 +2623,26 @@
       }
     },
     {
+      "path": "contract-2999a369/metrics/000871.prom.gz",
+      "mode": "text",
+      "bytes": 12198,
+      "sha256": "0331822b8beda2fd1e730ecdd4a46729799a916b2ea110875ca276ed96f2b8ea",
+      "gzip_of": {
+        "bytes": 123637,
+        "sha256": "423af18cba50db85a58c9b9ba1595e56d5d3e3574985c31f123d702e7832c845"
+      }
+    },
+    {
+      "path": "contract-2999a369/metrics/000872.prom.gz",
+      "mode": "text",
+      "bytes": 11968,
+      "sha256": "759802bac9bfaba2b1c06df8c71d311ae3c8407cde316d41156f4060f24b4917",
+      "gzip_of": {
+        "bytes": 120990,
+        "sha256": "a82d6438f5f2f03e16c6c4d99f15229d96a74a4d640e755da7b65364d36b922d"
+      }
+    },
+    {
       "path": "contract-2999a369/nats-shapes/api-json-error.wire",
       "mode": "exact",
       "bytes": 626,
