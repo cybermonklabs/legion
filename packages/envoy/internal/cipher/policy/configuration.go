@@ -2,7 +2,6 @@ package policy
 
 import (
 	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"fmt"
 	"maps"
 	"slices"
@@ -196,18 +195,14 @@ func (c Configuration) Resolved() Configuration {
 }
 
 // Inputs is c's canonical inputs as a descriptor of version holds them, each member by name and
-// its value as RFC 8785 JSON: c.Resolved() written by CanonicalJSON, without the members a later
-// version added (membersAdded). version is from 1 through DescriptorVersion.
+// its value as RFC 8785 JSON: c.Resolved() as CanonicalMembers writes it, without the members a
+// later version added (membersAdded). version is from 1 through DescriptorVersion.
 func (c Configuration) Inputs(version int) (map[string]jsontext.Value, error) {
 	if version < 1 || version > DescriptorVersion {
 		return nil, fmt.Errorf("descriptor version %d is not one from 1 through %d", version, DescriptorVersion)
 	}
-	data, err := CanonicalJSON(c.Resolved())
+	members, err := CanonicalMembers(c.Resolved())
 	if err != nil {
-		return nil, err
-	}
-	var members map[string]jsontext.Value
-	if err := jsonv2.Unmarshal(data, &members); err != nil {
 		return nil, err
 	}
 	for name, added := range membersAdded {

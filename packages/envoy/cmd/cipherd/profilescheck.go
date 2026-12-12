@@ -336,10 +336,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "%s: compared against %s\n", profilesCheckName, oldName)
 	var configChanges []string
 	if compared {
-		if configChanges, err = writeOrder(stdout, old, now, oldDescriptor, newDescriptor); err != nil {
-			fmt.Fprintf(stderr, "%s: %v\n", profilesCheckName, err)
-			return 1
-		}
+		configChanges = writeOrder(stdout, old, now, oldDescriptor, newDescriptor)
 	}
 	writeFileChanges(stdout, old, now)
 	uncompared, kindsAlone := 0, 0
@@ -415,9 +412,9 @@ func oneFileArg(flags *flag.FlagSet, args []string) (string, bool) {
 
 // writeOrder writes what orders the change, after the line naming the file it is compared
 // against: the generation, old → new or unchanged, and the policy configuration, its digest
-// unchanged or old → new and then each input that changed, old → new, or that it was not compared
-// when no descriptors were given (oldConfig and newConfig nil). It answers the changed inputs.
-func writeOrder(out io.Writer, old, now policy.Profiles, oldConfig, newConfig *configDescriptor) ([]string, error) {
+// unchanged or old → new and then each change (configurationChanges), or that it was not compared
+// when no descriptors were given (oldConfig and newConfig nil). It answers those changes.
+func writeOrder(out io.Writer, old, now policy.Profiles, oldConfig, newConfig *configDescriptor) []string {
 	if was, is := old.Generation(), now.Generation(); was == is {
 		fmt.Fprintf(out, "%s: generation %d, unchanged\n", profilesCheckName, is)
 	} else {
@@ -425,28 +422,25 @@ func writeOrder(out io.Writer, old, now policy.Profiles, oldConfig, newConfig *c
 	}
 	if newConfig == nil {
 		fmt.Fprintf(out, "%s: policy configuration not compared (no --%s and --%s)\n", profilesCheckName, configFlag, againstConfigFlag)
-		return nil, nil
+		return nil
 	}
 	if oldConfig.digest == newConfig.digest {
 		fmt.Fprintf(out, "%s: policy configuration unchanged: %s\n", profilesCheckName, newConfig.digest)
-		return nil, nil
+		return nil
 	}
-	changes, err := configurationChanges(*oldConfig, *newConfig)
-	if err != nil {
-		return nil, err
-	}
+	changes := configurationChanges(*oldConfig, *newConfig)
 	fmt.Fprintf(out, "%s: policy configuration %s → %s\n", profilesCheckName, oldConfig.digest, newConfig.digest)
 	for _, change := range changes {
 		fmt.Fprintf(out, "%s: policy configuration: %s\n", profilesCheckName, change)
 	}
-	return changes, nil
+	return changes
 }
 
 // orderFaults is why the change cannot activate after the file in force, oldName: a generation
 // lower than the old file's, which never moves back, since a rollback restores earlier content at
 // a greater generation; and, at an equal generation, a file whose bytes differ and a
 // configuration that changed (configChanges, which only two compared descriptors give), naming
-// each input that did. One generation names one file and one configuration.
+// each change (configurationChanges). One generation names one file and one configuration.
 func orderFaults(old, now policy.Profiles, oldName string, configChanges []string) []string {
 	was, is := old.Generation(), now.Generation()
 	switch {
