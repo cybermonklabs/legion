@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `GET /api/v1/issues/{key}/subscribers` and `GET /api/v2/issues/{key}/subscribers` no longer
+  require the `person` scope: any credential that can read the issue's project may list its
+  subscribers, an agent's token with no `person` scope included, such as the deployment's shared
+  token or a pod's broker token. An issue of a project the caller cannot read answers as an issue
+  that does not exist: `404 NOT_FOUND` under `/api/v1`, which used to list the subscribers of any
+  key, and `404 ISSUE_NOT_FOUND` under `/api/v2`. Unsubscribing a session still requires the
+  `person` scope.
+time: 2026-12-11T17:46:16Z
+custom:
+    Issue: issue-subscribers-project-read
