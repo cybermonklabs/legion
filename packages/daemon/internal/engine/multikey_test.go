@@ -15,7 +15,7 @@ import (
 
 // Two independent engines take their database locks in the same key order. Every task finishes,
 // and each engine's commits for each key follow that engine's submission order.
-func TestMultiKeyTasksKeepOneOrderAndNeverDeadlock(t *testing.T) {
+func TestTwoEnginesKeepMultiKeyOrderInOneProcess(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
