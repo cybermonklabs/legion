@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciHeadBackfillInterval is the loop's period: WindowReconcileInterval (5 minutes), the period at
+// ciHeadBackfillInterval is the loop's period: WindowReconcileInterval, the period at
 // which Dispatch's merge window recovers the events it missed. Run attempts a pass at start and
 // at the first registry-prune tick after each due moment; held leases and budget can defer asks.
 const ciHeadBackfillInterval = WindowReconcileInterval
@@ -31,8 +31,8 @@ const ciHeadAsksAPass = 10
 // ciHeadHoldBackAbove is the share of its REST core limit, in percent, that an installation's
 // newest reading since its counter's last reset may have used for the backfill to still ask for
 // the installation's heads (lowOnBudget): the 20% left, 3,000 of 15,000, keeps the results reads
-// and the CI reconcile answered until the reset. The rate reading reads each installation every 10
-// minutes (githubrate.Interval). A missing or stale reading holds nothing back, because the bound
+// and the CI reconcile answered until the reset. The rate reading reads each installation every
+// githubrate.Interval. A missing or stale reading holds nothing back, because the bound
 // of ciHeadAsksAPass already keeps the backfill's cost small.
 const ciHeadHoldBackAbove = 80
 
@@ -214,10 +214,10 @@ func (b *CIHeadBackfill) Run(ctx context.Context, leases duty.Leases, beside Lea
 // then runs retention through Attributor.DeleteCIHeadsTheResultsReadCannotRead. Retention keeps
 // every physical head in the results read's issue_heads relation at any age. It deletes each
 // other head from ci_heads, ci_head_checks and ci_head_statuses together once its newest revision
-// is more than 7 days old (CIHeadRetainedFor); a head with no revision remains pending.
+// is older than CIHeadRetainedFor; a head with no revision remains pending.
 // It then counts the heads (CIBackfillCounts) and logs one ci_head_backfill_pass line at INFO:
-// enrolled, held, held_back (budget), asked, waiting (enrolled more than CIHeadLateAfter, 1 hour,
-// ago with no revision) and deleted. The line is the pass's record for a reader with no read of
+// enrolled, held, held_back (budget), asked, waiting (enrolled more than CIHeadLateAfter ago with
+// no revision) and deleted. The line is the pass's record for a reader with no read of
 // the database, and no fault, so it logs at the level of the parity run's ci_parity_hour.
 // Counts are read after retention and describe the copy the pass leaves.
 //
@@ -250,14 +250,14 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 }
 
 // askIntake asks intake through Dispatch's one sender, CIHeadReads.AskForBackfill, for at most
-// ciHeadAsksAPass (10) enrolled heads with no revision, at any age. CIHeadsToAsk lists them due
-// longest first: a never-asked head is due from enrollment, another an hour after its last ask
-// (CIHeadAskAgainAfter), with repository and head SHA breaking ties. Once a revision is held the
+// ciHeadAsksAPass enrolled heads with no revision, at any age. CIHeadsToAsk lists them due
+// longest first: a never-asked head is due from enrollment, another CIHeadAskAgainAfter after its
+// last ask, with repository and head SHA breaking ties. Once a revision is held the
 // head is not asked again. Each head waits behind those due before it, budget holds aside.
 // The pass asks one after another and commits now as each head's asked_at before sending
 // (markCIHeadAsked), remembering its previous nullable timestamp. The first revision can log
 // ci_head_backfilled even if it arrives before the send returns. No transaction or row lock spans
-// the send. The pass lists heads ciHeadsToAskAPage (100) at a time until it uses its ask limit or
+// the send. The pass lists heads ciHeadsToAskAPage at a time until it uses its ask limit or
 // no head is left, passing over heads held back for budget (holdsBack), so one busy installation
 // keeps no other installation's heads from their asks. A held-back head is not recorded as asked;
 // a later pass asks once its installation's reading allows. It answers how many asks were sent
@@ -267,7 +267,7 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 // the row still holds this attempt's now, so a newer ask keeps its record. A successful restore
 // lets the next pass ask for the head again. Unless ctx ended, the failure is logged at WARN
 // with its head. A head whose asks keep failing counts among the pass line's waiting heads.
-// An ask that runs out of ciHeadAskTimeout (5 s, including opening the bucket handle) ends the
+// An ask that runs out of ciHeadAskTimeout, which includes opening the bucket handle, ends the
 // pass's asks: a CI store that does not answer holds the prune's goroutine for one ask's bound,
 // not one per remaining head. The heads left are asked at the next pass. An installation lookup
 // that runs out of time ends the pass's lookups in the same way (holdsBack), so a GitHub that does
@@ -276,7 +276,7 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 // A failed list, record or restore is logged at ERROR. A failed list or record ends the pass's
 // asks with those already sent, without sending an ask whose record failed. A failed restore
 // leaves the stored asked_at to decide when the head is due again. Each record and restore runs
-// on its own context detached from ctx's end and bounded at 1 s by ciHeadAskRecordTimeout, so a
+// on its own context detached from ctx's end and bounded by ciHeadAskRecordTimeout, so a
 // failed send, including caller cancellation, still attempts restoration. A successful ask keeps
 // its pre-recorded timestamp.
 func (b *CIHeadBackfill) askIntake(ctx context.Context, now time.Time) (asked, heldBack int) {
