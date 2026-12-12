@@ -4959,7 +4959,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = errors.Join(err, m.stopPrevious(starting))
 			delay := m.deps.Timeouts.Probe
 			if errors.Is(err, ErrReviewPullRequestWaits) {
-				delay = min(delay, reviewPullRequestRetry)
+				m.relaunchLater(24*time.Hour, l.intent.waitsUnder(), m.launchFromTop(l))
+				return errors.Join(err, m.persist(starting))
 			}
 			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation, "retryAfter", delay)
 			m.relaunchLater(delay, l.intent.waitsUnder(), m.launchFromTop(l))
