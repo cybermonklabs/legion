@@ -355,6 +355,153 @@
 // POST /api/v1/artifacts/_test/quiesce closes all live document rooms and waits for their active
 // settlements. A 200 response means each called process that still holds its lock has quiesced.
 //
+// POST /api/v1/issues/_test/create creates an issue with an empty primary scaffold through the
+// ordinary issue writer. Its strict body takes project, title and primary {id, created_by,
+// created_at}: the copy map's target UUID and the source primary's creation provenance, recorded
+// before the primary's first graph statement. An optional actor follows ordinary issue creation's
+// credential-bound session attribution rule; primary.created_by grants no authority. The hook
+// accepts no document text. The issue keeps the caller, ordinary clock, numbering and creation
+// event. It returns the normal issue,
+// including primary_artifact_id, for artifacts/_test/import to reconcile with matching provenance.
+// An occupied primary identity or graph address, or a historical clock the store cannot order,
+// is 400 ARTIFACT_INPUT and commits no issue. A document service without test hooks answers
+// 404 TEST_HOOKS_OFF before decoding the body.
+//
+// POST /api/v1/artifacts/_test/import copies one artifact of another Dispatch into this database.
+//
+// The body names its owner (issue or project), the artifact as its source recorded it, every
+// version the copy needs, the complete source-to-copy map of comments, asks, messages and results
+// its selected texts cite, and the ask each ask block of the latest selected text has. The copy keeps
+// the artifact's id, slug, name, kind, creator and creation time, and every version's number,
+// authors, name, summary, type, size, file hash and creation time.
+//
+// A selected body is checked against its fixed digest before anything parses it, and a selected
+// Markdown text is derived on the server from that source and the map, keeping its length. An
+// unselected version keeps NULL Markdown and bytes. Current text/block reads refuse an absent
+// document body with 409 DOCUMENT_BODY_ABSENT. In a row-backed runtime, numbered document reads
+// and downloads return the same code, even if source metadata retains a hash; byte-less non-doc
+// files retain their file-store refusal. Selected historical Markdown remains readable even where
+// the latest body is unselected; the import indexes and windows the newest stored Markdown without
+// seeding a current body. Each block ask names its source created_at. Its answer.source_text and
+// resolution.source_reason require fixed source_sha256 digests and are mapped just like standalone
+// decisions; their unmapped references are reported in the receipt. An open ask's optional author
+// defaults to the seed's author. A copied ask block names no new ask: it keeps its source's state
+// and copied_from, as ordinary settlement does.
+//
+// The import commits before the request settles the document with the open asks' chosen ids. A
+// settlement failure after the commit answers 500 TEST_HOOK_FAILED with the import committed, and
+// the caller restores its database before importing again.
+//
+// It returns 201 with the receipt: allocated, created and allocated-not-created ids, the opened
+// block asks, the references and pointers left as the source wrote them, and each version's source
+// and stored digests. It returns 404 TEST_HOOKS_OFF where the document service carries no test
+// hooks, and where the server holds a file store, since the import keeps every body in its
+// version's row. It returns 400 ARTIFACT_INPUT for a request whose content it refuses.
+//
+// POST /api/v1/comments/_test/import creates one mapped comment on an issue or an unlinked
+// project document. Its strict body names exactly one owner (issue or artifact), comment
+// {source_id, id, author, created_at, source_body, source_sha256}, and the whole preassigned ids
+// map. The chosen id must match that source comment's map entry. Optional reply_to, answers and
+// ask_id name source identities in that map; the server checks the copied thread under the ordinary
+// owner lock. Optional turn and anchor use ordinary creation rules. An anchor names the copied
+// document and selects its quote or an existing mark; a new quote mark takes the chosen comment id.
+// Optional handed_back requires ask_id and records this reply as that approval request's
+// handed_back_reply_id in the same transaction, after inserting the comment. Import the ask first,
+// then its thread replies; the ask hook cannot insert a foreign key to a reply that needs the ask.
+// A quote or mark-id anchor on an omitted current body returns 409 DOCUMENT_BODY_ABSENT rather
+// than treating the missing text as an empty or invalid Proof document.
+//
+// The source body is checked against its fixed digest before any reference is parsed or rewritten.
+// The server derives the stored body from those bytes and the whole map, including targets not yet
+// created, preserving and reporting unmapped references. Item bodies admit no ask cards and have
+// no protected ask wording. The shared comment writer applies ordinary line-feed and block rules.
+// The initial node, row, index, references and mark all take the mapped id and source author/time;
+// there is no later identity, creation-time or body patch. An occupied row or graph address, an
+// unorderable historical clock or a dependency mismatch commits nothing.
+// Reference rows use that source creation time on their first insert, so a copied citation that
+// predates a suggestion is not counted as a later action on it. Ordinary creation, edits, deletes
+// and delivery replies retain their existing reference clocks.
+//
+// Both test-hook switches and authentication are required before body decoding. The hook returns
+// 201 with the created comment, source/target identities, allocation/create lists, source and stored
+// body digests and unresolved references. It retains the historical comment.created event for
+// history, graph causality and later explicitly requested delivery, with published_at set in its
+// insert. It keeps derived mention targets and their default mode, but resolves no current role,
+// creates no pending attempt, fallback or recovery obligation, and enqueues no immediate send.
+// Nested artifact/index/settlement events share that transaction's historical publication policy.
+// Local event feeds and Inbox derivation remain enabled. Resolution still uses the ordinary
+// resolve operation and clock; no historical edit, deletion or suggestion metadata is accepted.
+//
+// POST /api/v1/messages/_test/import stores one mapped issue message as a historical record of its
+// creation. Its strict body names issue, message {source_id, id, author, created_at, source_body,
+// source_sha256}, and the whole preassigned ids map. The chosen id must match that source message's
+// map entry. An optional in_reply_to names the source message a reply answers, through the map; the
+// server checks under the issue's owner lock that its copy is a standing message of the same issue.
+// An optional target names a root's recipient as the source row stores it (role:<name> or
+// session:<id>); a reply names none. A person's reply stores its thread root's target, as an
+// ordinary person's reply stores it, and every other reply stores none.
+//
+// The source body is checked against its fixed digest before any reference is parsed or rewritten.
+// The server derives the stored body from those bytes and the whole map, including targets not yet
+// created, preserving and reporting unmapped references, and holds it to an ordinary message's
+// line-feed, emptiness and block rules. The node, the row, the block index and the references all
+// take the mapped id and the source author and time at their first write; there is no later
+// identity, creation-time or body patch. An occupied row or graph address, a retained node, an
+// unorderable historical clock, or a parent of another issue or not yet created commits nothing.
+// Its new reference rows retain the source creation time.
+//
+// The import never sends: it appends no event, opens no delivery attempt, keeps no recovery point
+// for a keyed request and calls no listener, for a targeted root or a body that mentions a session
+// too, so no publication, delivery sweep or repeat delivers the copy later. A targeted root keeps
+// its target with no attempt. The source's delivery attempts, edits, deletion and quoted reply
+// block are not imported. Both test-hook switches and authentication are required before body
+// decoding. The hook returns 201 with the stored message, source and target identities,
+// allocation and create lists, source and stored body digests and unresolved references.
+//
+// POST /api/v1/asks/_test/import imports one mapped standalone question or approval request as a
+// historical record. Its strict body names exactly one owner (issue or artifact), ask {source_id,
+// id, kind, author, created_at, source_question, source_sha256, state} with optional options,
+// multiple, urgency, anchor, edited_at, asked_of/asked_of_by/asked_of_at, answer, answer_history,
+// resolution and approval metadata, and the whole preassigned ids map. Block asks (block_id != nil)
+// are refused here and belong to POST /api/v1/artifacts/_test/import.
+//
+// Source question text and any supplied answer text, resolution reason or review reason are checked
+// against their fixed SHA-256 digests before deriving mapped references from the whole map. The
+// ask's node, row, author follow, parts, references (dated at historical source times, never now())
+// and ask.opened event are written first; for answered or resolved asks, creation is flushed inside
+// the same transaction before settling the source lifecycle state through asks.Recorded,
+// Ledger.PlanSettle and asks.Settled.Queue, appending supplied answer history as ask.answered
+// events and recording real artifact_reviews through QueueReview for answered approval requests.
+// These historical events, including reviews, are inserted with published_at set, so they are
+// never sent by the outbox. Event-log relays and live subscribers can still read committed events;
+// published_at is not their filter. No artifact version is added. Both test-hook switches and
+// authentication are required before body decoding.
+//
+// POST /api/v1/results/_test/import imports one historical check_results row after its document
+// settles. The strict body names issue_key, check_artifact_id, check_block_id, optional
+// check_issue_key (otherwise resolved from the document), source_id, id, source_observed and its
+// source_sha256, check_version, check_sha256, actor, created_at, and the whole ids map. It keeps
+// source surface, run, verdict, commit_sha, optional commit_repo, failed/skipped/excluded counts,
+// role, screenshots and session. Optional source_negative_control has its own source_negative_control_sha256. An optional
+// retraction names reason or source_reason, its source_sha256, actor, session and created_at.
+//
+// Every source text digest is verified over raw bytes before mapping references or normalizing
+// result text to line feeds. Retraction reasons are also trimmed. Under both issue owner locks the
+// import refuses an occupied result id, an unknown check and a check proved by CI
+// (409 CHECK_PROVED_BY_CI), and validates verdict, role, commit and counts. Subject and program come from
+// the target check, not the request. It inserts the historical result and optional retraction with
+// their explicit source timestamps, appending result.recorded and result.retracted with published_at
+// set so the outbox never delivers them. It never writes artifact_versions. Its 201 receipt reports
+// source and target ids, the result, allocation/create lists, source and stored digests and unresolved references.
+// Ordinary result recording and retraction keep their existing rules and clocks.
+//
+// POST /api/v1/fixtures/_test/complete accepts the whole ids map, with unique sources and unique
+// targets, of kinds comment, ask, message and result. It reads every target in its kind's table in
+// one snapshot. Any unconsumed identity is 409 FIXTURE_INCOMPLETE naming every missing kind,
+// source and target; otherwise it returns 200 {complete: true, checked: len(ids), missing: []}.
+// Both hooks require authentication and both test-hook switches before decoding. Artifact imports
+// also refuse duplicate map targets and block-ask ids that collide with the artifact id or a non-ask mapped target.
+//
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //
 // It returns {"rooms": [artifact id, ...]} for the rooms this process holds.

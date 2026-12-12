@@ -1,0 +1,51 @@
+{
+  "post": {
+    "description": "Test hook: import one historical check result under its preassigned UUID after document settlement, with verified source text, mapped references, source actor and creation time, and an optional historical retraction. Refuses a CI-proved check with 409 CHECK_PROVED_BY_CI. Appends result events without publishing deliveries and adds no document version. Both hook switches and authentication are required before decoding.",
+    "operationId": "postApiV2TestResultsImport",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/FixtureResultInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/FixtureResultReceipt"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "deployment"
+  }
+}

@@ -71,9 +71,10 @@ func projectDocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 // The refusals of a document the document service could not serve, which writeHandlerError
 // names by documentErrorCode whichever route met it: a room or a service that cannot serve it, a
-// stored history that does not load, an element a newer build wrote, and a tree outside the
-// schema.
+// body that is absent, a stored history that does not load, an element a newer build wrote, and
+// a tree outside the schema.
 var (
+	documentBodyAbsentRefusal    = apicode.Refusal{Condition: apicode.DocumentBodyNotStored, Code: apicode.DocumentBodyAbsent}
 	documentServiceDownRefusal   = apicode.Refusal{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable}
 	documentUnloadableRefusal    = apicode.Refusal{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable}
 	documentNewerContentRefusal  = apicode.Refusal{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent}
@@ -88,7 +89,7 @@ var (
 // refusal. A route that reaches the service only through anchorBlock declares none, since
 // anchorBlock names the error in the answer's anchor_block_error and answers no refusal.
 func documentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, documentServiceDownRefusal, documentUnloadableRefusal, documentNewerContentRefusal, documentOutsideSchemaRefusal)
+	return append(more, documentServiceDownRefusal, documentBodyAbsentRefusal, documentUnloadableRefusal, documentNewerContentRefusal, documentOutsideSchemaRefusal)
 }
 
 // The refusals of what a write puts into a document, and of what it names there, that the

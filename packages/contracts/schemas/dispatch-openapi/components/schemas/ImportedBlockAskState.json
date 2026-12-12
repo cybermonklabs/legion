@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "block_id",
+    "id",
+    "state"
+  ],
+  "type": "object"
+}

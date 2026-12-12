@@ -1,0 +1,40 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "artifact_id": {
+      "type": "string"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "source_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "source_sha256": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "version",
+    "state",
+    "actor",
+    "at"
+  ],
+  "type": "object"
+}

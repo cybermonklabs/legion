@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "primary": {
+      "$ref": "#/components/schemas/FixtureIssuePrimary"
+    },
+    "project": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "title",
+    "primary"
+  ],
+  "type": "object"
+}

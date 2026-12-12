@@ -632,9 +632,10 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // retired one out, writing nothing for it (owedDocuments, indexOwedDocument). An empty read of a
 // document that has stored state is a read like any other (textWithBlocksAndState): one that is
 // not the version's markdown takes the version's own rendering too. A version this build cannot
-// read back is windowed as whole text under no block, and a document the server cannot read at
-// all, or that has no stored state, is windowed the same way, as indexOwedDocument indexes one:
-// its blocks came from its version's own markdown, which is what is embedded.
+// read back, a document the server cannot read, or one with no stored state is written with no
+// blocks: that yields no windows and deletes any existing windows. A typed latest-body absence
+// instead reconstructs the newest stored Markdown with VersionRenderingBlocks, as the import did,
+// after the owner-locked re-read confirms that no body at or beyond the absent version appeared.
 //
 // This arm windows a retired document (artifactOwner.Retired, read beside the owner's lock) that
 // holds block rows or an indexed version as it windows any, from its latest version. A retired
@@ -666,9 +667,11 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	}
 	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
 	unreadable := false
+	latestAbsentBodyVersion := absentDocumentVersion(err)
 	switch {
 	case ctx.Err() != nil:
 		return false, ctx.Err()
+	case latestAbsentBodyVersion > 0:
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = true
 	case err != nil:
@@ -696,7 +699,8 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	}
 	var stored string
 	err = tx.QueryRow(ctx, `
-		select v.markdown from artifact_versions v
+		select v.markdown
+		from artifact_versions v
 		where v.artifact_id = $1 and v.markdown is not null
 		order by v.number desc limit 1
 	`, artifactID).Scan(&stored)
@@ -707,6 +711,12 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
 	}
 	switch {
+	case latestAbsentBodyVersion > 0:
+		var unchanged bool
+		markdown, blocks, unchanged, err = readAbsentStoredVersion(ctx, tx, artifactID, latestAbsentBodyVersion, stored)
+		if err != nil || !unchanged {
+			return false, err
+		}
 	case unreadable || !hasState:
 		markdown, blocks = stored, nil
 	case markdown != stored:
@@ -1179,10 +1189,11 @@ var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b",
 // mark of a higher marking rule (refs.OwedMarkListed); otherwise another writer has indexed it or
 // will, and it does nothing.
 //
-// The live text is indexed only where it is the latest version's text, and never the version's own
-// stored rendering, which the window arm alone reads (windowDocument). A document that owes a
-// settlement is indexed only where its live markdown is the version's stored markdown byte for
-// byte; otherwise it is ahead of its latest version, and is skipped and reported liveAhead, and
+// Except for a typed latest-body absence, the live text is indexed only where it is the latest
+// version's text, and never the version's own stored rendering, which the window arm reads
+// (windowDocument). A document that owes a settlement is indexed only where its live markdown
+// is the version's stored markdown byte for byte; otherwise it is ahead of its latest version,
+// is skipped and reported liveAhead, and
 // stays owed, whatever its issue's status, since indexing it at that version would date a later
 // edit's blocks to it. Its settlement indexes it when it writes the next version, and a closed
 // issue's document settles as an open one's does: the ask states the issue's close, its final
@@ -1204,6 +1215,11 @@ var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b",
 // stored state has no block to show, so its latest version's markdown is indexed with no blocks.
 // An empty read of a document that has stored state is held to the version's text as any other
 // read (textWithBlocksAndState).
+// A typed DocumentBodyAbsentError is separate from either case: after the locked stored-version
+// re-read, the newest stored Markdown is reconstructed with VersionRenderingBlocks, as the import
+// indexed it. A body at or beyond the absent version makes the pass skip and leave the work owed
+// for a new read. Historical blocks and their references stay indexed, but supply no current
+// document-level excerpt (indexStoredVersion's latestAbsentBodyVersion).
 //
 // A retired document (RetireDocument; artifactOwner.Retired, read beside the owner's lock) is left
 // out of the block index: the pass writes nothing for it and answers neither indexed nor
@@ -1273,9 +1289,11 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
 	var unreadable error
+	latestAbsentBodyVersion := absentDocumentVersion(err)
 	switch {
 	case ctx.Err() != nil:
 		return false, false, ctx.Err()
+	case latestAbsentBodyVersion > 0:
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = err
 	case err != nil:
@@ -1326,6 +1344,12 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, nil
 	}
 	switch {
+	case latestAbsentBodyVersion > 0:
+		var unchanged bool
+		markdown, blocks, unchanged, err = readAbsentStoredVersion(queued, tx, document.id, latestAbsentBodyVersion, stored)
+		if err != nil || !unchanged {
+			return false, false, err
+		}
 	case unreadable != nil || !hasState:
 		if unreadable != nil {
 			s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
@@ -1345,7 +1369,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			return false, false, err
 		}
 	}
-	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
+	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil, latestAbsentBodyVersion)
 	if err != nil {
 		return false, false, err
 	}
@@ -1369,6 +1393,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // (indexRenderedVersion). Its facts keep the event that recorded the version as their cause
 // (versionEventID), or the sentinel where no event recorded it. Each previously unlisted mention
 // takes the references.published event this transaction appends; already published positions stay.
+// latestAbsentBodyVersion is zero normally. Otherwise it names the latest version whose body the
+// caller found absent under the owner lock: historical blocks and references are indexed at
+// version, but current mention excerpts record known absence at latestAbsentBodyVersion.
 //
 // Every write goes through write. A caller that queues its writes (queueWrites) has its index
 // batch run here before the publication read; one joined with its writes run at once (joinAtOnce)
@@ -1377,16 +1404,17 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // and publishes the returned event only after its commit; a pass that publishes no mention
 // returns a zero event.
 //
-// Its callers are the block index's pass over an owed document (indexOwedDocument) and the
-// decisions step's restore of a retired decisions document whose settlement writes no version
-// (issueRestore.indexHeldVersion); each makes its own checks first.
-func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) (model.Event, error) {
+// Its callers are the block index's pass over an owed document (indexOwedDocument), the decisions
+// step's restore of a retired decisions document whose settlement writes no version
+// (issueRestore.indexHeldVersion), and a fixture import whose latest body is absent (ImportFixture);
+// each makes its own checks first.
+func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, latestAbsentBodyVersion int) (model.Event, error) {
 	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
 	if err != nil {
 		return model.Event{}, err
 	}
 	publicationSeq := latePublicationSequence(ctx, eventID)
-	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq)
+	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq, latestAbsentBodyVersion)
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -1411,10 +1439,10 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	var published model.Event
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		if publishes {
-			if err := s.events.QueueAppend(b, model.Event{
+			if err := s.events.QueueAppend(b, s.importedEvent(ctx, model.Event{
 				Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
 				Payload: payload,
-			}, func(event model.Event) { published = event }); err != nil {
+			}), func(event model.Event) { published = event }); err != nil {
 				return err
 			}
 			queueLatePublication(b, artifactID, publicationSeq)
@@ -1448,10 +1476,11 @@ func queueLatePublication(b *store.WriteBatch, artifactID string, publicationSeq
 	}
 }
 
-// versionEventID is the id of the event that recorded version: its artifact.version, or for
-// version 1 the document's artifact.created, or the issue.created of the issue whose spec it
-// seeded. graphstore.NoEvent, the sentinel, where no event recorded it - a version a build
-// without the block index wrote and nothing else named.
+// versionEventID is the id of the event that recorded version: its artifact.version, the
+// artifact.created that includes it in an imported history, or for version 1 the document's
+// artifact.created or the issue.created of the issue whose spec it seeded. graphstore.NoEvent is
+// the sentinel where no event recorded it - a version a build without the block index wrote and
+// nothing else named.
 //
 // It is read before the index pass because its facts keep this event as their cause. The
 // pass's own publication event, where it appends one, supplies source_seq independently, after
@@ -1462,7 +1491,8 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 		select id from events
 		where (issue_key = $1 or artifact_id = $2::uuid)
 		  and (type = 'artifact.version' and payload->>'artifact_id' = $3 and payload->'version'->>'number' = $4
-		       or $5 and type = 'artifact.created' and payload->'artifact'->>'id' = $3
+		       or type = 'artifact.created' and payload->'artifact'->>'id' = $3
+		          and ($5 or payload->'artifact'->'versions' @> jsonb_build_array(jsonb_build_object('number', $4::text::integer)))
 		       or $5 and type = 'issue.created' and issue_key = $1
 		          and exists (select 1 from artifacts a where a.id = $2::uuid and a.is_primary))
 		order by id desc

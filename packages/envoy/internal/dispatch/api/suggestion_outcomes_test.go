@@ -63,9 +63,9 @@ func lastEventID(t *testing.T, database *store.Store) int64 {
 	return id
 }
 
-// seedOutcomeSuggestion records actor's issue suggestion and ensures the next event can
-// postdate it on the database's clock.
-func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target string, actor model.Actor) {
+// seedOutcomeSuggestion records actor's issue suggestion, ensures the next event can postdate it
+// on the database's clock and returns its recorded time.
+func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target string, actor model.Actor) time.Time {
 	t.Helper()
 	var recorded time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -77,6 +77,7 @@ func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target s
 		t.Fatalf("seed the issue suggestion: %v", err)
 	}
 	awaitDatabasePast(t, database, recorded)
+	return recorded
 }
 
 // sweepSuggestionOutcomes judges everything there is to judge at the server's page size, holding

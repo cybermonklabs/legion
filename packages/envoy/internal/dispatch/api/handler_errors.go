@@ -38,6 +38,9 @@ import (
 // decode - and that error says nothing of this request: the caller retries once the room is
 // evicted, and its retry meets the document itself.
 //
+// An existing version with no body and no durable document state is DOCUMENT_BODY_ABSENT,
+// not a missing artifact, corrupt history or an unavailable service.
+//
 // A stored history this request itself could not decode is DOCUMENT_UNLOADABLE, the state a
 // rebuild repairs. A tree holding an element this build does not know is DOC_NEWER_CONTENT: a
 // newer build wrote it while two builds serve one database, so the caller tries again later,
@@ -49,6 +52,8 @@ func documentErrorCode(err error) (apicode.Code, bool) {
 	switch {
 	case errors.Is(err, docs.ErrServiceUnavailable):
 		return apicode.DocServiceUnavailable, true
+	case errors.Is(err, docs.ErrDocumentBodyAbsent):
+		return apicode.DocumentBodyAbsent, true
 	case errors.Is(err, docs.ErrDocumentUnloadable):
 		return apicode.DocumentUnloadable, true
 	case errors.Is(err, docs.ErrDocNewerContent):
@@ -191,6 +196,10 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
 		writeError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
+		return
+	case documentError && documentCode == apicode.DocumentBodyAbsent:
+		message, _ := refusalWords[*docs.DocumentBodyAbsentError](err, docs.ErrDocumentBodyAbsent)
+		writeError(w, r, documentCode, message)
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		writeError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())

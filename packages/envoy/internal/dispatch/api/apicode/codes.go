@@ -210,8 +210,10 @@ var (
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
 	DocNewerContent        = both("DOC_NEWER_CONTENT", http.StatusConflict)
 	DocServiceUnavailable  = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DocumentLive           = both("DOCUMENT_LIVE", http.StatusConflict)
-	DocumentLoads          = both("DOCUMENT_LOADS", http.StatusConflict)
+	// DocumentBodyAbsent is an existing document version whose body was not stored.
+	DocumentBodyAbsent = both("DOCUMENT_BODY_ABSENT", http.StatusConflict)
+	DocumentLive       = both("DOCUMENT_LIVE", http.StatusConflict)
+	DocumentLoads      = both("DOCUMENT_LOADS", http.StatusConflict)
 	// DocumentRetired refuses a write of new text to a retired document that is no decisions
 	// document (api's documentRetiredRefusal).
 	DocumentRetired            = both("DOCUMENT_RETIRED", http.StatusConflict)
@@ -230,13 +232,16 @@ var (
 	FeatureOff                 = both("FEATURE_OFF", http.StatusNotFound)
 	FileMissing                = both("FILE_MISSING", http.StatusInternalServerError)
 	FindCrossesSpan            = both("FIND_CROSSES_SPAN", http.StatusBadRequest)
-	FollowerForbidden          = both("FOLLOWER_FORBIDDEN", http.StatusForbidden)
-	FollowerInput              = both("FOLLOWER_INPUT", http.StatusBadRequest)
-	FollowerNotFound           = both("FOLLOWER_NOT_FOUND", http.StatusNotFound)
-	ForeignChildOpen           = both("FOREIGN_CHILD_OPEN", http.StatusConflict)
-	FrameInput                 = both("FRAME_INPUT", http.StatusBadRequest)
-	GitHubAppUnconfigured      = both("GITHUB_APP_UNCONFIGURED", http.StatusServiceUnavailable)
-	GitHubUnreadable           = both("GITHUB_UNREADABLE", http.StatusBadGateway)
+	// FixtureIncomplete refuses final fixture completion while a mapped target has no row of
+	// its declared kind. Both test-hook API versions report every unconsumed identity.
+	FixtureIncomplete     = both("FIXTURE_INCOMPLETE", http.StatusConflict)
+	FollowerForbidden     = both("FOLLOWER_FORBIDDEN", http.StatusForbidden)
+	FollowerInput         = both("FOLLOWER_INPUT", http.StatusBadRequest)
+	FollowerNotFound      = both("FOLLOWER_NOT_FOUND", http.StatusNotFound)
+	ForeignChildOpen      = both("FOREIGN_CHILD_OPEN", http.StatusConflict)
+	FrameInput            = both("FRAME_INPUT", http.StatusBadRequest)
+	GitHubAppUnconfigured = both("GITHUB_APP_UNCONFIGURED", http.StatusServiceUnavailable)
+	GitHubUnreadable      = both("GITHUB_UNREADABLE", http.StatusBadGateway)
 	// GoingAskerNamesNobody refuses the POST of a question by a credential that names nobody:
 	// the deployment's shared token, which resolves as {}. The stream serves a run to the
 	// credential that asked it and to no other, and comparing identities cannot tell two holders

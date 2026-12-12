@@ -1,0 +1,51 @@
+{
+  "post": {
+    "description": "Test hook: import one historical issue- or document-owned comment under its preassigned target UUID, with source author and creation time at its initial node and row insertion. Verifies source bytes before deriving references from the whole map. Keeps comment.created as non-dispatchable history and retains mention target/default-mode facts, local feeds and Inbox derivation, without current-role resolution, pending delivery attempts, fallback/recovery obligations or immediate sends. Nested events start published too. handed_back records this reply on its approval ask after the reply exists. Resolution remains a separate ordinary operation.",
+    "operationId": "postApiV1CommentsTestImport",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/FixtureCommentInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/FixtureCommentReceipt"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "deployment"
+  }
+}

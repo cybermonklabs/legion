@@ -39,7 +39,7 @@ var storeWriteCallSites = map[string]string{
 	"asks/followers.go#queueFollow":    "asks#TestAFollowTakesTheStoreLockOrder",
 	"asks/followers.go#Queue":          "asks#TestAFollowTakesTheStoreLockOrder",
 	"api/server.go#appendCausingEvent": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/asks.go#openAsk":              "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#queueNewAsk":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/reviews.go#renewApprovalAsk":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/settlement.go#appendEvents":  "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The block index's cause: each site that appends what a version's index pass stated under
@@ -170,6 +170,16 @@ var storeWriteCallSites = map[string]string{
 	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	// The fixture import of a historical issue message, which appends no event: under the issue's
+	// owner lock, the message's node, then its row, then what the node write stated, at the
+	// sentinel (QueueNodes, then QueueCaused at NoEvent). api's
+	// TestEveryObjectNodeWriterTakesTheStoreLockOrder drives it through its hook.
+	"api/fixture_message_import.go#writeFixtureMessage": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	// The fixture import of a standalone question or approval request: under the owner's lock, the
+	// ask's node, then its row, then its ask.opened event and the facts the node write stated under
+	// that event (QueueNodes, then QueueCaused at LatestEvent). api's
+	// TestEveryObjectNodeWriterTakesTheStoreLockOrder drives it through its hook.
+	"api/fixture_ask_import.go#writeFixtureAsk": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// The removal of an untouched document, under the issue's owner lock it holds from the start:
 	// Write of the node the document's create would have written, for a document an earlier build
 	// made with none, then the document's node stated gone in a node write it holds for its cause

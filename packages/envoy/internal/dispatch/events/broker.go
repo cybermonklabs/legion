@@ -194,6 +194,11 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			return err
 		}
 	}
+	// A historical fixture phase includes every nested writer. Apply its policy before building
+	// the insert so no committed event is briefly eligible for the outbox.
+	if batch.HistoricalEvents() {
+		e.SkipPublication = true
+	}
 	e.Notify = b.Notify(e)
 	actor, err := json.Marshal(e.Actor)
 	if err != nil {
@@ -228,9 +233,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	// An issue.closed that carries its issue's row takes closed_at from that row in the same
 	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores.
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
-	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify}
+	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, e.SkipPublication}
 	if logins != nil {
-		loginsSQL, loginsArgs := logins.SQL(8)
+		loginsSQL, loginsArgs := logins.SQL(9)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
 		storedLogins = `payload->'thread_logins'`
 		args = append(args, loginsArgs...)
@@ -244,13 +249,13 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
 	}
-	// A withdrawal is for Dispatch readers only. It must not appear owed to an older
-	// outbox lease holder during a roll, so settle it in the insert without a destination.
+	// A withdrawal is for Dispatch readers only, and a historical import must never be sent.
+	// Settle both in the insert without a destination, including for an older outbox lease holder.
 	batch.Queue("", `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $4 = 'message.withdrawn' then now() end)
+				case when $4 = 'message.withdrawn' or $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,

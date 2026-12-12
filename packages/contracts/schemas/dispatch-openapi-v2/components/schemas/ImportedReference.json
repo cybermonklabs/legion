@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "source": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "kind",
+    "source",
+    "offset",
+    "text"
+  ],
+  "type": "object"
+}

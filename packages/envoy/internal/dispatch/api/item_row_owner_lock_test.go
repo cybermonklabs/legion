@@ -110,9 +110,10 @@ func (c itemRowLockCase) writer() string { return c.file + " " + c.function }
 // itemRowLockTable is the table: the serving writers of item rows this test holds behind an owner
 // lock. Every writer the census names that takes its owner lock in a transaction of its own is
 // here - the five comment routes, the comment delete's clear, the four ask routes, the two
-// approval-request writers, the three message writers and the anchor-block backfill - and such a
-// writer added to the census is added here too, as a row of its own. A route's row names the
-// function that writes its row, which the route's handler runs (writeComment, writeAskEdit).
+// approval-request writers, the three message writers, the fixture message import and the
+// anchor-block backfill - and such a writer added to the census is added here too, as a row of its
+// own. A route's row names the function that writes its row, which the route's handler runs
+// (writeComment, writeAskEdit).
 // Those that write inside a transaction their caller opened rest on that caller's lock, which no
 // row here drives; the gap map (itemRowLockNoRow) names each with why, and
 // TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one.
@@ -156,7 +157,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the ask create route",
 		file:     "internal/dispatch/api/asks.go",
-		function: "openAsk",
+		function: "queueNewAsk",
 		ready:    readyAskCreate,
 	},
 	{
@@ -210,6 +211,12 @@ var itemRowLockTable = []itemRowLockCase{
 		ready:    readySessionReply,
 	},
 	{
+		name:     "the fixture message import",
+		file:     "internal/dispatch/api/fixture_message_import.go",
+		function: "writeFixtureMessage",
+		ready:    readyFixtureMessage,
+	},
+	{
 		name:     "the anchor-block backfill",
 		file:     "internal/dispatch/docs/anchor_blocks.go",
 		function: "backfillAnchorBlock",
@@ -244,6 +251,13 @@ func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testin
 	for _, writer := range itemRowLockTable {
 		t.Run(writer.name, func(t *testing.T) { holdWriterBehindOwnerLock(t, writer.writer(), writer.ready(t)) })
 	}
+}
+
+// The fixture route and ordinary route share queueNewAsk, so the census lists that writer once.
+// Keep the fixture caller's independent owner-lock control as well as the ordinary table row.
+func TestFixtureAskImportWaitsForTheOwnerLockBeforeWriting(t *testing.T) {
+	t.Parallel()
+	holdWriterBehindOwnerLock(t, "writeFixtureAsk through queueNewAsk", readyFixtureAsk(t))
 }
 
 // holdWriterBehindOwnerLock is one row of a table of writers held behind an owner lock - this
@@ -857,6 +871,50 @@ func sessionReplyWrite(
 		write.meanwhile = func(t *testing.T, holder pgx.Tx) { meanwhile(t, holder, fixture, message.ID) }
 	}
 	return write
+}
+
+// readyFixtureMessage drives POST /api/v1/messages/_test/import, on a server with both test-hook
+// switches on, which inserts the historical message row under the issue's owner lock its own
+// transaction takes first (writeFixtureMessage, lockIssue).
+func readyFixtureMessage(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{testHooks: true, documentTestHooks: true}, "Fixture message", "A spec.\n")
+	input := fixtureMessageBody(fixture.issueKey, "The historical message the held lock delays.")
+	return fixture.routeWrite(t, "the historical message it inserts",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/_test/import", input, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusCreated {
+				t.Fatalf("import the message once the lock was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+			if stored := fixture.messageBody(t, input.Message.ID); stored != *input.Message.SourceBody {
+				t.Fatalf("the imported message's stored body = %q, want %q", stored, *input.Message.SourceBody)
+			}
+		})
+}
+
+// readyFixtureAsk drives POST /api/v1/asks/_test/import, on a server with both test-hook
+// switches on, which inserts the standalone ask row under the owner's lock its own transaction
+// takes first (writeFixtureAsk, requireOpenOwnerStatus).
+func readyFixtureAsk(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{testHooks: true, documentTestHooks: true}, "Fixture ask", "A spec.\n")
+	input := fixtureAskBody(fixture.issueKey, "The historical question the held lock delays.")
+	return fixture.routeWrite(t, "the historical ask it inserts",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/_test/import", input, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusCreated {
+				t.Fatalf("import the ask once the lock was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+			if stored := fixture.askQuestion(t, input.Ask.ID); stored != *input.Ask.SourceQuestion {
+				t.Fatalf("the imported ask's stored question = %q, want %q", stored, *input.Ask.SourceQuestion)
+			}
+		})
 }
 
 // backfillAnchorQuote is the quote the backfilled comment is anchored to when the row is seeded,

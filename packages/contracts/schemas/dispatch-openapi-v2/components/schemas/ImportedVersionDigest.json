@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "source_sha256": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "stored_sha256": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "number",
+    "body",
+    "source_sha256",
+    "stored_sha256"
+  ],
+  "type": "object"
+}

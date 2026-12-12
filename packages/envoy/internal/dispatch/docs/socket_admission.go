@@ -350,6 +350,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseOutsideSchema(w, r, room, err)
 		return
 	}
+	if errors.Is(err, ErrDocumentBodyAbsent) {
+		http.Error(w, "DOCUMENT_BODY_ABSENT: "+err.Error(), http.StatusConflict)
+		return
+	}
 	if err != nil {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
@@ -479,8 +483,9 @@ func (c *processHeaderConn) Write(p []byte) (int, error) {
 // A resident room's commit note has classified every commit, under the document's lock, as that
 // read renders it, and recorded the verdict (residentVerdict), which is taken as it stands: a
 // room it found inside the schema renders nothing here, and one it found outside is refused
-// without a read. Only a room with no verdict - not resident, or one whose note failed - is
-// rendered here. The tree is read either way, since the document's since is
+// without reading its tree, after checking body availability when no durable update exists.
+// Only a room with no verdict - not resident, or one whose note failed - is rendered here. The tree
+// is otherwise read either way, since the document's since is
 // read off it and no rendering records it; for a resident room that read holds the room's own
 // document and makes no query of the stored history (heldTree). A cold socket offers the state it
 // read, and what it rendered of it, to the room's load (offerPreload), and withdraw is what the
@@ -488,6 +493,15 @@ func (c *processHeaderConn) Write(p []byte) (int, error) {
 func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {
 	verdict := s.residentVerdict(room)
 	if verdict == verdictOutsideSchema {
+		// An empty history's resident tree can be outside the schema. That verdict does not
+		// distinguish a recorded empty body from an omitted one.
+		head, err := s.readStoredHead(ctx, room)
+		if err == nil && head == 0 {
+			err = s.requireDocumentBody(ctx, room)
+		}
+		if err != nil {
+			return nil, 0, err
+		}
 		return nil, 0, ErrDocOutsideSchema
 	}
 	tree, loaded, err := s.loadTree(ctx, room)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -182,7 +183,7 @@ func (s *server) retractCheckResultAs(
 	retraction := model.CheckResultRetraction{
 		ResultID: resultID, Reason: reason, Session: sessionOf(actor), Actor: actor, EventSeq: &seq,
 	}
-	if err := insertCheckResultRetraction(r.Context(), tx, &retraction); err != nil {
+	if err := insertCheckResultRetraction(r.Context(), tx, &retraction, nil); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
@@ -382,15 +383,15 @@ func loadCheckResultRetractions(
 
 // insertCheckResultRetraction writes the retraction's row and fills in the created_at the row
 // takes, which the route answers with: the pointer is the caller's own value, not a copy of it.
-func insertCheckResultRetraction(ctx context.Context, tx pgx.Tx, retraction *model.CheckResultRetraction) error {
+func insertCheckResultRetraction(ctx context.Context, tx pgx.Tx, retraction *model.CheckResultRetraction, createdAt *time.Time) error {
 	actorJSON, err := encodeJSON(retraction.Actor)
 	if err != nil {
 		return err
 	}
 	return tx.QueryRow(ctx, `
-		insert into check_result_retractions (result_id, reason, session, actor, event_seq)
-		values ($1, $2, $3, $4, $5)
+		insert into check_result_retractions (result_id, reason, session, actor, event_seq, created_at)
+		values ($1, $2, $3, $4, $5, coalesce($6::timestamptz, now()))
 		returning created_at
-	`, retraction.ResultID, retraction.Reason, retraction.Session, actorJSON, retraction.EventSeq,
+	`, retraction.ResultID, retraction.Reason, retraction.Session, actorJSON, retraction.EventSeq, createdAt,
 	).Scan(&retraction.CreatedAt)
 }

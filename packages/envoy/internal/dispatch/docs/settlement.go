@@ -747,6 +747,7 @@ func (st *settlement) appendEvents(ctx context.Context, events []model.Event, ca
 	sink := eventSink(ctx)
 	return write(ctx, st.tx, func(b *store.WriteBatch) error {
 		for index, planned := range events {
+			planned = st.service.importedEvent(ctx, planned)
 			if err := st.service.events.QueueAppendWithLogins(b, planned, settlementEventLogins(planned), sink); err != nil {
 				return err
 			}

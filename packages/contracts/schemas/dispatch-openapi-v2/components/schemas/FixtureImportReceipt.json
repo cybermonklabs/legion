@@ -1,0 +1,92 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "allocated": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "allocated_not_created": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "artifact": {
+      "$ref": "#/components/schemas/FixtureImportedArtifact"
+    },
+    "created": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "opened_block_asks": {
+      "items": {
+        "$ref": "#/components/schemas/ImportedBlockAskState"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "protected": {
+      "items": {
+        "$ref": "#/components/schemas/ImportedReference"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "unresolved": {
+      "items": {
+        "$ref": "#/components/schemas/ImportedReference"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "unresolved_pointers": {
+      "items": {
+        "$ref": "#/components/schemas/ImportedPointer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "versions": {
+      "items": {
+        "$ref": "#/components/schemas/ImportedVersionDigest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "artifact",
+    "allocated",
+    "created",
+    "opened_block_asks",
+    "allocated_not_created",
+    "unresolved",
+    "protected",
+    "unresolved_pointers",
+    "versions"
+  ],
+  "type": "object"
+}

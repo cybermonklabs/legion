@@ -894,6 +894,17 @@ func (l *Ledger) PlanSettle(ctx context.Context, askID string, change asks.Chang
 	return settled, nil
 }
 
+// FlushImport runs every write queued so far inside this ledger's open transaction and reopens
+// the queue for subsequent writes without committing. It is available only when the document
+// service carries test hooks, so a fixture import can flush ask creation before PlanSettle reads
+// the new row and node in the same transaction.
+func (l *Ledger) FlushImport(ctx context.Context) error {
+	if l.service == nil || l.service.hooks == nil {
+		return ErrTestHooksOff
+	}
+	return l.flushImport(ctx)
+}
+
 // planSettle plans change on the ask askID in tx: through the ledger that queues tx's writes
 // (Ledger.PlanSettle), which plans it after a change of the same ask that ledger already holds,
 // and else from the stored row and node, for a write that runs at once (asks.PlanSettle).

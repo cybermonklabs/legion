@@ -499,7 +499,14 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if err := refuseCICheckText(introduced); err != nil {
 		return err
 	}
-	if err := refuseBlockPointers(ctx, op.tx, artifactID, tree.Node(), weighedFrom, offsets); err != nil {
+	// A fixture import's one write of a document's text, once its source's digest was verified,
+	// keeps a pointer whose target no document holds rather than refuse it, and lists it
+	// (importedText); every other write is held to the pointers' rule.
+	if imported := s.importedTextOf(ctx); imported != nil {
+		if err := imported.notePointers(ctx, op.tx, artifactID, tree.Node(), offsets); err != nil {
+			return err
+		}
+	} else if err := refuseBlockPointers(ctx, op.tx, artifactID, tree.Node(), weighedFrom, offsets); err != nil {
 		return err
 	}
 	if err := refuseCICheckBlocks(ctx, op.tx, artifactID, introduced); err != nil {
@@ -852,11 +859,31 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err != nil {
 		return "", err
 	}
+	canonical, err := s.seedText(ctx, tx, artifactID, seeded, actor)
+	if err != nil {
+		return "", err
+	}
+	// Share the read-back only for its own markdown (Ledger.ReadBackOf).
+	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	return canonical, nil
+}
+
+// seedText stores an already parsed and validated seed through SeedText's ordinary checks.
+// ImportFixture supplies this tree after deriving its server-owned ask attributes: parsing that
+// rendering as an upload again would strip them and make settlement repair and version it.
+func (s *Service) seedText(ctx context.Context, tx pgx.Tx, artifactID string, seeded renderedTree, actor model.Actor) (string, error) {
+	imported := s.importedTextOf(ctx)
 	// A new document holds no pointer, no check block and no reading before this write, so every
 	// one it seeds is checked: a pointer's target, a check's recorded result and the answer of the
 	// ask a reading stands in, which the database holds. The check blocks are found again for the
-	// recorded result, which a create pays once.
-	if err := refuseBlockPointers(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
+	// recorded result, which a create pays once. A fixture import's verified text keeps, and lists,
+	// a pointer whose target no document holds (importedText.notePointers) and is held to the
+	// other two.
+	if imported != nil {
+		if err := imported.notePointers(ctx, tx, artifactID, seeded.tree, seeded.offsets); err != nil {
+			return "", err
+		}
+	} else if err := refuseBlockPointers(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
 		return "", err
 	}
 	if err := refuseCICheckBlocks(ctx, tx, artifactID, introducedCIChecks(seeded.tree, nil)); err != nil {
@@ -883,10 +910,6 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	// records it once the transaction commits (Ledger.creditRooms), so a seed that never commits
 	// leaves the document no state, and a seed that owes no settlement leaves it none either.
 	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes)
-	// The parse read its markdown back already, to refuse a document that reads back otherwise;
-	// the rest of the request reads the rendering through that parse rather than making a second
-	// one of it (Ledger.ReadBackOf).
-	ledgerFrom(ctx).wroteReadBack(artifactID, read)
 	return seeded.markdown, nil
 }
 
@@ -915,6 +938,13 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 // state would pass the decode cap, because of the items earlier versions deleted, is stored as a
 // fresh history of the document while no room of it is open (rebuildUpload).
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
+	return s.replaceText(ctx, artifactID, markdown, actor, precondition, nil)
+}
+
+// replaceText is ReplaceText's writer. ImportFixture alone supplies a prepared tree, parsed and
+// validated before its server-owned ask attributes were derived. It goes through the same live
+// write, checks and anchor handling without parsing those attributes away as caller input.
+func (s *Service) replaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition, prepared *renderedTree) (string, error) {
 	if _, joined := txFromContext(ctx); !joined {
 		return "", errUnjoined
 	}
@@ -986,9 +1016,13 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// The parse's refusal and the render's below are refusals of the markdown alone, which
 		// the write answers in their own words (textRefusalError).
 		var target *pmdoc.Node
-		target, read, err = parseWrittenReplacing(current, markdown)
-		if err != nil {
-			return &textRefusalError{err}
+		if prepared != nil {
+			target = prepared.tree
+		} else {
+			target, read, err = parseWrittenReplacing(current, markdown)
+			if err != nil {
+				return &textRefusalError{err}
+			}
 		}
 		// A repair is a whole new document, held to every ask's content rule and to the bound
 		// an ask's wording shares, as RebuildDocument holds supplied markdown, and it keeps
@@ -1017,7 +1051,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		var offsets []pmdoc.BlockOffset
 		var layout *pmdoc.Layout
-		if canonical, offsets, layout, err = renderTreeWithLayout(target); err != nil {
+		if prepared != nil {
+			canonical, offsets, layout = prepared.markdown, prepared.offsets, prepared.layout
+		} else if canonical, offsets, layout, err = renderTreeWithLayout(target); err != nil {
 			return &textRefusalError{err}
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
@@ -1573,7 +1609,8 @@ const (
 // readDocument is the document the caller sees, without loading or writing a room. It takes
 // the resident room's rendering (residentRead) or the stored state's rendering (coldRead).
 // It returns the tree instead where the caller holds a fork, the room is behind the stored head,
-// or the tree does not admit a cache entry. No stored state and no room gives neither.
+// or the tree does not admit a cache entry. No stored state and no room gives neither, unless
+// an existing version's body is absent (ErrDocumentBodyAbsent).
 func (s *Service) readDocument(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
 	return s.readDocumentMode(ctx, artifactID, readRendered)
 }
@@ -1631,6 +1668,11 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	if err != nil {
 		return nil, nil, false, err
 	}
+	if head == 0 {
+		if err := s.requireDocumentBody(ctx, artifactID); err != nil {
+			return nil, nil, false, err
+		}
+	}
 	if !s.roomHoldsHead(live, head) {
 		unstored, err := s.unstoredShare(artifactID, live)
 		if err != nil {
@@ -1667,7 +1709,7 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
 	if len(loaded.Update) == 0 {
-		return nil, &loaded, nil
+		return nil, &loaded, s.requireDocumentBody(ctx, artifactID)
 	}
 	doc := newDocumentCopy()
 	if err := decodeStoredState(doc, loaded.Update); err != nil {
@@ -1701,7 +1743,8 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 // TextWithBlocks returns the canonical markdown and blocks of one document snapshot
 // (readDocument), so their byte ranges index that markdown. The block slice is the
 // caller's own: it may write into it (References). A document with no stored state answers ""
-// with no blocks, as an empty document does; textWithBlocksAndState tells the two apart.
+// with no blocks unless its version's body is absent; textWithBlocksAndState tells no state
+// apart from an empty document.
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, _, err := s.textWithBlocksAndState(ctx, artifactID)
 	return markdown, blocks, err

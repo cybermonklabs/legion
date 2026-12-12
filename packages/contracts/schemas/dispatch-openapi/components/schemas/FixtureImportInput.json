@@ -1,0 +1,51 @@
+{
+  "properties": {
+    "artifact": {
+      "$ref": "#/components/schemas/FixtureImportArtifact"
+    },
+    "block_asks": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureImportBlockAsk"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "ids": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureImportIdentity"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "project": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "versions": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureImportVersion"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "artifact",
+    "versions"
+  ],
+  "type": "object"
+}

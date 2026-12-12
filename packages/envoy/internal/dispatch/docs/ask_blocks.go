@@ -957,7 +957,11 @@ func (s *Service) reconcileAskBlocks(
 				continue
 			}
 			var opening openedFollow
-			ask, opening, err = createAskBlock(ctx, tx, artifactID, owner, block, blockActor)
+			chosen := s.chosenBlockAsk(ctx, artifactID, block.id)
+			if chosen.Author.ID != "" {
+				blockActor = chosen.Author
+			}
+			ask, opening, err = createAskBlock(ctx, tx, artifactID, owner, block, blockActor, chosen.ID, chosen.CreatedAt)
 			if err != nil {
 				return settlementReconciliation{}, err
 			}
@@ -969,7 +973,11 @@ func (s *Service) reconcileAskBlocks(
 			// fields that row will hold rather than read from the row, and read only if the
 			// question names a block (refs.PendingAskDocument).
 			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
-			changes, index, err := planAskReferences(ctx, tx, reader, ask.ID, ask.Question)
+			var insertedAt *time.Time
+			if !chosen.CreatedAt.IsZero() {
+				insertedAt = &ask.CreatedAt
+			}
+			changes, index, err := planAskReferences(ctx, tx, reader, ask.ID, ask.Question, insertedAt)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index new ask block: %w", err)
 			}
@@ -1556,7 +1564,9 @@ func recordAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, ask model
 // graph_edges' old arm dates the row (graphstore.AskFacts), by the database's clock, never a
 // host's. The ask.opened that records this ask is appended with the settlement's other events,
 // after this, so the ask's node and the author's node are made at the sentinel and learn it then
-// (causedByEvent).
+// (causedByEvent). id is the ask's id where its caller chose one - a fixture import's, which
+// gives the copy its allocated identity and source creation time (ImportFixture, SettleImported).
+// Every ordinary call supplies an empty id and zero createdAt, taking the database clock.
 func createAskBlock(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -1564,6 +1574,8 @@ func createAskBlock(
 	owner artifactOwner,
 	block askBlock,
 	author model.Actor,
+	id string,
+	createdAt time.Time,
 ) (model.Ask, openedFollow, error) {
 	options, err := json.Marshal(block.options)
 	if err != nil {
@@ -1577,14 +1589,20 @@ func createAskBlock(
 	if owner.IssueKey == nil {
 		ownerArtifactID = new(artifactID)
 	}
-	var ask model.Ask
-	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&ask.ID); err != nil {
-		return model.Ask{}, openedFollow{}, fmt.Errorf("mint ask block id: %w", err)
+	ask := model.Ask{ID: id}
+	if ask.ID == "" {
+		if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&ask.ID); err != nil {
+			return model.Ask{}, openedFollow{}, fmt.Errorf("mint ask block id: %w", err)
+		}
 	}
-	if ask.CreatedAt, err = transactionNow(ctx, tx); err != nil {
-		return model.Ask{}, openedFollow{}, err
+	ask.CreatedAt = createdAt
+	if ask.CreatedAt.IsZero() {
+		if ask.CreatedAt, err = transactionNow(ctx, tx); err != nil {
+			return model.Ask{}, openedFollow{}, err
+		}
 	}
-	id, createdAt := ask.ID, ask.CreatedAt
+	id = ask.ID
+	createdAt = ask.CreatedAt
 	project, parties := owner.Project, []string(nil)
 	if project == "" {
 		if project, parties, err = graphstore.ScopeOf(ctx, tx, owner.IssueKey, &artifactID); err != nil {

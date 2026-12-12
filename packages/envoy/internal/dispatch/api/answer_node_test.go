@@ -158,6 +158,34 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 		settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-restore")
 		requireTheAnswerOnTheNode(t, database, "settlement's restoration", askID, "ask.opened")
 	})
+
+	t.Run("fixture ask import", func(t *testing.T) {
+		handler, database, _ := fixtureImportServer(t)
+		issue := createInteractionIssue(t, handler, "FIXN", "Fixture ask answers on the node", "A spec\n")
+
+		answeredInput := fixtureAskBody(issue.Key, "Which transport was chosen?")
+		answeredInput.Ask.Options = []model.AskOption{{Label: "Ship"}, {Label: "Hold"}}
+		answeredInput.Ask.State = asks.StateAnswered
+		answerText := "Ship it now."
+		answerDigest := fixtureDigest([]byte(answerText))
+		answeredInput.Ask.Answer = &fixtureAskAnswer{
+			User: "alice", Selected: []string{"Ship"}, SourceText: &answerText, SourceSHA256: &answerDigest,
+			At: importTime(5, 0),
+		}
+		answered := requireFixtureItem[fixtureAskReceipt](t, handler, fixtureAskPaths[0], answeredInput)
+		requireTheAnswerOnTheNode(t, database, "fixture ask import answered", answered.ID, "ask.answered")
+
+		resolvedInput := fixtureAskBody(issue.Key, "Was this resolved historically?")
+		resolvedInput.Ask.State = asks.StateResolved
+		reasonText := "Settled out of band."
+		reasonDigest := fixtureDigest([]byte(reasonText))
+		resolvedInput.Ask.Resolution = &fixtureAskResolution{
+			Kind: "resolved", SourceReason: reasonText, SourceSHA256: &reasonDigest,
+			Actor: fixtureBob, At: importTime(5, 1),
+		}
+		resolved := requireFixtureItem[fixtureAskReceipt](t, handler, fixtureAskPaths[0], resolvedInput)
+		requireTheAnswerOnTheNode(t, database, "fixture ask import resolved", resolved.ID, "ask.resolved")
+	})
 }
 
 // heldValue is one value an ask's node holds now: the value, and the event its tuple carries.

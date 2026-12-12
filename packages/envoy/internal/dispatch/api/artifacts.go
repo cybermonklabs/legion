@@ -1762,6 +1762,12 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// In a row-backed proof runtime a document with neither Markdown nor bytes is absent,
+	// even when its retained metadata names a hash. Refuse before any conditional-file read.
+	if artifact.Kind == "doc" && content == nil && s.deps.Files == nil {
+		s.writeHandlerError(w, r, &docs.DocumentBodyAbsentError{ArtifactID: artifact.ID, Version: number})
+		return
+	}
 	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
 }
 

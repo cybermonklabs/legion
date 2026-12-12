@@ -1,0 +1,51 @@
+{
+  "post": {
+    "description": "Test hook: store one issue message under its preassigned target UUID, with its source author and creation time at its first node and row insertion, as a historical record and never a send: no event, delivery attempt, recovery point or listener call, even for a targeted root or a body that mentions a session. Verifies the source body's bytes before deriving its references from the whole preassigned map. A reply names its source parent through that map; a root may name its source target, which its row keeps with no delivery attempt.",
+    "operationId": "postApiV2TestMessagesImport",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/FixtureMessageInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/FixtureMessageReceipt"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "deployment"
+  }
+}

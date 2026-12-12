@@ -1,0 +1,51 @@
+{
+  "post": {
+    "description": "Test hook: check the whole preassigned ids map against comments, asks, messages and check_results in one snapshot. Refuses repeated source or target identities, and returns 409 FIXTURE_INCOMPLETE naming every unconsumed kind, source and target. Returns {complete: true, checked, missing: []} only when every mapped target exists in its kind's table. Both hook switches and authentication are required before decoding.",
+    "operationId": "postApiV2TestFixturesComplete",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/FixtureCompleteInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/FixtureCompleteReceipt"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "deployment"
+  }
+}

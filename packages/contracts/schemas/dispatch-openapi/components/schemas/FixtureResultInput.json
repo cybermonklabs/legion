@@ -1,0 +1,131 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "check_artifact_id": {
+      "type": "string"
+    },
+    "check_block_id": {
+      "type": "string"
+    },
+    "check_issue_key": {
+      "type": "string"
+    },
+    "check_sha256": {
+      "type": "string"
+    },
+    "check_version": {
+      "type": "integer"
+    },
+    "commit_repo": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "commit_sha": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "excluded": {
+      "type": "integer"
+    },
+    "failed": {
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "ids": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureImportIdentity"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "retraction": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/FixtureResultRetraction"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "role": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    },
+    "screenshots": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session": {
+      "type": "string"
+    },
+    "skipped": {
+      "type": "integer"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "source_negative_control": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "source_negative_control_sha256": {
+      "type": "string"
+    },
+    "source_observed": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "source_sha256": {
+      "type": "string"
+    },
+    "surface": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue_key",
+    "check_artifact_id",
+    "check_block_id",
+    "id",
+    "source_id",
+    "source_observed",
+    "source_sha256",
+    "verdict",
+    "commit_sha",
+    "actor",
+    "created_at",
+    "check_version",
+    "check_sha256",
+    "ids"
+  ],
+  "type": "object"
+}

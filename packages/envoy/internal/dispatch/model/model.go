@@ -3177,7 +3177,8 @@ const DeclineDispatchWords = "The person chose not to answer this question. " +
 // replies to at most one of another comment (ReplyTo) or an ask (AskID). Comment
 // threads store their root ID in ReplyTo, and ask threads store their ask ID in
 // AskID, so both thread forms remain flat.
-// Mention is one canonical session or role target resolved when its comment is created.
+// Mention is a canonical derived target and mode, with an optional creation-time session
+// resolution. A historical fixture keeps the target/mode without resolving a current holder.
 type Mention struct {
 	Target    string  `json:"target"`
 	Delivery  string  `json:"delivery"`
@@ -4749,6 +4750,10 @@ type Event struct {
 	// filled only for a caller that sent `Dispatch-Trees: 1` and on every /ws/live event frame,
 	// where a browser can set no header.
 	Trees map[string]json.RawMessage `json:"trees,omitempty"`
+
+	// SkipPublication is write-only: historical imports settle the outbox in the event's
+	// insert without sending it. It is never accepted from or exposed to an API caller.
+	SkipPublication bool `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the

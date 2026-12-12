@@ -27,7 +27,8 @@ import (
 // the table locks it holds (requireEachStepIsWaitedAtInTurn). The paths are a question and a
 // message on an issue, an approval request (openApprovalAsk), the ask a settled document's new
 // ask block opens (createAskBlock), a broadcast's copy (writeBroadcast), a session's reply to a
-// message (insertSessionReply) and the removal of an untouched document (removeArtifact), once of
+// message (insertSessionReply), the fixture import of a historical message, which appends no event
+// (writeFixtureMessage), and the removal of an untouched document (removeArtifact), once of
 // a document no lens stands on and once of one a lens with a finding stands on, whose lens cascade
 // that removal is held at between the row's delete and the event (lensedDocumentRemoval). The
 // issue create and a document's upload, which write their object's node before the block index
@@ -67,6 +68,8 @@ func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 		rig.askBlockSettle(t),
 		rig.broadcastCopy(),
 		rig.sessionReply(),
+		rig.fixtureMessageCreate(),
+		rig.fixtureAskCreate(),
 		rig.documentRemoval(),
 		rig.lensedDocumentRemoval(),
 	} {
@@ -106,6 +109,47 @@ func (r *storeWriterRig) objectCreate(name, object, table, insert string, owner 
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			return storeWriterRun{write: func() error {
 				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, route, body, "alice"), http.StatusCreated)
+			}}
+		},
+	}
+}
+
+// fixtureMessageCreate is the fixture import of a historical issue message (writeFixtureMessage),
+// through its hook: the issue's owner lock (lockIssue), then the message's node and its row, as an
+// ordinary message's create takes them, and then the facts the node write stated, appended at the
+// sentinel, since the import appends no event. Each run imports a message of its own, under fresh
+// source and copy ids.
+func (r *storeWriterRig) fixtureMessageCreate() storeWriter {
+	steps := objectNodeSteps("the message", "messages", "insert into messages (")
+	return storeWriter{
+		name: "writeFixtureMessage on an issue",
+		steps: []storeStep{ownerLockStep(store.IssueOwner(r.issue)), steps[0], steps[1], {
+			name: "the tuple append at the sentinel", order: tupleStep,
+			hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
+			takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
+		}},
+		ready: func(t *testing.T, _ context.Context) storeWriterRun {
+			input := fixtureMessageBody(r.issue, "A mapped message the lock steps hold.")
+			return storeWriterRun{write: func() error {
+				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/messages/_test/import", input, "alice"), http.StatusCreated)
+			}}
+		},
+	}
+}
+
+// fixtureAskCreate is the fixture import of a standalone question (writeFixtureAsk), through its
+// hook: the issue's owner lock (requireOpenOwnerStatus), then the ask's node, its row, its
+// ask.opened event and the facts the node write stated under that event, as an ordinary ask's
+// create takes them. Each run imports an ask of its own, under fresh source and copy ids.
+func (r *storeWriterRig) fixtureAskCreate() storeWriter {
+	return storeWriter{
+		name: "writeFixtureAsk on an issue",
+		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
+			objectNodeSteps("the ask", "asks", "insert into asks (")...),
+		ready: func(t *testing.T, _ context.Context) storeWriterRun {
+			input := fixtureAskBody(r.issue, "A mapped ask the lock steps hold.")
+			return storeWriterRun{write: func() error {
+				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/asks/_test/import", input, "alice"), http.StatusCreated)
 			}}
 		},
 	}

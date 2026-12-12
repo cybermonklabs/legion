@@ -351,7 +351,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		if lead == nil {
 			return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", ask.ID, artifact.ID)
 		}
-		_, reviewEvents, err := s.queueApprovalReviews(ctx, tx, ledger, artifact, ask.Approval, *lead, state, actor, reason, new(ask.ID))
+		_, reviewEvents, err := s.queueApprovalReviews(ctx, tx, ledger, artifact, ask.Approval, *lead, state, actor, reason, new(ask.ID), nil, false)
 		if err != nil {
 			return nil, err
 		}

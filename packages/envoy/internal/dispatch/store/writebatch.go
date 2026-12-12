@@ -34,6 +34,9 @@ type WriteBatch struct {
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds []func() ([]any, error)
 	run    string
+	// historicalEvents makes every event appended by this phase non-dispatchable at insertion.
+	// It is fixed when the batch is built, including nested document/index/review event writers.
+	historicalEvents bool
 }
 
 // runContextKey is the context key WithRun carries a run under.
@@ -55,14 +58,31 @@ func RunOf(ctx context.Context) string {
 	return run
 }
 
+type historicalEventsKey struct{}
+
+// WithHistoricalEvents marks a historical fixture transaction or settlement. Its authenticated
+// test-hook caller has checked that imports are enabled. Local event/read-model writes remain
+// ordinary; only external event publication is already settled when an event is inserted.
+func WithHistoricalEvents(ctx context.Context) context.Context {
+	return context.WithValue(ctx, historicalEventsKey{}, true)
+}
+
+func HistoricalEventsOf(ctx context.Context) bool {
+	historical, _ := ctx.Value(historicalEventsKey{}).(bool)
+	return historical
+}
+
 // NewWriteBatch is an empty write phase built for ctx: its writes are made for the run ctx
 // carries (RunOf), which the batch keeps for every statement queued on it (Run).
 func NewWriteBatch(ctx context.Context) WriteBatch {
-	return WriteBatch{run: RunOf(ctx)}
+	return WriteBatch{run: RunOf(ctx), historicalEvents: HistoricalEventsOf(ctx)}
 }
 
 // Run is the run of the command bar the batch's writes are made for, the empty string for none.
 func (b *WriteBatch) Run() string { return b.run }
+
+// HistoricalEvents reports the immutable publication policy of this batch's source transaction.
+func (b *WriteBatch) HistoricalEvents() bool { return b.historicalEvents }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
 // events id sequence's currval, which the event's insert set (events.Broker.QueueAppend). A

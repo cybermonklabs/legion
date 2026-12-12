@@ -1,0 +1,139 @@
+{
+  "properties": {
+    "anchor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Anchor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "answer": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/FixtureAskAnswer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "answer_history": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureAskAnswer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "approval": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/FixtureAskApproval"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "asked_of": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "asked_of_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "asked_of_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "block_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "multiple": {
+      "type": "boolean"
+    },
+    "options": {
+      "items": {
+        "$ref": "#/components/schemas/AskOption"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "resolution": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/FixtureAskResolution"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "source_question": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "source_sha256": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "urgency": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "source_id",
+    "id",
+    "kind",
+    "author",
+    "created_at",
+    "source_question",
+    "source_sha256",
+    "state"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "approved": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskApprovalApproved"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "documents": {
+      "items": {
+        "$ref": "#/components/schemas/AskApprovalDocument"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "reviews": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureAskReview"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "documents"
+  ],
+  "type": "object"
+}

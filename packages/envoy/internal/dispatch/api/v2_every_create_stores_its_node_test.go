@@ -132,6 +132,10 @@ func (c v2CreateCall) sendAs(t *testing.T, handler http.Handler, method, path st
 // its reason.
 var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
+	"POST /api/v2/_test/issues/create":              {postCall: postCalls["POST /api/v1/issues/_test/create"]},
+	"POST /api/v2/_test/comments/import":            {postCall: postCalls["POST /api/v1/comments/_test/import"]},
+	"POST /api/v2/_test/messages/import":            {postCall: postCalls["POST /api/v1/messages/_test/import"]},
+	"POST /api/v2/_test/asks/import":                {postCall: postCalls["POST /api/v1/asks/_test/import"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
 	"POST /api/v2/projects/{key}/artifacts":         {postCall: postCalls["POST /api/v1/projects/{key}/artifacts"]},
 	"POST /api/v2/issues/{key}/asks":                {postCall: postCalls["POST /api/v1/issues/{key}/asks"]},

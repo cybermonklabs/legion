@@ -158,7 +158,7 @@ func moduleRelative(source string) string {
 var askOpeningWriterCensus = map[string]string{
 	"openApprovalAsk": "internal/dispatch/api/reviews.go",
 	"Queue":           "internal/dispatch/asks/settle.go",
-	"openAsk":         "internal/dispatch/api/asks.go",
+	"queueNewAsk":     "internal/dispatch/api/asks.go",
 	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":       "cmd/dispatch-seed/write_items.go",
 }
@@ -175,6 +175,7 @@ var askOpeningChangeCensus = map[string]string{
 	"asks.Reopened: WriteRestoredAsks":   "internal/dispatch/docs/ask_row.go",
 	"asks.Restored: restoreRetractedAsk": "internal/dispatch/docs/ask_blocks.go",
 	"asks.Recorded: applyCaughtUpEvent":  "internal/dispatch/docs/decision_step_catch_up.go",
+	"asks.Recorded: DecideImportedAsk":   "internal/dispatch/docs/fixture_import.go",
 }
 
 // askOpeningChanges names each function of sources outside the asks package that builds a change

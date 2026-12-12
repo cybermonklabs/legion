@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "attribute": {
+      "type": "string"
+    },
+    "block": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "block",
+    "attribute",
+    "ref"
+  ],
+  "type": "object"
+}
