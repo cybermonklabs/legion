@@ -244,6 +244,7 @@ var settingsExcluded = map[string]string{
 	"AgentSecretsConfig.TokenFile":       "the path of a file holding a credential: the daemon's own broker login token",
 	"Kubernetes.Kubeconfig":              "the daemon's cluster credential file",
 	"Kubernetes.Context":                 "the context inside the daemon's cluster credential file",
+	"Config.FactScope":                   "the daemon's own write serialization (treelock.UseSerial), which no pod acts on",
 	"Kubernetes.Pod":                     "not a daemon setting: the operator's pod pieces, which every pod reads from its own spec and whose lists are Kubernetes API types with no legion.yaml-shaped rendering",
 	"PodConfig.Env":                      "runtime.kubernetes.pod: the operator's free text, delivered to every pod's spec",
 	"PodConfig.Volumes":                  "runtime.kubernetes.pod: Kubernetes API types naming the operator's Secrets, ConfigMaps, claims and NFS exports",

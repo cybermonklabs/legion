@@ -251,7 +251,7 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 				`acme/gadgets#14 open task="" linked=true decision="approved"`, `acme/widgets#45 merged task="" linked=false decision=""`},
 				waitsOn: "1414141414141414141414141414141414141414"}},
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
 			if err := records.PutIssue(ctx, tx, record.Issue{Key: issue.key, Tree: issue.key, Project: pullRequestsProject, Title: issue.key,
 				Phase: issue.phase, Generation: 1, Status: issue.status, Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets",
