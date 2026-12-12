@@ -13,6 +13,7 @@ import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
+import { StatusWord } from "../../components/list/status";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
@@ -42,9 +43,10 @@ import { IssueHistory } from "./IssueHistory";
 import { type IssueAddress, issueAddress } from "./issue-address";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { PAGE_WORDS } from "./NoTooltips";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
@@ -269,16 +271,12 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
  * The facts of the row the reader's focus is on, between Details' sections and Pinned, with the
  * controls today's cards had for it and what
  * references it. Until the outline gives a row the focus, and whenever the reader is on no row,
- * the focus is the issue, so the facts are the issue's own: its kind, its title and its status.
+ * the focus is the issue, so the facts are the issue's own: its kind, its title and its status,
+ * which the status mark draws in the page's words.
  */
 export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNode {
   const focusedNode = useFocusedNode();
-  const node: FocusedNode = focusedNode ?? {
-    id: issue.key,
-    state: issueStatusWord(issue.status),
-    text: issue.title,
-    type: "issue",
-  };
+  const node: FocusedNode = focusedNode ?? { id: issue.key, text: issue.title, type: "issue" };
   return (
     <FocusedNodeFacts
       isClosed={issue.closed_at !== null}
@@ -286,6 +284,11 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
       issueTitle={issue.title}
       node={node}
       state={state}
+      status={
+        focusedNode === undefined ? (
+          <StatusWord status={issue.status} wording="page" words={PAGE_WORDS} />
+        ) : undefined
+      }
     />
   );
 }

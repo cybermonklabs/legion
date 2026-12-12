@@ -5342,3 +5342,79 @@ test(
   },
   rowLimit("short")
 );
+
+// The issue map's card and the issue page's own facts in Details draw the status mark through
+// the shared set. Each row reads the head's file and its line of the production table: the head's
+// file has no hit, and the private drawing the file had before (the card's status words in a span
+// of its own, the issue's status word handed to the facts as a plain string) put back in it is
+// the file's one hit, at the line it stands on.
+const headMemberCases: {
+  name: string;
+  file: string;
+  /** The private drawing the row puts back: the head's text it replaces, the drawing, the import
+   *  of the status words the drawing calls, and the words of its one hit after the rule, at the
+   *  drawing's line. */
+  restore?: { head: string; drawing: string; words: string; hit: (line: number) => string };
+}[] = [
+  {
+    name: "the head's issue map card, drawn through the shared status and priority marks, passes",
+    file: "features/issue-map/IssueMap.tsx",
+  },
+  {
+    name: "the head's issue map card with its status words back in a span of its own fails",
+    file: "features/issue-map/IssueMap.tsx",
+    restore: {
+      head: '<StatusWord status={card.status} wording="plain" />',
+      drawing: "<span>{statusText(card.status)}</span>",
+      words: 'import { statusText } from "../project/board-model";',
+      hit: () => "status words drawn in <span>",
+    },
+  },
+  {
+    name: "the head's issue page facts, whose Status fact draws the shared status mark, pass",
+    file: "features/issue-page/details-more.tsx",
+  },
+  {
+    name: "the head's issue page facts with the issue's status word back as a plain string fail",
+    file: "features/issue-page/details-more.tsx",
+    restore: {
+      head: '{ id: issue.key, text: issue.title, type: "issue" }',
+      drawing:
+        '{ id: issue.key, state: issueStatusWord(issue.status), text: issue.title, type: "issue" }',
+      words: 'import { issueStatusWord } from "./page-words";',
+      hit: (line) =>
+        `status words in a literal in the initializer of node at features/issue-page/details-more.tsx:${line}`,
+    },
+  },
+];
+for (const row of headMemberCases)
+  test(
+    row.name,
+    async () => {
+      const built = fixture();
+      built.table.inventory = productionTable.inventory.filter(
+        (member) => member.file === row.file
+      );
+      expect(built.table.inventory, `parts.json lists ${row.file}`).toHaveLength(1);
+      const head = readFileSync(new URL(`../../web/src/${row.file}`, import.meta.url), "utf8");
+      const { restore } = row;
+      if (restore === undefined) {
+        built.files[row.file] = head;
+        const result = await census(treeOf(built));
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+        expect(result.output).toContain(`member ${row.file} takes `);
+        return;
+      }
+      expect(head.split(restore.head), `${row.file} holds its drawing once`).toHaveLength(2);
+      built.files[row.file] = `${restore.words}\n${head.replace(restore.head, restore.drawing)}`;
+      const line =
+        built.files[row.file].split("\n").findIndex((text) => text.includes(restore.drawing)) + 1;
+      const result = await census(treeOf(built));
+      expect(result.code, result.output).toBe(1);
+      expect(result.hits, result.output).toEqual([
+        `hit ${row.file}:${line}: outside-the-set status: ${restore.hit(line)}`,
+      ]);
+    },
+    rowLimit("short")
+  );

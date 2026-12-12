@@ -100,10 +100,11 @@
         "PriorityTag",
         "PriorityBadge",
         "PriorityDetails",
+        "PriorityWord",
         "PRIORITY_TRIGGER_SELECTOR"
       ],
       "retiredNames": ["RowPriorityTag"],
-      "forms": ["control", "header", "tag", "badge", "details"],
+      "forms": ["control", "header", "tag", "badge", "details", "word"],
       "signals": [{ "module": "theme/classes", "names": ["priorityBadge"] }]
     },
     {
@@ -247,7 +248,9 @@
       "parts": ["status", "priority", "labels"]
     },
     { "file": "features/issue/IssueHeader.tsx", "parts": ["status", "priority", "holder"] },
+    { "file": "features/issue-map/IssueMap.tsx", "parts": ["status", "priority", "holder", "age"] },
     { "file": "features/issue-page/details-leaves.tsx", "parts": ["status"] },
+    { "file": "features/issue-page/details-more.tsx", "parts": ["status"] },
     { "file": "features/issue-page/IssueChildren.tsx", "parts": ["status", "holder"] },
     { "file": "features/issue/RelatedItems.tsx", "parts": ["status"] },
     { "file": "features/search/SearchPalette.tsx", "parts": ["status", "controls"] },

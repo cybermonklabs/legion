@@ -91,6 +91,7 @@ export function FocusedNodeFacts({
   issueTitle,
   node,
   state,
+  status,
 }: {
   /** Whether the issue is closed, which takes no Resolve, Reopen, Accept or Reject of a comment,
    *  and on which today's thread card draws no Edit. */
@@ -100,6 +101,9 @@ export function FocusedNodeFacts({
   issueTitle: string;
   node: FocusedNode;
   state: UserState | undefined;
+  /** The issue's own status mark, drawn as the Status fact in place of `node.state` while the
+   *  facts are the issue's own. */
+  status?: ReactNode;
 }): ReactNode {
   const agentText = useAgentText();
   const section = useRef<HTMLElement>(null);
@@ -112,6 +116,7 @@ export function FocusedNodeFacts({
   const [handlesOn, setHandlesOn] = useState<string | undefined>(undefined);
   if (handlesOn !== undefined && handlesOn !== node.id) setHandlesOn(undefined);
   const handlesOpen = handlesOn === node.id;
+  const shownStatus = status ?? node.state;
   return (
     <section
       className={`border-b pb-2 ${pageLineBorder}`}
@@ -132,8 +137,8 @@ export function FocusedNodeFacts({
             value={sentenceCase(NODE_TYPE_NAMES[node.type])}
           />
         )}
-        {node.state === undefined ? null : (
-          <Fact chrome label={PROPERTY_LABELS.status} value={node.state} />
+        {shownStatus === undefined ? null : (
+          <Fact chrome label={PROPERTY_LABELS.status} value={shownStatus} />
         )}
         {node.author === undefined ? null : asker === undefined ? (
           <Fact label={CONTROL_LABELS.written_by} value={agentText.author(node.author)} />
@@ -627,7 +632,7 @@ function Fact({
 }: {
   chrome?: boolean;
   label: string;
-  value: string;
+  value: ReactNode;
 }): ReactNode {
   return (
     <FactRow label={label}>

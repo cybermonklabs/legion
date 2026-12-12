@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useState } from "react";
+import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
 
 import type { IssuePriority } from "../../api/types";
 import {
@@ -335,5 +335,17 @@ export function PriorityDetails({
       </span>
       <PrioritySource from={priority.from} />
     </>
+  );
+}
+
+/** One priority level as plain words, keeping the host's attributes. */
+export function PriorityWord({
+  level,
+  ...attributes
+}: HTMLAttributes<HTMLSpanElement> & { level: number }): ReactNode {
+  return (
+    <span {...attributes} data-list-part="priority" data-list-form="word">
+      P{level}
+    </span>
   );
 }
