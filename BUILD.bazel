@@ -770,6 +770,7 @@ filegroup(
         "//packages/daemon/internal/stateevent:all_files",
         "//packages/daemon/internal/store:all_files",
         "//packages/daemon/internal/store/migrations:all_files",
+        "//packages/daemon/internal/store/noticelog:all_files",
         "//packages/daemon/internal/store/storetext:all_files",
         "//packages/daemon/internal/stream:all_files",
         "//packages/daemon/internal/subreaper:all_files",
