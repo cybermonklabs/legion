@@ -707,7 +707,14 @@ export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
  *  as a plain string, and this is the closed list it means. */
 export const SEARCH_RESULT_KINDS = ["issue", "document", "comment", "ask", "message"] as const;
 
-/** `SearchResponse.degraded` when search could not obtain a query embedding. */
+/** `SearchResponse.degraded` when the meaning half did not run for this request, because no
+ *  query embedding came back or because every meaning-search slot stayed held through the
+ *  search's short wait for one, and the search answered by keywords alone. A busy search shares
+ *  this value rather than having one of its own because every released client already reads it
+ *  as keyword-only and drops a value it does not know, which then warns of nothing (envoy-client's
+ *  search-answer.test.ts, "a busy search's answer prints the keyword-only warning that released
+ *  clients print"). Where a busy search's keywords found nothing, Dispatch answers
+ *  `503 SEARCH_BUSY` instead, since an empty page would not show that nothing matches. */
 export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
 
 /** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */

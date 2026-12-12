@@ -146,6 +146,7 @@ import {
   SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS,
   SEARCH_QUERY_HINT,
   SEARCH_QUERY_MAX,
+  SEARCH_TOTAL_CAP,
   STEP_AGENT_TEXT_PATTERN,
   STEP_AGENT_TEXT_RULE_WORDS,
   STEP_ANSWERS_MAX,
@@ -553,6 +554,15 @@ const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
 // \`dispatch search\` command's account of it cannot drift apart.
 const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 
+// SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
+// the items that match the query under every narrowing of the search and the reader's visibility,
+// those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
+// no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
+// total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
+// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// and the \`dispatch search\` command's account of it cannot drift apart.
+const SearchTotalCap = ${SEARCH_TOTAL_CAP}
+
 // SearchOwnWindowDocumentWindows is the document window budget of a meaning search of the
 // present: the most document vectors one search reads to rank its keyword-matched documents with
 // the meaning of their own windows. To decide which documents fit, the search counts at most one
@@ -567,7 +577,12 @@ const SearchOwnWindowDocumentWindows = ${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS}
 const SearchOwnWindowCommentWindows = ${SEARCH_OWN_WINDOW_COMMENT_WINDOWS}
 
 // SearchDegradedEmbedderUnavailable is GET /api/v1/search's SearchResponse.degraded value when
-// meaning search could not run for this request and search fell back to keyword-only ranking.
+// the meaning half did not run for this request, because no query embedding came back or because
+// every meaning-search slot stayed held through the search's short wait for one, and search fell
+// back to keyword-only ranking. A busy search shares it because every released client reads it as
+// keyword-only (packages/envoy-client's search-answer.test.ts holds that); its search record tells
+// the two apart by its shape (the api package's searchShapeKeywordDegraded and
+// searchShapeKeywordBusy).
 // Generated from SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE in packages/contracts so the string
 // Dispatch writes and the string search-answer.ts compares against cannot drift apart.
 const SearchDegradedEmbedderUnavailable = ${JSON.stringify(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE)}

@@ -33,8 +33,8 @@ from pathlib import Path
 
 import yaml
 
-from ci_router_outputs import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
-                               interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
+from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
+                                  interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
@@ -42,12 +42,7 @@ from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIR
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
 CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
-# The fill workflows rule 14 (check_cache_round_trip) holds to WORKFLOW's restores: CACHE_WORKFLOW,
-# one run at a time, and the changes job's changes-git entry, one run per commit, so that no
-# commit's entry waits for the Go fills or is lost to a newer push that replaced its run
-# (.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores). Not every workflow that fills
-# a cache on a push: docs-pages.yaml saves go-docs from the build job it shares with the docs job.
-CACHE_WORKFLOWS = (CACHE_WORKFLOW, ".github/workflows/ci-caches-changes.yaml")
+CACHE_WORKFLOWS = (CACHE_WORKFLOW,)
 REPO = Path.cwd().resolve()
 # The job of WORKFLOW that says which jobs a run selects, which every job but pr-title,
 # private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
@@ -380,10 +375,10 @@ def comparison(left: str, right: str) -> str:
 PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
 PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
 # Where the work such a condition would gate belongs.
-PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}, and ci-caches-changes.yaml "
-                f"holds only the changes job's changes-git entry, which must land once per commit; a job that must "
-                f"run at main's tip runs in the workflow_dispatch .github/workflows/main-bypass-check.yaml sends "
-                f"and in the daily scheduled run, which both select every job")
+PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}; "
+                f"a job that must run at main's tip runs in the workflow_dispatch "
+                f".github/workflows/main-bypass-check.yaml sends and in the daily scheduled run, "
+                f"which both select every job")
 # The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the
 # two suffixes GitHub reads it in, which this rule and the merge-group rule at the foot of this
 # module both walk.
@@ -735,7 +730,7 @@ def resolved(text: str, values: dict) -> str:
 # Only the two read-only verbs of the existing fill producer can supply a dynamic cache matrix.
 # Its units reader also supplies the selector; this check never derives a second list of jobs.
 CACHE_MATRIX_PROGRAM = "bazel/cache-fill.sh"
-UNIT_PROGRAM = "bazel/bazel-select.sh"
+UNIT_PROGRAM = ".github/ci/configurations.json"
 MATRIX_READ = re.compile(r"(?<![\w.'\"-])matrix(?![\w-])", re.I)
 
 
@@ -809,17 +804,17 @@ def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
 
 @cache
 def cache_unit_runs() -> dict:
-    """The unit reader's concrete run shapes, including each evaluated setup-bazel call. A
-    workflow fixture with no unit declares no dependency on that producer."""
-    if not any(any(str(key) == "BAZEL_UNIT" or str(key).startswith("BAZEL_UNIT_")
+    """Concrete catalog executor shapes for the retained cache-key obligation."""
+    if not any(any(str(key) == "CONFIGURED_GROUP" or str(key).startswith("CONFIGURED_GROUP_")
                    for key in ((job or {}).get("env") or {}))
                for document in directory_workflows().values()
                for job in (document.get("jobs") or {}).values()):
         return {}
     try:
-        done = subprocess.run(["bash", UNIT_PROGRAM, "units"], cwd=REPO,
-                              capture_output=True, text=True, check=True)
-        units = json.loads(done.stdout)
+        import sys
+        sys.path.insert(0, str(REPO / "bazel"))
+        from bazel_patterns import configured_units
+        units = configured_units(REPO)
         found = defaultdict(list)
         for by_unit in units.values():
             for unit in by_unit.values():
@@ -830,9 +825,8 @@ def cache_unit_runs() -> dict:
                     if run not in found[key]:
                         found[key].append(run)
         return found
-    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as failure:
-        detail = failure.stderr if isinstance(failure, subprocess.CalledProcessError) else str(failure)
-        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"units: {detail}")) from failure
+    except Exception as failure:
+        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"configurations: {failure}")) from failure
 
 
 def cache_text(value, inputs: dict, matrix):
@@ -1034,8 +1028,7 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
 
 
 def check_cache_round_trip(documents: dict, problems: list) -> None:
-    """The fill workflows (CACHE_WORKFLOWS: ci-caches.yaml, and ci-caches-changes.yaml, which fills
-    the changes job's changes-git entry in a concurrency group of its own) fill on a push to main the entries
+    """The fill workflow (CACHE_WORKFLOWS: ci-caches.yaml) fills on a push to main the entries
     ci.yaml's run restores - its own jobs' restores, and those of the local workflows they call -
     so each family's save must carry
     exactly the key and the paths its restores name, or for the key, that key followed by
@@ -2569,7 +2562,7 @@ def quoted_names(named: str) -> set:
 
 # A job that can be named ci-ok must not keep always() true after the whole run is cancelled.
 # Only job conditions are read: the verdict's reconcile step still needs always(). A
-# single-quoted string calls nothing; ci_router_outputs.STRING reads one ('' is a quote inside it).
+# single-quoted string calls nothing; workflow_expressions.STRING reads one ('' is a quote inside it).
 STRING_LITERAL = re.compile(STRING)
 ALWAYS_FUNCTION = re.compile(r"\balways\s*\(\s*\)", re.I)
 

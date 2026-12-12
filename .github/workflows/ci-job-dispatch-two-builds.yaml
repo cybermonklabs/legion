@@ -6,12 +6,12 @@ name: CI job dispatch-two-builds
 # step that runs a unit read that unit's presence in the `changes` job's `bazel_units`, except the
 # Go step, which reads the input below; the same-build job also reads the caller's event.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The Go step runs behind an input of its own, which ci.yaml's calling job fills from the
 # `changes` output of the same name (dispatch_two_builds_go), selected by Bazel from that unit's
@@ -83,7 +83,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -103,19 +103,16 @@ jobs:
       # firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same
       # commit.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
-      BAZEL_UNIT: dispatch-two-builds/dispatch-two-builds
-      BAZEL_TARGETS: >-
-        //packages/envoy/scripts:dispatch_previous_build
-        //packages/envoy/scripts:dispatch_first_rollout_build
-        //.github/ci/jobs:dispatch-two-builds_steps
-      BAZEL_UNIT_2: dispatch-two-builds/dispatch-two-builds-go
-      BAZEL_TARGETS_2: >-
-        //packages/envoy/cmd/dispatch:dispatch_test
-        //.github/ci/jobs:dispatch_two_builds_go_steps
-      BAZEL_UNIT_3: dispatch-two-builds/browser
-      BAZEL_TARGETS_3: >-
-        //packages/dispatch:e2e_cross_build_previous
-        //packages/dispatch:e2e_cross_build_first_rollout
+      CONFIGURED_GROUP: dispatch-two-builds/dispatch-two-builds
+      CONFIGURED_GROUP_2: dispatch-two-builds/dispatch-two-builds-go
+      CONFIGURED_GROUP_3: dispatch-two-builds/browser
+      # The basebuild unit's pin: the base release its test reads, which ci-caches.yaml's
+      # dispatch-builds job reads from here to fill the entry the restore below keys on it.
+      BASE_COMMIT: 62110c253b58ea2c852b60b85a7cd371f4951eac
+      # One test each, against a build pinned by its commit. A change to their steps' other inputs
+      # reaches //.github/ci/jobs:dispatch-two-builds_steps, which runs the job whole.
+      CONFIGURED_GROUP_4: dispatch-two-builds/first-rollout-gate
+      CONFIGURED_GROUP_5: dispatch-two-builds/basebuild
     steps:
       # THIS COMMIT ALONE, THEN THE HISTORY THE BUILD SCRIPT READS, here and in
       # dispatch-two-builds-same below. With fetch-depth 0, actions/checkout fetched every branch
@@ -275,7 +272,6 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds
-          flags: --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
       - name: Build the earlier releases for reached two-build tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds'] == null
         env:
@@ -283,6 +279,24 @@ jobs:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - name: Restore the basebuild unit's base release
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-base
+          key: dispatch-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ env.BASE_COMMIT }}
+      # The base release at the basebuild unit's pin, BASE_COMMIT, whose key ci-caches.yaml's
+      # dispatch-builds job fills on main.
+      - name: Build the basebuild unit's base release
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
+        env:
+          BASE_TMPDIR: ${{ runner.temp }}/basebuild-tmpdir
+        run: |
+          packages/envoy/scripts/build-dispatch-build.sh --commit "$BASE_COMMIT" --out "$RUNNER_TEMP/dispatch-base"
+          mkdir -p "$BASE_TMPDIR"
+          ln -s "$RUNNER_TEMP/dispatch-base/envoy-dispatch" "$BASE_TMPDIR/base-dispatch"
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -294,16 +308,7 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # Only what the twobuild tag adds: envoy-go's unit step runs ./cmd/dispatch's untagged tests,
-      # so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
-      # source at run time. The assignment is a line of its own: under bash -e it carries the
-      # script's exit status, so an empty or refused list fails the step instead of running
-      # -run "", which matches every test.
-      - name: List the twobuild-tagged tests to run
-        id: tagged-tests
-        if: inputs.dispatch_two_builds_go == 'true'
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh twobuild packages/envoy/cmd/dispatch)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # so the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Two-build tests of the Dispatch server
         if: inputs.dispatch_two_builds_go == 'true'
         env:
@@ -315,7 +320,46 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds-go
-          flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
+      # DISPATCH_PREVIOUS_BUILD names the first-rollout build, protocol 0, so the boot row runs here;
+      # beside the newest release, in the Go step above, it skips (skipGateRowBeside).
+      - name: Owner lock gate boot row beside the first-rollout build
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['first-rollout-gate'] != null
+        env:
+          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-first-rollout
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: first-rollout-gate
+      # Bazel passes the target if the row skips or matches no test: fail without its executed pass.
+      - name: Fail where the owner lock gate's boot row did not pass beside the first-rollout build
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['first-rollout-gate'] != null
+        env:
+          TEST: TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept
+          # bazel-test's name for the step's leg: <job>-<unit>-<leg>.
+          LEG: dispatch-two-builds-first-rollout-gate-1
+        run: .github/scripts/require-go-test-pass.sh
+      # TMPDIR is step env, not --test_env: Bazel gives this no-sandbox target's local action the
+      # client's TMPDIR, where baseRelease reads the base-dispatch the build step above linked.
+      - name: Basebuild test of the decisions document against its base release
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
+        env:
+          TMPDIR: ${{ runner.temp }}/basebuild-tmpdir
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: basebuild
+      # The boot row's check above, for this unit's one test.
+      - name: Fail where the basebuild test of the decisions document did not pass
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
+        env:
+          TEST: TestNoReadReachesTheDecisionsDocument
+          # bazel-test's name for the step's leg: <job>-<unit>-<leg>.
+          LEG: dispatch-two-builds-basebuild-1
+        run: .github/scripts/require-go-test-pass.sh
       # dispatch-browser.yaml's shard job's step of this name, for the reason
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       # gives: Playwright's
@@ -371,7 +415,6 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: browser
-          flags: --test_timeout=1800 --local_test_jobs=1 --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_PREVIOUS_BUILD --test_env=DISPATCH_FIRST_ROLLOUT_BUILD --test_env=FIRST_ROLLOUT_COMMIT
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
@@ -406,9 +449,7 @@ jobs:
   # for the row's owning tree, which fixes the row, and no ground for a skip.
   #
   # A merge-group run runs it, as a job of its own beside the one above, so the group fails before
-  # the merge and its wall time does not grow; so do the approval-time run of a large pull request
-  # (`pull_request_review`, .github/workflows/large-pr-lanes.yaml), which runs what the queue
-  # would, and the daily scheduled run, which audits the queue's selection. A pull-request or
+  # the merge and its wall time does not grow; so does the daily scheduled run. A pull-request or
   # dispatched run does not run it, even if it selects every job. The `if:` reads the caller's
   # event (a called workflow's `github` context is its caller's) and this job's own unit, `same`,
   # whose targets are the Go suite's and //.github/ci/jobs:dispatch-two-builds-same_steps, which
@@ -418,7 +459,7 @@ jobs:
   # Go step's own step files.
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   dispatch-two-builds-same:
-    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule') && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
+    if: (github.event_name == 'merge_group' || github.event_name == 'schedule') && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
@@ -429,7 +470,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -441,10 +482,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: dispatch-two-builds/same
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/dispatch:dispatch_test
-        //.github/ci/jobs:dispatch-two-builds-same_steps
+      CONFIGURED_GROUP: dispatch-two-builds/same
     steps:
       # This commit alone, then main's history and the release tags, as the job above takes them:
       # build-dispatch-build.sh refuses a commit older than its floor release, which it reads by
@@ -513,12 +551,7 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      # The job above's Go step, its -run read the same way, against this tree's own build.
-      - name: List the twobuild-tagged tests to run
-        id: tagged-tests
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh twobuild packages/envoy/cmd/dispatch)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # The job above's Go step, with the same tagged filter, against this tree's own build.
       - name: Two-build tests of the Dispatch server against its own build
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
@@ -528,7 +561,6 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: same
-          flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
