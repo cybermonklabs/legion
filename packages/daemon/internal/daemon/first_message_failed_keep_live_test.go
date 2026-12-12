@@ -30,9 +30,6 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 				listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
 				listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 					"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}}
-			if denied {
-				opts.listenerPublishDeny = []string{"notifications.envoy.kept.>"}
-			}
 			r := startRig(t, opts)
 			dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Failed keep proof"}, nil)
 			var created struct {
