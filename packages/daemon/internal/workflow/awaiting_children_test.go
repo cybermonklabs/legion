@@ -127,8 +127,7 @@ func cwVerdict(trigger TriggerKind) string {
 // Every start of planning, implementing, testing, reviewing or accepting of a parent standing in
 // one of those phases is held while a Dispatch child of it is open, whatever the move is — a
 // completion, a review, or a worker's or the architect's move back — and the parent waits in
-// awaiting_children holding that start, with no worker started and the one awaiting-children
-// notice in place of the phase-finished the start would have sent.
+// awaiting_children holding that start, with no worker started and one awaiting-children notice.
 func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -266,7 +265,7 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 				}
 			}
 			if got := noticesOfKind(t, pool, cwParent, "phase-finished"); len(got) != 0 {
-				t.Fatalf("phase-finished notices = %+v, want none: the awaiting-children notice replaces it", got)
+				t.Fatalf("phase-finished notices = %+v, want none", got)
 			}
 		})
 	}

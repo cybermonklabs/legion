@@ -78,9 +78,7 @@ func ownerSteps(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	return noticesOf(t, pool, key, record.OwnerStepNotice)
 }
 
-// acceptingRoot is LEGION-208 on the default steps, moved into accepting by the review's approval
-// at stepClock, with every notice of that move dropped: an acceptance whose phase-finished and
-// owner-step reached no turn.
+// acceptingRoot is LEGION-208 moved into accepting with its owner-step dropped.
 func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)
@@ -92,12 +90,7 @@ func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	return root
 }
 
-// The move into accepting of an issue on the default steps queues one owner-step to the issue's
-// own architect, beside the reviewer's phase-finished, which goes as before: the owner-step names
-// the run of step 5 the move started and holds the task of the acceptance, the text a start of
-// the step's agent is given, here with the move's reason. It starts no claim.
-//
-// The control: before the owner-step, the move queued the phase-finished alone.
+// The move into accepting queues the owner's one owner-step and starts no claim.
 func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -114,16 +107,66 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 			t.Fatalf("the owner-step's task is %q, want the task of the acceptance, holding %q", told[0].Reason, part)
 		}
 	}
-	if finished := noticesOf(t, pool, root.Key, "phase-finished"); len(finished) != 1 || finished[0].Role != claim.RoleReviewer {
-		t.Fatalf("the move into accepting told the phase-finished notices %+v, want the reviewer's one", finished)
+	if finished := noticesOf(t, pool, root.Key, "phase-finished"); len(finished) != 0 {
+		t.Fatalf("the move into accepting told phase-finished notices %+v, want none", finished)
 	}
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 0 {
 		t.Fatalf("the move into accepting queued the architect starts %+v, want none", starts)
 	}
 }
 
-// An issue on the default steps stands at acceptance:owner, its phase-finished and owner-step
-// reached no turn, and its architect is silent past worker_silence_minutes: the periodic pass
+func TestResentOwnerStepNamesAllOpenPullRequestsAtTheirHeads(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := acceptingRoot(t, pool)
+	engine := engineAt(stepClock.Add(time.Hour))
+	linkDeploy(t, pool, applyFacts(t, pool, engine), root.Key, "", 2, "fix/deploy")
+	dropNotices(t, pool, root.Key)
+	seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
+
+	applyOwned(t, pool, engine, "owner-silent-with-linked-pr", ownerSilence(root.Key, root.Generation))
+	told := ownerSteps(t, pool, root.Key)
+	if len(told) != 1 {
+		t.Fatalf("UNKNOWN: the resend queued %+v owner-steps, want one", told)
+	}
+	for _, want := range []string{
+		pullRequestLabel + ": " + prName("sjawhar/legion", 42) + " at head",
+		prName(deployLink.Repo, deployLink.Number) + " at head-6990",
+	} {
+		if !strings.Contains(told[0].Reason, want) {
+			t.Errorf("the resent owner-step reason %q lacks %q", told[0].Reason, want)
+		}
+	}
+}
+
+func TestRepairOfAnAcceptanceRunNamesAllPullRequestHeads(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := acceptingRoot(t, pool)
+	engine := engineAt(stepClock.Add(time.Hour))
+	linkDeploy(t, pool, applyFacts(t, pool, engine), root.Key, "", 2, "fix/deploy")
+	dropNotices(t, pool, root.Key)
+	execSQL(t, pool, `update step_starts set agent = 'older-architect' where issue = $1 and task = 'default' and kind = 'step' and place = 5`, root.Key)
+	result, err := intake.ApplyFact(t.Context(), pool, "daemon", "owners-acceptance-repair:LEGION:1", intake.OwnersAcceptanceRepair{}, engine)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the boot's acceptance repair: %+v, %v", result.Refusal, err)
+	}
+	told := ownerSteps(t, pool, root.Key)
+	if len(told) != 1 {
+		t.Fatalf("UNKNOWN: repair queued %+v owner-steps, want one", told)
+	}
+	for _, want := range []string{
+		pullRequestLabel + ": " + prName("sjawhar/legion", 42) + " at head",
+		prName(deployLink.Repo, deployLink.Number) + " at head-6990",
+	} {
+		if !strings.Contains(told[0].Reason, want) {
+			t.Errorf("the repaired owner-step reason %q lacks %q", told[0].Reason, want)
+		}
+	}
+}
+
+// An issue on the default steps stands at acceptance:owner, its owner-step reached no turn, and
+// its architect is silent past worker_silence_minutes: the periodic pass
 // (ownerSilent) tells the acceptance once, with the resume task of the step, and starts no claim.
 // The same silence again is a duplicate, and a second pass while that notice waits tells nothing.
 // A pass over an architect whose last report explains its wait within that report's bound tells

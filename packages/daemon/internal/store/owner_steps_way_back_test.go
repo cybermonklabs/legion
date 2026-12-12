@@ -178,6 +178,11 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 						row.Payload, err = json.Marshal(q.payload)
 					default:
 						row, err = record.NewOutboxRow(project+"-208", q.payload, queuedAt)
+						if notice, ok := q.payload.(record.Notice); ok && record.RetiredNotice(notice.Kind) {
+							var raw []byte
+							raw, err = json.Marshal(notice)
+							row = record.OutboxRow{Kind: record.OutboxKindNotice, Issue: project + "-208", Payload: raw, NextAt: queuedAt}
+						}
 					}
 					if err != nil {
 						t.Fatalf("queue %s of %s: %v", q.name, project, err)

@@ -2757,6 +2757,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if r.supervisor == nil {
 		return errors.New("notice executor has no claim supervisor")
 	}
+	if record.RetiredNotice(payload.Kind) {
+		r.log.Info("outbox notice finished without publishing: its kind is retired", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
+		return nil
+	}
 	issue, tree, recomposed, err := r.readNoticeTree(ctx, row, payload)
 	if errors.Is(err, errNoticeRowGone) {
 		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
@@ -2839,7 +2843,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// generation (record.Notice), so the read is held to the issue's generation as readNoticeTree
 	// read it at the start of this delivery, before ownerStepRuns' own read; a new generation ends
 	// the run, so a notice of an earlier generation is stopped by that run check. A failed read
-	// retries the row rather than publish the text the Reason was composed with.
+	// retries the row rather than publish the text the Reason was composed with. The same reason
+	// also names the current issue-wide pull request set (ownerStepCurrentPulls).
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -2852,6 +2857,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
+		}
+		if payload.Reason, err = r.ownerStepCurrentPulls(ctx, issue, *payload.OwnerStep, payload.Reason); err != nil {
+			return fmt.Errorf("read the current pull requests of %s's owner-step: %w", row.Issue, err)
 		}
 	}
 	// A row waits here while its architect's pod is released or relaunching, and a re-held copy
@@ -2937,6 +2945,38 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 	}
 	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
+}
+
+// ownerStepCurrentPulls preserves the queued text and appends the current set when it differs.
+func (r *outbox) ownerStepCurrentPulls(ctx context.Context, issue record.Issue, step record.NoticeStep, reason string) (string, error) {
+	var renames ghrepo.Renames
+	if r.repositories != nil {
+		renames = r.repositories.renames
+	}
+	var current string
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		latest, err := r.records.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if latest == nil || latest.Generation != issue.Generation {
+			return fmt.Errorf("issue %s no longer has generation %d", issue.Key, issue.Generation)
+		}
+		current, err = workflow.AcceptancePart(ctx, r.records, renames, tx, *latest, step.Task)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if current == "" {
+		const none = " Current Pull request: none."
+		if strings.Contains(reason, " Pull request: ") && !strings.HasSuffix(reason, none) {
+			reason += none
+		}
+	} else if !strings.HasSuffix(reason, current) {
+		reason += " Current" + current
+	}
+	return reason, nil
 }
 
 // roleMessage publishes one message to a role's topic, keyed by the row so a retried row is one

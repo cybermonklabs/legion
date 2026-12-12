@@ -16,9 +16,7 @@ import (
 )
 
 // capNotices is how many notices of kind the architect has been sent about the issue. The cap's
-// own notice is read by its kind and not by the number of notices, because every move back wakes
-// the architect with a phase-finished notice of its own: a count of every wake could not tell the
-// two apart.
+// own notice is read by its kind rather than by the number of notices.
 func capNotices(t *testing.T, pool *pgxpool.Pool, kind record.NoticeKind) int {
 	t.Helper()
 	count := 0
@@ -209,8 +207,8 @@ func TestArchitectNoticesFollowCountedRounds(t *testing.T) {
 				if pass := implementerPass(t, pool); pass != 17 {
 					t.Fatalf("the implementer's row counts %d passes, want the 17 moves back this row drove", pass)
 				}
-				if finished := capNotices(t, pool, "phase-finished"); finished != 17 {
-					t.Fatalf("the architect was sent %d phase-finished notices over 17 moves back, want one each: a count of every wake could not read the cap's notice", finished)
+				if finished := capNotices(t, pool, "phase-finished"); finished != 0 {
+					t.Fatalf("the architect was sent %d phase-finished notices, want none", finished)
 				}
 			}},
 	} {

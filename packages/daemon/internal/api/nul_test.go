@@ -272,10 +272,7 @@ func TestHandoffCompleteRefusesASummaryWithNULAndRecordsNothing(t *testing.T) {
 	}
 }
 
-// The completion of a summary that holds a NUL, applied below the API as the completion route
-// applies it (intake.ApplyFact on the harness's pool, with the workflow deciding it), is taken with
-// no error: the tester's phase row and the phase-finished notice it queues for the architect hold
-// the summary with U+FFFD.
+// A completion applied below the API stores a NUL as U+FFFD in the tester's phase row.
 func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharacter(t *testing.T) {
 	h, engine, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -296,8 +293,8 @@ func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharact
 	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleTester); row == nil || row.Summary != want {
 		t.Fatalf("the tester's row = %+v, want its summary stored as %q", row, want)
 	}
-	if notices := phaseFinishedSummaries(t, h, "LEGION-208", claim.RoleTester); len(notices) != 1 || notices[0] != want {
-		t.Fatalf("the tester's phase-finished notices carry the summaries %q, want one of %q", notices, want)
+	if notices := phaseFinishedSummaries(t, h, "LEGION-208", claim.RoleTester); len(notices) != 0 {
+		t.Fatalf("the tester's phase-finished notices carry the summaries %q, want none", notices)
 	}
 }
 

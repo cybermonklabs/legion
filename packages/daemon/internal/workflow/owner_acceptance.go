@@ -19,9 +19,8 @@ import (
 // The owner's acceptance is the step `acceptance:owner`, the one step of the owner's that a plan
 // this release takes holds, on the project's default steps and on each plan that names it: the
 // issue's own architect (record.OwnerClaim) accepts the issue with sign_off or moves it back with
-// request_backward_move, and no worker runs it. Its start tells that architect the step once, as
-// the notice owner-step (tellOwnersAcceptance), beside the reviewer's phase-finished, and so does
-// a parent's return from awaiting_children to its acceptance (ReturnFromChildren).
+// request_backward_move, and no worker runs it. Its start tells that architect with one owner-step
+// (tellOwnersAcceptance), as does a parent's return from awaiting_children to its acceptance.
 //
 // One notice can reach no turn: it can be dropped, refused at its publish, or delivered to an
 // agent that died or lost its session before it read it, and the release of the owner's pod then
@@ -84,7 +83,11 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	return e.tellOwner(ctx, tx, issue, step, start.Starts, told(at))
+	pulls, err := acceptancePartForScope(ctx, e.store, e.cfg.RepositoryRenames, tx, issue, s)
+	if err != nil {
+		return err
+	}
+	return e.tellOwner(ctx, tx, issue, step, start.Starts, told(at)+pulls)
 }
 
 // tellOwner queues the one notice owner-step of step, the owner's acceptance of issue, to the
@@ -167,6 +170,11 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return owedStep{}, false, err
 	}
+	pulls, err := acceptancePartForScope(ctx, e.store, e.cfg.RepositoryRenames, tx, issue, s)
+	if err != nil {
+		return owedStep{}, false, err
+	}
+	task += pulls
 	return owedStep{step: step, run: runs[open], task: task}, true, nil
 }
 
@@ -601,6 +609,11 @@ func (e *Engine) restartOwnersRun(ctx context.Context, tx pgx.Tx, s TaskScope, s
 	if err != nil {
 		return err
 	}
+	pulls, err := acceptancePartForScope(ctx, e.store, e.cfg.RepositoryRenames, tx, issue, s)
+	if err != nil {
+		return err
+	}
+	task += pulls
 	if err := e.tellOwner(ctx, tx, issue, step, start.Starts, task); err != nil {
 		return err
 	}

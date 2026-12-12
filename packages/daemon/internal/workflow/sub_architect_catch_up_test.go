@@ -161,9 +161,8 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 	})
 }
 
-// An issue in accepting waits for the acceptance of the architect that owns it: the one the
-// phase-finished notice that moved it there reaches, which is its own architect while that claim
-// holds its role, and else the nearest architect above it that does. So a root's catch-up names
+// An issue in accepting waits for the acceptance of the architect that owns it. The owner walk
+// selects its own architect while that claim holds its role, else the nearest one above it. A root's catch-up names
 // no accepting child whose own architect holds its role — running, or released by the idle rule
 // and woken by the next wake — and that architect's catch-up names it instead; and the root's
 // does name a child directly under it whose architect has failed, retired or been suspended, or

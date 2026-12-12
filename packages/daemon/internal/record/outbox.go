@@ -500,10 +500,8 @@ type NoticeKind string
 // WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
-// Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
-// worker's own summary and, beside it, the verdict it gave (the tester's pass or fail). A
-// review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
-// topic, which the architect asks for the decision.
+// Notice is a role-facing workflow observation. A review-stuck notice's summary names the fact
+// that wrote it. Its topic is the reviewer's role topic, which the architect asks for the decision.
 type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
@@ -3713,10 +3711,18 @@ func RetryBackoff(attempts int) time.Duration {
 	return time.Second << min(max(attempts, 0), retryBackoffDoublings)
 }
 
+// RetiredNotice reports kinds accepted from older releases but no longer queued.
+func RetiredNotice(kind NoticeKind) bool {
+	return kind == "phase-finished"
+}
+
 // NewOutboxRow encodes one validated payload for durable delivery at nextAt.
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {
 	if err := validateOutboxPayload(issue, payload); err != nil {
 		return OutboxRow{}, err
+	}
+	if notice, ok := payload.(Notice); ok && RetiredNotice(notice.Kind) {
+		return OutboxRow{}, fmt.Errorf("outbox notice kind %q is retired", notice.Kind)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -4753,10 +4759,9 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 	return nil
 }
 
-// validNoticeKinds is every notice kind the daemon publishes, which is also every kind a row may
-// decode as (DecodeOutboxPayload) and every kind the validation accepts: a kind reaches the
-// outbox only by being on this list, since validNoticeKind decides from it alone and NewOutboxRow
-// refuses a notice of any other kind. It is a list rather than a switch so a test can range over
+// validNoticeKinds is every kind the validation accepts and a row may decode as
+// (DecodeOutboxPayload). NewOutboxRow refuses a kind that is not on this list or is retired.
+// It is a list rather than a switch so a test can range over
 // it, and a kind added here turns up as a row that test is missing rather than as a kind nobody
 // checked. `ready-refused` is not one of them: READY went with the daemon's merge, so nothing
 // writes the kind, and migration 20261029120800 deletes every row an older daemon left carrying
@@ -4817,8 +4822,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // `awaiting-children` tells a parent's architect that the parent entered awaiting_children in place
 // of a phase start, because a Dispatch child of it is open (workflow's awaitChildren,
 // dispatch://INFRA-3320 R10): the start it holds, each open child and what ends the wait. It
-// replaces the phase-finished notice that start would have sent, and carries that notice's summary
-// and verdict.
+// carries the ended step's summary and verdict.
 //
 // `task-stopped` is a task stopped where it stands, its issue held: by its owner's stop_task
 // (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
