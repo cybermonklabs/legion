@@ -114,7 +114,7 @@ func basePassActor(session, title string) string {
 func appendBasePlanTuple(t *testing.T, run *consumer, plan, kind, value string, at time.Time) {
 	t.Helper()
 	run.exec(t, "append the plan's "+kind+" tuple", `
-		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('plan', $1, $2, 'value', $3, $4, $5::jsonb, 0, true)
 	`, plan, kind, value, at, fmt.Sprintf(`{"kind":"session","id":%q}`, "legion-daemon:"+run.fixture.Project))
 }

@@ -32,15 +32,48 @@
 --   - A plan (workflowstore, plans.go): the six beside its project - issue, generation, source,
 --     artifact_id, version and tasks.
 --
--- Each insert writes fewer than 1,000 literal rows. No source row is copied by a migration.
+-- Each statement writes fewer than 1,000 literal rows. No source row is copied by a migration.
 -- Every type row has a fixed stamp and a system writer; no event is recorded.
 --
--- The insert into graph_nodes takes `on conflict do nothing`, so a database that already holds one
--- of the three supertags, or one of their attribute nodes, takes the migration and keeps the row it
--- holds. The runner applies each version once and records it, so nothing else here guards a second
--- run: the tuples carry the sentinel, which no repeat key of graph_tuples drops. The triggers of
--- 20261109051232 announce the supertag and attribute rows once, at commit, and the server installs
--- the block schema those nodes build, which is the one it installed before.
+-- It writes the graph as a graph-writing migration above the transaction protocol's foundation
+-- (20261210183000_graph_transaction_protocol) writes it, and only so. Its first statement names its
+-- own file, and its second opens its one graph transaction, with the writer of kind `migration`
+-- and service `migration:20261212100000_stores_moved.up.sql`, no document, and every node it writes
+-- or appends from declared: the 37 nodes below, whose heads the open holds. The node rows are
+-- literal rows. Every tuple is appended by graph_tx_append_tuples, one call for each node, 244 in
+-- all. The file ends by sealing the transaction and firing its close. Both budgets, 37 heads and
+-- 244 tuples, are within the protocol's 1,000 each.
+--
+-- graph_tx_append_tuples dates each tuple at the moment of its append (clock_timestamp()) and signs
+-- it with this migration's writer, {"kind": "migration", "id":
+-- "migration:20261212100000_stores_moved.up.sql"}, under source_event 0. So a node's tuples are
+-- dated at the migration's run and signed by the migration, not at its row's made_at by its
+-- made_by.
+--
+-- The insert into graph_nodes takes `on conflict do nothing`, untargeted, the one conflict clause
+-- the migration reader admits, so a database that already holds one of the three supertags, or one
+-- of their attribute nodes, takes the migration and keeps the row it holds. The runner applies each
+-- version once and records it, so nothing else here guards a second run: the tuples carry the
+-- sentinel, which no repeat key of graph_tuples drops. The triggers of 20261109051232 announce the
+-- supertag and attribute rows once, at commit, and the server installs the block schema those nodes
+-- build, which is the one it installed before.
+
+select set_config('dispatch.migration_file', '20261212100000_stores_moved.up.sql', true);
+
+select graph_tx_open('{"kind":"migration","service":"migration:20261212100000_stores_moved.up.sql"}'::jsonb,
+  '{}'::text[], '{}'::text[],
+  '{supertag,supertag,supertag,
+    attribute,attribute,attribute,attribute,
+    attribute,attribute,attribute,attribute,attribute,attribute,attribute,attribute,attribute,
+    attribute,attribute,attribute,attribute,attribute,attribute,attribute,attribute,
+    attribute,attribute,attribute,attribute,attribute,attribute,
+    attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[],
+  '{priority,step,plan,
+    priority/title,priority/description,priority/owner,priority/rank,
+    step/issue,step/generation,step/task,step/step,step/kind,step/role,step/type,step/agent,step/session,
+    step/model,step/started_at,step/ended_at,step/result,step/returned_to,step/report,step/rating,step/rating_reason,
+    plan/issue,plan/generation,plan/source,plan/artifact_id,plan/version,plan/tasks,
+    step/set_model,step/answers,step/experiment,step/variant,step/start_commit,step/end_commit,step/fix_check}'::text[]);
 
 create table if not exists stores_moved_seqs (
   store text not null check (store in ('priority', 'workflow')),
@@ -84,215 +117,71 @@ values
   ('attribute', 'plan/tasks', 'attribute', 'project', 'live', '{"kind": "json", "name": "tasks", "store_name": "tasks", "position": 5}', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0)
 on conflict do nothing;
 
--- The two base attributes each node carries, as the tuples they are, at the time and by the
--- writer of the node's row.
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-values
-  ('supertag', 'plan', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('supertag', 'plan', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('supertag', 'priority', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('supertag', 'priority', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('supertag', 'step', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('supertag', 'step', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/artifact_id', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/artifact_id', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/generation', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/generation', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/issue', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/issue', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/source', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/source', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/tasks', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/tasks', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/version', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/version', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/description', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/description', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/owner', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/owner', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/rank', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/rank', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/title', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/title', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/agent', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/agent', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/ended_at', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/ended_at', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/generation', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/generation', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/issue', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/issue', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/kind', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/kind', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/model', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/model', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating_reason', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating_reason', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/report', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/report', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/result', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/result', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/returned_to', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/returned_to', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/role', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/role', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/session', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/session', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/started_at', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/started_at', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/step', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/step', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/task', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/task', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/type', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/type', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true);
-
--- The values each attribute node carries, as the tuples they are: its kind, its name and store
--- name as themselves, and its position as that number's text.
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-values
-  ('attribute', 'plan/artifact_id', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/artifact_id', 'name', 'value', 'artifact_id', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/artifact_id', 'position', 'value', '3', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/artifact_id', 'store_name', 'value', 'artifact_id', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/generation', 'kind', 'value', 'integer', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/generation', 'name', 'value', 'generation', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/generation', 'position', 'value', '1', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/generation', 'store_name', 'value', 'generation', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/issue', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/issue', 'name', 'value', 'issue', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/issue', 'position', 'value', '0', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/issue', 'store_name', 'value', 'issue', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/source', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/source', 'name', 'value', 'source', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/source', 'position', 'value', '2', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/source', 'store_name', 'value', 'source', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/tasks', 'kind', 'value', 'json', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/tasks', 'name', 'value', 'tasks', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/tasks', 'position', 'value', '5', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/tasks', 'store_name', 'value', 'tasks', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/version', 'kind', 'value', 'integer', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/version', 'name', 'value', 'version', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/version', 'position', 'value', '4', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/version', 'store_name', 'value', 'version', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/description', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/description', 'name', 'value', 'description', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/description', 'position', 'value', '1', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/description', 'store_name', 'value', 'description', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/owner', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/owner', 'name', 'value', 'owner', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/owner', 'position', 'value', '2', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/owner', 'store_name', 'value', 'owner', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/rank', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/rank', 'name', 'value', 'rank', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/rank', 'position', 'value', '3', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/rank', 'store_name', 'value', 'rank', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/title', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/title', 'name', 'value', 'title', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/title', 'position', 'value', '0', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/title', 'store_name', 'value', 'title', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/agent', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/agent', 'name', 'value', 'agent', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/agent', 'position', 'value', '7', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/agent', 'store_name', 'value', 'agent', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/ended_at', 'kind', 'value', 'timestamp', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/ended_at', 'name', 'value', 'ended_at', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/ended_at', 'position', 'value', '11', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/ended_at', 'store_name', 'value', 'ended_at', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/generation', 'kind', 'value', 'integer', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/generation', 'name', 'value', 'generation', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/generation', 'position', 'value', '1', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/generation', 'store_name', 'value', 'generation', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/issue', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/issue', 'name', 'value', 'issue', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/issue', 'position', 'value', '0', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/issue', 'store_name', 'value', 'issue', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/kind', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/kind', 'name', 'value', 'kind', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/kind', 'position', 'value', '4', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/kind', 'store_name', 'value', 'kind', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/model', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/model', 'name', 'value', 'model', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/model', 'position', 'value', '9', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/model', 'store_name', 'value', 'model', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating', 'kind', 'value', 'integer', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating', 'name', 'value', 'rating', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating', 'position', 'value', '15', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating', 'store_name', 'value', 'rating', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating_reason', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating_reason', 'name', 'value', 'rating_reason', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating_reason', 'position', 'value', '16', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating_reason', 'store_name', 'value', 'rating_reason', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/report', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/report', 'name', 'value', 'report', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/report', 'position', 'value', '14', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/report', 'store_name', 'value', 'report', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/result', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/result', 'name', 'value', 'result', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/result', 'position', 'value', '12', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/result', 'store_name', 'value', 'result', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/returned_to', 'kind', 'value', 'integer', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/returned_to', 'name', 'value', 'returned_to', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/returned_to', 'position', 'value', '13', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/returned_to', 'store_name', 'value', 'returned_to', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/role', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/role', 'name', 'value', 'role', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/role', 'position', 'value', '5', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/role', 'store_name', 'value', 'role', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/session', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/session', 'name', 'value', 'session', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/session', 'position', 'value', '8', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/session', 'store_name', 'value', 'session', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/started_at', 'kind', 'value', 'timestamp', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/started_at', 'name', 'value', 'started_at', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/started_at', 'position', 'value', '10', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/started_at', 'store_name', 'value', 'started_at', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/step', 'kind', 'value', 'integer', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/step', 'name', 'value', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/step', 'position', 'value', '3', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/step', 'store_name', 'value', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/task', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/task', 'name', 'value', 'task', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/task', 'position', 'value', '2', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/task', 'store_name', 'value', 'task', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/type', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/type', 'name', 'value', 'type', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/type', 'position', 'value', '6', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/type', 'store_name', 'value', 'type', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true);
-
--- What ties each attribute to its type. A reader of the schema follows this tuple, never the
--- spelling of the node's id, so without it a node is no attribute of any type.
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-values
-  ('attribute', 'plan/artifact_id', 'attribute_of', 'supertag', 'plan', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/generation', 'attribute_of', 'supertag', 'plan', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/issue', 'attribute_of', 'supertag', 'plan', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/source', 'attribute_of', 'supertag', 'plan', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/tasks', 'attribute_of', 'supertag', 'plan', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'plan/version', 'attribute_of', 'supertag', 'plan', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/description', 'attribute_of', 'supertag', 'priority', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/owner', 'attribute_of', 'supertag', 'priority', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/rank', 'attribute_of', 'supertag', 'priority', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'priority/title', 'attribute_of', 'supertag', 'priority', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/agent', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/ended_at', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/generation', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/issue', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/kind', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/model', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/rating_reason', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/report', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/result', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/returned_to', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/role', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/session', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/started_at', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/step', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/task', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true),
-  ('attribute', 'step/type', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind": "system", "id": "stores-moved"}', 0, null, true);
+-- Each node's tuples, one append for each node: the two base attributes every node carries,
+-- visibility and state; then, of an attribute node, its kind, its name and store name as
+-- themselves, its position as that number's text, and the attribute_of tuple that ties it to its
+-- type. A reader of the schema follows that last tuple, never the spelling of the node's id, so
+-- without it a node is no attribute of any type.
+select graph_tx_append_tuples('{supertag,supertag}'::text[], '{priority,priority}'::text[],
+  '{visibility,state}'::text[], '{value,value}'::text[], '{project,live}'::text[], '{true,true}'::boolean[]);
+select graph_tx_append_tuples('{supertag,supertag}'::text[], '{step,step}'::text[],
+  '{visibility,state}'::text[], '{value,value}'::text[], '{project,live}'::text[], '{true,true}'::boolean[]);
+select graph_tx_append_tuples('{supertag,supertag}'::text[], '{plan,plan}'::text[],
+  '{visibility,state}'::text[], '{value,value}'::text[], '{project,live}'::text[], '{true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{priority/title,priority/title,priority/title,priority/title,priority/title,priority/title,priority/title}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,title,title,0,priority}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{priority/description,priority/description,priority/description,priority/description,priority/description,priority/description,priority/description}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,description,description,1,priority}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{priority/owner,priority/owner,priority/owner,priority/owner,priority/owner,priority/owner,priority/owner}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,owner,owner,2,priority}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{priority/rank,priority/rank,priority/rank,priority/rank,priority/rank,priority/rank,priority/rank}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,rank,rank,3,priority}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/issue,step/issue,step/issue,step/issue,step/issue,step/issue,step/issue}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,issue,issue,0,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/generation,step/generation,step/generation,step/generation,step/generation,step/generation,step/generation}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,integer,generation,generation,1,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/task,step/task,step/task,step/task,step/task,step/task,step/task}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,task,task,2,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/step,step/step,step/step,step/step,step/step,step/step,step/step}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,integer,step,step,3,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/kind,step/kind,step/kind,step/kind,step/kind,step/kind,step/kind}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,kind,kind,4,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/role,step/role,step/role,step/role,step/role,step/role,step/role}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,role,role,5,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/type,step/type,step/type,step/type,step/type,step/type,step/type}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,type,type,6,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/agent,step/agent,step/agent,step/agent,step/agent,step/agent,step/agent}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,agent,agent,7,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/session,step/session,step/session,step/session,step/session,step/session,step/session}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,session,session,8,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/model,step/model,step/model,step/model,step/model,step/model,step/model}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,model,model,9,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/started_at,step/started_at,step/started_at,step/started_at,step/started_at,step/started_at,step/started_at}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,timestamp,started_at,started_at,10,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/ended_at,step/ended_at,step/ended_at,step/ended_at,step/ended_at,step/ended_at,step/ended_at}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,timestamp,ended_at,ended_at,11,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/result,step/result,step/result,step/result,step/result,step/result,step/result}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,result,result,12,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/returned_to,step/returned_to,step/returned_to,step/returned_to,step/returned_to,step/returned_to,step/returned_to}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,integer,returned_to,returned_to,13,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/report,step/report,step/report,step/report,step/report,step/report,step/report}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,report,report,14,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/rating,step/rating,step/rating,step/rating,step/rating,step/rating,step/rating}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,integer,rating,rating,15,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/rating_reason,step/rating_reason,step/rating_reason,step/rating_reason,step/rating_reason,step/rating_reason,step/rating_reason}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,rating_reason,rating_reason,16,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{plan/issue,plan/issue,plan/issue,plan/issue,plan/issue,plan/issue,plan/issue}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,issue,issue,0,plan}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{plan/generation,plan/generation,plan/generation,plan/generation,plan/generation,plan/generation,plan/generation}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,integer,generation,generation,1,plan}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{plan/source,plan/source,plan/source,plan/source,plan/source,plan/source,plan/source}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,source,source,2,plan}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{plan/artifact_id,plan/artifact_id,plan/artifact_id,plan/artifact_id,plan/artifact_id,plan/artifact_id,plan/artifact_id}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,artifact_id,artifact_id,3,plan}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{plan/version,plan/version,plan/version,plan/version,plan/version,plan/version,plan/version}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,integer,version,version,4,plan}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{plan/tasks,plan/tasks,plan/tasks,plan/tasks,plan/tasks,plan/tasks,plan/tasks}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,json,tasks,tasks,5,plan}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
 
 -- Run fields added to the workflow writer since the original type seed.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -306,54 +195,21 @@ values
   ('attribute', 'step/fix_check', 'attribute', 'project', 'live', '{"kind":"string","name":"fix_check","store_name":"fix_check","position":23}', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0)
 on conflict do nothing;
 
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-values
-  ('attribute', 'step/set_model', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/set_model', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/set_model', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/set_model', 'name', 'value', 'set_model', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/set_model', 'store_name', 'value', 'set_model', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/set_model', 'position', 'value', '17', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/set_model', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/answers', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/answers', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/answers', 'kind', 'value', 'json', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/answers', 'name', 'value', 'answers', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/answers', 'store_name', 'value', 'answers', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/answers', 'position', 'value', '18', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/answers', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/experiment', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/experiment', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/experiment', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/experiment', 'name', 'value', 'experiment', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/experiment', 'store_name', 'value', 'experiment', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/experiment', 'position', 'value', '19', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/experiment', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/variant', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/variant', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/variant', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/variant', 'name', 'value', 'variant', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/variant', 'store_name', 'value', 'variant', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/variant', 'position', 'value', '20', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/variant', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/start_commit', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/start_commit', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/start_commit', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/start_commit', 'name', 'value', 'start_commit', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/start_commit', 'store_name', 'value', 'start_commit', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/start_commit', 'position', 'value', '21', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/start_commit', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/end_commit', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/end_commit', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/end_commit', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/end_commit', 'name', 'value', 'end_commit', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/end_commit', 'store_name', 'value', 'end_commit', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/end_commit', 'position', 'value', '22', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/end_commit', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/fix_check', 'visibility', 'value', 'project', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/fix_check', 'state', 'value', 'live', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/fix_check', 'kind', 'value', 'string', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/fix_check', 'name', 'value', 'fix_check', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/fix_check', 'store_name', 'value', 'fix_check', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/fix_check', 'position', 'value', '23', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true),
-  ('attribute', 'step/fix_check', 'attribute_of', 'supertag', 'step', '2026-11-23 13:43:18+00', '{"kind":"system","id":"stores-moved"}', 0, true);
+-- Their tuples, one append for each node, as above.
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/set_model,step/set_model,step/set_model,step/set_model,step/set_model,step/set_model,step/set_model}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,set_model,set_model,17,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/answers,step/answers,step/answers,step/answers,step/answers,step/answers,step/answers}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,json,answers,answers,18,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/experiment,step/experiment,step/experiment,step/experiment,step/experiment,step/experiment,step/experiment}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,experiment,experiment,19,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/variant,step/variant,step/variant,step/variant,step/variant,step/variant,step/variant}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,variant,variant,20,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/start_commit,step/start_commit,step/start_commit,step/start_commit,step/start_commit,step/start_commit,step/start_commit}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,start_commit,start_commit,21,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/end_commit,step/end_commit,step/end_commit,step/end_commit,step/end_commit,step/end_commit,step/end_commit}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,end_commit,end_commit,22,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+select graph_tx_append_tuples('{attribute,attribute,attribute,attribute,attribute,attribute,attribute}'::text[], '{step/fix_check,step/fix_check,step/fix_check,step/fix_check,step/fix_check,step/fix_check,step/fix_check}'::text[],
+  '{visibility,state,kind,name,store_name,position,attribute_of}'::text[], '{value,value,value,value,value,value,supertag}'::text[], '{project,live,string,fix_check,fix_check,23,step}'::text[], '{true,true,true,true,true,true,true}'::boolean[]);
+
+select graph_tx_seal();
+set constraints graph_transactions_close immediate;

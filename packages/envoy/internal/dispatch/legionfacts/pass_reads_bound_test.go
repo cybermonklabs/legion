@@ -36,25 +36,27 @@ const baseObservationsStatement = `
 
 // baseIssuesPlansStatement is workflowstore.IssuesPlans' statement at fa1a7917 of
 // cybermonklabs/legion (workflowstore/read.go), as it was sent, with the constants and
-// PlanTuplesOf's term written in, frozen verbatim: the control of the plans read, which reads a
-// node's `version` tuples once for each of its `tasks` tuples and counts the issue's plan tuples
+// PlanTuplesOf's term written in, frozen verbatim but for its tables: it reads graph_tuples and
+// graph_nodes where it read workflow_tuples and workflow_nodes, the store the move of
+// dispatch://INFRA-1098's R32 keeps the plans in. It is the control of the plans read, which reads
+// a node's `version` tuples once for each of its `tasks` tuples and counts the issue's plan tuples
 // once for each row it answers.
 const baseIssuesPlansStatement = `
 		select t.to_id, n.id,
 			n.attributes || coalesce(jsonb_build_object('tasks', v.to_id::jsonb), '{}'::jsonb)
 				|| coalesce(jsonb_build_object('version', w.to_id::bigint), '{}'::jsonb),
 			coalesce(v.at, n.made_at), (select count(*)
-		from workflow_tuples part, lateral (select 1 from workflow_tuples v
+		from graph_tuples part, lateral (select 1 from graph_tuples v
 			where v.from_kind = part.from_kind and v.from_id = part.from_id and v.to_kind = 'value'
 			union all
-			select 1 from workflow_tuples r
+			select 1 from graph_tuples r
 			where r.from_kind = part.from_kind and r.from_id = part.from_id and r.to_kind <> 'value') tuples
 		where part.to_kind = 'issue' and part.to_id = t.to_id and part.kind = 'part_of'
 			and part.from_kind = 'plan' and part.asserted)
-		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.kind = 'tasks'
+		from graph_tuples t join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		left join graph_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.kind = 'tasks'
 			and v.to_kind = 'value' and v.asserted
-		left join workflow_tuples w on w.from_kind = n.kind and w.from_id = n.id and w.kind = 'version'
+		left join graph_tuples w on w.from_kind = n.kind and w.from_id = n.id and w.kind = 'version'
 			and w.to_kind = 'value' and w.asserted and w.at = v.at
 		where t.to_kind = 'issue' and t.to_id = any($1) and t.kind = 'part_of'
 			and t.from_kind = 'plan' and t.asserted
@@ -79,7 +81,7 @@ const baseFiledIssuesStatement = `
 // every project: the tables R1 holds each read to reading through an index keyed by the scope's
 // issues, nodes or sessions, and within its row of the bound.
 var growingTables = []string{
-	"legion_observations", "workflow_tuples", "workflow_nodes", "events", "issue_sessions", "issues", "issue_facts", "issue_filings",
+	"legion_observations", "graph_tuples", "graph_nodes", "events", "issue_sessions", "issues", "issue_facts", "issue_filings",
 }
 
 // implementedChild is the place of a tree's implemented child after its root, in the order
@@ -274,9 +276,9 @@ func boundedReads(pool *store.Pool) []boundedRead {
 		controlCannotTell: "a read of the scope's observations from one of the project's whole range",
 	}, {
 		name:  "plans",
-		finds: "a statement of workflow_nodes naming the plan nodes (`from_kind = 'plan'`) over a key list",
+		finds: "a statement of graph_nodes naming the plan nodes (`from_kind = 'plan'`) over a key list",
 		sends: func(_ tracedPage, compact string, args []any) bool {
-			return strings.Contains(compact, "workflow_nodes") && strings.Contains(compact, "from_kind='plan'") &&
+			return strings.Contains(compact, "graph_nodes") && strings.Contains(compact, "from_kind='plan'") &&
 				len(argumentsOf[[]string](args)) > 0
 		},
 		bound: func(t *testing.T, _ tracedPage, sent []timedStatement) rowsBound {
@@ -285,10 +287,10 @@ func boundedReads(pool *store.Pool) []boundedRead {
 				keys := scopeKeys(t, "plans", statement)
 				parts, nodes, values, tuples := nodeCounts(t, pool, workflowstore.KindPlan, keys)
 				bound.add(rowsBound{
-					"workflow_tuples": {2*parts + values + tuples, fmt.Sprintf(
+					"graph_tuples": {2*parts + values + tuples, fmt.Sprintf(
 						"the %.0f part_of tuples of the scope's plan nodes, their %.0f tasks and version tuples once, and per key one probe of "+
-							"workflow_tuples_inbound with its %.0f part_of tuples and the %.0f tuples of its plan nodes once", parts, values, parts, tuples)},
-					"workflow_nodes": {nodes, fmt.Sprintf("the %.0f plan nodes answered, each once", nodes)},
+							"graph_tuples_as_of_in with its %.0f part_of tuples and the %.0f tuples of its plan nodes once", parts, values, parts, tuples)},
+					"graph_nodes": {nodes, fmt.Sprintf("the %.0f plan nodes answered, each once", nodes)},
 				})
 			}
 			return bound
@@ -303,9 +305,9 @@ func boundedReads(pool *store.Pool) []boundedRead {
 		controlCannotTell: "a read of each plan node's tuples once from one that reads a node's version tuples for each of its tasks tuples and counts the issue's tuples for each row",
 	}, {
 		name:  "runs",
-		finds: "a statement of workflow_nodes naming the step nodes (`from_kind = 'step'`) over a key list",
+		finds: "a statement of graph_nodes naming the step nodes (`from_kind = 'step'`) over a key list",
 		sends: func(_ tracedPage, compact string, args []any) bool {
-			return strings.Contains(compact, "workflow_nodes") && strings.Contains(compact, "from_kind='step'") &&
+			return strings.Contains(compact, "graph_nodes") && strings.Contains(compact, "from_kind='step'") &&
 				!strings.Contains(compact, "from_kind='plan'") && len(argumentsOf[[]string](args)) > 0
 		},
 		bound: func(t *testing.T, _ tracedPage, sent []timedStatement) rowsBound {
@@ -314,9 +316,9 @@ func boundedReads(pool *store.Pool) []boundedRead {
 				keys := scopeKeys(t, "runs", statement)
 				parts, nodes, _, tuples := nodeCounts(t, pool, workflowstore.KindStep, keys)
 				bound.add(rowsBound{
-					"workflow_tuples": {parts + tuples, fmt.Sprintf(
+					"graph_tuples": {parts + tuples, fmt.Sprintf(
 						"the %.0f part_of tuples of the scope's step nodes, one per run answered, and the %.0f tuples of the runs answered, each once", parts, tuples)},
-					"workflow_nodes": {nodes, fmt.Sprintf("the %.0f runs answered, each once", nodes)},
+					"graph_nodes": {nodes, fmt.Sprintf("the %.0f runs answered, each once", nodes)},
 				})
 			}
 			return bound
@@ -410,14 +412,14 @@ func nodeCounts(t *testing.T, pool *store.Pool, nodeKind string, keys []string) 
 	var p, n, v, all int64
 	if err := pool.QueryRow(t.Context(), `
 		with part as (
-			select from_kind, from_id from workflow_tuples
+			select from_kind, from_id from graph_tuples
 			where to_kind = 'issue' and to_id = any($1) and kind = 'part_of' and from_kind = $2 and asserted
 		), node as (select distinct from_kind, from_id from part)
 		select (select count(*) from part),
-			(select count(*) from workflow_nodes n join node on n.kind = node.from_kind and n.id = node.from_id),
-			(select count(*) from workflow_tuples v join node on v.from_kind = node.from_kind and v.from_id = node.from_id
+			(select count(*) from graph_nodes n join node on n.kind = node.from_kind and n.id = node.from_id),
+			(select count(*) from graph_tuples v join node on v.from_kind = node.from_kind and v.from_id = node.from_id
 				where v.kind in ('tasks', 'version') and v.to_kind = 'value' and v.asserted),
-			(select count(*) from workflow_tuples v join node on v.from_kind = node.from_kind and v.from_id = node.from_id)
+			(select count(*) from graph_tuples v join node on v.from_kind = node.from_kind and v.from_id = node.from_id)
 	`, keys, nodeKind).Scan(&p, &n, &v, &all); err != nil {
 		t.Fatalf("count the %s nodes of %d issues: %v", nodeKind, len(keys), err)
 	}
@@ -865,10 +867,10 @@ func requireTenToOne(t *testing.T, pool *store.Pool, project string, admission t
 			from legion_observations`, []any{keys, project}},
 		{"plan nodes", `
 			select count(*) filter (where to_id = any($1)), count(*) filter (where to_id <> all($1))
-			from workflow_tuples where to_kind = 'issue' and kind = 'part_of' and from_kind = 'plan'`, []any{keys}},
+			from graph_tuples where to_kind = 'issue' and kind = 'part_of' and from_kind = 'plan'`, []any{keys}},
 		{"runs", `
 			select count(*) filter (where to_id = any($1)), count(*) filter (where to_id <> all($1))
-			from workflow_tuples where to_kind = 'issue' and kind = 'part_of' and from_kind = 'step'`, []any{keys}},
+			from graph_tuples where to_kind = 'issue' and kind = 'part_of' and from_kind = 'step'`, []any{keys}},
 		{"filings", `
 			select count(*) filter (where issue_key = any($1)), count(*) filter (where issue_key <> all($1))
 			from events where type = 'issue.created' and actor ->> 'kind' = 'session' and issue_key is not null`, []any{keys}},

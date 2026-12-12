@@ -6,7 +6,7 @@ package legionfacts
 // its whole read and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and every
 // statement its narrow pass sent, each occurrence of it (TestAPassKeepsMainsOtherStatements). It
 // is recorded in a copy of that commit, not in a workspace, into which only this file,
-// legion/legiontest/legiontest.go as fa1a7917 holds it, and the eight statements of
+// legion/legiontest/legiontest.go as fa1a7917 holds it, and the nine statements of
 // ../legion/metrics/testdata/main-6fe28d84/ (main's own text of the reads this head rewrote,
 // rewrittenReads) are copied, so no production file of 6fe28d84 changes:
 //
@@ -33,7 +33,7 @@ package legionfacts
 // advertises 1, which only the release whose graph close is active does. The two registrations have
 // tables of their own so their migrations take no lock on server_processes; the protocol is a column
 // of server_processes, which its migration adds with a constant default and so without rewriting the
-// table. Neither read is one of the eight rewritten reads, so the comparison counts each among the
+// table. Neither read is one of the nine rewritten reads, so the comparison counts each among the
 // rest.
 
 import (
@@ -67,7 +67,7 @@ const mainPassCommit = "6fe28d84"
 // mainPassFile is main's pass, recorded as the header says (mainPass).
 var mainPassFile = filepath.Join("testdata", "main-6fe28d84-pass.json")
 
-// mainStatementsDir holds main's statements of the eight reads of a narrow pass this head rewrote
+// mainStatementsDir holds main's statements of the nine reads of a narrow pass this head rewrote
 // (rewrittenReads), as main sends them at 6fe28d84, letter for letter, one file each:
 // read_session_issues.sql is legion's readSessionIssues' narrow shape (legion/phase_work.go:125-127,
 // its raw string with sessionWrote after it), read_role_events.sql is metrics' roleEventsStatement,
@@ -76,9 +76,12 @@ var mainPassFile = filepath.Join("testdata", "main-6fe28d84-pass.json")
 // readStatusMarks' (population.go:651-656), read_observations.sql is readObservations'
 // (population.go:898-903), issues_plans.sql is workflowstore's IssuesPlans'
 // (workflowstore/read.go:422-434, with the constants and PlanTuplesOf's term written in),
+// issues_steps.sql is workflowstore's IssuesSteps', readSteps' with its count
+// (workflowstore/read.go:74-80, with the constants and nodeTuples' term written in), which this
+// head reads from the graph store the move of dispatch://INFRA-1098's R32 keeps the runs in,
 // session_issues.sql is legionfacts' sessionIssues' (legionfacts/feeds.go:494-518), and
 // read_event_page.sql is readEventPage's (feeds.go:253-265). A recording fails unless main's
-// narrow pass sends each of the eight exactly as its file holds it.
+// narrow pass sends each of the nine exactly as its file holds it.
 var mainStatementsDir = filepath.Join("..", "legion", "metrics", "testdata", "main-6fe28d84")
 
 // rewrittenRead is one read of a narrow pass whose statement this head rewrote: the function that
@@ -88,7 +91,7 @@ type rewrittenRead struct {
 	read, mainFile, head string
 }
 
-// rewrittenReads is the eight reads, main's file of each beside this head's text of the same read.
+// rewrittenReads is the nine reads, main's file of each beside this head's text of the same read.
 // sessionIssues sends all three arms in one statement even when the retitled-sessions argument is
 // empty, so none of this head's texts is optional.
 var rewrittenReads = []rewrittenRead{
@@ -119,6 +122,13 @@ var rewrittenReads = []rewrittenRead{
 		where part.to_kind = 'issue' and part.to_id = k.key and part.kind = 'part_of'
 			and part.from_kind = 'plan' and part.asserted)
 		from unnest($1::text[]) k (key)
+	`)},
+	{"workflowstore's IssuesSteps", "issues_steps.sql", normalizedSQL(`
+		select t.to_id, n.id, n.attributes, (select count(*) from (select 1 from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id) own)
+		from graph_tuples t
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		where t.to_kind = 'issue' and t.to_id = any($1) and t.kind = 'part_of'
+			and t.from_kind = 'step' and t.asserted
 	`)},
 	{"legionfacts' sessionIssues", "session_issues.sql", normalizedSQL(`
 		select false as filed, issue.project_key, issue.key, '' as session, '' as role, '' as filer, 0::bigint as id
@@ -428,14 +438,14 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 // TestAPassKeepsMainsOtherStatements (R1, the other reads of a pass keep main's statements): the
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
-// sent it, but the eight rewritten reads (rewrittenReads), whose text it sends in place of main's,
+// sent it, but the nine rewritten reads (rewrittenReads), whose text it sends in place of main's,
 // and no other. Each statement is normalized (normalizedSQL). Each rewritten read must be sent in
 // this head's text as many times as mainPassFile holds main's text of it, and in main's text never
 // (rewrittenDifference); a file that holds no statement of one of them is no recording of every
 // statement main's pass sent, and fails the test rather than be counted. The rest, what the pass
-// sent less this head's eight texts and the file's statements less main's eight, must be equal as
+// sent less this head's nine texts and the file's statements less main's nine, must be equal as
 // multisets. A recording writes every statement main's pass sent, and fails unless main's pass
-// sent each of the eight exactly as its file holds it.
+// sent each of the nine exactly as its file holds it.
 //
 // Its controls must each make the comparison fail: the recorded rest with one token of one of its
 // statements changed, and, for each rewritten read, the pass's statements with one more of it.

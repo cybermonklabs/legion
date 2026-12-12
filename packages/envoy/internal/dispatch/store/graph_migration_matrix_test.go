@@ -172,6 +172,20 @@ var graphLaterMigrationRows = []graphMigrationExpectation{
 		Required: []string{"delivery_run_jobs"},
 		Target:   "delivery_run_jobs",
 	},
+	// The marker, graph_tx_open with no document, create table if not exists stores_moved_seqs, a
+	// table the file creates, two insert into graph_nodes … on conflict do nothing of literal rows,
+	// one graph_tx_append_tuples for each node, graph_tx_seal() and set constraints
+	// graph_transactions_close immediate: the open, nodes, append, seal and close operations with
+	// no declared document. The one touch is graph_nodes, which the file only inserts into, so no
+	// first lock is taken.
+	{
+		Name:              "20261212100000_stores_moved.up.sql",
+		Mode:              "transactional",
+		Allowed:           []string{"graph_nodes"},
+		Required:          []string{"graph_nodes"},
+		Operations:        []string{"open", "nodes", "append", "seal", "close"},
+		DeclaredDocuments: 0,
+	},
 	// The non-transactional marker, then create index concurrently … on graph_tuples: that table
 	// is the build's target, and no first lock is taken, as in the row of
 	// 20261210232943_check_results_id_text.up.sql.
