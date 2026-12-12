@@ -276,6 +276,7 @@ for (const input of [
   { route: "" },
   { parent: null },
   { blocked_by: [] },
+  { status: "todo", needs: [] },
   { advances: [] },
   { repo: null },
   { due_date: null },

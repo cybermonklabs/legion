@@ -384,7 +384,7 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 // TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey: readCreateParent, validateIssueParent
 // and writeBlockedBy, the reads under the locks of a create's parent, of a PATCH's parent and of a
 // blocked_by target, each answer a parent or a target of a private project that the caller does
-// not name with the error of a key that no issue holds, parentNotFound and blockedByNotFound, in
+// not name with the error of a key that no issue holds, parentNotFound and issueWaitsInput.notFound, in
 // status, code and message. Through HTTP, foreignDependencyTargets refuses such a key before each
 // read, so this test calls each one directly, in a transaction of the test database that it rolls
 // back, and so holds the branch of each. With a caller that names the private project, each takes
@@ -410,7 +410,9 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 			return validateIssueParent(ctx, tx, own, caller, key)
 		}},
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller, key string) error {
-			return writeBlockedBy(ctx, tx, own, brokerTestProject, caller, []string{key})
+			return writeBlockedBy(ctx, tx, own, brokerTestProject, caller, issueWaitsInput{
+				targets: []string{key}, provided: true, field: blockedByMember,
+			})
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
