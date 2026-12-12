@@ -18,6 +18,8 @@ go_test(
         ":bep",
         "//tools/bazelci/execlog",
         "//tools/internal/testcheckout",
+        "@com_github_klauspost_compress//zstd",
+        "@org_golang_google_protobuf//encoding/protowire",
     ],
 )
 

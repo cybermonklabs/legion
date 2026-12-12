@@ -36,7 +36,7 @@ func heldListing() intake.DispatchIssue {
 }
 
 // reachConsumer applies the Dispatch consumer's position at the target Reconcile captured, which
-// is what releases every key it deferred (Admission.release).
+// is what releases every key it deferred (operation.release).
 func reachConsumer(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
 	position := intake.DispatchConsumerPosition{AckFloorStream: admission.Target(), Idle: true}
