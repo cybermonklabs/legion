@@ -1,16 +1,16 @@
 diff --git a/packages/daemon/internal/intake/facts.go b/packages/daemon/internal/intake/facts.go
-index f5172bf6b737..931a7a2b6377 100644
+index 157f33bf714ca5d6cc41c1a15de9d77291c272e5..ff8f1489de46d8304296c6cc751fb8724eef548f 100644
 --- a/packages/daemon/internal/intake/facts.go
 +++ b/packages/daemon/internal/intake/facts.go
-@@ -3679,6 +3679,7 @@ func LookIDLine(id string) string {
- // and the transaction. A fact that joins a transaction already open on ctx is read by none.
- func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+@@ -3694,6 +3694,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
+ // applied by it, after the commit (unfinished's applied).
+ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, bool, error) {
  	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 +	ctx = noteTurnHolder(ctx, source, eventID, fact)
  	if !pg.CommitScoped(ctx) {
  		ctx = readFact(ctx, pool, fact, handlers)
  	}
-@@ -3722,7 +3723,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
+@@ -3738,7 +3739,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
  			return err
  		}
  		result = applied
@@ -19,7 +19,7 @@ index f5172bf6b737..931a7a2b6377 100644
  			return err
  		}
  		// A refused report of a production check leaves its event unmarked, so a report sent
-@@ -3769,7 +3770,9 @@ func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
+@@ -3789,7 +3790,9 @@ func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
  func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler) (Result, error) {
  	var result Result
  	for _, handler := range handlers {
@@ -31,7 +31,7 @@ index f5172bf6b737..931a7a2b6377 100644
  		}
 diff --git a/packages/daemon/internal/intake/turn_hold.go b/packages/daemon/internal/intake/turn_hold.go
 new file mode 100644
-index 000000000000..4c90997c5279
+index 0000000000000000000000000000000000000000..4c90997c5279df8e925231bb824f67ede57e48aa
 --- /dev/null
 +++ b/packages/daemon/internal/intake/turn_hold.go
 @@ -0,0 +1,98 @@
@@ -134,10 +134,10 @@ index 000000000000..4c90997c5279
 +	return err
 +}
 diff --git a/packages/daemon/internal/store/fact_gate.go b/packages/daemon/internal/store/fact_gate.go
-index ea93c76a35a0..958cc8593480 100644
+index c03c43ac88729a04cdcb3f7e76e56ac76567e5a9..31774d40380ca38476e38a99c73e5793b2e98d0c 100644
 --- a/packages/daemon/internal/store/fact_gate.go
 +++ b/packages/daemon/internal/store/fact_gate.go
-@@ -57,7 +57,9 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
+@@ -66,7 +66,9 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
  				g.readers++
  			}
  			g.mu.Unlock()
@@ -147,7 +147,7 @@ index ea93c76a35a0..958cc8593480 100644
  				g.mu.Lock()
  				if exclusive {
  					g.writer = false
-@@ -66,6 +68,7 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
+@@ -75,6 +77,7 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
  				}
  				g.notify()
  				g.mu.Unlock()
@@ -156,7 +156,7 @@ index ea93c76a35a0..958cc8593480 100644
  		}
  		if g.changed == nil {
 diff --git a/packages/daemon/internal/store/scoped.go b/packages/daemon/internal/store/scoped.go
-index d0301e40b801..b9e699e2759c 100644
+index 7de48ce2e0f32948852a7c9c342201ecd4d30d28..0035a764844feee2b216236562b1424fa580b7fa 100644
 --- a/packages/daemon/internal/store/scoped.go
 +++ b/packages/daemon/internal/store/scoped.go
 @@ -4,6 +4,7 @@ import (
@@ -167,7 +167,7 @@ index d0301e40b801..b9e699e2759c 100644
  
  	"github.com/jackc/pgx/v5"
  
-@@ -65,7 +66,10 @@ func scopedAttempt(ctx context.Context, pool TxPool, scope treelock.Scope, write
+@@ -67,7 +68,10 @@ func scopedAttempt(ctx context.Context, pool TxPool, scope treelock.Scope, write
  	defer release()
  	return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
  		pg.OnCommitReleasing(ctx, release)
@@ -181,7 +181,7 @@ index d0301e40b801..b9e699e2759c 100644
  		return write(ctx, tx)
 diff --git a/packages/daemon/internal/store/turn_hold.go b/packages/daemon/internal/store/turn_hold.go
 new file mode 100644
-index 000000000000..e613d1f5df3a
+index 0000000000000000000000000000000000000000..e613d1f5df3a56461c2e7cd750b04b4c8f821ebb
 --- /dev/null
 +++ b/packages/daemon/internal/store/turn_hold.go
 @@ -0,0 +1,55 @@
