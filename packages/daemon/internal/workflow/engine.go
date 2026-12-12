@@ -1026,7 +1026,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 
 // owningArchitectsMove says whether fact, the write of a session that holds a claim in issue's
 // tree, is the owning architect's move of issue out of the workflow, which sessionStatusWrite does
-// not set back. Five conditions make it one:
+// not set back. Four conditions make it one:
 //   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
 //   - The issue is not the tree root, which leaves the workflow only by the architect's sign-off
 //     or close_root.
@@ -1034,10 +1034,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 //     by its checks or a person (closesByChecks), so its architect's done is set back, and it is
 //     told why.
 //   - The session holds the architect claim of an issue of the tree, in any state
-//     (record.Store.ArchitectIssueOfSession).
-//   - That architect owns the issue by the rule of the API's operations on a child
-//     (record.OwnsUnder). The tree root's architect owns every issue of its tree, so its move is
-//     judged with no read of the tree. A sub-architect's move is judged over the tree's records.
+//     (record.Store.ArchitectIssueOfSession), whose architect owns the issue (architectOwns).
 //
 // A move that stands writes its own log line, which names the architect's issue.
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
@@ -1054,18 +1051,28 @@ func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil || !held {
 		return false, err
 	}
-	if !claim.IsTreeRoot(architect, issue.Tree) {
-		members, err := e.treeMembers(ctx, tx, issue)
-		if err != nil {
-			return false, err
-		}
-		if !record.OwnsUnder(members, issue.Tree, architect, issue) {
-			return false, nil
-		}
+	owns, err := e.architectOwns(ctx, tx, issue, architect)
+	if err != nil || !owns {
+		return false, err
 	}
 	e.logOnCommit(ctx, "workflow: the owning architect's status on its child stands", "issue", issue.Key,
 		"session", fact.ActorSession, "architect", architect, "status", fact.Status)
 	return true, nil
+}
+
+// architectOwns says whether the architect of architect, an issue of issue's tree, owns issue by the
+// rule of the API's operations on a child (record.OwnsUnder). The tree root's architect owns every
+// issue of its tree, so it is answered with no read of the tree. A sub-architect is judged over the
+// tree's records.
+func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
+	if claim.IsTreeRoot(architect, issue.Tree) {
+		return true, nil
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	return record.OwnsUnder(members, issue.Tree, architect, issue), nil
 }
 
 // observedIssue is issue with everything an observation of fact records on it: its title, rank,

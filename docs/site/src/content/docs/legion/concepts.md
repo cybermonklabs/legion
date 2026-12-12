@@ -1003,6 +1003,12 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 Legion keeps no second list.
 The owning architect's `done` on a child whose pull request merged is set back: such a child closes
 by its checks.
+A child held with its task stopped before its merge does not await its merge, so the merge moves it
+nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
+checks decide its close.
+Where that cannot be done (another task of its plan is not done, a next change of it is open, a
+pull request of its set holds the close, or the daemon's boot has still to take the running
+issues' links), the child stays held and the set-back says why.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.

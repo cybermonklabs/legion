@@ -1605,11 +1605,13 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // writer where an architect above the child wrote the done. A session that holds no architect claim
 // of the tree is named to the architect that the child's notices reach.
 //
-// A child held with its task stopped (record.HoldTaskStopped) stands in no phase its merge moved:
-// it does not await its merge (awaitsMerge), and its checks close an issue in verifying alone. The
-// done says that its work is done, so the child first stands in verifying at its merge
-// (stoppedMergeVerifies), where its checks decide its close as for any merged child. Where that move
-// cannot be made, the notice says why the child stays held instead.
+// A child held with its task stopped (record.HoldTaskStopped) before its merge stands in no phase
+// its merge moved: it does not await its merge (awaitsMerge), and its checks close an issue in
+// verifying alone. Its owning architect's done says that its work is done (architectOwns), so the
+// child first stands in verifying at its merge (stoppedMergeVerifies), where its checks decide its
+// close as for any merged child; where that move cannot be made, the notice says why the child
+// stays held instead. Any other writer's done, and the done on a child held from merging, whose
+// merge moves it (closeMerged), is only set back.
 func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, session string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -1623,10 +1625,16 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, sess
 	if held {
 		told, set = writer, fmt.Sprintf("The daemon set your done on %s back.", issue.Key)
 	}
-	stopped, stays := record.HeldFor(*issue, record.HoldTaskStopped), ""
-	if stopped {
-		if stays, err = e.stoppedMergeVerifies(ctx, tx, *issue); err != nil {
+	stays := ""
+	if held && record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
+		owns, err := e.architectOwns(ctx, tx, *issue, writer)
+		if err != nil {
 			return err
+		}
+		if owns {
+			if stays, err = e.stoppedMergeVerifies(ctx, tx, *issue); err != nil {
+				return err
+			}
 		}
 	}
 	closes := " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
@@ -1636,11 +1644,8 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, sess
 	if err := e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: set + closes}); err != nil {
 		return err
 	}
-	// The child's entry into verifying queued the read of its checks that judges its close
-	// (waitEntered), and the copy in hand stands where the entry found it.
-	if stopped && stays == "" {
-		return nil
-	}
+	// The copy in hand of a held child judges nothing (judgeCloseNoting): one the move stood in
+	// verifying queued the read of its checks at its entry (waitEntered).
 	return e.judgeClose(ctx, tx, *issue)
 }
 
@@ -1648,12 +1653,12 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, sess
 // work merged (closesByChecks), in verifying at that merge, on its owning architect's done. The
 // merge is the merged pull request of the task of its plan that merges
 // (record.Store.MergePullRequestRow), as the boot's sweep reads it (sweepMerged), and closeMerged's
-// take makes the move (takeMerge) on that task's copy standing at its merge: in merging, with no
-// hold, the task at its line's merge, wherever its stop left it. So the task is done at its merge,
-// and the child waits in verifying with its stored wait written and a read of its checks queued,
-// as after a merge in merging, a lingering tree's member included. Every other task of its plan
-// must be done or left already, since the child stands where its tasks put it. A child that
-// awaits its merge never comes here: its merge moved it (closeMerged).
+// take makes the move (takeMerge) with that task's walk set at its line's merge, wherever its stop
+// left it. So the task is done at its merge, and the child waits in verifying with its stored wait
+// written and a read of its checks queued, as after a merge in merging, a lingering tree's member
+// included. Every other task of its plan must be done or left already, since the child stands where
+// its tasks put it. A child that awaits its merge never comes here: its merge moves it
+// (closeMerged).
 //
 // A child whose next change is open (record.OnNextChange) stays held: the merge of its generation
 // carried none of that change, whose reasons the take would mark merged (changeMerged).
@@ -1701,7 +1706,6 @@ func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue reco
 		return "this daemon's boot has still to take the links of the running issues", nil
 	}
 	s.walk.Place = merge
-	s.issue.Phase, s.issue.Hold = phase.Merging, nil
 	holds, err := e.takeMerge(ctx, tx, s, pr, nil)
 	if err != nil {
 		return "", err

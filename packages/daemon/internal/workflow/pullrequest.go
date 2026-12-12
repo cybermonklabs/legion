@@ -1097,7 +1097,7 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // pr, the issue's merge. Only that task walks a merge (plan.Line), so a pull request of a task
 // another task needs never reaches it: its copy never stands in merging.
 //
-// It is the one function where the two conditions of a merged issue's move meet
+// Its take (takeMerge) is the one function where the two conditions of a merged issue's move meet
 // (dispatch://INFRA-5910 D4 and dispatch://INFRA-5580; the second change to land puts them
 // together), in this order. First the set's: while a pull request of the issue's set holds the
 // close (setHolds: a linked one still open, one whose read is still owed, or one whose repository
@@ -1156,22 +1156,23 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// An issue held from merging is awaiting its merge still (awaitsMerge, the one
 	// predicate written over that wait), and the move goes on from the phase itself, so every
-	// row below reads one shape.
+	// row takeMerge writes reads one shape.
 	if !awaitsMerge(s.issue) {
 		return nil, nil
 	}
-	// Only the copy in hand leaves the hold here: the task keeps its place, its merge, which a hold
-	// keeps too (moveTask), and the move below writes the move to verifying or done.
-	s.issue.Phase, s.issue.Hold = phase.Merging, nil
 	return e.takeMerge(ctx, tx, s, pr, applied)
 }
 
-// takeMerge takes the merge pr of s, whose copy stands in merging with no hold and whose task stands
-// at its merge, as closeMerged says: the holds of its set, the wait for this process's boot, the
-// merge the close reads, and the move into verifying or done. It first completes an incomplete
-// merge snapshot from pr (completeSnapshotFromRow), so every reading of the close at this merge
-// reads the merge the close will read.
+// takeMerge takes the merge pr of s, whose task stands at its merge, as closeMerged says: the holds
+// of its set, the wait for this process's boot, the merge the close reads, and the move into
+// verifying or done. It first completes an incomplete merge snapshot from pr
+// (completeSnapshotFromRow), so every reading of the close at this merge reads the merge the close
+// will read.
 func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
+	// Only the copy in hand stands in merging with no hold: the task stands at its merge, which a
+	// hold from merging keeps (moveTask) and stoppedMergeVerifies sets on the walk, and the move
+	// below writes the move to verifying or done.
+	s.issue.Phase, s.issue.Hold = phase.Merging, nil
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
 		return nil, err
 	}

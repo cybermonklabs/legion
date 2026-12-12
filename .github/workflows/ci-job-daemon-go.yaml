@@ -2,13 +2,14 @@ name: CI job daemon-go
 
 # The steps of `.github/workflows/ci.yaml#daemon-go` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: each job's
-# own `if:` reads only its units' presence in `bazel_units`, which skips a unit the tool reached no
-# target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller), and the
-# stamped shape gate's step reads its own unit's (merge-order) the same way. Each of them carries
-# the caller's fail-open term too, a `changes` whose result is not success, which runs every unit
-# whole on all its legs: the legs matrices then list every leg their BAZEL_UNIT names
-# (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
+# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: each test
+# job's own `if:` reads only its units' presence in `bazel_units`, which skips a unit the tool
+# reached no target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller),
+# and the stamped shape gate's step reads its own unit's (merge-order) the same way. Each of them
+# carries the caller's fail-open term too, a `changes` whose result is not success, which runs every
+# unit whole on all its legs: the legs matrices then list every leg their BAZEL_UNIT names
+# (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). The proof
+# job, unit-held-merge-close, reads instead the plan state its producer's legs wrote.
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
 # packages/daemon but the five concurrent ones and the text checks, less the two pure table
@@ -66,7 +67,7 @@ name: CI job daemon-go
 # (//:bun_install_inputs): a change to one skill runs the plugin-pack tests and no test of this
 # job, and a change to bun.lock runs the plugin-pack tests and Stage 1.
 #
-# Each job's last step reports ci-ok for the caller: when that job's own result decides a
+# Each test job's last step reports ci-ok for the caller: when that job's own result decides a
 # merge-group run at the front of the queue, it posts the failing ci-ok at once
 # (.github/actions/ci-ok-report, which says when it posts nothing), as every job of ci.yaml ends,
 # so a failure of one leg does not wait for the others to end.

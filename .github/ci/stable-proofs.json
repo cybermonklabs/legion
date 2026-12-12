@@ -12,6 +12,7 @@
           "TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPass",
           "TestAMergeAloneLeavesAChildHeldWithItsTaskStoppedWhereItStands",
           "TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen",
+          "TestAWorkersDoneLeavesAHeldMergedChildHeld",
           "TestAnArchitectsDoneOnAMergedChildIsSetBack",
           "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge",
           "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge/b_stopped_at_its_review",
