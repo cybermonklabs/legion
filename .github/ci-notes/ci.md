@@ -237,15 +237,13 @@ earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
-actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
-test binary with no race detector — step-models-chain, which compiles that
-package's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests load
+actions/cache/restore: go-daemon (typecheck, daemon-go, step-models-chain, which compiles
+internal/daemon's test binary under the `e2e` tag, pi-legion, and text-checks, whose host-go tests load
 the daemon module with packages.Load against the export data typecheck's vet compiles; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
-envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands,
-and envoy-go-checks, whose script tests run under the setup they had in envoy-go-build's job;
+envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands;
 envoy-go-build's readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go,
 whose Bazel tests start host go builds, the multiprocess job of
 `.github/workflows/dispatch-browser.yaml`, which prepares previous-release builds while its
@@ -2421,8 +2419,9 @@ The guard tests use `testcheckout` for Git access to the real checkout and run o
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
 and infra/scripts/), over fakes. A pull request runs them when Bazel reaches their targets, and
 envoy-go-build's build and checks are held on pull requests.
-The job sets up what they read (Bun, the workspace install, Go and the go-envoy restore), so no
-harness lacks a tool it reads. Each harness is a Bazel target of the job's one unit
+The job sets up what they read (Bun, the workspace install and Go), so no harness lacks a tool it
+reads; it restores no Go cache, since each harness that names go puts a stand-in on PATH
+(.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners). Each harness is a Bazel target of the job's one unit
 (`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
 Bazel" runs the reached ones beside each other and is their verdict. The minter check's harness
 (packages/envoy/infra/scripts/operator-token-minters.test.sh) is one target in eight shards, each
