@@ -111,14 +111,15 @@ func (p membershipProgress) complete() bool {
 }
 
 type membershipAttempt struct {
-	PID             int                `json:"process_pid"`
-	Exit            int                `json:"exit_code"`
-	DurationSeconds float64            `json:"duration_seconds"`
-	Command         []string           `json:"command"`
-	Progress        membershipProgress `json:"committed_progress"`
-	Readback        []string           `json:"readback"`
-	NativeErrors    []string           `json:"native_errors"`
-	ReadbackValid   bool               `json:"readback_valid"`
+	PID             int                        `json:"process_pid"`
+	Exit            int                        `json:"exit_code"`
+	DurationSeconds float64                    `json:"duration_seconds"`
+	Command         []string                   `json:"command"`
+	Progress        membershipProgress         `json:"committed_progress"`
+	Readback        []string                   `json:"readback"`
+	NativeErrors    []string                   `json:"native_errors"`
+	ReadbackValid   bool                       `json:"readback_valid"`
+	Deadline        membershipDeadlineEvidence `json:"whole_command_deadline"`
 }
 type membershipRunning struct {
 	p        *cmdtest.Process
@@ -126,7 +127,7 @@ type membershipRunning struct {
 	app      string
 	proxy    *membershipProxy
 	exit     time.Time
-	deadline *time.Timer
+	deadline *membershipCommandDeadline
 }
 
 func membershipStartMigrate(t *testing.T, inputs, dsn, app string, proxy *membershipProxy) *membershipRunning {
@@ -149,15 +150,15 @@ func membershipStartMigrate(t *testing.T, inputs, dsn, app string, proxy *member
 	r.p = cmdtest.StartThen(t, app, cmd, func() { r.exit = time.Now() })
 	// This is the existing command's external whole-command timeout. Its signal
 	// reaches the actual released entry point. A later phase never resets it.
-	r.deadline = time.AfterFunc(1800*time.Second, func() { _ = cmd.Process.Signal(syscall.SIGTERM) })
-	t.Cleanup(func() { r.deadline.Stop() })
+	r.deadline = membershipArmDeadline(r.start, func() error { return cmd.Process.Signal(syscall.SIGTERM) })
+	t.Cleanup(func() { r.deadline.stop() })
 	return r
 }
 func (r *membershipRunning) finish(t *testing.T, db *pgx.Conn) membershipAttempt {
 	t.Helper()
 	r.p.WaitExit(t, "actual migrate command result")
-	r.deadline.Stop()
-	a := membershipAttempt{PID: r.p.Cmd.Process.Pid, Exit: r.p.Cmd.ProcessState.ExitCode(), DurationSeconds: r.exit.Sub(r.start).Seconds(), Command: []string{r.p.Cmd.Path, "migrate"}, Progress: membershipRead(t, db)}
+	deadline := r.deadline.stop()
+	a := membershipAttempt{PID: r.p.Cmd.Process.Pid, Exit: r.p.Cmd.ProcessState.ExitCode(), DurationSeconds: r.exit.Sub(r.start).Seconds(), Command: []string{r.p.Cmd.Path, "migrate"}, Progress: membershipRead(t, db), Deadline: deadline}
 	a.Readback, a.NativeErrors = membershipCollectReadback(r.p.Output.String())
 	a.ReadbackValid = membershipReadbackValid(a)
 	return a

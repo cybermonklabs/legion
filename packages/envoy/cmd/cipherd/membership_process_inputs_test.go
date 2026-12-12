@@ -59,6 +59,8 @@ func membershipMutations() []membershipMutation {
 		{"fresh-boot-delayed-marker", membershipCreatingFile, membershipCurrentMarker, "", []string{"fresh-boot/schema-before-concurrent"}},
 		{"fresh-boot-extra-probe", page, "candidates, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)", "var probed bool; if err := tx.QueryRow(ctx, `select exists(select 1 from pending_membership_generations where generation=pending_membership_version() and ready)`).Scan(&probed); err != nil { return nil, \"\", err }; candidates, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)", []string{"fresh-boot/unready-trace"}},
 		{"fresh-boot-cached-fallback", page, "if !ready {", "if !ready || pendingFallbackCached.Load() { pendingFallbackCached.Store(true)", []string{"fresh-boot/same-process-activation"}},
+		{"early-active-trigger", membershipCreatingFile, membershipCreatingFileTail, membershipCreatingFileTail + "\nselect pending_membership_install_entries();\n", []string{membershipAfterGrantsRow}},
+		{"first-cutover-only", runner, membershipActiveInstallBlock, "", []string{membershipAlreadyTrackingRow}},
 	}
 }
 
@@ -69,6 +71,29 @@ const membershipCreatingFile = "internal/cipher/store/migrations/20261210223843_
 // membershipCurrentMarker is the creating file's insert of the incomplete current marker.
 const membershipCurrentMarker = "insert into pending_membership_generations(generation) values (2);"
 
+const membershipCreatingFileTail = "    execute format('revoke all privileges on function %I.%s from public',tables_schema,signature);\n  end loop;\nend\n$$;"
+
+// Move, rather than copy, the phase install into the first tracking cutover.
+// The ready fast path and an inherited tracking generation then both skip it.
+const membershipActiveInstallBlock = `	err = pendingMembershipTx(ctx, run, conn, stage, func(tx pgx.Tx) error {
+		var installed bool
+		if err := tx.QueryRow(ctx, ` + "`select exists(select 1 from pg_trigger\n   where tgrelid='pending_memberships'::regclass and tgname='pending_membership_entry' and not tgisinternal\n    and tgenabled in ('O','A'))`" + `).Scan(&installed); err != nil {
+			return err
+		}
+		if installed {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, ` + "`lock table pending_memberships in share row exclusive mode nowait`" + `); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, ` + "`select pending_membership_install_entries()`" + `)
+		return err
+	})
+	if err != nil {
+		return report, err
+	}
+`
+
 // Every edit, including the second half of a causal control, has its own unique
 // checked source anchor. The smoke test and builder use this same list. An edit with
 // no anchor creates its file, which the candidate must not hold.
@@ -76,8 +101,7 @@ func (m membershipMutation) edits() []membershipMutation {
 	edits := []membershipMutation{m}
 	switch m.label {
 	case "early-seed-trigger":
-		const tail = "    execute format('revoke all privileges on function %I.%s from public',tables_schema,signature);\n  end loop;\nend\n$$;"
-		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: tail, after: tail + "\nselect pending_membership_install_seed();\n"})
+		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: membershipCreatingFileTail, after: membershipCreatingFileTail + "\nselect pending_membership_install_seed();\n"})
 	case "stale-backfill":
 		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: "from pending_membership_derive($1::text[]) d where a.record_id=d.record_id", after: "from membership_stale d where a.record_id=d.record_id and a.record_id=any($1::text[])"})
 	case "explicit-unready-page":
@@ -94,6 +118,10 @@ func (m membershipMutation) edits() []membershipMutation {
 		edits = append(edits,
 			membershipMutation{label: m.label, path: m.path, before: "\t\"strings\"\n", after: "\t\"strings\"\n\t\"sync/atomic\"\n"},
 			membershipMutation{label: m.label, path: m.path, before: "type pendingScan struct {", after: "var pendingFallbackCached atomic.Bool\n\ntype pendingScan struct {"})
+	case "first-cutover-only":
+		const cutover = "if _, err := tx.Exec(ctx, `select pending_membership_install_tracking()`); err != nil {"
+		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: cutover,
+			after: "if _, err := tx.Exec(ctx, `select pending_membership_install_entries()`); err != nil { return err }; " + cutover})
 	}
 	return edits
 }
