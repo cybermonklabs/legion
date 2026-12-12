@@ -34,6 +34,8 @@ var repoColumnsThePassNeverWrites = map[string]string{
 		"(20261117100002, 20261117100019), store a project's key there, not a repository",
 	"spec_sources.repo": "a project's spec source, spelled as its repository mapping (repo_projects.repo) " +
 		"spells it, which the pass never writes either; only the project's spec-source routes read it",
+	"merge_group_cancel_calls.repo":   mergeGroupCancelRepository,
+	"merge_group_cancel_events.repo":  mergeGroupCancelRepository,
 	"merge_window_merge_groups.repo":  mergeWindowRepository,
 	"merge_window_passes.repo":        mergeWindowRepository,
 	"merge_window_post_attempts.repo": mergeWindowRepository,
@@ -50,6 +52,15 @@ var repoColumnsThePassNeverWrites = map[string]string{
 const mergeWindowRepository = "the merge window's record of a repository, under the name " +
 	"DISPATCH_MERGE_WINDOW_REPOS gives it, which the window reads and writes by that name alone: a rename " +
 	"is a change of that setting, and no statement reads a row under a name the setting no longer gives"
+
+// mergeGroupCancelRepository is the reason of the merge-group cancel's two tables
+// (20261206044103_merge_group_cancel): each names a repository as an entry of
+// DISPATCH_MERGE_GROUP_CANCELS names it, and the cancel reads and writes it by that name.
+const mergeGroupCancelRepository = "the merge-group cancel's record of a repository, under the name " +
+	"DISPATCH_MERGE_GROUP_CANCELS gives it: the intake records each event under its entry's name, the worker " +
+	"acts on an event only while an entry names its repository and workflow and hands off any other, and " +
+	"each force-cancel's row is read by its event's repository. A rename is a change of that setting, and " +
+	"the record is kept 72 hours (cancel.Retention)"
 
 // TestEveryRepositoryColumnIsAFieldOfThePass reads the migrated schema, not a list: each text or
 // text[] column of a table of the public schema whose name is repo, or ends in _repo, _repos or

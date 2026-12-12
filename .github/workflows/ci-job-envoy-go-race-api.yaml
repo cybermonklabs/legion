@@ -2,19 +2,22 @@ name: CI job envoy-go-race-api
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-race-api` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the legs'
-# own `if:` reads only their unit's presence in `bazel_units`, which lists it when the answer
-# reached a target of it or runs the job whole; a call whose answer leaves it out skips the legs
-# (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
-# The fixed-name check-states job carries no `if:`: the caller's selection alone runs it, and it
-# runs its complete proof unit.
+# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the `if:`
+# of each job that runs a unit reads that unit's presence in `bazel_units`
+# (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller), and the legs'
+# `if:` also holds them back on a pull request. The caller runs when either unit is selected, so a
+# run can list one unit and not the other.
+# The fixed-name check-states job runs the unit the catalog marks whole_once_selected: reach
+# selects it as it selects any unit, and once selected it runs every target it declares, not the
+# reached subset. .github/ci/pull-request-held-back.json holds the legs back on a pull request and
+# admits that job.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -52,11 +55,12 @@ jobs:
   # group, the package's own api_test the rest), so a test added later lands in api_test with no
   # edit (.github/ci-notes/ci-job-envoy-go-race-api.md says how the groups were cut, and
   # .github/ci-notes/ci-job-daemon-go.md gives the rules they keep).
-  # ci-ok reads the legs through ci.yaml's envoy-go-race-api, which calls this file.
+  # ci-ok reads the legs through ci.yaml's envoy-go-race-api, which calls this file. On a pull
+  # request they are held back (.github/ci/pull-request-held-back.json), and the merge queue runs them.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
   envoy-go-race-api-legs:
     name: envoy-go-race-api (share ${{ matrix.leg }})
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['legs'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['legs'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
       # One leg's failure leaves the others running, so each reports its own tests.
@@ -95,12 +99,7 @@ jobs:
       # internal/dispatch/api/contract_test.go) and skip without; a skip is a pass, so without this
       # variable they never run under the race detector.
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go-race-api/legs[3]
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/dispatch/api:api_group1_test
-        //packages/envoy/internal/dispatch/api:api_group2_test
-        //packages/envoy/internal/dispatch/api:api_test
-        //.github/ci/jobs:envoy-go-race-api_steps
+      CONFIGURED_GROUP: envoy-go-race-api/legs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -226,8 +225,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
-          startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=4200
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
@@ -300,14 +297,19 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
+  # A ci_check names this job. Reach selects its unit as it selects any unit, and the catalog's
+  # whole_once_selected runs the selected unit's every target, not its reached subset. The legs
+  # still run each of its tests too: its one target is a part of api_test and skips none of them.
+  # On a pull request the policy holds the legs back and admits this job.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-check-states-tests-run-in-a-job-of-their-own
   envoy-go-race-api-check-states:
     name: envoy-go-race-api (check states)
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['check-states'] != null
     runs-on: ubuntu-24.04-arm
     # The eleven tests took 71.0 s under race with a disposable Postgres. A cold Bazel command
-    # (compile plus test) took 432.971 s in a two-CPU build Job. The conservative test ceiling
-    # is 30 minutes. The job ceiling is 45 minutes (the cap for new jobs), including setup and
-    # compilation.
+    # (compile plus test) took 432.971 s in a two-CPU build Job. The conservative test ceiling,
+    # the catalog's --test_timeout=1800, is 30 minutes. The job ceiling is 45 minutes (the cap for
+    # new jobs), including setup and compilation.
     timeout-minutes: 45
     services:
       postgres:
@@ -330,8 +332,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go-race-api/check-states
-      BAZEL_TARGETS: //packages/envoy/internal/dispatch/api:api_check_states_test
+      CONFIGURED_GROUP: envoy-go-race-api/check-states
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -373,9 +374,6 @@ jobs:
           job: envoy-go-race-api
           changes: ${{ inputs.ci-ok-changes }}
           unit: check-states
-          whole-unit: 'true'
-          startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

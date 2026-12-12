@@ -33,6 +33,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Prebuilt public inputs](docs/claude-backend-tmux.md#prebuilt-public-inputs)
 
+## [role-profile-tmux.sh](docs/role-profile-tmux.md)
+
 ## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)
 
 ### [Real Claude browser checks](docs/dispatch-live-stop.md#real-claude-browser-checks)
@@ -61,6 +63,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [issue-pod-start-small-kind.sh](docs/issue-pod-start-small-kind.md#issue-pod-start-small-kindsh)
 
+## [role-profile-kind.sh](docs/role-profile-kind.md)
+
+## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
+
 ## [tar-pin.sh](docs/tar-pin.md)
 
 ## [dispatch-claimant-delivery.sh](docs/dispatch-claimant-delivery.md)
@@ -82,6 +88,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [check-states-publish.sh](docs/check-states-publish.md)
 
 ## [check-states.sh](docs/check-states.md)
+
+## [typed-block-parity.sh](docs/typed-block-parity.md)
 
 ## [child-adoption.sh](docs/child-adoption.md)
 
@@ -118,6 +126,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [busy-relaunch-delivery.sh](docs/busy-relaunch-delivery.md)
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
+
+## [mode-switch.sh](docs/mode-switch.md)
+
+## [stalled-work.sh](docs/stalled-work.md)
 
 ## [handoff-records.sh](docs/handoff-records.md)
 
@@ -269,9 +281,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/kind-sandbox.sh](docs/lib/kind-sandbox.md)
 
+## [lib/repository-head.sh](docs/lib/repository-head.md)
+
+## [lib/role-profile-controls.sh](docs/lib/role-profile-controls.md)
+
 ## [lib/live-daemon-proof.sh](docs/lib/live-daemon-proof.md)
 
 ## [lib/live-rig.sh](docs/lib/live-rig.md)
+
+## [lib/controller-rig.sh](docs/lib/controller-rig.md)
 
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
