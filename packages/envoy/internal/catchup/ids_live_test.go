@@ -39,12 +39,12 @@ func derivedIDs(t *testing.T, sid, ctx string, kind listenerwire.CatchupContextR
 
 // Every record kind catch-up writes stores, and carries no Nats-Msg-Id, although a session has
 // first stored a message in ENVOY_NOTIFICATIONS under each id a derived-id writer would give it
-// (derivedIDs): the test writer stores those messages on the session's direct subject, which a
-// session's send reaches, before each of catch-up's writes. The inventory walks the closed list of
-// context record kinds and fails for a kind catch-up writes that has no row here; it walks only
-// the context record kinds catch-up writes, so the owner's retirement, which fan-out writes and
-// catch-up never does, has none. The dead-letter record is a record type of its own, not a kind of
-// this list, and its rows are the dead-letter intake's.
+// (derivedIDs, derivedLetterIDs): the test writer stores those messages on the session's direct
+// subject, which a session's send reaches, before each of catch-up's writes. The inventory walks
+// the closed list of context record kinds and fails for a kind catch-up writes that has no row
+// here; it walks only the context record kinds catch-up writes, so the owner's retirement, which
+// fan-out writes and catch-up never does, has none. The dead-letter record, a record type of its
+// own beside that list, is the inventory's last row.
 func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -99,6 +99,83 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 		if ids := msg.Header.Values(jetstream.MsgIDHeader); len(ids) != 0 {
 			t.Errorf("the %s record carries the Nats-Msg-Id %v, want none", kind, ids)
 		}
+	}
+
+	letters := r.contextOf(1, rigSession, 1)
+	seq, digest := r.letterCopy(letters.ctx, "", "a refused message")
+	request := refusal(seq)
+	for _, taken := range derivedLetterIDs(t, letters, request, digest) {
+		r.writer.NotificationUnderID(direct, taken, []byte(`{"taken":"`+taken+`"}`))
+	}
+	letterSeq := letters.deadLettered(request)
+	msg, err := bus.NextBySubject(testnats.Context(t), r.js, bus.Stream, letters.deadLetterSubject(), letterSeq)
+	if errors.Is(err, jetstream.ErrMsgNotFound) || err == nil && msg.Sequence != letterSeq {
+		t.Fatalf("the dead letter was answered with the sequence %d, which holds no record of %s: its record was lost", letterSeq, letters.deadLetterSubject())
+	}
+	if err != nil {
+		t.Fatalf("read the dead letter at %d: %v", letterSeq, err)
+	}
+	if record, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRecord](msg.Data); err != nil || record.PublicationDigest != digest || record.MailboxSeq != seq {
+		t.Errorf("the record at %d is %+v (%v), want the dead letter of the copy %s at %d", letterSeq, record, err, digest, seq)
+	}
+	if ids := msg.Header.Values(jetstream.MsgIDHeader); len(ids) != 0 {
+		t.Errorf("the dead letter carries the Nats-Msg-Id %v, want none", ids)
+	}
+}
+
+// derivedLetterIDs are the Nats-Msg-Id values a writer that derives a dead letter's id from what
+// it names would set for the dead letter request asks of context c, of the copy whose publication
+// digest is digest: the request's id, the copy's mailbox sequence and digest, and the notice's
+// dedupe key, each of which the session that sends the request knows.
+func derivedLetterIDs(t *testing.T, c *contextClient, request listenerwire.CatchupDeadLetterRequest, digest string) []string {
+	t.Helper()
+	subject := c.deadLetterSubject()
+	seq := native.FormatSequence(request.MailboxSeq)
+	return []string{
+		request.RequestID,
+		c.sid + "." + c.ctx + "." + request.RequestID,
+		string(listenerwire.CatchupVerbDeadLetter) + "." + c.sid + "." + c.ctx + "." + request.RequestID,
+		subject + "." + request.RequestID,
+		digest,
+		c.sid + "." + c.ctx + "." + digest,
+		subject + "." + digest,
+		c.sid + "." + c.ctx + "." + seq,
+		subject + "." + seq,
+		c.letterKey(digest),
+	}
+}
+
+// A dead letter whose store acknowledgement is dropped is resolved by reading the subject: the
+// replica's proxy holds back the acknowledgement of the dead letter's publish, so the service
+// reads the dead-letter subject, finds its record by the copy's publication digest, and answers
+// it; the subject holds that one record, the replica published one record on it, and the sender
+// holds one notice.
+func TestADroppedDeadLetterAcknowledgementIsResolvedByReadingTheSubject(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	next := r.streamInfo(bus.Stream).State.LastSeq + 1
+	dropped := a.proxy.WithholdPublishAck(bus.Stream, next)
+	t.Cleanup(dropped.Release)
+	recordSeq := c.deadLettered(refusal(seq))
+	select {
+	case <-dropped.Held():
+	default:
+		t.Fatalf("the dead letter's acknowledgement at %d was not held back, so nothing was dropped", next)
+	}
+	if recordSeq != next {
+		t.Errorf("the dead letter was answered with the sequence %d, want its record's %d", recordSeq, next)
+	}
+	letters := c.deadLetters()
+	if len(letters) != 1 || letters[0].seq != next || letters[0].record.PublicationDigest != digest {
+		t.Errorf("the dead-letter subject holds %+v, want one record of %s at %d", letters, digest, next)
+	}
+	if n := a.count(t, c.deadLetterSubject()); n != 1 {
+		t.Errorf("the replica published %d times on %s during the dead letter, want one record", n, c.deadLetterSubject())
+	}
+	if len(letters) == 1 {
+		c.oneNotice("the notice of the dead letter whose acknowledgement was dropped", letterNotice, letters[0])
 	}
 }
 

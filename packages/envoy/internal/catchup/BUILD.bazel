@@ -3,7 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "catchup",
     srcs = [
+        "budget.go",
         "contexts.go",
+        "deadletter.go",
         "endpoints.go",
         "hooks.go",
         "merged.go",
@@ -22,9 +24,11 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/routing",
+        "//packages/envoy/internal/senderbudget",
         "//packages/envoy/internal/serviceboot",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -43,6 +47,7 @@ go_test(
     srcs = [
         "contexts_live_test.go",
         "daemonread_live_test.go",
+        "deadletter_live_test.go",
         "endpoints_live_test.go",
         "export_test.go",
         "frames_live_test.go",

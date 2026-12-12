@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -122,6 +123,13 @@ type Service struct {
 	// transferKeyMissing counts the registrations of a moved session refused transfer_pending
 	// because its transfer key is missing or names another transfer: the transfer gate's alert.
 	transferKeyMissing *metrics.Counter
+	// noticeNonceTaken counts the dead letters whose notice's publish was answered as a duplicate
+	// of another message, under the nonce their record held, and which were stored again under a
+	// new nonce.
+	noticeNonceTaken *metrics.Counter
+	// reservationsDropped counts the open reservations the reserve endpoint's reservations dropped
+	// to keep a sender's budget record within senderbudget.MaxOpenReservations.
+	reservationsDropped *metrics.Counter
 
 	// Start sets each of these before it serves the endpoints and starts the puller, and none
 	// changes after.
@@ -135,6 +143,9 @@ type Service struct {
 	mailboxes     jetstream.Stream
 	notifications jetstream.Stream
 	requests      jetstream.Consumer
+	// budget is the sender budget the reserve and settle endpoints draw on, on js, of the
+	// Settings' rate and burst.
+	budget *senderbudget.Budget
 
 	mu       sync.Mutex
 	health   listenerwire.Health
@@ -191,6 +202,8 @@ func New(cfg Config) (*Service, error) {
 	s.answersGivenUp = s.registry.NewCounter("envoy_catchup_answers_given_up_total", "Catch-up answers not published within the minute after their reads, and given up.")
 	s.copiesRefused = s.registry.NewCounter("envoy_catchup_copies_refused_total", "Stored mailbox items the frame builder refused, which no catch-up frame carries.")
 	s.transferKeyMissing = s.registry.NewCounter("envoy_catchup_transfer_key_missing_total", "Registrations of a moved session refused transfer_pending because its transfer key is missing or names another transfer than its newest move from legacy to native.")
+	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
+	s.reservationsDropped = s.registry.NewCounter("envoy_catchup_sender_reservations_dropped_total", "Open sender reservations dropped, oldest first, to keep a sender's budget record within its bound; each dropped charge stays spent.")
 	return s, nil
 }
 
@@ -258,6 +271,11 @@ func (s *Service) start(ctx context.Context) error {
 		return fmt.Errorf("open JetStream on the storage connection: %w", err)
 	}
 	s.js = js
+	budget, err := senderbudget.New(js, senderbudget.Limit{PerMinute: s.settings.SenderMessagesPerMinute, Burst: s.settings.SenderMessageBurst}, s.now)
+	if err != nil {
+		return &startRefusal{err}
+	}
+	s.budget = budget
 	if err := s.awaitStores(ctx, js, store); err != nil {
 		return err
 	}

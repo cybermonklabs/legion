@@ -42,6 +42,8 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts and serves the stored reads; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
 
+- `internal/senderbudget`: the sender budget every path that sends for an agent session draws on, today's rate, burst, scope and refunds kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; catch-up's reserve and settle endpoints serve it.
+
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
   `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames and receipt answers), which import the standard library alone;

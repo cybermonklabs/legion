@@ -39,10 +39,16 @@ type hooks struct {
 	// again, still finding nothing, with the subject it reads: from here only a notification
 	// wakes it before its wait ends.
 	readSubscribed func(ctx context.Context, subject string)
-	// recordWriting is called before each conditional write of a context record, after the reads
-	// the write is conditional on, with the record's subject: a write stored here lands after those
-	// reads, so the service's write is refused and decides again on it.
+	// recordWriting is called before each conditional write of a context record or a dead-letter
+	// record, after the reads the write is conditional on, with the record's subject: a write
+	// stored here lands after those reads, so the service's write is refused and decides again on
+	// it.
 	recordWriting func(ctx context.Context, subject string)
+	// noticePublishing is called once a dead-letter record that names a notice is durable, before
+	// the service publishes the notice under the nonce that record holds, with the dead-letter
+	// subject: a message stored here under that nonce is one the notice's publish is answered as a
+	// duplicate of.
+	noticePublishing func(ctx context.Context, subject string)
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
@@ -93,5 +99,11 @@ func (h hooks) readNotifiedOnly(ctx context.Context, subject string) {
 func (h hooks) recordWrites(ctx context.Context, subject string) {
 	if h.recordWriting != nil {
 		h.recordWriting(ctx, subject)
+	}
+}
+
+func (h hooks) noticeDue(ctx context.Context, subject string) {
+	if h.noticePublishing != nil {
+		h.noticePublishing(ctx, subject)
 	}
 }

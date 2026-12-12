@@ -3,6 +3,7 @@
 package catchuptest
 
 import (
+	"cmp"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -60,6 +61,9 @@ type SessionCopy struct {
 	OriginSubject string
 	// SourceSeq is the source's sequence in ENVOY_NOTIFICATIONS, Envoy-Source-Seq; 0 for 1.
 	SourceSeq uint64
+	// Sender is the source's stated sender, which its publication digest takes; empty for
+	// "ses_catchup_sender". A copy whose body is an envelope names it as sender.session_id.
+	Sender string
 	// SessionContexts are the contexts of the session that fan-out copied the source to, which the
 	// copy's Envoy-Session-Contexts names; empty for the copy's own context alone.
 	SessionContexts []string
@@ -101,7 +105,7 @@ func (w *Writer) SessionCopy(c SessionCopy) uint64 {
 		SourceSubject:   origin,
 		SourceStreamID:  "source-" + id.New(),
 		SourceSeq:       max(c.SourceSeq, 1),
-		Sender:          "ses_catchup_sender",
+		Sender:          cmp.Or(c.Sender, "ses_catchup_sender"),
 		PublicationID:   native.MsgIDPublicationID(id.New()),
 		OriginProject:   project,
 		MailboxSubject:  mailbox,
@@ -283,6 +287,22 @@ func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	data, err := listenerwire.EncodeCatchup(r)
 	if err != nil {
 		w.t.Fatalf("encode a context record: %v", err)
+	}
+	return w.store(&natsgo.Msg{Subject: subject, Data: data})
+}
+
+// DeadLetterRecord stores r on its context's dead-letter subject of ENVOY_NOTIFICATIONS
+// (native.DeadLetterSubject), as the catch-up service stores a dead letter, and returns the
+// sequence the stream stored it at.
+func (w *Writer) DeadLetterRecord(r listenerwire.CatchupDeadLetterRecord) uint64 {
+	w.t.Helper()
+	subject, err := native.DeadLetterSubject(r.RecipientSessionID, r.RecipientContextID)
+	if err != nil {
+		w.t.Fatalf("the subject of a dead letter: %v", err)
+	}
+	data, err := listenerwire.EncodeCatchup(r)
+	if err != nil {
+		w.t.Fatalf("encode a dead letter: %v", err)
 	}
 	return w.store(&natsgo.Msg{Subject: subject, Data: data})
 }

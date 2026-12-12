@@ -45,12 +45,12 @@ type answering[Req, Ans listenerwire.CatchupWireType] struct {
 //
 // The tail check (serveTail), the catch-up request's store in the work queue (serveCatchup), the
 // contexts' registration, follow, unfollow and retirement (serveRegister, serveFollow,
-// serveUnfollow, serveRetire), the stored read (serveStoredRead) and the daemon's read
+// serveUnfollow, serveRetire), the dead letter (serveDeadLetter), the sender budget's reserve and
+// settle (serveReserve, serveSettle), the stored read (serveStoredRead) and the daemon's read
 // (serveDaemonRead) are served. The three read endpoints share one handler (reads), so a read that
 // matches two of their subjects is answered alike by either, and a read of a kind the closed list
-// does not hold is refused bad_request. Each other endpoint answers every request of its own type
-// unavailable with the one-second retry (unavailable), and the library asks again: the dead letter,
-// the sender budget's reserve and settle, and the replay.
+// does not hold is refused bad_request. The replay answers every request unavailable with the
+// one-second retry (unavailable), and the library asks again.
 func (s *Service) endpoints() []endpoint {
 	tail := answering[listenerwire.CatchupTailRequest, listenerwire.CatchupTailAnswer]{
 		requestID: func(r listenerwire.CatchupTailRequest) string { return r.RequestID },
@@ -137,9 +137,9 @@ func (s *Service) endpoints() []endpoint {
 		session(listenerwire.CatchupVerbFollow, handler(follow, s.serveFollow)),
 		session(listenerwire.CatchupVerbUnfollow, handler(unfollow, s.serveUnfollow)),
 		session(listenerwire.CatchupVerbRetire, handler(retire, s.serveRetire)),
-		session(listenerwire.CatchupVerbDeadLetter, handler(deadLetter, unavailable(deadLetter))),
-		session(listenerwire.CatchupVerbReserve, handler(reserve, unavailable(reserve))),
-		session(listenerwire.CatchupVerbSettle, handler(settle, unavailable(settle))),
+		session(listenerwire.CatchupVerbDeadLetter, handler(deadLetter, s.serveDeadLetter)),
+		session(listenerwire.CatchupVerbReserve, handler(reserve, s.serveReserve)),
+		session(listenerwire.CatchupVerbSettle, handler(settle, s.serveSettle)),
 		session(listenerwire.CatchupVerbRead, read),
 		{
 			name:    "daemon-read",

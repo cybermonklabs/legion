@@ -1163,6 +1163,7 @@ filegroup(
         "//packages/envoy/internal/roles:all_files",
         "//packages/envoy/internal/routing:all_files",
         "//packages/envoy/internal/runnerlog:all_files",
+        "//packages/envoy/internal/senderbudget:all_files",
         "//packages/envoy/internal/serverwait:all_files",
         "//packages/envoy/internal/serviceboot:all_files",
         "//packages/envoy/internal/session:all_files",
