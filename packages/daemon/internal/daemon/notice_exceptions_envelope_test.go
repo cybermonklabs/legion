@@ -18,9 +18,9 @@ import (
 // message Dispatch's API sent for a route to a role was sent for) and the holder epoch a role
 // frame carries - `holder_epoch` alone, or beside the `holder_generation` a role lease's writer
 // adds (the pair) - are ignored: each report is answered as the same report without them, and
-// rehold orders no epochs. No row reaches the outbox's database: a report from another source and
-// one naming a reason this daemon does not know are refused naming the event, and a report of a
-// publish the listener refused for want of a holder is logged at debug.
+// rehold orders no epochs. No row reaches the outbox's database: a report from another source is
+// refused naming the event, one naming a reason this daemon does not know is logged with that
+// reason, and a report of a publish the listener refused for want of a holder is logged at debug.
 func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -37,7 +37,7 @@ func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *tes
 		wantLog string
 	}{
 		{name: "a report from another source", report: report("delivery_failed"), source: "agent", wantErr: `envelope "evt-role-field" from source "agent"`},
-		{name: "a reason this daemon does not know", report: report("a_later_reason"), wantErr: `exception evt-role-field names reason "a_later_reason"`},
+		{name: "a reason this daemon does not know", report: report("a_later_reason"), wantLog: "reason=a_later_reason"},
 		{name: "a publish the listener refused for want of a holder", report: report("unclaimed"), wantLog: "outbox notice not re-held: the listener refused its publish"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

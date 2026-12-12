@@ -290,14 +290,15 @@ func TestAReportThatIsNotAFailedNoticeForwardChangesNothing(t *testing.T) {
 // this is routine rather than exceptional: the row was answered 404 and is still held, retrying on
 // its own backoff, so the report queues no copy — which would send the notice twice — and raises no
 // error, since calling a well-formed report malformed would log one ERROR per refusal on the lane
-// an operator watches for real re-hold failures. Every other reason is still refused.
+// an operator watches for real re-hold failures. A reason this daemon does not know queues nothing
+// either and raises no error, and is the one of them logged above debug.
 func TestAReportOfAPublishTheListenerRefusedQueuesNothingAndIsNoError(t *testing.T) {
 	t.Parallel()
 	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
 	topic := "notifications.role.legion-legion-legion-1-architect"
 	for _, tc := range []struct {
 		name, reason, recipient string
-		refused                 bool
+		quiet                   bool
 	}{
 		{"a role nothing claims", "unclaimed", "", true},
 		{"a claim whose holder is no longer live", "holder_lapsed", "ses_lapsed", true},
@@ -314,12 +315,8 @@ func TestAReportOfAPublishTheListenerRefusedQueuesNothingAndIsNoError(t *testing
 				supervisor: sup, project: "legion", now: time.Now}
 			report := laneReport{"evt-refused", tc.reason, topic, "pr-blocked on LEGION-2", notice, "legion-outbox:7", tc.recipient}
 
-			err := runner.rehold(context.Background(), report.envelope(t))
-			if tc.refused && err != nil {
+			if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 				t.Fatalf("rehold a %s report = %v, want no error", tc.reason, err)
-			}
-			if !tc.refused && err == nil {
-				t.Fatalf("rehold a %s report = nil, want it refused as malformed", tc.reason)
 			}
 			if got := queuedNotices(t, pool); len(got) != 0 {
 				t.Fatalf("queued %v after a %s report, want nothing: its row retries on its own", got, tc.reason)
@@ -327,8 +324,11 @@ func TestAReportOfAPublishTheListenerRefusedQueuesNothingAndIsNoError(t *testing
 			// The handler is at slog's default Info level, so the quiet branch's debug line is the only
 			// thing it may say: any louder line, a WARN included, is one every few hundred
 			// milliseconds at hundreds of unheld roles, about a state the executor already handles.
-			if tc.refused && logged.Len() != 0 {
+			if tc.quiet && logged.Len() != 0 {
 				t.Fatalf("a %s report logged at Info or above, want nothing:\n%s", tc.reason, logged.String())
+			}
+			if !tc.quiet && strings.Count(logged.String(), "reason="+tc.reason) != 1 {
+				t.Fatalf("a %s report logged %q, want one line naming its reason", tc.reason, logged.String())
 			}
 		})
 	}

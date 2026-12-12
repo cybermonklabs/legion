@@ -1304,8 +1304,8 @@ func TestADispatchIssueDeployedEventIsNoFact(t *testing.T) {
 
 // The daemon opens no durable on Dispatch's announcement that every server process serves a build
 // (notifications.dispatch.server.started): no build wakes a production check any more, so the
-// subject is nobody's. A boot opens the Dispatch, GitHub and listener-wake durables and no
-// fourth; the durable an older daemon opened on it is deleted at each start
+// subject is nobody's. A boot opens the Dispatch, GitHub, listener-wake and stored-notice durables
+// and no fifth; the durable an older daemon opened on it is deleted at each start
 // (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
 func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 	t.Parallel()
@@ -1316,7 +1316,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	want := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project)}
+	want := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project), keptConsumerName(spec.Project)}
 	if got := lagNames(consumers.Lag(context.Background())); !slices.Equal(got, want) {
 		t.Fatalf("the boot's consumers = %q, want %q", got, want)
 	}

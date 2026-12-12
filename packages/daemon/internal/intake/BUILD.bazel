@@ -40,10 +40,12 @@ go_library(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/natsversion",
         "//packages/envoy/steprecord",
         "//packages/envoy/subjectforms",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_sync//errgroup",
     ],
@@ -89,6 +91,7 @@ go_test(
         "hash_gate_test.go",
         "head_repository_test.go",
         "intake_test.go",
+        "kept_notices_test.go",
         "label_setter_test.go",
         "lag_test.go",
         "legacy_subjects_test.go",
@@ -128,6 +131,7 @@ go_test(
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+        "//packages/contracts:files_fixtures_role_notices_any",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
@@ -165,6 +169,7 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workflow",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
