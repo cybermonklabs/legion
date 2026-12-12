@@ -56,12 +56,19 @@ func awaitCopies(t *testing.T, js natsgo.JetStreamContext, streams []string) {
 // recipient.
 //
 // On a three-server hub, sessions register and hold a cursor, the highest sequence they wrote;
-// two servers stop, their stores are removed, and they start again empty. nats-server 2.15.3
-// counts an empty server's vote only once every server's vote is in, so the survivor, the one copy
-// with a log, leads the meta group and every stream's group again once both are up, and they take
-// its copies, until every stream has its three copies again. New writes then pass every cursor.
-// The rig's listener is connected to the survivor alone, which runs
-// throughout, so its copy holds every acknowledged message and this recovery loses none; the
+// two servers stop, their stores are removed, and they start again empty. In nats-server 2.15.3 a
+// wiped server sees a stream's assignment through the meta group's catch-up, which keeps the
+// group's preferred peer (setStreamAssignmentCatchup), and a preferred peer with an empty log
+// campaigns at once and counts the other empty server's vote, so two wiped servers started beside
+// a survivor that never restarted can elect a stream's leader with an empty log, which the
+// survivor follows. A server that recovers its own assignments clears the preferred peer
+// (setStreamAssignmentRecovering), so the survivor stops and starts again on its kept store before
+// both empty servers start, as the recovery mode's pod delete restarts it in production
+// (envoy-infra hold set --recovery). The survivor, the one copy with a log, then leads the meta
+// group and every stream's group again once both are up, and they take its copies, until every
+// stream has its three copies again. New writes then pass every cursor.
+// The rig's listener is connected to the survivor alone and reconnects after the restart; the
+// survivor's copy holds every acknowledged message, so this recovery loses none; the
 // listener's answer to a resume depends on the stream's id and last sequence, which is all a lossy
 // recovery changes it reads. The control, before the new epoch, is a resume naming the old id and
 // a cursor below the stream's end, which reads no gap: the listener cannot tell such a stream from
@@ -121,8 +128,20 @@ func TestANewEpochAfterALossyQuorumRecoveryIsAnsweredAsAGap(t *testing.T) {
 			t.Fatalf("remove the store of %s: %v", server.Name(), err)
 		}
 	}
+	// The survivor restarts on its kept store before either empty server starts, as the recovery
+	// mode's pod delete restarts it in production, so it clears each group's preferred peer.
+	survivor.Stop(t)
+	survivor.Start(t)
 	for _, server := range lost {
 		server.Start(t)
+	}
+	// testnats.Connect never reconnects, so the survivor's stop closed admin. Its replacement waits
+	// for JetStream to answer an account info, which needs a meta leader, so it is dialled only
+	// once both lost servers have started.
+	admin = testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	if js, err = admin.JetStream(testnats.MaxWait(t)); err != nil {
+		t.Fatalf("open JetStream on the restarted survivor: %v", err)
 	}
 	awaitCopies(t, js, streams)
 
