@@ -282,8 +282,9 @@ nothing is delivered. JetStream's view can. From the deploy, run
 `bash scripts/e2e/consumer-lag-sample.sh --until <start + 24h> --out <file> -- <legion state arguments>`,
 which appends one line a minute with `legion state --json`'s `daemon.project`, `daemon.startedAt`,
 `daemon.boots` and each consumer's `name`, `waiting`, `oldestAgeSeconds`, `stalled` and
-`unavailable`, or `{at, error}` when the read failed. It parses only the command's standard output;
-standard error goes into `error` when the read fails. Judge it with
+`unavailable`, or `{at, error}` when the read failed or answered a body that is no state. It parses
+only the command's standard output; `error` holds the failed read's standard error, or jq's reason
+the body could not be read. Judge it with
 `bash scripts/e2e/consumer-lag-judge.sh --project <project> --from <start> --to <end> --started <the first sample's startedAt> < <file>`.
 It refuses a `--started` before `<start>`, a sample of another project or another boot, and a sample
 that lacks `legion-go-<project>-dispatch`, `-github` or `-wake`. A consumer NATS does not find fails

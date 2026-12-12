@@ -57,10 +57,11 @@ for program in "$fixtures"/*.jq; do
   test "$name" = samples || test -n "${reason[$name]+set}" || { echo "FAIL: fixture $name has no expected verdict line here" >&2; exit 1; }
 done
 
-# The sampler, against a stand-in `legion` that writes a diagnostic to stderr on every read and whose
-# second read fails: it writes a sample the judge reads (the diagnostic left out), then an unreadable
-# one that keeps the failure's stderr, then a sample again. The stand-in's boot starts now, and the
-# judge reads the samples over the 3 minutes from it, which no run rule can fail.
+# The sampler, against a stand-in `legion` that writes a diagnostic to stderr on every read, whose
+# second read fails and whose third succeeds with a body naming no consumers: it writes a sample the
+# judge reads (the diagnostic left out), an unreadable one that keeps the failure's stderr, one that
+# names why the body could not be read (not the diagnostic), then a sample again. The stand-in's boot
+# starts now, and the judge reads the samples over the 3 minutes from it, which no run rule can fail.
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 export STANDIN_STARTED
@@ -72,19 +73,25 @@ n=$(($(cat "$(dirname "$0")/reads" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$(dirname "$0")/reads"
 echo 'legion: the TLS handshake took 4s' >&2
 test "$n" -ne 2 || { echo 'Get "http://127.0.0.1:1/legion/v1/state": connection refused' >&2; exit 1; }
+test "$n" -ne 3 || { printf '%s\n' '{"daemon":{"project":"ACME","boots":3,"startedAt":"'"$STANDIN_STARTED"'"},"consumers":null}'; exit 0; }
 printf '%s\n' '{"daemon":{"project":"ACME","boots":3,"startedAt":"'"$STANDIN_STARTED"'"},"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false},{"name":"legion-go-ACME-github","waiting":2,"oldestAt":"2026-01-01T00:00:01Z","oldestAgeSeconds":4,"lastHandledAt":null,"stalled":false},{"name":"legion-go-ACME-wake","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
 STANDIN
 chmod +x "$scratch/legion"
-LEGION="$scratch/legion" bash "$here/consumer-lag-sample.sh" --until "$(date -u -d '+4 seconds' +%Y-%m-%dT%H:%M:%SZ)" --every 1 --out "$scratch/samples.jsonl"
+LEGION="$scratch/legion" bash "$here/consumer-lag-sample.sh" --until "$(date -u -d '+5 seconds' +%Y-%m-%dT%H:%M:%SZ)" --every 1 --out "$scratch/samples.jsonl"
 first=$(sed -n 1p "$scratch/samples.jsonl" | jq -c 'del(.at)')
 want='{"project":"ACME","startedAt":"'"$STANDIN_STARTED"'","boots":3,"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAgeSeconds":null,"stalled":false,"unavailable":null},{"name":"legion-go-ACME-github","waiting":2,"oldestAgeSeconds":4,"stalled":false,"unavailable":null},{"name":"legion-go-ACME-wake","waiting":0,"oldestAgeSeconds":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
 test "$first" = "$want" || { echo "FAIL sampler: first sample $first, want $want" >&2; exit 1; }
 second=$(sed -n 2p "$scratch/samples.jsonl" | jq -r '.error')
 case "$second" in *'connection refused'*) ;; *) echo "FAIL sampler: second sample's error is $second" >&2; exit 1 ;; esac
-test "$(sed -n 3p "$scratch/samples.jsonl" | jq -r '.boots')" = 3 || { echo 'FAIL sampler: no third sample' >&2; exit 1; }
+third=$(sed -n 3p "$scratch/samples.jsonl" | jq -r '.error')
+case "$third" in
+  'the state could not be read: '*null*) ;;
+  *) echo "FAIL sampler: the third sample's error is $third, want why its body could not be read" >&2; exit 1 ;;
+esac
+test "$(sed -n 4p "$scratch/samples.jsonl" | jq -r '.boots')" = 3 || { echo 'FAIL sampler: no fourth sample' >&2; exit 1; }
 output=$(bash "$here/consumer-lag-judge.sh" --project ACME --from "$STANDIN_STARTED" --to "$(date -u -d "$STANDIN_STARTED + 3 minutes" +%Y-%m-%dT%H:%M:%S.%NZ)" \
   --started "$STANDIN_STARTED" <"$scratch/samples.jsonl" 2>&1) && status=0 || status=$?
 test "$status:$output" = '1:FAIL: fewer than 1380 distinct minutes' || { echo "FAIL sampler: the judge read its samples as: $output" >&2; exit 1; }
-echo "PASS sampler: $(wc -l <"$scratch/samples.jsonl") samples, the second unreadable; the judge reads them: $output"
+echo "PASS sampler: $(wc -l <"$scratch/samples.jsonl") samples, the second unreadable, the third's body unreadable ($third); the judge reads them: $output"
 
 test "$count" -gt 0 || { echo 'UNKNOWN: no fixtures ran' >&2; exit 1; }
