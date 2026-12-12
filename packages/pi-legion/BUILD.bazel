@@ -108,8 +108,9 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
 
 # The test script's first command (`bun run test:main`: every test file but
 # scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
-# test-timings.json; timeouts and preloads from bunfig.toml).
-# The public script generates both documents after the copied index has been committed.
+# test-timings.json; timeouts and preloads from bunfig.toml). The same run refreshes the copy's
+# timings, which the runner keeps as an undeclared output for updating the committed entries.
+# The public script prepares the registered contracts after the copied index has been committed.
 bun_test(
     name = "bun_test",
     timeout = "eternal",
@@ -118,8 +119,10 @@ bun_test(
         exclude = ["scripts/skill-scenarios/score.test.ts"],
     ),
     before = _LANES_BEFORE,
+    bun_args = ["--update-timings"],
     data = _LANE_DATA,
     git_index = True,
+    output_files = ["test-timings.json"],
     script = "test:main",
     tags = [
         "cpu:4",
