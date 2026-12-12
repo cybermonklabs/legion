@@ -222,7 +222,7 @@ func holdFirstPhaseCompletion(t *testing.T, r *rig) (<-chan struct{}, func()) {
 		server.Close()
 		t.Logf("TEARDOWN-PROXY-CLOSE %s", time.Since(started))
 	}
-	r.cleanupAfterPanes(closeProxy)
+	t.Cleanup(closeProxy)
 	t.Cleanup(release)
 	r.rt.daemonURL = server.URL
 	return ready, release
