@@ -1,32 +1,40 @@
 diff --git a/packages/daemon/internal/intake/facts.go b/packages/daemon/internal/intake/facts.go
-index ca41254..018d043 100644
+index f5172bf6b737..931a7a2b6377 100644
 --- a/packages/daemon/internal/intake/facts.go
 +++ b/packages/daemon/internal/intake/facts.go
-@@ -3508,2 +3508,3 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
+@@ -3679,6 +3679,7 @@ func LookIDLine(id string) string {
+ // and the transaction. A fact that joins a transaction already open on ctx is read by none.
+ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
  	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 +	ctx = noteTurnHolder(ctx, source, eventID, fact)
- 	joins := store.CommitScoped(ctx)
-@@ -3561,3 +3562,3 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
+ 	if !pg.CommitScoped(ctx) {
+ 		ctx = readFact(ctx, pool, fact, handlers)
+ 	}
+@@ -3722,7 +3723,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
+ 			return err
+ 		}
  		result = applied
 -		if err := settle(ctx, tx); err != nil {
 +		if err := noteSettle(ctx, func() error { return settle(ctx, tx) }); err != nil {
  			return err
-@@ -3593,3 +3594,5 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
+ 		}
+ 		// A refused report of a production check leaves its event unmarked, so a report sent
+@@ -3769,7 +3770,9 @@ func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
+ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler) (Result, error) {
+ 	var result Result
  	for _, handler := range handlers {
 +		began := turnNow()
  		applied, err := handler.Apply(ctx, tx, fact)
 +		noteHandler(ctx, handler, began)
  		if err != nil {
-@@ -3739,2 +3742,3 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
- func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
-+	defer noteLockWait(ctx, turnNow())
- 	_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))")
+ 			return Result{}, err
+ 		}
 diff --git a/packages/daemon/internal/intake/turn_hold.go b/packages/daemon/internal/intake/turn_hold.go
 new file mode 100644
-index 0000000..6218529
+index 000000000000..4c90997c5279
 --- /dev/null
 +++ b/packages/daemon/internal/intake/turn_hold.go
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,98 @@
 +package intake
 +
 +import (
@@ -40,13 +48,13 @@ index 0000000..6218529
 +	"github.com/sjawhar/legion/daemon/internal/store"
 +)
 +
-+// The admission-pass load rig's temporary reading of what holds the fact turn: each fact that held
-+// its pool's turn (store.Pool.FactTurn) longer than turnHolderLong logs one line once it hands the
-+// turn on, naming the fact, how long it held the turn, its wait for the fact lock and each
-+// handler's time. Only the rig's builds hold it, through the turn patch the rig applies to an
-+// arm's tree, and the daemon's own sources never do.
++// The admission-pass load rig's temporary reading of what holds the fact gate: each fact that held
++// its pool's gate (store.Pool.FactGate) longer than turnHolderLong logs one line once it releases
++// the gate, naming the fact, how long it held the gate, its wait for the project barrier and each
++// handler's time. Only the rig's builds hold it, through the turn patch the rig applies to an arm's
++// tree, and the daemon's own sources never do.
 +
-+// turnHolderLong is how long a fact holds the turn before its line is written: 5 s, or the Go
++// turnHolderLong is how long a fact holds the gate before its line is written: 5 s, or the Go
 +// duration LEGION_RIG_TURN_HOLD_LONG gives, which the rig's smoke shortens so its short run writes
 +// the line too.
 +var turnHolderLong = func() time.Duration {
@@ -64,10 +72,9 @@ index 0000000..6218529
 +// turnHolderLine is the message of that line.
 +const turnHolderLine = "intake: a fact held the fact turn (temporary)"
 +
-+// turnHolder is what ApplyFact's fact spent its turn on, as far as it has run.
++// turnHolder is what ApplyFact's fact spent its gate on, as far as it has run.
 +type turnHolder struct {
 +	mu       sync.Mutex
-+	lockWait time.Duration
 +	handlers []turnHandlerTime
 +	settle   time.Duration
 +}
@@ -81,18 +88,19 @@ index 0000000..6218529
 +type turnHolderKey struct{}
 +
 +// noteTurnHolder is ctx carrying a turnHolder for the fact, and the note the release of the
-+// fact's turn calls with how long the turn was held (store.WithTurnNote).
++// fact's gate calls with how long the gate was held and the fact's wait for the barrier
++// (store.WithTurnNote).
 +func noteTurnHolder(ctx context.Context, source, eventID string, fact Fact) context.Context {
 +	holder := &turnHolder{}
 +	ctx = context.WithValue(ctx, turnHolderKey{}, holder)
-+	return store.WithTurnNote(ctx, func(held time.Duration) {
++	return store.WithTurnNote(ctx, func(held, barrierWait time.Duration) {
 +		if held <= turnHolderLong {
 +			return
 +		}
 +		holder.mu.Lock()
 +		defer holder.mu.Unlock()
 +		slog.Info(turnHolderLine, "fact", fmt.Sprintf("%T", fact), "source", source, "event_id", eventID, "held", held,
-+			"lock_wait", holder.lockWait, "handlers", holder.handlers, "settle", holder.settle)
++			"lock_wait", barrierWait, "handlers", holder.handlers, "settle", holder.settle)
 +	})
 +}
 +
@@ -103,15 +111,6 @@ index 0000000..6218529
 +func holderOf(ctx context.Context) *turnHolder {
 +	holder, _ := ctx.Value(turnHolderKey{}).(*turnHolder)
 +	return holder
-+}
-+
-+// noteLockWait adds the wait for the fact lock that began at began.
-+func noteLockWait(ctx context.Context, began time.Time) {
-+	if holder := holderOf(ctx); holder != nil {
-+		holder.mu.Lock()
-+		defer holder.mu.Unlock()
-+		holder.lockWait += time.Since(began)
-+	}
 +}
 +
 +// noteHandler records handler's time on the fact, which began at began.
@@ -134,51 +133,110 @@ index 0000000..6218529
 +	}
 +	return err
 +}
-diff --git a/packages/daemon/internal/store/pool.go b/packages/daemon/internal/store/pool.go
-index 6987ebc..322783b 100644
---- a/packages/daemon/internal/store/pool.go
-+++ b/packages/daemon/internal/store/pool.go
-@@ -245,3 +245,4 @@ func (p *Pool) FactTurn(ctx context.Context) (release func(), err error) {
- 	case p.factTurn <- struct{}{}:
--		return sync.OnceFunc(func() { <-p.factTurn }), nil
-+		end := heldTurn(ctx)
-+		return sync.OnceFunc(func() { report := end(); <-p.factTurn; report() }), nil
- 	case <-ctx.Done():
+diff --git a/packages/daemon/internal/store/fact_gate.go b/packages/daemon/internal/store/fact_gate.go
+index ea93c76a35a0..958cc8593480 100644
+--- a/packages/daemon/internal/store/fact_gate.go
++++ b/packages/daemon/internal/store/fact_gate.go
+@@ -57,7 +57,9 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
+ 				g.readers++
+ 			}
+ 			g.mu.Unlock()
++			end := heldTurn(ctx)
+ 			return sync.OnceFunc(func() {
++				report := end()
+ 				g.mu.Lock()
+ 				if exclusive {
+ 					g.writer = false
+@@ -66,6 +68,7 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
+ 				}
+ 				g.notify()
+ 				g.mu.Unlock()
++				report()
+ 			}), nil
+ 		}
+ 		if g.changed == nil {
+diff --git a/packages/daemon/internal/store/scoped.go b/packages/daemon/internal/store/scoped.go
+index d0301e40b801..b9e699e2759c 100644
+--- a/packages/daemon/internal/store/scoped.go
++++ b/packages/daemon/internal/store/scoped.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+ 
+@@ -65,7 +66,10 @@ func scopedAttempt(ctx context.Context, pool TxPool, scope treelock.Scope, write
+ 	defer release()
+ 	return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+ 		pg.OnCommitReleasing(ctx, release)
+-		if err := treelock.Take(ctx, tx, scope); err != nil {
++		began := time.Now()
++		err := treelock.Take(ctx, tx, scope)
++		noteBarrierWait(ctx, time.Since(began))
++		if err != nil {
+ 			return err
+ 		}
+ 		return write(ctx, tx)
 diff --git a/packages/daemon/internal/store/turn_hold.go b/packages/daemon/internal/store/turn_hold.go
 new file mode 100644
-index 0000000..06eeee9
+index 000000000000..e613d1f5df3a
 --- /dev/null
 +++ b/packages/daemon/internal/store/turn_hold.go
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,55 @@
 +package store
 +
 +import (
 +	"context"
++	"sync"
 +	"time"
 +)
 +
-+// turnNoteKey is the context key of the function the release of a fact's turn reports how long
-+// the turn was held to (WithTurnNote). It is the admission-pass load rig's temporary reading of
-+// what holds the fact turn: only the rig's builds hold it, through the turn patch the rig applies
-+// to an arm's tree, and the daemon's own sources never do.
++// turnNoteKey is the context key of the note the release of a fact's gate reports to, with how
++// long the gate was held and how long the fact waited for the project barrier (WithTurnNote). It
++// is the admission-pass load rig's temporary reading of what holds the fact gate: only the rig's
++// builds hold it, through the turn patch the rig applies to an arm's tree, and the daemon's own
++// sources never do.
 +type turnNoteKey struct{}
 +
-+// WithTurnNote is ctx carrying note, which the release of the turn FactTurn gives on ctx calls,
-+// once the turn is handed on, with how long the turn was held.
-+func WithTurnNote(ctx context.Context, note func(held time.Duration)) context.Context {
-+	return context.WithValue(ctx, turnNoteKey{}, note)
++// turnNote is a fact's note and the barrier wait recorded for it so far.
++type turnNote struct {
++	note        func(held, barrierWait time.Duration)
++	mu          sync.Mutex
++	barrierWait time.Duration
 +}
 +
-+// heldTurn starts the clock of a turn taken on ctx: the function it answers, called as the turn
-+// is released, reads how long it was held and answers the report to make once it is handed on.
++// WithTurnNote is ctx carrying note, which the release of the gate FactGate gives on ctx calls,
++// once the gate is released, with how long it was held and the fact's wait for the barrier.
++func WithTurnNote(ctx context.Context, note func(held, barrierWait time.Duration)) context.Context {
++	return context.WithValue(ctx, turnNoteKey{}, &turnNote{note: note})
++}
++
++// heldTurn starts the clock of a gate taken on ctx: the function it answers, called as the gate is
++// released, reads how long it was held and answers the report to make once it is released.
 +func heldTurn(ctx context.Context) func() func() {
-+	note, _ := ctx.Value(turnNoteKey{}).(func(time.Duration))
++	note, _ := ctx.Value(turnNoteKey{}).(*turnNote)
 +	took := time.Now()
 +	return func() func() {
 +		held := time.Since(took)
 +		if note == nil {
 +			return func() {}
 +		}
-+		return func() { note(held) }
++		return func() {
++			note.mu.Lock()
++			wait := note.barrierWait
++			note.mu.Unlock()
++			note.note(held, wait)
++		}
++	}
++}
++
++// noteBarrierWait adds wait, a wait for the project barrier, to ctx's note.
++func noteBarrierWait(ctx context.Context, wait time.Duration) {
++	if note, _ := ctx.Value(turnNoteKey{}).(*turnNote); note != nil {
++		note.mu.Lock()
++		note.barrierWait += wait
++		note.mu.Unlock()
 +	}
 +}
