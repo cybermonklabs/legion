@@ -24,6 +24,7 @@ import type {
   ClaimedIssue,
   Comment,
   CommentRead,
+  CommentThreadFollowers,
   CommentWriteResponse,
   ConstraintInput,
   ConstraintRead,
@@ -109,6 +110,7 @@ import type {
   SpecSource,
   StatusChangeAnswer,
   StatusChangeInput,
+  Subscriber,
   Suggestions,
   UpdateIssueInput,
   Version,
@@ -3004,11 +3006,13 @@ export class DispatchClient {
     }
   }
 
-  /** Each check's complete results, compared with each open head or the final head of the last
-   *  pull request to merge. A branch result must hold its work's merge. The newest such result
-   *  decides, unless a pass and a fail both count at that commit. A live check reads its
-   *  program's current deploy. `at` names one 40-hex commit and leaves today's deploy out. At a
-   *  cut (`read`) the checks and results recorded by then, and whether a pass stands left out. */
+  /** Each check's complete results. A before_merge check's are compared with the head of every
+   *  open or merged pull request of the issue, of the repository its `ci_repo` names alone where
+   *  it names one: a pass must stand at every such open head, or with none open at the final head
+   *  of the pull request that merged last. A branch result must hold its work's merge. The newest
+   *  such result decides, unless a pass and a fail both count at that commit. A live check reads
+   *  its program's current deploy. `at` names one 40-hex commit and leaves today's deploy out. At
+   *  a cut (`read`) the checks and results recorded by then, and whether a pass stands left out. */
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "results"],
@@ -3595,6 +3599,16 @@ export class DispatchClient {
     return answer === "" ? undefined : answer;
   }
 
+  /** `GET /api/v1/comments/{id}/followers`: the sessions a person's later reply in the thread
+   *  `id` is in reaches, as a writer, an explicit follower, a credit of the thread's document or,
+   *  while the comment's issue has no route and no session claimant, a credit of the issue's spec,
+   *  each with that way and the newest title it stamped, less each session whose leave of the
+   *  thread stands. Any comment of the thread names it, by its whole id; a comment in an ask's
+   *  thread is refused `409 ASK_THREAD`. */
+  async listCommentThreadFollowers(id: string): Promise<CommentThreadFollowers> {
+    return this.#json("GET", ["api", "v1", "comments", id, "followers"]);
+  }
+
   /** Pass a delivery to read the listener-confirmed original recipient of that role attempt. */
   async getComment(
     id: string,
@@ -3849,6 +3863,21 @@ export class DispatchClient {
    *  with no task; a key Dispatch does not hold is `404 NOT_FOUND`, as the issue read. */
   async listSteps(issue: string): Promise<IssueSteps> {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "steps"]);
+  }
+
+  /** `GET /api/v1/issues/{key}/subscribers`: each session whose Envoy subscriptions deliver the
+   *  issue's events, newest heartbeat first, with the state and title the Envoy listener holds for
+   *  it. Dispatch reads the list from the listener, and answers `503 ENVOY_UNAVAILABLE` or
+   *  `503 ENVOY_REFILLING` when it cannot; an issue of a project the caller cannot read is
+   *  `404 NOT_FOUND`, as one that does not exist. */
+  async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
+    return this.#json("GET", [
+      "api",
+      "v1",
+      "issues",
+      await this.#resolveIssue(issue),
+      "subscribers",
+    ]);
   }
 
   /** `GET /api/v1/projects/{key}/plans`: the finished issues of the project, newest close first,
