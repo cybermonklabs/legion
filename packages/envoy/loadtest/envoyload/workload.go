@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -2420,7 +2421,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		eventContext.NATSController = workloadNodes{w}
 	}
 	if eventContext.Faults == nil {
-		eventContext.Faults = w.faultContext()
+		eventContext.Faults = w.faultContext(sessions, eventContext)
 	}
 	// nojs_requests takes its share of the calls the step has made since its schedule began.
 	var noJSFrom uint64
@@ -2611,8 +2612,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				cut.MeasuredFrom, cut.WorkloadStoppedAt = rampEnd, ended
 			default:
 			}
-			cut.Frames, cut.Counts, cut.Absent, cut.SettledAt, cut.ComparisonCutAt = frames, counts, absent, settled, comparisonCut
-			faultCtx, faultCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			cut.Frames, cut.Registrations, cut.Counts, cut.Absent, cut.SettledAt, cut.ComparisonCutAt = frames, registrations, counts, absent, settled, comparisonCut
+			faultCtx, faultCancel := context.WithTimeout(context.WithoutCancel(ctx), faultFinalizeBound)
 			stepErr = errors.Join(stepErr, fault.finalize(faultCtx, cut), fault.disarm())
 			faultCancel()
 			records = append(records, fault.record())
@@ -2707,10 +2708,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	if fault != nil {
 		options.BeforeClock = fault.arm
-		// A store fault is planted at the measured window's start.
-		if isStoreFault(phase.Fault.Name) {
-			options.Acts = append(options.Acts, ScheduleAct{At: phase.Ramp, Run: fault.act})
-		}
+		// A store fault is planted from the measured window's start, its later steps at their
+		// offsets after it; another fault answers no act.
+		options.Acts = append(options.Acts, fault.acts(phase.Ramp)...)
 	}
 	firstClient := func() (*listenerclient.Client, error) {
 		for _, replica := range eventContext.liveReplicas() {
@@ -2720,27 +2720,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		return nil, errors.New("load workload: no live listener")
 	}
-	options.BindRole = func(ctx context.Context, role, id string) error {
-		// A session carried from an earlier step keeps the roles it holds, so a role its holder
-		// already holds asks the listener nothing.
-		sessions.mu.Lock()
-		bound := sessions.roles[role] == id
-		sessions.mu.Unlock()
-		if bound {
-			return nil
-		}
-		if _, ok := sessions.spec(id); !ok {
-			return fmt.Errorf("load workload: role holder %s is absent", id)
-		}
-		if err := sessions.ListenerSessions.BindRole(ctx, id, role); err != nil {
-			return err
-		}
-		sessions.mu.Lock()
-		sessions.roles[role] = id
-		sessions.mu.Unlock()
-		w.ledger.PutRole(RoleRecord{Role: role, HolderSessionID: id, KeptCopy: true})
-		return nil
-	}
+	options.BindRole = func(ctx context.Context, role, id string) error { return w.bindRole(ctx, sessions, role, id) }
 	options.Webhook = func(ctx context.Context, hook ProfileWebhook) error {
 		client, err := firstClient()
 		if err != nil {
@@ -2960,6 +2940,29 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	return err
 }
 
+// bindRole has id claim role through its listener and records it as the role's holder, for the
+// workload's sessions and the recipient ledger. A session carried from an earlier step keeps the
+// roles it holds, so a role its holder already holds asks the listener nothing.
+func (w *loadWorkload) bindRole(ctx context.Context, sessions *workloadSessions, role, id string) error {
+	sessions.mu.Lock()
+	bound := sessions.roles[role] == id
+	sessions.mu.Unlock()
+	if bound {
+		return nil
+	}
+	if _, ok := sessions.spec(id); !ok {
+		return fmt.Errorf("load workload: role holder %s is absent", id)
+	}
+	if err := sessions.ListenerSessions.BindRole(ctx, id, role); err != nil {
+		return err
+	}
+	sessions.mu.Lock()
+	sessions.roles[role] = id
+	sessions.mu.Unlock()
+	w.ledger.PutRole(RoleRecord{Role: role, HolderSessionID: id, KeptCopy: true})
+	return nil
+}
+
 func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadSessions, firstSeq uint64) error {
 	bound := w.oc.Run.Settle
 	if bound <= 0 {
@@ -2984,10 +2987,496 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 
 // faultContext is the run's own fault injection points, for a run whose options supply none:
 // count_at_send's raw /metrics reads of each live listener, each kept as an object, and its check
-// that every live listener runs the build with the tag envoyharnessfault. It supplies no store
-// fault's injector, so each store fault refuses.
-func (w *loadWorkload) faultContext() *FaultContext {
-	return &FaultContext{ReadListenerMetrics: w.readListenerMetrics, CountAtSendBuild: w.countAtSendBuild}
+// that every live listener runs the build with the tag envoyharnessfault; and the four store
+// faults on the step's sessions and the run's stream, whose waits are the event context e's.
+func (w *loadWorkload) faultContext(sessions *workloadSessions, e *EventContext) *FaultContext {
+	return &FaultContext{ReadListenerMetrics: w.readListenerMetrics, CountAtSendBuild: w.countAtSendBuild,
+		LosePublishAnswer: w.losePublishAnswer(sessions, e), PauseFormerHolder: w.pauseFormerHolder(sessions),
+		TransferUnreadMail: w.transferUnreadMail(sessions), ExpireStream: w.expireStream(sessions)}
+}
+
+// The store faults' sizes and waits (README.md, the store fault rows).
+const (
+	// faultMessages is how many marked messages paused_former_holder publishes to the role before
+	// the claim, and again after it, role_transfer_unread_mail publishes before the claim, and
+	// expired_or_restored_stream sends its target.
+	faultMessages = driveRoleMessages
+	// faultExpiryAge is the MaxAge expired_or_restored_stream sets on the notification stream. The
+	// server then removes every message older than it across the whole stream, at once and for as
+	// long as the setting holds, which is until the listener's keeper puts the deployment's MaxAge
+	// back, within one keeper period: so the fault removes only what has gone unread that long.
+	faultExpiryAge = 10 * time.Second
+	// faultExpiryWait is how long after its sends expired_or_restored_stream lowers MaxAge: past
+	// faultExpiryAge, so its messages, unread since, are among those the server removes.
+	faultExpiryWait = 20 * time.Second
+	// faultKeeperPeriod is the listener's keeper period (internal/bus keeper.go,
+	// defaultKeepInterval): at most this long after the fault lowers MaxAge, the keeper puts the
+	// deployment's stream settings back.
+	faultKeeperPeriod = 30 * time.Second
+	// faultFinalizeBound bounds a planted fault's finalize: its reads after the settle, among them
+	// expired_or_restored_stream's reads of MaxAge for up to two keeper periods.
+	faultFinalizeBound = 2*faultKeeperPeriod + 30*time.Second
+)
+
+// faultMarker is the text that marks the messages of the store fault name that acted at at, which
+// each of its messages carries and the stream's copy of it keeps.
+func (w *loadWorkload) faultMarker(name string, at time.Time) string {
+	return fmt.Sprintf("fault %s seed %d at %d", name, w.oc.Run.Run.Seed, at.UnixNano())
+}
+
+// markedMessages are the messages stored after fence on a subject on takes whose body carries
+// marker, each read from the stream once after the stream observer has read to the stream's last
+// message. A message gone before its read is no message of the fault's it can confirm.
+func (w *loadWorkload) markedMessages(ctx context.Context, fence uint64, marker string, on func(subject string) bool) ([]FaultMessage, error) {
+	found := []FaultMessage{}
+	if _, err := w.drainStream(ctx); err != nil {
+		return found, err
+	}
+	for _, m := range w.tracker.StoredAfter(fence) {
+		if !on(m.Subject) {
+			continue
+		}
+		raw, err := w.legacy.GetMsg(bus.Stream, m.StreamSeq, nats.Context(ctx))
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return found, fmt.Errorf("read stored message %d: %w", m.StreamSeq, err)
+		}
+		if bytes.Contains(raw.Data, []byte(marker)) {
+			found = append(found, FaultMessage{StreamSeq: m.StreamSeq, Subject: m.Subject, EventID: m.EventID, SenderSession: m.SenderSession, StoredAt: m.StoredAt})
+		}
+	}
+	return found, nil
+}
+
+// readRoleClaim reads role's claim from the role claim store (bus.RoleClaimBucket) under the key
+// the listener writes for it: an unclaimed role is a claim read that found none.
+func (w *loadWorkload) readRoleClaim(ctx context.Context, role string) (*RoleClaimRead, error) {
+	claim, err := contracts.RoleClaimOf(role)
+	if err != nil {
+		return nil, err
+	}
+	read := &RoleClaimRead{Role: role, Key: claim.Key}
+	kv, err := w.js.KeyValue(ctx, bus.RoleClaimBucket)
+	if err != nil {
+		return nil, fmt.Errorf("the role claim store: %w", err)
+	}
+	entry, err := kv.Get(ctx, claim.Key)
+	read.At = time.Now().UTC()
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
+		return read, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("role %s's claim: %w", role, err)
+	}
+	decoded, err := store.DecodeRoleClaim(entry.Value())
+	if err != nil {
+		return nil, fmt.Errorf("role %s's claim: %w", role, err)
+	}
+	read.Found, read.Holder, read.Revision = true, decoded.HolderSessionID, entry.Revision()
+	return read, nil
+}
+
+// readSessionConsumer reads session's consumer on the stream, the one the listener made for it
+// (bus.SessionConsumerName), and counts messages on the session's own agent subject above its
+// acknowledgement floor: the ones it has not read.
+func (w *loadWorkload) readSessionConsumer(ctx context.Context, session string, messages []FaultMessage) (*SessionConsumerRead, error) {
+	name, ok := bus.SessionConsumerName(session)
+	if !ok {
+		return nil, fmt.Errorf("session %s can have no consumer", session)
+	}
+	info, err := w.legacy.ConsumerInfo(bus.Stream, name, nats.Context(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("session %s's consumer %s: %w", session, name, err)
+	}
+	read := &SessionConsumerRead{Session: session, Consumer: name, NumPending: info.NumPending, NumAckPending: info.NumAckPending,
+		AckFloor: info.AckFloor.Stream, At: time.Now().UTC()}
+	for _, m := range messages {
+		if onAgentSubject(m.Subject, session) && m.StreamSeq > read.AckFloor {
+			read.Unread++
+		}
+	}
+	return read, nil
+}
+
+// faultRoleSessions are a role fault's role and its holder (drivenRole), the session that takes
+// the role, and a third session that publishes to it, each running and reading its frames.
+func faultRoleSessions(sessions *workloadSessions) (role, former, next, sender string, err error) {
+	role, former = sessions.drivenRole()
+	if role == "" {
+		return "", "", "", "", errors.New("the step has bound no role")
+	}
+	if next = sessions.otherSession(former); next == "" {
+		return "", "", "", "", fmt.Errorf("no session but %s reads its frames to take %s", former, role)
+	}
+	if sender = sessions.otherSession(former, next); sender == "" {
+		return "", "", "", "", fmt.Errorf("no third session beside %s and %s reads its frames to publish to %s", former, next, role)
+	}
+	return role, former, next, sender, nil
+}
+
+// publishMarked publishes count role messages numbered from first, each carrying act's marker,
+// from sender through its listener, and records each send as sender read it.
+func publishMarked(ctx context.Context, sessions *workloadSessions, act *StoreFaultAct, sender string, first, count int) {
+	for i := first; i < first+count; i++ {
+		err := sessions.ListenerSessions.SendRole(ctx, sender, act.Role, fmt.Sprintf("%s %d", act.Marker, i))
+		act.Sends = append(act.Sends, faultSend(sender, contracts.RoleTopicPrefix+act.Role, err, time.Now().UTC()))
+	}
+}
+
+// roleFaultSubject takes the subjects a role fault's messages are stored on: the former and the
+// new holder's own agent subjects, and the role's kept lane.
+func roleFaultSubject(role, former, next string) func(string) bool {
+	return func(subject string) bool {
+		if kept, _, ok := bus.ParseKeptRoleSubject(subject); ok {
+			return kept == role
+		}
+		return onAgentSubject(subject, former) || onAgentSubject(subject, next)
+	}
+}
+
+// claimRole is a role fault's recorded act: next claims role with the listener's hard claim, last
+// claim wins, through the run's role binding, and the act records when the claim landed and
+// whether the driver held former disconnected then.
+func (w *loadWorkload) claimRole(ctx context.Context, sessions *workloadSessions, act *StoreFaultAct, former, next string) error {
+	if err := w.bindRole(ctx, sessions, act.Role, next); err != nil {
+		return err
+	}
+	claim := &FaultClaim{Session: next, Role: act.Role, At: time.Now().UTC()}
+	disconnected, err := sessions.Disconnected(former)
+	if err != nil {
+		return err
+	}
+	claim.FormerHolderDisconnected, act.Claim = disconnected, claim
+	return nil
+}
+
+// reconnectTarget reconnects the session act disconnected where no step reconnected it.
+func reconnectTarget(sessions *workloadSessions) func(context.Context, StoreFaultAct) error {
+	return func(ctx context.Context, act StoreFaultAct) error {
+		if act.DisconnectedAt == nil || act.ReconnectedAt != nil {
+			return nil
+		}
+		return sessions.ReconnectSession(ctx, act.Target)
+	}
+}
+
+// losePublishAnswer is lost_publish_answer: a running session that reads its frames sends one
+// marked message to another through an answer hop on its own path to its listener, with its own
+// listener client's bearer and HTTP client. The hop forwards the request whole, waits for the
+// listener's answer, discards it and cuts the sender, so the sender's outcome is unknown while the
+// listener stored the message. The listener's status is the hop's record of the answer.
+func (w *loadWorkload) losePublishAnswer(sessions *workloadSessions, e *EventContext) StoreFaultInjector {
+	return StoreFaultInjector{
+		Steps: []StoreFaultStep{{Run: func(ctx context.Context, act *StoreFaultAct) error {
+			sender := sessions.otherSession()
+			target := sessions.otherSession(sender)
+			if sender == "" || target == "" {
+				return errors.New("lost_publish_answer needs two running sessions that read their frames")
+			}
+			spec, _ := sessions.spec(sender)
+			listener := w.clients[spec.Listener]
+			if listener == nil {
+				return fmt.Errorf("no client of listener %s, %s's", spec.Listener, sender)
+			}
+			address, err := url.Parse(listener.URL)
+			if err != nil {
+				return err
+			}
+			hop, err := newAnswerHop(address, e.bound())
+			if err != nil {
+				return err
+			}
+			act.Target, act.Marker = target, w.faultMarker("lost_publish_answer", act.ActedAt)
+			if act.Fence, err = w.drainStream(ctx); err != nil {
+				return errors.Join(err, hop.Close())
+			}
+			body := agentMessage(sender, act.Marker)
+			body.DedupeKey = fmt.Sprintf("load-fault-lost-answer-%d", act.ActedAt.UnixNano())
+			client := &listenerclient.Client{URL: hop.URL(), Token: listener.Token, HTTP: listener.HTTP}
+			sendErr := client.Send(ctx, listenerwire.SendRequest{MessageBody: body, TargetSession: target})
+			act.Sends = append(act.Sends, faultSend(sender, target, sendErr, time.Now().UTC()))
+			closeErr := hop.Close()
+			if answers := hop.Answers(); len(answers) > 0 {
+				act.ListenerStatus = &answers[0]
+			}
+			if closeErr != nil {
+				return fmt.Errorf("the answer hop: %w", closeErr)
+			}
+			act.Stored, err = w.markedMessages(ctx, act.Fence, act.Marker, func(subject string) bool { return onAgentSubject(subject, target) })
+			return err
+		}}},
+		Committed: w.committedRead(false),
+	}
+}
+
+// pauseFormerHolder is paused_former_holder: the role's holder is paused as a communication pause
+// (DisconnectSession: its connection closes and its registrations and frame reads stop, with no
+// deregistration, its epoch, client instance, roles and resume point kept); a third session
+// publishes marked role messages; another session claims the role as the recorded act; the third
+// publishes as many again; and the former holder resumes with its retained identity
+// (ReconnectSession). The role's claim is read from the claim store before and after.
+func (w *loadWorkload) pauseFormerHolder(sessions *workloadSessions) StoreFaultInjector {
+	return StoreFaultInjector{
+		Steps: []StoreFaultStep{{Run: func(ctx context.Context, act *StoreFaultAct) error {
+			role, former, next, sender, err := faultRoleSessions(sessions)
+			if err != nil {
+				return err
+			}
+			act.Role, act.Target, act.Marker = role, former, w.faultMarker("paused_former_holder", act.ActedAt)
+			if act.HoldersBefore, err = w.readRoleClaim(ctx, role); err != nil {
+				return err
+			}
+			if act.Fence, err = w.drainStream(ctx); err != nil {
+				return err
+			}
+			if err := sessions.DisconnectSession(ctx, former); err != nil {
+				return err
+			}
+			act.DisconnectedAt = new(time.Now().UTC())
+			publishMarked(ctx, sessions, act, sender, 0, faultMessages)
+			if err := w.claimRole(ctx, sessions, act, former, next); err != nil {
+				return err
+			}
+			publishMarked(ctx, sessions, act, sender, faultMessages, faultMessages)
+			if err := sessions.ReconnectSession(ctx, former); err != nil {
+				return err
+			}
+			act.ReconnectedAt = new(time.Now().UTC())
+			if act.Stored, err = w.markedMessages(ctx, act.Fence, act.Marker, roleFaultSubject(role, former, next)); err != nil {
+				return err
+			}
+			act.HoldersAfter, err = w.readRoleClaim(ctx, role)
+			return err
+		}}},
+		Committed: w.committedRead(true),
+		Restore:   reconnectTarget(sessions),
+	}
+}
+
+// transferUnreadMail is role_transfer_unread_mail: the role's holder stays connected and
+// registered but reads nothing (an absent answer policy) while a third session publishes marked
+// role messages to it; the read of its session consumer counts those it has not read; another
+// session claims the role as the recorded act, and the listener copies the former holder's unread
+// role messages to the role's kept lane; then the former holder's policy is restored. The role's
+// claim is read from the claim store before and after.
+func (w *loadWorkload) transferUnreadMail(sessions *workloadSessions) StoreFaultInjector {
+	return StoreFaultInjector{
+		Steps: []StoreFaultStep{{Run: func(ctx context.Context, act *StoreFaultAct) error {
+			role, former, next, sender, err := faultRoleSessions(sessions)
+			if err != nil {
+				return err
+			}
+			act.Role, act.Target, act.Marker = role, former, w.faultMarker("role_transfer_unread_mail", act.ActedAt)
+			spec, _ := sessions.spec(former)
+			if act.HoldersBefore, err = w.readRoleClaim(ctx, role); err != nil {
+				return err
+			}
+			if act.Fence, err = w.drainStream(ctx); err != nil {
+				return err
+			}
+			if err := sessions.SetAnswerPolicy(former, AnswerPolicy{Absent: true}); err != nil {
+				return err
+			}
+			act.PolicyBefore = &spec.Policy
+			publishMarked(ctx, sessions, act, sender, 0, faultMessages)
+			owed, err := w.markedMessages(ctx, act.Fence, act.Marker, func(subject string) bool { return onAgentSubject(subject, former) })
+			if err != nil {
+				return err
+			}
+			if act.Unread, err = w.readSessionConsumer(ctx, former, owed); err != nil {
+				return err
+			}
+			if err := w.claimRole(ctx, sessions, act, former, next); err != nil {
+				return err
+			}
+			if act.HoldersAfter, err = w.readRoleClaim(ctx, role); err != nil {
+				return err
+			}
+			if err := sessions.SetAnswerPolicy(former, spec.Policy); err != nil {
+				return err
+			}
+			act.PolicyRestoredAt = new(time.Now().UTC())
+			act.Stored, err = w.markedMessages(ctx, act.Fence, act.Marker, roleFaultSubject(role, former, next))
+			return err
+		}}},
+		Committed: w.committedRead(true),
+		Restore: func(_ context.Context, act StoreFaultAct) error {
+			if act.PolicyBefore == nil || act.PolicyRestoredAt != nil {
+				return nil
+			}
+			return sessions.SetAnswerPolicy(act.Target, *act.PolicyBefore)
+		},
+	}
+}
+
+// expireStream is expired_or_restored_stream. Its first step disconnects a running session that
+// reads its frames, so what is sent to it stays unread, and another session sends it marked
+// messages. faultExpiryWait later, its second step lowers the notification stream's MaxAge to
+// faultExpiryAge with a stream update of the configuration it read, the duplicate window lowered
+// with it where it is longer (the server refuses a window longer than MaxAge), and nothing else
+// changed; the server removes the messages older than that at once, and the step reads the stream
+// again for the removal before the session reconnects. The committed read after the settle reads
+// MaxAge back at its value before the act, for up to two keeper periods.
+func (w *loadWorkload) expireStream(sessions *workloadSessions) StoreFaultInjector {
+	committed := w.committedRead(false)
+	return StoreFaultInjector{
+		Steps: []StoreFaultStep{
+			{Run: func(ctx context.Context, act *StoreFaultAct) error {
+				target := sessions.otherSession()
+				sender := sessions.otherSession(target)
+				if target == "" || sender == "" {
+					return errors.New("expired_or_restored_stream needs two running sessions that read their frames")
+				}
+				act.Target, act.Marker = target, w.faultMarker("expired_or_restored_stream", act.ActedAt)
+				if err := sessions.DisconnectSession(ctx, target); err != nil {
+					return err
+				}
+				act.DisconnectedAt = new(time.Now().UTC())
+				var err error
+				if act.Fence, err = w.drainStream(ctx); err != nil {
+					return err
+				}
+				for i := range faultMessages {
+					sendErr := sessions.ListenerSessions.SendDirect(ctx, sender, target, fmt.Sprintf("%s %d", act.Marker, i))
+					act.Sends = append(act.Sends, faultSend(sender, target, sendErr, time.Now().UTC()))
+				}
+				act.Stored, err = w.markedMessages(ctx, act.Fence, act.Marker, func(subject string) bool { return onAgentSubject(subject, target) })
+				return err
+			}},
+			{After: faultExpiryWait, Run: func(ctx context.Context, act *StoreFaultAct) error {
+				stream, err := w.js.Stream(ctx, bus.Stream)
+				if err != nil {
+					return err
+				}
+				before, err := stream.Info(ctx)
+				if err != nil {
+					return err
+				}
+				read := &StreamExpiryRead{MaxAgeBefore: before.Config.MaxAge, DuplicatesBefore: before.Config.Duplicates, FirstSeqBefore: before.State.FirstSeq,
+					Gone: []uint64{}, Remaining: []uint64{}}
+				act.Expiry = read
+				if read.MaxAgeBefore != 0 && read.MaxAgeBefore <= faultExpiryAge {
+					return fmt.Errorf("the stream's MaxAge %v is already at most %v", read.MaxAgeBefore, faultExpiryAge)
+				}
+				config := before.Config
+				config.MaxAge = faultExpiryAge
+				config.Duplicates = min(config.Duplicates, faultExpiryAge)
+				read.MaxAgeSet, read.DuplicatesSet = config.MaxAge, config.Duplicates
+				if _, err := w.js.UpdateStream(ctx, config); err != nil {
+					return fmt.Errorf("lower the stream's MaxAge: %w", err)
+				}
+				read.LoweredAt = time.Now().UTC()
+				after, err := stream.Info(ctx)
+				if err != nil {
+					return err
+				}
+				read.FirstSeqAfter = after.State.FirstSeq
+				for _, m := range act.Stored {
+					_, err := w.legacy.GetMsg(bus.Stream, m.StreamSeq, nats.Context(ctx))
+					switch {
+					case errors.Is(err, nats.ErrMsgNotFound):
+						read.Gone = append(read.Gone, m.StreamSeq)
+					case err != nil:
+						return fmt.Errorf("read stored message %d: %w", m.StreamSeq, err)
+					default:
+						read.Remaining = append(read.Remaining, m.StreamSeq)
+					}
+				}
+				read.ReadAt = time.Now().UTC()
+				if err := sessions.ReconnectSession(ctx, act.Target); err != nil {
+					return err
+				}
+				act.ReconnectedAt = new(time.Now().UTC())
+				return nil
+			}},
+		},
+		Committed: func(ctx context.Context, act StoreFaultAct) (StoreFaultCommitted, error) {
+			read, err := committed(ctx, act)
+			if err != nil {
+				return read, err
+			}
+			if act.Expiry == nil {
+				return read, errors.New("the act read no MaxAge before it lowered it")
+			}
+			read.MaxAge, err = w.maxAgeRestored(ctx, act.Expiry.MaxAgeBefore)
+			return read, err
+		},
+		Restore: reconnectTarget(sessions),
+	}
+}
+
+// committedRead is a store fault's committed-effect read after the settle: each of the act's
+// stored messages read again by its stream sequence (found, with the event id its body names, or
+// gone, an empty observation; any other answer is missing evidence), and, with keptLane, each
+// message on the role's kept lane after the act's fence whose body carries the marker and that the
+// act did not already hold, a copy the listener made.
+func (w *loadWorkload) committedRead(keptLane bool) func(context.Context, StoreFaultAct) (StoreFaultCommitted, error) {
+	return func(ctx context.Context, act StoreFaultAct) (StoreFaultCommitted, error) {
+		read := StoreFaultCommitted{Messages: []FaultCommittedRead{}, Copies: []FaultMessage{}}
+		held := map[uint64]bool{}
+		for _, m := range act.Stored {
+			held[m.StreamSeq] = true
+			raw, err := w.legacy.GetMsg(bus.Stream, m.StreamSeq, nats.Context(ctx))
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				read.Messages = append(read.Messages, FaultCommittedRead{StreamSeq: m.StreamSeq})
+				continue
+			}
+			if err != nil {
+				read.At = time.Now().UTC()
+				return read, fmt.Errorf("read stored message %d: %w", m.StreamSeq, err)
+			}
+			var envelope listenerwire.Envelope
+			if err := json.Unmarshal(raw.Data, &envelope); err != nil {
+				read.At = time.Now().UTC()
+				return read, fmt.Errorf("stored message %d is no envelope: %w", m.StreamSeq, err)
+			}
+			if envelope.EventID == "" {
+				read.At = time.Now().UTC()
+				return read, fmt.Errorf("stored message %d names no event id", m.StreamSeq)
+			}
+			read.Messages = append(read.Messages, FaultCommittedRead{StreamSeq: m.StreamSeq, Found: true, EventID: envelope.EventID})
+		}
+		if keptLane {
+			copies, err := w.markedMessages(ctx, act.Fence, act.Marker, func(subject string) bool {
+				role, _, ok := bus.ParseKeptRoleSubject(subject)
+				return ok && role == act.Role
+			})
+			for _, m := range copies {
+				if !held[m.StreamSeq] {
+					read.Copies = append(read.Copies, m)
+				}
+			}
+			if err != nil {
+				read.At = time.Now().UTC()
+				return read, fmt.Errorf("the kept-lane scan: %w", err)
+			}
+		}
+		read.At = time.Now().UTC()
+		return read, nil
+	}
+}
+
+// maxAgeRestored reads the stream's MaxAge until it is back at before, each second for up to two
+// keeper periods, and answers the last read: a MaxAge not back by then is recorded, not hidden.
+func (w *loadWorkload) maxAgeRestored(ctx context.Context, before time.Duration) (*MaxAgeRestoreRead, error) {
+	read := &MaxAgeRestoreRead{BeforeS: before.Seconds()}
+	deadline := time.Now().Add(2 * faultKeeperPeriod)
+	for {
+		info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
+		if err != nil {
+			return read, fmt.Errorf("read the stream's MaxAge: %w", err)
+		}
+		read.Reads, read.At, read.ReadS = read.Reads+1, time.Now().UTC(), info.Config.MaxAge.Seconds()
+		read.Restored = info.Config.MaxAge == before
+		if read.Restored || !time.Now().Before(deadline) {
+			return read, nil
+		}
+		if err := workloadSleep(ctx, time.Second); err != nil {
+			return read, err
+		}
+	}
 }
 
 // readListenerMetrics reads GET /metrics of each live listener replica, when ("before" or "after")
@@ -3796,13 +4285,14 @@ func (s *workloadSessions) drivenRole() (string, string) {
 	return names[0], s.roles[names[0]]
 }
 
-// otherSession is the first running session, by id, other than except that reads its frames.
-func (s *workloadSessions) otherSession(except string) string {
+// otherSession is the first running session, by id, other than each of except, that reads its
+// frames.
+func (s *workloadSessions) otherSession(except ...string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ids := make([]string, 0, len(s.specs))
 	for id, spec := range s.specs {
-		if id != except && !spec.Policy.Absent {
+		if !slices.Contains(except, id) && !spec.Policy.Absent {
 			ids = append(ids, id)
 		}
 	}

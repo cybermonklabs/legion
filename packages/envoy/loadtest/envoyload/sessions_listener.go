@@ -481,6 +481,19 @@ func (s *ListenerSessions) DisconnectSession(ctx context.Context, sessionID stri
 	return nil
 }
 
+// Disconnected reports whether running session sessionID's connection is closed by
+// DisconnectSession and not yet replaced: the driver's own state of the session, which a planted
+// fault records at its act.
+func (s *ListenerSessions) Disconnected(sessionID string) (bool, error) {
+	sess, err := s.running(sessionID)
+	if err != nil {
+		return false, err
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.disconnected, nil
+}
+
 func (s *ListenerSessions) ReconnectSession(ctx context.Context, sessionID string) error {
 	sess, err := s.running(sessionID)
 	if err != nil {

@@ -2,19 +2,29 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // admittingTestSessions is the event tests' fake sessions driver with the driver's admission
@@ -52,9 +62,10 @@ func (s *admittingTestSessions) deliver(frame FrameTranscript) {
 type faultStages struct{ arm, act, finalize, disarm error }
 
 // runPlantedFault takes event's planted fault through its lifecycle as runStep does: arm; then,
-// once armed, load, which stands for the step's load, and a store fault's act; finalize at the cut
-// cut makes; and disarm. It then disarms again a second later and requires that second disarm to
-// change nothing. It answers the record after the first disarm, and each stage's error.
+// once armed, load, which stands for the step's load, and the fault's acts, each at its offset on
+// the clock, the first error ending them as it ends the schedule; finalize at the cut cut makes;
+// and disarm. It then disarms again a second later and requires that second disarm to change
+// nothing. It answers the record after the first disarm, and each stage's error.
 func runPlantedFault(t *testing.T, e *EventContext, event ScheduledEvent, load func(), cut func() faultCut) (EventRecord, faultStages) {
 	t.Helper()
 	ctx := context.Background()
@@ -68,8 +79,14 @@ func runPlantedFault(t *testing.T, e *EventContext, event ScheduledEvent, load f
 		if load != nil {
 			load()
 		}
-		if isStoreFault(event.Name) {
-			stages.act = fault.act(ctx)
+		start := e.now()
+		for _, act := range fault.acts(0) {
+			if err := e.sleep(ctx, start.Add(act.At).Sub(e.now())); err != nil {
+				t.Fatal(err)
+			}
+			if stages.act = act.Run(ctx); stages.act != nil {
+				break
+			}
 		}
 	}
 	stages.finalize = fault.finalize(ctx, cut())
@@ -148,7 +165,6 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 				sessions := &admittingTestSessions{eventTestSessions: s}
 				e.Sessions = sessions
 				var injectCalls, metricReads int
-				var commands []string
 				faults := &FaultContext{
 					CountAtSendBuild: func() (any, error) {
 						injectCalls++
@@ -166,32 +182,26 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 						body := faultTestMetrics(count)
 						return []ListenerMetricsRead{{InstanceID: "r1", At: e.now(), Body: body, Object: faultTestRef("r1-"+when, body)}}, nil
 					},
-					Stream: "LOAD_MESSAGES", BackupDir: "/work/load-backup",
-					Command: func(_ context.Context, command string, args ...string) (string, error) {
-						commands = append(commands, command+" "+strings.Join(args, " "))
-						return "command completed", nil
-					},
 				}
-				observe := func(context.Context) (StoreFaultObservations, error) {
-					injectCalls++
-					o := StoreFaultObservations{SenderStatus: "accepted", RecipientEffects: []string{"effect-1"}, CommittedEffects: []string{"effect-1"}, At: e.now(), FormerHolder: "s0", CurrentHolder: "s1"}
-					if observed {
-						switch name {
-						case "lost_publish_answer":
-							o.SenderStatus = "unknown"
-						case "paused_former_holder":
-							o.FormerHolderPaused = true
-						case "role_transfer_unread_mail":
-							o.UnreadBefore = 1
-						case "expired_or_restored_stream":
-							o.StreamRestored = true
-							o.GapObserved = true
-						}
-					}
-					return o, nil
+				// Each store fault's fake stores stream-a's message 1, which the load delivers to
+				// s0, and its committed read finds it: the three observations agree.
+				outcome := "accepted"
+				if name == "lost_publish_answer" && observed {
+					outcome = "unknown"
 				}
-				faults.LosePublishAnswer, faults.PauseFormerHolder, faults.TransferUnreadMail, faults.ExpireOrRestore = observe, observe, observe, observe
-				faults.ObserveStoreFault = func(ctx context.Context, _ string) (StoreFaultObservations, error) { return observe(ctx) }
+				fake := &storeFaultFake{e: e, name: name, outcomes: []string{outcome}, shown: observed,
+					stored:    []FaultMessage{{StreamSeq: 1, Subject: "notifications.agent.s0", EventID: "effect-1"}},
+					committed: StoreFaultCommitted{Messages: []FaultCommittedRead{{StreamSeq: 1, Found: true, EventID: "effect-1"}}}}
+				switch name {
+				case "lost_publish_answer":
+					faults.LosePublishAnswer = fake.injector()
+				case "paused_former_holder":
+					faults.PauseFormerHolder = fake.injector()
+				case "role_transfer_unread_mail":
+					faults.TransferUnreadMail = fake.injector()
+				case "expired_or_restored_stream":
+					faults.ExpireStream = fake.injector()
+				}
 				e.Faults = faults
 				if maker, found := LookupEventMaker(name); !found || RegisteredEventMakers()[name] != "fault" {
 					t.Fatalf("fault %s has no registered maker", name)
@@ -221,6 +231,9 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 						counts.Delivered, counts.Lost = 2, 2
 					}
 					c := faultTestCut(e, s.Transcripts(), counts)
+					// s0 registers again before the cut, its answer telling a gap where the expiry
+					// fault is observed.
+					c.Registrations = []RegistrationTranscript{{SessionID: "s0", At: c.ComparisonCutAt, GapAnswer: observed, Status: http.StatusOK}}
 					if name == "count_at_send" {
 						c.AfterMetrics, c.AfterMetricsErr = faults.ReadListenerMetrics(context.Background(), "after")
 					}
@@ -264,7 +277,7 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 					}
 					requireFaultRecordSchema(t, "count_at_send_fault", record)
 				default:
-					if injectCalls == 0 {
+					if fake.steps == 0 {
 						t.Fatal("fault was compared without being made")
 					}
 					for _, field := range []string{"sender_status", "recipient_transcript", "committed_effect", "agree", "detected"} {
@@ -276,12 +289,6 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 						t.Fatalf("matching outside effects disagree: %+v", record.Fields)
 					}
 					requireFaultRecordSchema(t, "store_fault", record)
-				}
-				if name == "expired_or_restored_stream" {
-					want := []string{"nats stream backup LOAD_MESSAGES /work/load-backup", "nats stream restore /work/load-backup"}
-					if !slices.Equal(commands, want) {
-						t.Fatalf("backup/restore commands=%v", commands)
-					}
 				}
 			})
 		}
@@ -662,68 +669,272 @@ func TestTheCountAtSendFaultCountsEachOfItsDeliveriesSuccessfulReceiptOnce(t *te
 	}
 }
 
-// A store fault records whether its three observations agree as an observation: one that shows
-// its fault succeeds whether they agree or not, false and duplicate effects included. One whose
-// injector fails, whose observations show no fault or carry no read time, that the step never
-// planted, or that has no injector, fails with what its record holds; each is removed at most once.
-func TestAStoreFaultReportsAgreementAndFailsOnlyWhenItsFaultIsNotShown(t *testing.T) {
+// storeFaultFake is a store fault's injector on fakes of its reads. Its first step sends once for
+// each of outcomes, a second apart on the clock, takes stored as the act's messages, and fills the
+// fault's own reads as shown says (the listener's answer the sender lost, the holders before and
+// after and the claim, the former holder's unread messages); the expiry fault's second step,
+// faultExpiryWait later, reads stored gone where shown, else still there. Its committed read, a
+// second later on the clock, answers committed at that time with readErr, and the expiry fault's
+// MaxAge back. stepErr fails the first step.
+type storeFaultFake struct {
+	e         *EventContext
+	name      string
+	outcomes  []string
+	stored    []FaultMessage
+	shown     bool
+	committed StoreFaultCommitted
+	readErr   error
+	stepErr   error
+	// steps, reads and restores count the steps run, the committed reads and the restores;
+	// sentAt and readAt are when the last send returned and when the committed read ended.
+	steps, reads, restores int
+	sentAt, readAt         time.Time
+}
+
+func (f *storeFaultFake) injector() StoreFaultInjector {
+	ctx := context.Background()
+	in := StoreFaultInjector{Steps: []StoreFaultStep{{Run: func(_ context.Context, act *StoreFaultAct) error {
+		f.steps++
+		if f.stepErr != nil {
+			return f.stepErr
+		}
+		act.Target, act.Role, act.Marker = "s0", "load-role-0", "fault "+f.name
+		for _, outcome := range f.outcomes {
+			_ = f.e.sleep(ctx, time.Second)
+			f.sentAt = f.e.now()
+			act.Sends = append(act.Sends, FaultSend{Session: "s2", To: "s0", Outcome: outcome, At: f.sentAt})
+		}
+		act.Stored = slices.Clone(f.stored)
+		switch f.name {
+		case "lost_publish_answer":
+			act.ListenerStatus = &HopAnswer{Method: http.MethodPost, Path: "/v1/messages/send", ForwardedAt: act.ActedAt, Status: http.StatusOK, AnsweredAt: new(f.sentAt), CutAt: f.sentAt}
+		case "paused_former_holder", "role_transfer_unread_mail":
+			act.HoldersBefore = &RoleClaimRead{Role: act.Role, Key: act.Role, Found: true, Holder: "s0", Revision: 1, At: act.ActedAt}
+			act.HoldersAfter = &RoleClaimRead{Role: act.Role, Key: act.Role, Found: true, Holder: "s1", Revision: 2, At: f.sentAt}
+			act.Claim = &FaultClaim{Session: "s1", Role: act.Role, At: f.sentAt, FormerHolderDisconnected: f.shown && f.name == "paused_former_holder"}
+			if f.name == "role_transfer_unread_mail" {
+				act.Unread = &SessionConsumerRead{Session: "s0", Consumer: "s-s0", At: f.sentAt}
+				if f.shown {
+					act.Unread.Unread = len(f.stored)
+				}
+			}
+		}
+		return nil
+	}}}}
+	if f.name == "expired_or_restored_stream" {
+		in.Steps = append(in.Steps, StoreFaultStep{After: faultExpiryWait, Run: func(_ context.Context, act *StoreFaultAct) error {
+			f.steps++
+			read := &StreamExpiryRead{FirstSeqBefore: 1, FirstSeqAfter: 1, MaxAgeSet: faultExpiryAge, DuplicatesSet: faultExpiryAge,
+				LoweredAt: f.e.now(), ReadAt: f.e.now(), Gone: []uint64{}, Remaining: []uint64{}}
+			for _, m := range act.Stored {
+				if f.shown {
+					read.Gone, read.FirstSeqAfter = append(read.Gone, m.StreamSeq), max(read.FirstSeqAfter, m.StreamSeq+1)
+				} else {
+					read.Remaining = append(read.Remaining, m.StreamSeq)
+				}
+			}
+			act.Expiry = read
+			return nil
+		}})
+	}
+	in.Committed = func(context.Context, StoreFaultAct) (StoreFaultCommitted, error) {
+		f.reads++
+		_ = f.e.sleep(ctx, time.Second)
+		f.readAt = f.e.now()
+		read := f.committed
+		read.Messages, read.Copies, read.At = nonNilSlice(read.Messages), nonNilSlice(read.Copies), f.readAt
+		if f.name == "expired_or_restored_stream" {
+			read.MaxAge = &MaxAgeRestoreRead{Restored: true, Reads: 1, At: f.readAt}
+		}
+		return read, f.readErr
+	}
+	in.Restore = func(context.Context, StoreFaultAct) error {
+		f.restores++
+		return nil
+	}
+	return in
+}
+
+// withStoreFault is faults with fake's injector as the one of fake's fault.
+func withStoreFault(faults *FaultContext, fake *storeFaultFake) *FaultContext {
+	switch fake.name {
+	case "lost_publish_answer":
+		faults.LosePublishAnswer = fake.injector()
+	case "paused_former_holder":
+		faults.PauseFormerHolder = fake.injector()
+	case "role_transfer_unread_mail":
+		faults.TransferUnreadMail = fake.injector()
+	case "expired_or_restored_stream":
+		faults.ExpireStream = fake.injector()
+	}
+	return faults
+}
+
+// storeFaultFrame is session's delivered-th frame of stream sequence seq, at at.
+func storeFaultFrame(session string, seq uint64, delivered int, at time.Time) FrameTranscript {
+	return FrameTranscript{SessionID: session, StreamID: "stream-a", StreamSeq: seq, Delivered: delivered, ReceivedAt: at, AnsweredAt: at, AnswerWord: bus.RelayReplyReceived}
+}
+
+// Each store fault records its three observations, each with its own source and its own time: the
+// sender's status when its last send returned, the recipients' effects at the transcripts' cut,
+// joined to the act's stored messages by session and stream sequence (s1's two frames of message 7
+// one receipt, a frame of another message none), and the committed effects when the read after the
+// settle ended. Its own reads stand beside them, and the record keeps the results schema.
+func TestEachStoreFaultComparesThreeSidesEachFromItsOwnSourceAndTime(t *testing.T) {
 	t.Parallel()
-	refused := errors.New("the injector could not plant the fault")
+	for _, name := range []string{"lost_publish_answer", "paused_former_holder", "role_transfer_unread_mail", "expired_or_restored_stream"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, _, _ := newEventTestContext(t, 3)
+			outcome := "accepted"
+			if name == "lost_publish_answer" {
+				outcome = "unknown"
+			}
+			fake := &storeFaultFake{e: e, name: name, outcomes: []string{outcome, outcome}, shown: true,
+				stored:    []FaultMessage{{StreamSeq: 7, Subject: "notifications.agent.s1", EventID: "e7"}},
+				committed: StoreFaultCommitted{Messages: []FaultCommittedRead{{StreamSeq: 7, Found: true, EventID: "e7"}}}}
+			e.Faults = withStoreFault(&FaultContext{}, fake)
+			var cutAt time.Time
+			record, stages := runPlantedFault(t, e, ScheduledEvent{Name: name}, nil, func() faultCut {
+				// The cut comes a second after the last send, as the step's settle puts time between them.
+				if err := e.sleep(context.Background(), time.Second); err != nil {
+					t.Fatal(err)
+				}
+				at := e.now()
+				c := faultTestCut(e, []FrameTranscript{storeFaultFrame("s1", 7, 1, at), storeFaultFrame("s1", 7, 2, at), storeFaultFrame("s2", 8, 1, at)}, StorageToReceiptSummary{})
+				c.Registrations = []RegistrationTranscript{{SessionID: "s0", At: at, GapAnswer: true, Status: http.StatusOK}}
+				cutAt = c.ComparisonCutAt
+				return c
+			})
+			if stages.arm != nil || stages.act != nil || stages.finalize != nil || stages.disarm != nil || record.Outcome != "made" {
+				t.Fatalf("stages %+v, record %+v; want the fault made", stages, record)
+			}
+			sender, _ := record.Fields["sender_status"].(FaultComparisonSide)
+			recipient, _ := record.Fields["recipient_transcript"].(FaultComparisonSide)
+			committed, _ := record.Fields["committed_effect"].(FaultComparisonSide)
+			sources := []string{sender.Source, recipient.Source, committed.Source}
+			if slices.Contains(sources, "") || len(slices.Compact(slices.Sorted(slices.Values(sources)))) != 3 {
+				t.Errorf("the sides' sources are %q, want three of their own", sources)
+			}
+			if sender.At == nil || !sender.At.Equal(fake.sentAt) || recipient.At == nil || !recipient.At.Equal(cutAt) || committed.At == nil || !committed.At.Equal(fake.readAt) ||
+				!fake.sentAt.Before(cutAt) || !cutAt.Before(fake.readAt) {
+				t.Errorf("the sides were read at %v, %v and %v; want the last send %v, the cut %v and the committed read %v, each its own", sender.At, recipient.At, committed.At, fake.sentAt, cutAt, fake.readAt)
+			}
+			received, _ := recipient.Value.([]string)
+			effects, _ := committed.Value.([]string)
+			if sender.Value != outcome || !slices.Equal(received, []string{"e7"}) || !slices.Equal(effects, []string{"e7"}) {
+				t.Errorf("the sides hold %v, %v and %v; want %s, one receipt of e7 and e7 committed", sender.Value, recipient.Value, committed.Value, outcome)
+			}
+			if record.Fields["agree"] != true || record.Fields["detected"] != true {
+				t.Errorf("agree %v and detected %v, want both true", record.Fields["agree"], record.Fields["detected"])
+			}
+			switch name {
+			case "lost_publish_answer":
+				if status, _ := record.Fields["listener_status"].(*HopAnswer); status == nil || status.Status != http.StatusOK {
+					t.Errorf("the listener's status is %+v, want the 200 the hop read", record.Fields["listener_status"])
+				}
+			case "paused_former_holder":
+				if record.Fields["former_holder"] != "s0" || record.Fields["current_holder"] != "s1" || record.Fields["former_holder_paused"] != true || record.Fields["pause"] == "" {
+					t.Errorf("the pause records %+v", record.Fields)
+				}
+			case "role_transfer_unread_mail":
+				if record.Fields["former_holder"] != "s0" || record.Fields["current_holder"] != "s1" || record.Fields["unread_before"] != 1 {
+					t.Errorf("the transfer records %+v", record.Fields)
+				}
+			case "expired_or_restored_stream":
+				restored, _ := record.Fields["max_age_restored"].(MaxAgeRestoreRead)
+				if record.Fields["removal_observed"] != true || record.Fields["gap_observed"] != true || record.Fields["gap_notices"] != 1 || !restored.Restored {
+					t.Errorf("the expiry records %+v", record.Fields)
+				}
+				if fake.steps != 2 {
+					t.Errorf("the expiry ran %d steps, want its two", fake.steps)
+				}
+			}
+			for _, kind := range []string{"fault_act", "committed_read", "fault_receipts"} {
+				if _, ok := faultEvidence(record, kind); !ok {
+					t.Errorf("the record has no %s evidence: %+v", kind, record.Evidence)
+				}
+			}
+			requireFaultRecordSchema(t, "store_fault", record)
+		})
+	}
+}
+
+// A store fault's agreement is an observation and a missing observation is no evidence: a
+// committed read that finds its message gone is an empty observation and the fault still records;
+// a committed read that fails fails the fault with the sides read before it; duplicate receipts
+// and a disagreement are recorded, and a fault they show succeeds; a fault its observations do not
+// show fails with agree kept; a step that fails, a fault the step never planted and a fault with no
+// injector fail with what the record holds. Each is removed at most once, and a fault that acted is
+// restored at its removal.
+func TestAStoreFaultRecordsWhatItReadAndFailsOnMissingEvidenceOrAFaultNotShown(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the fault's step could not plant it")
+	unread := errors.New("stream read: nats: timeout")
+	stored := []FaultMessage{{StreamSeq: 7, Subject: "notifications.agent.s1", EventID: "e7"}}
+	found := StoreFaultCommitted{Messages: []FaultCommittedRead{{StreamSeq: 7, Found: true, EventID: "e7"}}}
 	for _, row := range []struct {
-		name     string
-		fault    string
-		observed StoreFaultObservations
-		injector error
-		noInject bool
-		skipAct  bool
-		stage    string
-		err      string
-		agree    any
-		evidence string
+		name      string
+		fault     string
+		outcomes  []string
+		shown     bool
+		committed StoreFaultCommitted
+		readErr   error
+		stepErr   error
+		noInject  bool
+		skipActs  bool
+		frames    []string
+		stage     string
+		err       string
+		agree     any
+		recipient []string
+		effects   []string
 	}{
-		{name: "observations that disagree", fault: "lost_publish_answer", observed: StoreFaultObservations{SenderStatus: "unknown", CommittedEffects: []string{"stored-not-received"}}, agree: false},
-		{name: "duplicate effects", fault: "lost_publish_answer", observed: StoreFaultObservations{SenderStatus: "unknown", RecipientEffects: []string{"e1", "e1"}, CommittedEffects: []string{"e1", "e1"}}, agree: false},
-		{name: "an injector that fails", fault: "expired_or_restored_stream", injector: refused, stage: "act", err: refused.Error(), evidence: "nats_stream_backup"},
-		{name: "a fault not shown", fault: "paused_former_holder", observed: StoreFaultObservations{SenderStatus: "accepted", RecipientEffects: []string{"e1"}, CommittedEffects: []string{"e1"}, FormerHolder: "s0", CurrentHolder: "s1"}, stage: "finalize", err: "was not observed", agree: true, evidence: "fault_observations"},
-		{name: "observations with no read time", fault: "role_transfer_unread_mail", observed: StoreFaultObservations{SenderStatus: "accepted"}, stage: "finalize", err: "no read time", evidence: "fault_observations"},
-		{name: "a fault the step never planted", fault: "lost_publish_answer", skipAct: true, stage: "finalize", err: "was not planted"},
+		{name: "a committed read that finds its message gone", fault: "expired_or_restored_stream", outcomes: []string{"accepted"}, shown: true,
+			committed: StoreFaultCommitted{Messages: []FaultCommittedRead{{StreamSeq: 7}}}, agree: false, recipient: []string{}, effects: []string{}},
+		{name: "a committed read that fails", fault: "lost_publish_answer", outcomes: []string{"unknown"}, shown: true, committed: found, readErr: unread,
+			frames: []string{"s1"}, stage: "finalize", err: "committed read", recipient: []string{"e7"}},
+		{name: "duplicates and a disagreement", fault: "paused_former_holder", outcomes: []string{"accepted", "unknown"}, shown: true, committed: found,
+			frames: []string{"s0", "s1"}, agree: false, recipient: []string{"e7", "e7"}, effects: []string{"e7"}},
+		{name: "a fault not shown", fault: "role_transfer_unread_mail", outcomes: []string{"accepted"}, committed: found,
+			frames: []string{"s1"}, stage: "finalize", err: "was not observed", agree: true, recipient: []string{"e7"}, effects: []string{"e7"}},
+		{name: "a step that fails", fault: "expired_or_restored_stream", stepErr: refused, stage: "act", err: refused.Error()},
+		{name: "a fault the step never planted", fault: "lost_publish_answer", skipActs: true, stage: "finalize", err: "was not planted"},
 		{name: "no injector", fault: "role_transfer_unread_mail", noInject: true, stage: "arm", err: "no injector"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			e, _, _ := newEventTestContext(t, 1)
-			var commands []string
-			inject := func(context.Context) (StoreFaultObservations, error) {
-				if row.injector != nil {
-					return StoreFaultObservations{}, row.injector
-				}
-				o := row.observed
-				if row.err != "no read time" {
-					o.At = e.now()
-				}
-				return o, nil
-			}
-			faults := &FaultContext{Stream: "LOAD_MESSAGES", BackupDir: "/work/load-backup",
-				Command: func(_ context.Context, command string, args ...string) (string, error) {
-					commands = append(commands, command+" "+strings.Join(args, " "))
-					return "command completed", nil
-				},
-				ObserveStoreFault: func(ctx context.Context, _ string) (StoreFaultObservations, error) { return inject(ctx) },
-			}
+			e, _, _ := newEventTestContext(t, 3)
+			fake := &storeFaultFake{e: e, name: row.fault, outcomes: row.outcomes, shown: row.shown, stored: stored, committed: row.committed, readErr: row.readErr, stepErr: row.stepErr}
+			e.Faults = &FaultContext{}
 			if !row.noInject {
-				faults.LosePublishAnswer, faults.PauseFormerHolder, faults.TransferUnreadMail, faults.ExpireOrRestore = inject, inject, inject, inject
+				e.Faults = withStoreFault(e.Faults, fake)
 			}
-			e.Faults = faults
 			ctx := context.Background()
 			fault, err := startPlantedFault(e, ScheduledEvent{Name: row.fault})
 			if err != nil {
 				t.Fatal(err)
 			}
 			stages := map[string]error{"arm": fault.arm(ctx)}
-			if stages["arm"] == nil && !row.skipAct {
-				stages["act"] = fault.act(ctx)
+			if stages["arm"] == nil && !row.skipActs {
+				start := e.now()
+				for _, act := range fault.acts(0) {
+					if err := e.sleep(ctx, start.Add(act.At).Sub(e.now())); err != nil {
+						t.Fatal(err)
+					}
+					if stages["act"] = act.Run(ctx); stages["act"] != nil {
+						break
+					}
+				}
 			}
-			stages["finalize"] = fault.finalize(ctx, faultTestCut(e, nil, StorageToReceiptSummary{}))
+			at := e.now()
+			var frames []FrameTranscript
+			for _, session := range row.frames {
+				frames = append(frames, storeFaultFrame(session, 7, 1, at))
+			}
+			cut := faultTestCut(e, frames, StorageToReceiptSummary{})
+			cut.Registrations = []RegistrationTranscript{{SessionID: "s0", At: at, GapAnswer: row.shown, Status: http.StatusOK}}
+			stages["finalize"] = fault.finalize(ctx, cut)
 			if err := errors.Join(fault.disarm(), fault.disarm()); err != nil {
 				t.Fatal(err)
 			}
@@ -737,9 +948,37 @@ func TestAStoreFaultReportsAgreementAndFailsOnlyWhenItsFaultIsNotShown(t *testin
 					t.Errorf("%s failed: %v", stage, err)
 				}
 			}
+			if row.agree != nil && record.Fields["agree"] != row.agree {
+				t.Errorf("agree is %v, want %v", record.Fields["agree"], row.agree)
+			}
+			if row.recipient != nil {
+				side, _ := record.Fields["recipient_transcript"].(FaultComparisonSide)
+				if got, _ := side.Value.([]string); !slices.Equal(got, row.recipient) || got == nil || side.At == nil {
+					t.Errorf("the recipients' side is %+v, want %v with its time", side, row.recipient)
+				}
+			}
+			side, recorded := record.Fields["committed_effect"].(FaultComparisonSide)
+			if row.effects != nil {
+				if got, _ := side.Value.([]string); !recorded || got == nil || !slices.Equal(got, row.effects) || side.At == nil {
+					t.Errorf("the committed side is %+v, want %v with its time", side, row.effects)
+				}
+			} else if recorded {
+				t.Errorf("a fault with no committed observation records %+v", side)
+			}
+			boundaries, _ := record.Fields["boundaries"].(faultBoundaries)
+			if (boundaries.RemovedAt != nil) != (row.stage != "arm") {
+				t.Errorf("the record's removal is %v; want one exactly where the fault was armed", boundaries.RemovedAt)
+			}
+			restores := 0
+			if row.stage != "arm" && !row.skipActs {
+				restores = 1
+			}
+			if fake.restores != restores {
+				t.Errorf("the fault was restored %d times, want %d: once exactly where it acted", fake.restores, restores)
+			}
 			if row.stage == "" {
-				if record.Outcome != "made" || record.Error != nil || record.Fields["fault_seen"] != true || record.Fields["agree"] != row.agree {
-					t.Errorf("the record is %+v, want it made with fault_seen true and agree %v", record, row.agree)
+				if record.Outcome != "made" || record.Error != nil || record.Fields["fault_seen"] != true {
+					t.Errorf("the record is %+v, want it made with fault_seen true", record)
 				}
 				requireFaultRecordSchema(t, "store_fault", record)
 				return
@@ -747,19 +986,284 @@ func TestAStoreFaultReportsAgreementAndFailsOnlyWhenItsFaultIsNotShown(t *testin
 			if record.Outcome != "failed" || record.Error == nil || !strings.Contains(*record.Error, row.err) || record.Fields["fault_seen"] == true {
 				t.Errorf("the record is %+v, want it failed naming %q", record, row.err)
 			}
-			if row.agree != nil && record.Fields["agree"] != row.agree {
-				t.Errorf("agree is %v, want %v", record.Fields["agree"], row.agree)
-			}
-			if _, ok := faultEvidence(record, row.evidence); row.evidence != "" && !ok {
-				t.Errorf("the failed record lost its %s evidence: %+v", row.evidence, record.Evidence)
-			}
-			boundaries, _ := record.Fields["boundaries"].(faultBoundaries)
-			if (boundaries.RemovedAt != nil) != (row.stage != "arm") {
-				t.Errorf("the record's removal is %v; want one exactly where the fault was armed", boundaries.RemovedAt)
-			}
-			if row.fault == "expired_or_restored_stream" && !slices.Equal(commands, []string{"nats stream backup LOAD_MESSAGES /work/load-backup"}) {
-				t.Errorf("a failed injector ran %v, want the backup alone", commands)
+			if row.readErr != nil {
+				if _, ok := record.Fields["sender_status"]; !ok {
+					t.Errorf("the failed record lost its sender's status: %+v", record.Fields)
+				}
+				if _, ok := faultEvidence(record, "committed_read"); !ok {
+					t.Errorf("the failed record lost its committed read: %+v", record.Evidence)
+				}
 			}
 		})
 	}
+}
+
+// faultTestListener serves the workload rig's stub listener with the two listener behaviours the
+// store faults read that the stub does not model, and answers its address. A send stores an
+// envelope whose payload summary is the message, as the listener's does
+// (contracts.MessageEnvelope), and relays it to its target session; a registration whose resume
+// point lies before the stream's first message is answered with a gap, as the listener answers a
+// resume point the stream no longer holds. Every other route is the stub's.
+func faultTestListener(t *testing.T, rig *workloadTestRig) string {
+	t.Helper()
+	stub := rig.listener(t).Config.Handler
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/v1/messages/send":
+			var body listenerwire.SendRequest
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := faultTestSend(rig, body); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		case "/v1/interests/subscribe":
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			forwarded := req.Clone(req.Context())
+			forwarded.Body = io.NopCloser(bytes.NewReader(body))
+			answer := httptest.NewRecorder()
+			stub.ServeHTTP(answer, forwarded)
+			out := answer.Body.Bytes()
+			var registration listenerwire.SubscribeRequest
+			var decoded listenerwire.SubscribeResponse
+			if answer.Code == http.StatusOK && json.Unmarshal(body, &registration) == nil && faultTestResumeGone(rig, registration) &&
+				json.Unmarshal(out, &decoded) == nil && decoded.Delivery != nil {
+				decoded.Delivery.Gap = new(true)
+				if out, err = json.Marshal(decoded); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+			}
+			maps.Copy(w.Header(), answer.Header())
+			w.WriteHeader(answer.Code)
+			_, _ = w.Write(out)
+		default:
+			stub.ServeHTTP(w, req)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return strings.TrimPrefix(server.URL, "http://")
+}
+
+// faultTestSend stores body's message as the listener stores a send, its text the envelope's
+// payload summary, on its target's agent subject, and relays the stored message to the target as
+// the rig's stub relays one.
+func faultTestSend(rig *workloadTestRig, body listenerwire.SendRequest) error {
+	id := fmt.Sprintf("fault-test-%d", rig.sequence.Add(1))
+	subject := "notifications.agent." + body.TargetSession
+	envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id, Topic: subject, SourceSession: body.SourceSession,
+		DedupeKey: cmp.Or(body.DedupeKey, id), IssuedAt: time.Now().UnixMilli(), PayloadSummary: body.Message}
+	ack, err := rig.js.Publish(subject, workloadRaw(envelope))
+	if err != nil {
+		return err
+	}
+	stored, err := rig.js.GetMsg(bus.Stream, ack.Sequence)
+	if err != nil {
+		return err
+	}
+	frame := nats.NewMsg(bus.DeliverSubject(body.TargetSession))
+	frame.Reply = nats.NewInbox() + "." + body.TargetSession + ".answer"
+	frame.Data = workloadRaw(envelope)
+	frame.Header.Set(listenerclient.HeaderSubject, subject)
+	frame.Header.Set(listenerclient.HeaderStreamSeq, strconv.FormatUint(ack.Sequence, 10))
+	frame.Header.Set(listenerclient.HeaderStreamID, "load-test-stream")
+	frame.Header.Set(listenerclient.HeaderStoredAt, stored.Time.Format(time.RFC3339Nano))
+	frame.Header.Set(listenerclient.HeaderDelivered, "1")
+	if err := rig.conn.PublishMsg(frame); err != nil {
+		return err
+	}
+	return rig.conn.Flush()
+}
+
+// faultTestResumeGone is whether registration's resume point lies before the stream's first
+// message, so the stream no longer holds the message after it.
+func faultTestResumeGone(rig *workloadTestRig, registration listenerwire.SubscribeRequest) bool {
+	if registration.Delivery == nil || registration.Delivery.Resume == nil || registration.Delivery.Resume.Seq == nil {
+		return false
+	}
+	info, err := rig.js.StreamInfo(bus.Stream)
+	return err == nil && *registration.Delivery.Resume.Seq+1 < info.State.FirstSeq
+}
+
+// faultTestKeeper stands for the listener's keeper, which the rig does not run: once the stream
+// exists it keeps the MaxAge and duplicate window it first reads, and puts them back a second after
+// it reads them changed, as the keeper does within its period, until ctx ends.
+func faultTestKeeper(ctx context.Context, js nats.JetStreamContext) {
+	var kept *nats.StreamConfig
+	for {
+		if info, err := js.StreamInfo(bus.Stream); err == nil {
+			switch {
+			case kept == nil:
+				config := info.Config
+				kept = &config
+			case info.Config.MaxAge != kept.MaxAge || info.Config.Duplicates != kept.Duplicates:
+				if workloadSleep(ctx, time.Second) != nil {
+					return
+				}
+				config := info.Config
+				config.MaxAge, config.Duplicates = kept.MaxAge, kept.Duplicates
+				_, _ = js.UpdateStream(&config)
+			}
+		}
+		if workloadSleep(ctx, 200*time.Millisecond) != nil {
+			return
+		}
+	}
+}
+
+// faultTestRecord is the part of a store fault's record in a run's faults section that the
+// workload test reads.
+type faultTestRecord struct {
+	Outcome             string             `json:"outcome"`
+	Error               *string            `json:"error"`
+	SenderStatus        faultTestSide      `json:"sender_status"`
+	RecipientTranscript faultTestSide      `json:"recipient_transcript"`
+	CommittedEffect     faultTestSide      `json:"committed_effect"`
+	ListenerStatus      *HopAnswer         `json:"listener_status"`
+	RemovalObserved     bool               `json:"removal_observed"`
+	GapObserved         bool               `json:"gap_observed"`
+	MaxAgeRestored      *MaxAgeRestoreRead `json:"max_age_restored"`
+	Evidence            []EventEvidence    `json:"evidence"`
+}
+
+// faultTestSide is one of a store fault's sides as its record holds it.
+type faultTestSide struct {
+	Source string          `json:"source"`
+	Value  json.RawMessage `json:"value"`
+	At     *time.Time      `json:"at"`
+}
+
+// lostAnswerAndExpiryRun runs the workload rig with fault planted over its one step, whose schedule
+// lasts duration after a 300 ms ramp, on the test's listeners and keeper, and answers the fault's
+// record, the act it read, and the run's store.
+func lostAnswerAndExpiryRun(t *testing.T, fault string, duration time.Duration) (faultTestRecord, StoreFaultAct, memoryStore) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Minute)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	for i := range run.effective.Run.Programs {
+		run.effective.Run.Programs[i].Generations[0].Address = faultTestListener(t, run.rig)
+	}
+	run.effective.Phases[0].Ramp = 300 * time.Millisecond
+	run.effective.Phases[0].Fault = &ScheduledEvent{Name: fault, Phase: "steady"}
+	schedule := run.options.Schedule
+	run.options.Schedule = func(profile ResolvedProfile, seed int64, d time.Duration) (Schedule, error) {
+		s, err := schedule(profile, seed, d)
+		s.Duration = duration
+		return s, err
+	}
+	start := run.options.StartCluster
+	run.options.StartCluster = func(ctx context.Context, auth AuthClusterSpec, configs []string) error {
+		if err := start(ctx, auth, configs); err != nil {
+			return err
+		}
+		keeperCtx, stop := context.WithCancel(context.Background())
+		var keeper sync.WaitGroup
+		js := run.rig.js
+		keeper.Go(func() { faultTestKeeper(keeperCtx, js) })
+		t.Cleanup(func() {
+			stop()
+			keeper.Wait()
+		})
+		return nil
+	}
+	end := run.run(ctx, t, "fault-"+fault)
+	var faults map[string][]faultTestRecord
+	if err := json.Unmarshal(end.LoadSections.Faults, &faults); err != nil {
+		t.Fatalf("the faults section %s: %v", end.LoadSections.Faults, err)
+	}
+	if len(faults[fault]) != 1 {
+		t.Fatalf("the run recorded %s as %s, want one record; failures %s", fault, end.LoadSections.Faults, workloadRaw(end.Failures))
+	}
+	record := faults[fault][0]
+	var act StoreFaultAct
+	for _, evidence := range record.Evidence {
+		if evidence.Kind == "fault_act" {
+			if err := json.Unmarshal([]byte(evidence.Detail), &act); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if record.Outcome != "made" {
+		t.Fatalf("%s is %s with error %v, want it made; record %+v, act %+v, failures %s", fault, record.Outcome, record.Error, record, act, workloadRaw(end.Failures))
+	}
+	return record, act, run.store
+}
+
+// faultTestStrings is a side's value read as a list of strings.
+func faultTestStrings(t *testing.T, side faultTestSide) []string {
+	t.Helper()
+	var values []string
+	if err := json.Unmarshal(side.Value, &values); err != nil {
+		t.Fatalf("the side %s holds no list: %v", side.Value, err)
+	}
+	return values
+}
+
+// lost_publish_answer and expired_or_restored_stream are planted through the step on the
+// workload's in-process rig, each read from three independent sides. The answer hop really cuts
+// the sender: its outcome is unknown with a transport error, while the listener took the whole send
+// and answered 200, the stream's read finds the marked message stored and the target received it.
+// The expiry lowers the stream's MaxAge to faultExpiryAge faultExpiryWait after its sends, the
+// marked messages are gone and the first sequence moved, its target reads a gap when it registers
+// again, the committed read finds nothing, and MaxAge is read back. The rig's stub stores no message
+// text, tells no gap and runs no keeper: faultTestListener and faultTestKeeper stand in for those.
+// The run's results keep the schema.
+func TestALostAnswerAndAnExpiredStreamArePlantedThroughTheStep(t *testing.T) {
+	t.Parallel()
+	t.Run("lost_publish_answer", func(t *testing.T) {
+		t.Parallel()
+		record, act, store := lostAnswerAndExpiryRun(t, "lost_publish_answer", 2*time.Second)
+		var sender string
+		if err := json.Unmarshal(record.SenderStatus.Value, &sender); err != nil || sender != "unknown" || len(act.Sends) != 1 || act.Sends[0].Error == "" || act.Sends[0].Status != 0 {
+			t.Errorf("the sender read %s with sends %+v, want one send with no answer, unknown", record.SenderStatus.Value, act.Sends)
+		}
+		if status := record.ListenerStatus; status == nil || status.Status != http.StatusOK || status.AnsweredAt == nil || status.Method != http.MethodPost {
+			t.Errorf("the hop recorded the listener's answer %+v, want its 200 to the send", status)
+		}
+		if len(act.Stored) != 1 || !strings.HasPrefix(act.Stored[0].EventID, "fault-test-") || !onAgentSubject(act.Stored[0].Subject, act.Target) {
+			t.Fatalf("the act read the stored messages %+v, want the one marked send to %s", act.Stored, act.Target)
+		}
+		id := act.Stored[0].EventID
+		if committed := faultTestStrings(t, record.CommittedEffect); !slices.Equal(committed, []string{id}) {
+			t.Errorf("the committed read found %v, want the stored %s", committed, id)
+		}
+		if received := faultTestStrings(t, record.RecipientTranscript); !slices.Equal(received, []string{id}) {
+			t.Errorf("the transcripts hold %v, want the target's receipt of %s", received, id)
+		}
+		requireStoredRecordSchema(t, store, resultsObject)
+	})
+	t.Run("expired_or_restored_stream", func(t *testing.T) {
+		t.Parallel()
+		record, act, store := lostAnswerAndExpiryRun(t, "expired_or_restored_stream", faultExpiryWait+3*time.Second)
+		expiry := act.Expiry
+		if expiry == nil || expiry.MaxAgeSet != faultExpiryAge || expiry.DuplicatesSet > faultExpiryAge || expiry.FirstSeqAfter <= expiry.FirstSeqBefore || len(expiry.Remaining) != 0 {
+			t.Fatalf("the expiry read %+v, want MaxAge lowered to %v and the first sequence moved", expiry, faultExpiryAge)
+		}
+		var stored []uint64
+		for _, m := range act.Stored {
+			stored = append(stored, m.StreamSeq)
+		}
+		if len(stored) != faultMessages || !slices.Equal(expiry.Gone, stored) || expiry.LoweredAt.Sub(act.ActedAt) < faultExpiryWait {
+			t.Errorf("the act stored %v and read %v gone, lowered at %v after acting at %v; want each of its %d messages gone, %v later", stored, expiry.Gone, expiry.LoweredAt, act.ActedAt, faultMessages, faultExpiryWait)
+		}
+		if !record.RemovalObserved || !record.GapObserved {
+			t.Errorf("removal_observed %t and gap_observed %t, want both", record.RemovalObserved, record.GapObserved)
+		}
+		if committed := faultTestStrings(t, record.CommittedEffect); len(committed) != 0 {
+			t.Errorf("the committed read found %v after the expiry, want none", committed)
+		}
+		if restored := record.MaxAgeRestored; restored == nil || !restored.Restored || restored.BeforeS != expiry.MaxAgeBefore.Seconds() {
+			t.Errorf("the MaxAge read after the settle is %+v, want it back at %v", restored, expiry.MaxAgeBefore)
+		}
+		requireStoredRecordSchema(t, store, resultsObject)
+	})
 }

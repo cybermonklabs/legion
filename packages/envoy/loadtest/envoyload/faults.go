@@ -8,33 +8,40 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // FaultRecord uses the event envelope, with fault-specific comparison fields.
 type FaultRecord = EventRecord
 
+// FaultComparisonSide is one of a store fault's three observations: where it came from, what it
+// held and when it was read.
 type FaultComparisonSide struct {
 	Source string     `json:"source"`
 	Value  any        `json:"value"`
 	At     *time.Time `json:"at"`
 }
 
-// StoreFaultObservations are read after the planted action, independently of its
-// sender's answer. Effects are stable message/effect ids, not metric totals.
+// StoreFaultObservations are a store fault's three observations and its own reads, each part from
+// its own source with its own read time: the sender's status as the sender read its own calls, the
+// recipients' effects from the transcripts at the comparison cut, and the committed effects from a
+// read of the stream after the settle. Effects are stable message ids, not metric totals; a
+// duplicate stays in the list.
 type StoreFaultObservations struct {
 	SenderStatus       string
+	SenderAt           time.Time
 	RecipientEffects   []string
+	RecipientAt        time.Time
 	CommittedEffects   []string
+	CommittedAt        time.Time
 	FormerHolder       string
 	CurrentHolder      string
 	FormerHolderPaused bool
 	UnreadBefore       int
+	RemovalObserved    bool
 	GapObserved        bool
-	StreamRestored     bool
-	At                 time.Time
 }
-
-type FaultCommandRunner func(context.Context, string, ...string) (string, error)
 
 // ListenerMetricsRead is one listener replica's raw /metrics answer: the replica, when the read
 // ended, the body as the listener answered it, and the stored object that keeps the body.
@@ -54,17 +61,221 @@ type FaultContext struct {
 	ReadListenerMetrics func(ctx context.Context, when string) ([]ListenerMetricsRead, error)
 	// CountAtSendBuild refuses unless every live listener runs a build with the tag
 	// envoyharnessfault (faultBuildTag), and answers that build's identity as evidence.
-	CountAtSendBuild   func() (evidence any, err error)
-	LosePublishAnswer  func(context.Context) (StoreFaultObservations, error)
-	PauseFormerHolder  func(context.Context) (StoreFaultObservations, error)
-	TransferUnreadMail func(context.Context) (StoreFaultObservations, error)
-	ExpireOrRestore    func(context.Context) (StoreFaultObservations, error)
-	// ObserveStoreFault reads the three observations after a backup restore,
-	// without planting the action a second time.
-	ObserveStoreFault func(context.Context, string) (StoreFaultObservations, error)
-	Command           FaultCommandRunner
-	Stream            string
-	BackupDir         string
+	CountAtSendBuild func() (evidence any, err error)
+	// The store faults' injection points, one for each (README.md, "The event catalogue").
+	LosePublishAnswer  StoreFaultInjector
+	PauseFormerHolder  StoreFaultInjector
+	TransferUnreadMail StoreFaultInjector
+	ExpireStream       StoreFaultInjector
+}
+
+// StoreFaultInjector is one store fault on the real transport. Its steps plant the fault and read
+// what the fault's own reads are; Committed reads the committed effects after the settle,
+// independently of the steps' reads; Restore, where set, undoes at the fault's removal what the
+// steps leave in place when a later step did not run (a session left disconnected, an answer
+// policy left absent). An injector with no step or no committed read is absent.
+type StoreFaultInjector struct {
+	Steps     []StoreFaultStep
+	Committed func(ctx context.Context, act StoreFaultAct) (StoreFaultCommitted, error)
+	Restore   func(ctx context.Context, act StoreFaultAct) error
+}
+
+// StoreFaultStep is one step of a store fault's act. Run runs at the measured window's start plus
+// After, in the schedule's action loop beside the profile's own operations, and fills the fault's
+// one StoreFaultAct. A step holds only its own few calls and never waits: a fault whose act needs a
+// wait takes a later step.
+type StoreFaultStep struct {
+	After time.Duration
+	Run   func(ctx context.Context, act *StoreFaultAct) error
+}
+
+// StoreFaultAct is what a store fault's steps did and read when they ran: the marker each of its
+// messages carries, when its first step began, the stream's last sequence before its first send,
+// each send as its sender read it, each of its messages as the stream stored it, and the reads of
+// the fault that made them (the role claim before and after, the recorded claim, the former
+// holder's unread messages, the listener's answer the sender lost, the stream's expiry).
+type StoreFaultAct struct {
+	Marker           string               `json:"marker"`
+	ActedAt          time.Time            `json:"acted_at"`
+	Fence            uint64               `json:"fence"`
+	Sends            []FaultSend          `json:"sends"`
+	Stored           []FaultMessage       `json:"stored"`
+	Role             string               `json:"role,omitempty"`
+	Target           string               `json:"target,omitempty"`
+	DisconnectedAt   *time.Time           `json:"disconnected_at,omitempty"`
+	ReconnectedAt    *time.Time           `json:"reconnected_at,omitempty"`
+	HoldersBefore    *RoleClaimRead       `json:"holders_before,omitempty"`
+	HoldersAfter     *RoleClaimRead       `json:"holders_after,omitempty"`
+	Claim            *FaultClaim          `json:"claim,omitempty"`
+	Unread           *SessionConsumerRead `json:"unread,omitempty"`
+	PolicyBefore     *AnswerPolicy        `json:"-"`
+	PolicyRestoredAt *time.Time           `json:"policy_restored_at,omitempty"`
+	ListenerStatus   *HopAnswer           `json:"listener_status,omitempty"`
+	Expiry           *StreamExpiryRead    `json:"expiry,omitempty"`
+}
+
+// FaultSend is one send of a store fault as its sender read the call: the sender, the session or
+// topic it sent to, the outcome (accepted for a 2xx answer, refused for an answer outside 2xx with
+// its status, unknown for a call that got no HTTP answer), the error, and when the call returned.
+type FaultSend struct {
+	Session string    `json:"session"`
+	To      string    `json:"to"`
+	Outcome string    `json:"outcome"`
+	Status  int       `json:"status"`
+	Error   string    `json:"error"`
+	At      time.Time `json:"at"`
+}
+
+// FaultMessage is one of a store fault's messages as the stream stored it, its marker found in its
+// body: its stream sequence, subject, event id, sender session and stored time.
+type FaultMessage struct {
+	StreamSeq     uint64    `json:"stream_seq"`
+	Subject       string    `json:"subject"`
+	EventID       string    `json:"event_id"`
+	SenderSession string    `json:"sender_session"`
+	StoredAt      time.Time `json:"stored_at"`
+}
+
+// RoleClaimRead is one read of a role's claim in the role claim store: the role, the key the
+// listener writes for it, whether the key holds a claim, the holder it names, its revision and when
+// the read ended.
+type RoleClaimRead struct {
+	Role     string    `json:"role"`
+	Key      string    `json:"key"`
+	Found    bool      `json:"found"`
+	Holder   string    `json:"holder"`
+	Revision uint64    `json:"revision"`
+	At       time.Time `json:"at"`
+}
+
+// FaultClaim is the hard role claim a store fault makes as its recorded act: the session that
+// claims, the role, when the claim landed, and whether the driver held the former holder
+// disconnected then.
+type FaultClaim struct {
+	Session                  string    `json:"session"`
+	Role                     string    `json:"role"`
+	At                       time.Time `json:"at"`
+	FormerHolderDisconnected bool      `json:"former_holder_disconnected"`
+}
+
+// SessionConsumerRead is one read of a session's consumer on the notification stream: its name,
+// its pending and acknowledgement-pending counts, its acknowledgement floor's stream sequence, how
+// many of the fault's messages lie above that floor (unread), and when the read ended.
+type SessionConsumerRead struct {
+	Session       string    `json:"session"`
+	Consumer      string    `json:"consumer"`
+	NumPending    uint64    `json:"num_pending"`
+	NumAckPending int       `json:"num_ack_pending"`
+	AckFloor      uint64    `json:"ack_floor_stream_seq"`
+	Unread        int       `json:"unread"`
+	At            time.Time `json:"at"`
+}
+
+// StreamExpiryRead is expired_or_restored_stream's change of the notification stream and its read
+// after it: the stream's MaxAge, duplicate window and first sequence before, the MaxAge and window
+// it set and when, then the first sequence, which of the fault's messages are gone and which
+// remain, and when that read ended.
+type StreamExpiryRead struct {
+	MaxAgeBefore     time.Duration `json:"max_age_before_ns"`
+	DuplicatesBefore time.Duration `json:"duplicates_before_ns"`
+	FirstSeqBefore   uint64        `json:"first_seq_before"`
+	MaxAgeSet        time.Duration `json:"max_age_set_ns"`
+	DuplicatesSet    time.Duration `json:"duplicates_set_ns"`
+	LoweredAt        time.Time     `json:"lowered_at"`
+	FirstSeqAfter    uint64        `json:"first_seq_after"`
+	Gone             []uint64      `json:"gone"`
+	Remaining        []uint64      `json:"remaining"`
+	ReadAt           time.Time     `json:"read_at"`
+}
+
+// removalObserved is whether the read after the change shows the removal: each of the fault's
+// messages gone and the stream's first sequence moved.
+func (r *StreamExpiryRead) removalObserved() bool {
+	return r != nil && len(r.Gone) > 0 && len(r.Remaining) == 0 && r.FirstSeqAfter > r.FirstSeqBefore
+}
+
+// StoreFaultCommitted is a store fault's committed-effect read after the settle: the read of each
+// of its stored messages by stream sequence, each copy of its messages on the role's kept lane
+// after the act's fence, the expiry fault's read of the stream's MaxAge, and when the read ended.
+type StoreFaultCommitted struct {
+	Messages []FaultCommittedRead `json:"messages"`
+	Copies   []FaultMessage       `json:"copies"`
+	MaxAge   *MaxAgeRestoreRead   `json:"max_age,omitempty"`
+	At       time.Time            `json:"at"`
+}
+
+// FaultCommittedRead is the read of one stored message by its stream sequence: found, with the
+// event id its body names, or gone, a valid empty observation.
+type FaultCommittedRead struct {
+	StreamSeq uint64 `json:"stream_seq"`
+	Found     bool   `json:"found"`
+	EventID   string `json:"event_id"`
+}
+
+// MaxAgeRestoreRead is the expiry fault's read of the stream's MaxAge after the settle: whether it
+// is back at the value read before the act, both values in seconds, how many reads it took and when
+// the last ended. A MaxAge not back is recorded as read.
+type MaxAgeRestoreRead struct {
+	Restored bool      `json:"restored"`
+	BeforeS  float64   `json:"max_age_before_s"`
+	ReadS    float64   `json:"max_age_read_s"`
+	Reads    int       `json:"reads"`
+	At       time.Time `json:"at"`
+}
+
+// effects is the committed effects the read found: the event id of each stored message found and
+// of each kept-lane copy, a duplicate kept.
+func (c StoreFaultCommitted) effects() []string {
+	effects := []string{}
+	for _, m := range c.Messages {
+		if m.Found {
+			effects = append(effects, m.EventID)
+		}
+	}
+	for _, m := range c.Copies {
+		effects = append(effects, m.EventID)
+	}
+	return effects
+}
+
+// sendOutcome is how a sender reads its call that ended with err: accepted for a 2xx answer,
+// refused with its status for an answer outside 2xx (listenerclient.Refusal), and unknown for a
+// call that got no HTTP answer.
+func sendOutcome(err error) (outcome string, status int) {
+	var refusal *listenerclient.Refusal
+	switch {
+	case err == nil:
+		return "accepted", 0
+	case errors.As(err, &refusal):
+		return "refused", refusal.Status
+	}
+	return "unknown", 0
+}
+
+// faultSend is the record of a send from session to to that returned err at at.
+func faultSend(session, to string, err error, at time.Time) FaultSend {
+	s := FaultSend{Session: session, To: to, At: at}
+	s.Outcome, s.Status = sendOutcome(err)
+	if err != nil {
+		s.Error = err.Error()
+	}
+	return s
+}
+
+// senderStatus is the outcome sends share, mixed where they differ, and when the last returned.
+func senderStatus(sends []FaultSend) (string, time.Time) {
+	status, at := "", time.Time{}
+	for i, s := range sends {
+		if i == 0 {
+			status = s.Outcome
+		} else if s.Outcome != status {
+			status = "mixed"
+		}
+		if s.At.After(at) {
+			at = s.At
+		}
+	}
+	return status, at
 }
 
 // plantedFaultNames are the planted faults of the catalogue (README.md, "The event catalogue").
@@ -86,25 +297,26 @@ func refusePlantedFaultAsEvent(_ context.Context, e *EventContext, event Schedul
 }
 
 // plantedFault is one planted fault over its phase's first step. arm runs before the schedule's
-// clock starts; act runs at the measured window's start, and plants a store fault; finalize runs
-// at the step's comparison cut while the fault is still in effect, and fills the record; disarm
-// runs last on every path, removes what arm installed, and runs once however often it is called.
-// The record keeps the event envelope: a stage's failure leaves it failed with its error and every
-// evidence gathered so far.
+// clock starts; acts are the schedule operations that plant a store fault from the measured
+// window's start on (start), none for another fault; finalize runs at the step's comparison cut
+// while the fault is still in effect, and fills the record; disarm runs last on every path, removes
+// what arm installed, and runs once however often it is called. The record keeps the event
+// envelope: a stage's failure leaves it failed with its error and every evidence gathered so far.
 type plantedFault interface {
 	arm(ctx context.Context) error
-	act(ctx context.Context) error
+	acts(start time.Duration) []ScheduleAct
 	finalize(ctx context.Context, cut faultCut) error
 	disarm() error
 	record() EventRecord
 }
 
 // faultCut is what the step's accounting computed at its comparison cut: the transcripts at the
-// cut, the storage-to-receipt counts of the stored messages of the measured window, the sessions
-// intentionally absent, the step's boundaries, and count_at_send's /metrics reads after its
-// window, taken before the transcripts were cut.
+// cut (frames and registration answers), the storage-to-receipt counts of the stored messages of
+// the measured window, the sessions intentionally absent, the step's boundaries, and
+// count_at_send's /metrics reads after its window, taken before the transcripts were cut.
 type faultCut struct {
 	Frames            []FrameTranscript
+	Registrations     []RegistrationTranscript
 	Counts            StorageToReceiptSummary
 	Absent            map[string]bool
 	MeasuredFrom      time.Time
@@ -149,7 +361,7 @@ func startPlantedFault(e *EventContext, event ScheduledEvent) (plantedFault, err
 	case event.Name == "count_at_send":
 		return &countAtSendFault{faultBase: base}, nil
 	case isStoreFault(event.Name):
-		return &storeFault{faultBase: base}, nil
+		return &storeFault{faultBase: base, injector: storeInjector(e.Faults, event.Name)}, nil
 	}
 	return nil, fmt.Errorf("unknown planted fault %q", event.Name)
 }
@@ -184,8 +396,8 @@ func (b *faultBase) incomplete(err error) error {
 	return b.fail(err)
 }
 
-// act plants nothing: only a store fault acts at the measured window's start.
-func (b *faultBase) act(context.Context) error { return nil }
+// acts plants nothing: only a store fault acts from the measured window's start.
+func (b *faultBase) acts(time.Duration) []ScheduleAct { return nil }
 
 // cutBoundaries records the step's boundaries the cut carries.
 func (b *faultBase) cutBoundaries(cut faultCut) {
@@ -470,18 +682,22 @@ func (f *countAtSendFault) disarm() error {
 	})
 }
 
-// storeFault is one of the four store faults: its injector plants the action at the measured
-// window's start, and its record compares the three observations of it.
+// storeFault is one of the four store faults: its injector's steps plant it from the measured
+// window's start, and its record compares three observations of it, each from its own source.
 type storeFault struct {
 	faultBase
-	acted    bool
-	observed *StoreFaultObservations
+	injector StoreFaultInjector
+	act      StoreFaultAct
+	// acted is whether the first step began, and ran how many steps ended without an error, in
+	// order.
+	acted bool
+	ran   int
 }
 
-// storeInjector is the injector of the store fault name, nil where faults holds none.
-func storeInjector(faults *FaultContext, name string) func(context.Context) (StoreFaultObservations, error) {
+// storeInjector is the injector of the store fault name, the zero injector where faults holds none.
+func storeInjector(faults *FaultContext, name string) StoreFaultInjector {
 	if faults == nil {
-		return nil
+		return StoreFaultInjector{}
 	}
 	switch name {
 	case "lost_publish_answer":
@@ -491,81 +707,101 @@ func storeInjector(faults *FaultContext, name string) func(context.Context) (Sto
 	case "role_transfer_unread_mail":
 		return faults.TransferUnreadMail
 	case "expired_or_restored_stream":
-		return faults.ExpireOrRestore
+		return faults.ExpireStream
 	}
-	return nil
+	return StoreFaultInjector{}
 }
 
 // arm plants nothing; it refuses a fault with no injector before the schedule's clock starts.
 func (f *storeFault) arm(context.Context) error {
-	if storeInjector(f.e.Faults, f.rec.Name) == nil {
-		return f.fail(fmt.Errorf("%s has no injector/observer", f.rec.Name))
+	if len(f.injector.Steps) == 0 || f.injector.Committed == nil || slices.ContainsFunc(f.injector.Steps, func(s StoreFaultStep) bool { return s.Run == nil }) {
+		return f.fail(fmt.Errorf("%s has no injector: it needs its steps and its committed read", f.rec.Name))
 	}
 	f.armed, f.bounds.ArmedAt = true, faultTime(f.e.now())
 	return nil
 }
 
-// act plants the fault with its injector and keeps the observations it reads. A stream restore
-// takes a backup first, restores it after, and reads the observations again after the restore.
-func (f *storeFault) act(ctx context.Context) error {
-	f.acted = true
-	name, faults := f.rec.Name, f.e.Faults
-	makeFault := storeInjector(faults, name)
-	if makeFault == nil {
-		return f.fail(fmt.Errorf("%s has no injector/observer", name))
+// acts are the injector's steps as schedule operations, each at start plus its offset.
+func (f *storeFault) acts(start time.Duration) []ScheduleAct {
+	acts := make([]ScheduleAct, 0, len(f.injector.Steps))
+	for i, step := range f.injector.Steps {
+		acts = append(acts, ScheduleAct{At: start + step.After, Run: func(ctx context.Context) error { return f.step(ctx, i, step) }})
 	}
-	restore := name == "expired_or_restored_stream" && faults.Command != nil
-	if restore {
-		if faults.ObserveStoreFault == nil {
-			return f.fail(errors.New("stream restore needs an independent post-restore observer"))
-		}
-		if faults.Stream == "" || faults.BackupDir == "" {
-			return f.fail(errors.New("stream backup needs stream and destination"))
-		}
-		output, err := faults.Command(ctx, "nats", "stream", "backup", faults.Stream, faults.BackupDir)
-		f.e.evidence(&f.rec, "nats_stream_backup", output)
-		if err != nil {
-			return f.fail(err)
-		}
+	return acts
+}
+
+// step runs the injector's step i into the fault's act. A step whose earlier step failed or did
+// not run plants nothing more; a step's error fails the record, with the act read so far.
+func (f *storeFault) step(ctx context.Context, i int, step StoreFaultStep) error {
+	if i == 0 {
+		f.acted, f.act.ActedAt = true, f.e.now()
 	}
-	observed, err := makeFault(ctx)
-	if restore && err == nil {
-		output, commandErr := faults.Command(ctx, "nats", "stream", "restore", faults.BackupDir)
-		f.e.evidence(&f.rec, "nats_stream_restore", output)
-		if commandErr != nil {
-			return f.fail(commandErr)
-		}
-		// Read the effects again after restore; command success alone proves no effect.
-		observed, err = faults.ObserveStoreFault(ctx, name)
+	if !f.armed || f.ran != i {
+		return nil
 	}
-	if err != nil {
-		return f.fail(err)
+	if err := step.Run(ctx, &f.act); err != nil {
+		return f.fail(fmt.Errorf("%s step %d of %d: %w", f.rec.Name, i+1, len(f.injector.Steps), err))
 	}
-	f.observed = &observed
-	f.e.evidence(&f.rec, "fault_observations", observed)
+	f.ran++
 	return nil
 }
 
-// finalize records the three observations and whether they agree and show the fault. Agreement is
-// an observation, false or duplicate effects included; observations with no read time, and a
-// fault they do not show, are errors.
-func (f *storeFault) finalize(_ context.Context, cut faultCut) error {
+// finalize records the three observations, each with its own source and read time, the fault's
+// own reads, and whether the observations agree and show the fault. The sender's status is its
+// calls' outcomes as it read them; the recipients' effects are the receipts in the transcripts at
+// the cut of the fault's messages (each one the act stored and each kept-lane copy the committed
+// read found), one for each distinct session and stream sequence; the committed effects are
+// Committed's read after the settle. Agreement is an observation, false or duplicate effects
+// included. A fault not planted in full, an observation that is absent, failed or carries no read
+// time, and a fault the observations do not show are errors, the record keeping what it read.
+func (f *storeFault) finalize(ctx context.Context, cut faultCut) error {
 	f.cutBoundaries(cut)
 	name := f.rec.Name
-	if f.observed == nil {
-		if !f.acted {
-			return f.incomplete(fmt.Errorf("%s was not planted: the step ended before its measured window began", name))
+	if !f.acted {
+		return f.incomplete(fmt.Errorf("%s was not planted: the step ended before its measured window began", name))
+	}
+	f.e.evidence(&f.rec, "fault_act", f.act)
+	if f.ran < len(f.injector.Steps) {
+		return f.incomplete(fmt.Errorf("%s ran %d of its %d steps", name, f.ran, len(f.injector.Steps)))
+	}
+	var o StoreFaultObservations
+	// The observations so far are the record's evidence on every path from here, a failed one too.
+	defer func() { f.e.evidence(&f.rec, "fault_observations", o) }()
+	if len(f.act.Sends) == 0 {
+		return f.fail(fmt.Errorf("%s has no sender status: the act made no send", name))
+	}
+	o.SenderStatus, o.SenderAt = senderStatus(f.act.Sends)
+	f.rec.Fields["sender_status"] = FaultComparisonSide{Source: "the sender's own call outcomes", Value: o.SenderStatus, At: faultTime(o.SenderAt)}
+	f.recordOwnReads(&o)
+	committed, committedErr := f.injector.Committed(ctx, f.act)
+	f.e.evidence(&f.rec, "committed_read", committed)
+	if cut.ComparisonCutAt.IsZero() {
+		return f.fail(fmt.Errorf("%s has no transcript snapshot: the comparison cut has no time", name))
+	}
+	receipts := faultReceipts(cut.Frames, slices.Concat(f.act.Stored, committed.Copies))
+	f.e.evidence(&f.rec, "fault_receipts", receipts)
+	o.RecipientEffects, o.RecipientAt = receiptEffects(receipts), cut.ComparisonCutAt
+	f.rec.Fields["recipient_transcript"] = FaultComparisonSide{Source: "the recipients' transcripts at the comparison cut", Value: nonNilSlice(o.RecipientEffects), At: faultTime(o.RecipientAt)}
+	if name == "expired_or_restored_stream" {
+		notices := gapNoticesSince(cut, f.act.Target, f.act.ActedAt)
+		o.GapObserved = notices > 0
+		f.rec.Fields["gap_notices"], f.rec.Fields["gap_observed"] = notices, o.GapObserved
+	}
+	if committedErr != nil {
+		return f.fail(fmt.Errorf("%s: the committed read: %w", name, committedErr))
+	}
+	if committed.At.IsZero() {
+		return f.fail(fmt.Errorf("%s: the committed read has no read time", name))
+	}
+	o.CommittedEffects, o.CommittedAt = committed.effects(), committed.At
+	f.rec.Fields["committed_effect"] = FaultComparisonSide{Source: "the stream's stored messages read after the settle", Value: o.CommittedEffects, At: faultTime(o.CommittedAt)}
+	if name == "expired_or_restored_stream" {
+		if committed.MaxAge == nil {
+			return f.fail(fmt.Errorf("%s: the committed read has no read of the stream's MaxAge", name))
 		}
-		return f.incomplete(fmt.Errorf("%s has no observations", name))
+		f.rec.Fields["max_age_restored"] = *committed.MaxAge
 	}
-	observed := *f.observed
-	if observed.At.IsZero() {
-		return f.fail(errors.New("fault observations have no read time"))
-	}
-	agree, seen := compareStoreFault(name, observed)
-	f.rec.Fields["sender_status"] = FaultComparisonSide{Source: "sender answer", Value: observed.SenderStatus, At: &observed.At}
-	f.rec.Fields["recipient_transcript"] = FaultComparisonSide{Source: "session transcripts", Value: nonNilSlice(observed.RecipientEffects), At: &observed.At}
-	f.rec.Fields["committed_effect"] = FaultComparisonSide{Source: "independent stream/effect read", Value: nonNilSlice(observed.CommittedEffects), At: &observed.At}
+	agree, seen := compareStoreFault(name, o)
 	f.rec.Fields["agree"], f.rec.Fields["detected"], f.rec.Fields["fault_seen"] = agree, seen, seen
 	if !seen {
 		return f.fail(fmt.Errorf("%s was not observed", name))
@@ -573,7 +809,114 @@ func (f *storeFault) finalize(_ context.Context, cut faultCut) error {
 	return nil
 }
 
-func (f *storeFault) disarm() error { return f.disarmWith(nil) }
+// recordOwnReads takes the fault's own reads from its act into o and the record: the listener's
+// answer the sender lost, the role's holders read from the claim store before and after the act
+// and the recorded claim, the pause of the former holder, its unread messages, and the stream's
+// removal of the fault's messages.
+func (f *storeFault) recordOwnReads(o *StoreFaultObservations) {
+	act := f.act
+	switch f.rec.Name {
+	case "lost_publish_answer":
+		f.rec.Fields["listener_status"] = act.ListenerStatus
+	case "paused_former_holder", "role_transfer_unread_mail":
+		if act.HoldersBefore != nil {
+			o.FormerHolder = act.HoldersBefore.Holder
+		}
+		if act.HoldersAfter != nil {
+			o.CurrentHolder = act.HoldersAfter.Holder
+		}
+		f.rec.Fields["former_holder"], f.rec.Fields["current_holder"], f.rec.Fields["claim"] = o.FormerHolder, o.CurrentHolder, act.Claim
+		if f.rec.Name == "paused_former_holder" {
+			o.FormerHolderPaused = act.Claim != nil && act.Claim.FormerHolderDisconnected
+			f.rec.Fields["former_holder_paused"] = o.FormerHolderPaused
+			f.rec.Fields["pause"] = "a communication pause, not an OS process suspension: the former holder's connection closed and its registrations and frame reads stopped, without deregistering, then it resumed with its session epoch, client instance, roles and resume point"
+		} else {
+			if act.Unread != nil {
+				o.UnreadBefore = act.Unread.Unread
+			}
+			f.rec.Fields["unread_before"] = o.UnreadBefore
+		}
+	case "expired_or_restored_stream":
+		o.RemovalObserved = act.Expiry.removalObserved()
+		f.rec.Fields["removal_observed"] = o.RemovalObserved
+	}
+}
+
+// disarm runs the injector's Restore, where it has one and the fault acted, so a step that did not
+// run leaves no session disconnected and no answer policy changed.
+func (f *storeFault) disarm() error {
+	return f.disarmWith(func() error {
+		if !f.acted || f.injector.Restore == nil {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), f.e.bound())
+		defer cancel()
+		return f.injector.Restore(ctx, f.act)
+	})
+}
+
+// FaultReceipt is one distinct receipt of a store fault's message: the session, the message's
+// stream sequence and event id, how many frames of it the session took, and when the first came.
+type FaultReceipt struct {
+	Session   string    `json:"session"`
+	StreamSeq uint64    `json:"stream_seq"`
+	EventID   string    `json:"event_id"`
+	Frames    int       `json:"frames"`
+	FirstAt   time.Time `json:"first_at"`
+}
+
+// faultReceipts are the receipts in frames of messages, joined by stream sequence: one for each
+// distinct session and stream sequence, in the order the first frame of each came.
+func faultReceipts(frames []FrameTranscript, messages []FaultMessage) []FaultReceipt {
+	bySeq := make(map[uint64]FaultMessage, len(messages))
+	for _, m := range messages {
+		bySeq[m.StreamSeq] = m
+	}
+	receipts := []FaultReceipt{}
+	index := map[faultDeliveryKey]int{}
+	for _, frame := range frames {
+		message, ok := bySeq[frame.StreamSeq]
+		if !ok || frame.StreamSeq == 0 {
+			continue
+		}
+		key := faultDeliveryKey{frame.SessionID, frame.StreamSeq}
+		if i, seen := index[key]; seen {
+			receipts[i].Frames++
+			continue
+		}
+		index[key] = len(receipts)
+		receipts = append(receipts, FaultReceipt{Session: frame.SessionID, StreamSeq: frame.StreamSeq, EventID: message.EventID, Frames: 1, FirstAt: frame.ReceivedAt})
+	}
+	return receipts
+}
+
+// receiptEffects is the effect of each receipt, its message's event id: a second session's
+// receipt of a message is a second effect.
+func receiptEffects(receipts []FaultReceipt) []string {
+	effects := make([]string, 0, len(receipts))
+	for _, r := range receipts {
+		effects = append(effects, r.EventID)
+	}
+	return effects
+}
+
+// gapNoticesSince is the gap notices session read from since on, as its client counts them
+// (countGapNotices): its registration answers and frames at the cut from that time.
+func gapNoticesSince(cut faultCut, session string, since time.Time) int {
+	var registrations []RegistrationTranscript
+	for _, r := range cut.Registrations {
+		if r.SessionID == session && !r.At.Before(since) {
+			registrations = append(registrations, r)
+		}
+	}
+	var frames []FrameTranscript
+	for _, frame := range cut.Frames {
+		if frame.SessionID == session && !frame.ReceivedAt.Before(since) {
+			frames = append(frames, frame)
+		}
+	}
+	return countGapNotices(registrations, frames)
+}
 
 func compareStoreFault(name string, o StoreFaultObservations) (agree, seen bool) {
 	received, committed := slices.Clone(o.RecipientEffects), slices.Clone(o.CommittedEffects)
@@ -598,7 +941,7 @@ func compareStoreFault(name string, o StoreFaultObservations) (agree, seen bool)
 	case "role_transfer_unread_mail":
 		seen = o.UnreadBefore > 0 && o.FormerHolder != "" && o.CurrentHolder != "" && o.FormerHolder != o.CurrentHolder && len(committed) > 0
 	case "expired_or_restored_stream":
-		seen = o.GapObserved || o.StreamRestored
+		seen = o.RemovalObserved && o.GapObserved
 	}
 	return agree, seen
 }

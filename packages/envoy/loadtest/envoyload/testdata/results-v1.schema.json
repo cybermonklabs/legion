@@ -1289,7 +1289,54 @@
         "committed_effect": { "$ref": "#/$defs/comparison_side" },
         "agree": { "type": "boolean" },
         "detected": { "type": "boolean" },
-        "boundaries": { "$ref": "#/$defs/fault_boundaries" }
+        "boundaries": { "$ref": "#/$defs/fault_boundaries" },
+        "fault_seen": { "type": "boolean" },
+        "listener_status": {
+          "$comment": "lost_publish_answer: the listener's answer to the send whose answer the sender lost, as the answer hop read it before it cut the sender's connection; null where the hop forwarded nothing.",
+          "type": ["object", "null"],
+          "required": ["method", "path", "forwarded_at", "status", "answer_bytes", "answered_at", "error", "cut_at"],
+          "properties": {
+            "method": { "type": "string" },
+            "path": { "type": "string" },
+            "forwarded_at": { "$ref": "#/$defs/time" },
+            "status": { "type": "integer", "minimum": 0 },
+            "answer_bytes": { "$ref": "#/$defs/count" },
+            "answered_at": { "$ref": "#/$defs/nullable_time" },
+            "error": { "type": "string" },
+            "cut_at": { "$ref": "#/$defs/time" }
+          }
+        },
+        "former_holder": { "$comment": "A role fault: the role's holder in the role claim store before the act.", "type": "string" },
+        "current_holder": { "$comment": "A role fault: the role's holder in the role claim store after the act.", "type": "string" },
+        "claim": {
+          "$comment": "A role fault's recorded act: the hard claim, and whether the driver held the former holder disconnected when it landed.",
+          "type": ["object", "null"],
+          "required": ["session", "role", "at", "former_holder_disconnected"],
+          "properties": {
+            "session": { "type": "string" },
+            "role": { "type": "string" },
+            "at": { "$ref": "#/$defs/time" },
+            "former_holder_disconnected": { "type": "boolean" }
+          }
+        },
+        "former_holder_paused": { "type": "boolean" },
+        "pause": { "$comment": "paused_former_holder: what the pause is, a communication pause and not an OS process suspension.", "type": "string" },
+        "unread_before": { "$comment": "role_transfer_unread_mail: the fault's messages above the former holder's consumer's acknowledgement floor before the claim.", "$ref": "#/$defs/count" },
+        "removal_observed": { "type": "boolean" },
+        "gap_observed": { "type": "boolean" },
+        "gap_notices": { "$comment": "expired_or_restored_stream: the target's gap notices since the act, from its registration answers and frames at the comparison cut.", "$ref": "#/$defs/count" },
+        "max_age_restored": {
+          "$comment": "expired_or_restored_stream: the stream's MaxAge read after the settle, until it is back at its value before the act or two keeper periods have passed.",
+          "type": "object",
+          "required": ["restored", "max_age_before_s", "max_age_read_s", "reads", "at"],
+          "properties": {
+            "restored": { "type": "boolean" },
+            "max_age_before_s": { "type": "number", "minimum": 0 },
+            "max_age_read_s": { "type": "number", "minimum": 0 },
+            "reads": { "$ref": "#/$defs/count" },
+            "at": { "$ref": "#/$defs/time" }
+          }
+        }
       }
     },
     "faults": {
