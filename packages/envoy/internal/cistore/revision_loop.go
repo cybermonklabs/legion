@@ -636,7 +636,8 @@ type revisionLease struct {
 
 // keepLease takes or renews the lease (D15) by compare-and-swap: a lease no one holds, or whose life
 // has run out, is taken, and this loop's own is renewed for revisionLeaseLife. A loop that takes it
-// puts every head its index holds in the queue; one that loses it starts no send.
+// puts every head its index holds in the queue; one that loses it starts no send. Each write is sent
+// under ctx, bounded by RecordWait (bus.KeyValue.CreateWithin and UpdateWithin).
 func (l *RevisionLoop) keepLease(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, RecordWait)
 	defer cancel()
@@ -650,7 +651,7 @@ func (l *RevisionLoop) keepLease(ctx context.Context) {
 	entry, err := kv.GetFromLeader(ctx, revisionLeaseKey)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, jetstream.ErrKeyNotFound):
-		revision, err = kv.Create(revisionLeaseKey, data)
+		revision, err = kv.CreateWithin(ctx, revisionLeaseKey, data)
 	case err != nil:
 	default:
 		var held revisionLease
@@ -658,7 +659,7 @@ func (l *RevisionLoop) keepLease(ctx context.Context) {
 			l.setLease(false, 0)
 			return
 		}
-		revision, err = kv.Update(revisionLeaseKey, data, entry.Revision())
+		revision, err = kv.UpdateWithin(ctx, revisionLeaseKey, data, entry.Revision())
 	}
 	if err != nil {
 		if ctx.Err() == nil && !bus.IsCASConflict(err) {
@@ -752,7 +753,8 @@ func (p publishingState) setting() string { return settingWord(p.on()) }
 // (accepted) or a refusal of every revision. The first acknowledgement after a refusal, or since the
 // setting turned on (recordSetting clears the boundary), sets EligibleFrom; a refusal sets
 // RefusingSince where none is set. Any other leaves the state as it is, which the loop knows without
-// a read once it has read it so. It keeps the state's setting and epoch as it read them.
+// a read once it has read it so. It keeps the state's setting and epoch as it read them. Each write
+// is sent under ctx, bounded by RecordWait (bus.KeyValue.CreateWithin and UpdateWithin).
 func (l *RevisionLoop) markPublishing(ctx context.Context, accepted bool, at time.Time) {
 	l.mu.Lock()
 	known := l.accepting == accepted && accepted
@@ -799,9 +801,9 @@ func (l *RevisionLoop) markPublishing(ctx context.Context, accepted bool, at tim
 			return
 		}
 		if revision == 0 {
-			_, err = kv.Create(publishingKey, data)
+			_, err = kv.CreateWithin(ctx, publishingKey, data)
 		} else {
-			_, err = kv.Update(publishingKey, data, revision)
+			_, err = kv.UpdateWithin(ctx, publishingKey, data, revision)
 		}
 		if err == nil {
 			l.setAccepting(accepted)
@@ -832,7 +834,8 @@ func (l *RevisionLoop) setAccepting(accepting bool) {
 
 // refreshPublishing writes the publishing state again, unchanged, once it is publishingRefresh old,
 // reading its age once a publishingCheck: a same-value compare-and-swap, so the bucket's physical
-// MaxAge never removes the setting, the epoch or the eligibility boundary while a loop runs.
+// MaxAge never removes the setting, the epoch or the eligibility boundary while a loop runs. The
+// write is sent under ctx, which each caller bounds by RecordWait (bus.KeyValue.UpdateWithin).
 func (l *RevisionLoop) refreshPublishing(ctx context.Context) {
 	now := l.clock.Now()
 	l.mu.Lock()
@@ -848,7 +851,7 @@ func (l *RevisionLoop) refreshPublishing(ctx context.Context) {
 	if err != nil || now.Sub(entry.Created()) < publishingRefresh {
 		return
 	}
-	if _, err := l.store.evidence.Update(publishingKey, entry.Value(), entry.Revision()); err != nil && !bus.IsCASConflict(err) {
+	if _, err := l.store.evidence.UpdateWithin(ctx, publishingKey, entry.Value(), entry.Revision()); err != nil && !bus.IsCASConflict(err) {
 		l.log.Warn("ci publishing state not refreshed", "error", err.Error())
 	}
 }

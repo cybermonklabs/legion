@@ -693,7 +693,8 @@ func (l *RevisionLoop) sweepDue(ctx context.Context, now time.Time) {
 // identity, the stream sequence the baseline applied and the identity of the snapshot it read, by a
 // compare-and-swap of that key alone, never under a head fence. Every process's watch splits its
 // segment at the write (applyCutLocked). The key holds one value, overwritten by each process that
-// joins.
+// joins. Each write is sent under ctx, bounded by RecordWait (bus.KeyValue.CreateWithin and
+// UpdateWithin).
 func (l *RevisionLoop) writeCut(ctx context.Context) {
 	if l.store.cutHook != nil && !l.store.cutHook() {
 		return
@@ -712,10 +713,10 @@ func (l *RevisionLoop) writeCut(ctx context.Context) {
 		entry, err := kv.GetFromLeader(ctx, cutKey)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, jetstream.ErrKeyNotFound):
-			_, err = kv.Create(cutKey, data)
+			_, err = kv.CreateWithin(ctx, cutKey, data)
 		case err != nil:
 		default:
-			_, err = kv.Update(cutKey, data, entry.Revision())
+			_, err = kv.UpdateWithin(ctx, cutKey, data, entry.Revision())
 		}
 		if err == nil {
 			return

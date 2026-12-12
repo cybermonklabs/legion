@@ -93,7 +93,8 @@ func (s *Store) readPublishing(ctx context.Context) (publishingState, error) {
 // A new epoch is above the one before and at least the store's time in Unix microseconds, as a head's
 // sequence is (headSnapshot.nextSeq). So a state that the bucket's age removed and a start made again
 // starts no epoch below one that a head's state still names. A write that another start's write beat
-// reads the state again, until ctx ends.
+// reads the state again, until ctx ends. Each write is sent under ctx (bus.KeyValue.CreateWithin and
+// UpdateWithin).
 func (s *Store) recordSetting(ctx context.Context, on bool) (publishingState, error) {
 	kv := s.evidence
 	setting := settingWord(on)
@@ -127,9 +128,9 @@ func (s *Store) recordSetting(ctx context.Context, on bool) (publishingState, er
 			return publishingState{}, err
 		}
 		if revision == 0 {
-			_, err = kv.Create(publishingKey, data)
+			_, err = kv.CreateWithin(ctx, publishingKey, data)
 		} else {
-			_, err = kv.Update(publishingKey, data, revision)
+			_, err = kv.UpdateWithin(ctx, publishingKey, data, revision)
 		}
 		if err == nil {
 			s.logger.Slog().Info("ci revisions setting recorded", "setting", next.Setting, "epoch", next.Epoch, "new_epoch", next.Epoch != state.Epoch)

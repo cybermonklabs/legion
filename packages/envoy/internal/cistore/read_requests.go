@@ -234,11 +234,12 @@ func (w *Writer) Asks(ctx context.Context) ([]AskedRead, error) {
 // DoneAsking deletes head's read request of the contract if the bucket still holds it at revision,
 // the one the caller listed and answered, as DoneReading deletes a read request: a request written
 // since is a newer one, which the delete leaves for the next answer, and a request already gone is
-// no error. The request is the CI state bucket's (w.store.kv), never the evidence bucket's.
+// no error. The request is the CI state bucket's (w.store.kv), never the evidence bucket's. The
+// delete is sent under ctx (bus.KeyValue.DeleteWithin).
 func (w *Writer) DoneAsking(ctx context.Context, head cievidence.Head, revision uint64) error {
 	key := cievidence.AskKey(head)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, w.store.kv().Delete(key, nats.LastRevision(revision))
+		return struct{}{}, w.store.kv().DeleteWithin(ctx, key, jetstream.LastRevision(revision))
 	})
 	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {
 		return nil
@@ -261,7 +262,8 @@ func (w *Writer) DoneAsking(ctx context.Context, head cievidence.Head, revision 
 // never that write: nats.go's create, refused over a marker, answers that the key exists however its
 // own read of the key ends, which against a delete still being replicated leaves the request
 // deleted. A write whose answer never came is an error, as is every other failure, so the caller
-// fails and its input is given again. The exported kvask.Ask stays an external sender's create.
+// fails and its input is given again. Each update is sent under ctx (bus.KeyValue.UpdateWithin).
+// The exported kvask.Ask stays an external sender's create.
 func (s *Store) renewAsk(ctx context.Context, head cievidence.Head, reason string) error {
 	value, err := cievidence.EncodeReadRequest(cievidence.ReadRequest{Head: head, Reason: reason, AskedAt: s.clock.Now()})
 	if err != nil {
@@ -281,7 +283,7 @@ func (s *Store) renewAsk(ctx context.Context, head cievidence.Head, reason strin
 	}
 	for attempt := 0; ; attempt++ {
 		expected := latest.Revision
-		_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.Update(key, value, expected) })
+		_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.UpdateWithin(ctx, key, value, expected) })
 		if err == nil {
 			return nil
 		}
