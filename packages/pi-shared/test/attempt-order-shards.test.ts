@@ -157,40 +157,63 @@ describe("orderDraw", () => {
     expect(orderDraw({ [EIGHTH_VARIABLE]: "7", [SECOND_SEED_VARIABLE]: "0" })).toEqual(draw(7, 0));
   });
 
-  test("a run that needs the digest and has none is refused, naming the variables", () => {
-    for (const environment of [
-      {},
-      { [EIGHTH_VARIABLE]: "3" },
-      { [SECOND_SEED_VARIABLE]: "3" },
-      { [DIGEST_FILE_VARIABLE]: join(directory, "missing") },
-      { [DIGEST_FILE_VARIABLE]: digestFile("short", "abc123\n") },
-      { [DIGEST_FILE_VARIABLE]: digestFile("upper", digest.toUpperCase()) },
-    ]) {
-      expect(() => orderDraw(environment)).toThrow(DIGEST_FILE_VARIABLE);
-      expect(() => orderDraw(environment)).toThrow(EIGHTH_VARIABLE);
-      expect(() => orderDraw(environment)).toThrow(SECOND_SEED_VARIABLE);
-    }
+  test("a run that needs the digest and has none is refused, naming what it needs and why", () => {
+    const missing = join(directory, "missing");
+    const short = digestFile("short", "abc123\n");
+    const upper = digestFile("upper", digest.toUpperCase());
+    const noFile = `, and ${DIGEST_FILE_VARIABLE} is unset`;
+    for (const [environment, refusal] of [
+      [
+        {},
+        `${EIGHTH_VARIABLE} and ${SECOND_SEED_VARIABLE} are unset, so this run takes its eighth of the transition cover and its second seed from the digest of its Bazel inputs${noFile}`,
+      ],
+      [
+        { [EIGHTH_VARIABLE]: "3" },
+        `${SECOND_SEED_VARIABLE} is unset, so this run takes its second seed from the digest of its Bazel inputs${noFile}`,
+      ],
+      [
+        { [SECOND_SEED_VARIABLE]: "3" },
+        `${EIGHTH_VARIABLE} is unset, so this run takes its eighth of the transition cover from the digest of its Bazel inputs${noFile}`,
+      ],
+      [
+        { [DIGEST_FILE_VARIABLE]: missing },
+        `${DIGEST_FILE_VARIABLE} names ${JSON.stringify(missing)}, which cannot be read`,
+      ],
+      [
+        { [DIGEST_FILE_VARIABLE]: short },
+        `${DIGEST_FILE_VARIABLE} names ${JSON.stringify(short)}, which holds "abc123\\n", no 64-hex SHA-256 digest`,
+      ],
+      [
+        { [DIGEST_FILE_VARIABLE]: upper },
+        `${DIGEST_FILE_VARIABLE} names ${JSON.stringify(upper)}, which holds ${JSON.stringify(digest.toUpperCase())}, no 64-hex SHA-256 digest`,
+      ],
+    ] as const)
+      expect(() => orderDraw(environment)).toThrow(refusal);
   });
 
-  test("a malformed value is refused", () => {
+  test("a malformed value is refused, naming the variable and its value", () => {
     const path = digestFile("malformed", digest);
-    for (const [variable, value] of [
-      [EIGHTH_VARIABLE, "8"],
-      [EIGHTH_VARIABLE, "-1"],
-      [EIGHTH_VARIABLE, ""],
-      [EIGHTH_VARIABLE, "ALL"],
-      [SECOND_SEED_VARIABLE, "4294967296"],
-      [SECOND_SEED_VARIABLE, "07"],
-      [SECOND_SEED_VARIABLE, "x"],
+    for (const [variable, value, reason] of [
+      [EIGHTH_VARIABLE, "8", "neither 0 to 7 nor all"],
+      [EIGHTH_VARIABLE, "-1", "neither 0 to 7 nor all"],
+      [EIGHTH_VARIABLE, "", "neither 0 to 7 nor all"],
+      [EIGHTH_VARIABLE, "ALL", "neither 0 to 7 nor all"],
+      [SECOND_SEED_VARIABLE, "4294967296", "not an unsigned 32-bit integer"],
+      [SECOND_SEED_VARIABLE, "07", "not an unsigned 32-bit integer"],
+      [SECOND_SEED_VARIABLE, "x", "not an unsigned 32-bit integer"],
     ] as const)
       expect(() => orderDraw({ [DIGEST_FILE_VARIABLE]: path, [variable]: value })).toThrow(
-        variable
+        `${variable} is ${JSON.stringify(value)}, ${reason}`
       );
     expect(() =>
       orderDraw({ [DIGEST_FILE_VARIABLE]: "", [EIGHTH_VARIABLE]: "1", [SECOND_SEED_VARIABLE]: "1" })
-    ).toThrow(DIGEST_FILE_VARIABLE);
-    expect(() => orderSeed({ [SEED_VARIABLE]: "4294967296" })).toThrow(SEED_VARIABLE);
-    expect(() => orderShard({ [SHARD_VARIABLE]: "3/3" })).toThrow(SHARD_VARIABLE);
+    ).toThrow(`${DIGEST_FILE_VARIABLE} is set to "", which names no file`);
+    expect(() => orderSeed({ [SEED_VARIABLE]: "4294967296" })).toThrow(
+      `${SEED_VARIABLE} is "4294967296", not an unsigned 32-bit integer`
+    );
+    expect(() => orderShard({ [SHARD_VARIABLE]: "3/3" })).toThrow(
+      `${SHARD_VARIABLE} is "3/3", so this run holds no shard`
+    );
   });
 
   test("the rerun line names every variable a shard's orders come from", () => {

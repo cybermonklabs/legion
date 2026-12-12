@@ -135,16 +135,15 @@ done | xargs -0 sha256sum | sed -E 's#^([0-9a-f]{64})  bazel-out/[^/]+/bin/#\\1 
 # runner), all source files, so a change to the install, the Bun version, the Bazel pins or the
 # runner draws another eighth as well; it leaves out @bun//:bun, a binary that differs by
 # platform, and @bun_deps//:package.json, which bun.lock decides. Each target reads it through
-# ATTEMPT_ORDERS_DIGEST_FILE. _TEST_DATA holds the transitions file too, and Bazel refuses a label
-# named twice in srcs, so each is named once.
+# ATTEMPT_ORDERS_DIGEST_FILE; _TEST_DATA holds the transitions file, through the package's files.
 genrule(
     name = "attempt_orders_pi_digest",
-    srcs = {f: None for f in ["test/attempt-orders-pi-transitions.ts"] + _TEST_DATA + [
+    srcs = _TEST_DATA + [
         "//:.bun-version",
         "//:bazel_pins",
         "//:bun_install_inputs",
         "//bazel/bun:runner.sh",
-    ]}.keys(),
+    ],
     outs = ["attempt-orders-pi.sha256"],
     cmd = _ORDER_INPUTS_DIGEST,
 )

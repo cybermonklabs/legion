@@ -186,8 +186,8 @@ export function orderDraw(environment: Environment = process.env): OrderDraw {
   };
 }
 
-/** The command that runs `shard`'s orders of `seed` and `draw` again, from the directory
- *  `rerunDirectory(host)` names. */
+/** The command that runs `shard`'s orders of `seed` and `draw` again, from `host`'s package
+ *  directory (`rerunAgain`). */
 export function rerunLine(
   host: AttemptHost,
   shard: OrderShard,
@@ -197,9 +197,15 @@ export function rerunLine(
   return `${SHARD_VARIABLE}=${shard.index}/${shard.count} ${SEED_VARIABLE}=${seed} ${EIGHTH_VARIABLE}=${draw.eighth} ${SECOND_SEED_VARIABLE}=${draw.secondSeed} bun run test:orders:${host}`;
 }
 
-/** The package directory, from the repository's root, that `rerunLine(host, …)` runs in. */
-export function rerunDirectory(host: AttemptHost): string {
-  return HOST_PACKAGE[host];
+/** Where and how `shard`'s orders of `seed` and `draw` run again: `host`'s package directory,
+ *  from the repository's root, and `rerunLine`'s command, as a summary and a failure print it. */
+export function rerunAgain(
+  host: AttemptHost,
+  shard: OrderShard,
+  seed: number,
+  draw: OrderDraw
+): string {
+  return `in ${HOST_PACKAGE[host]}, ${rerunLine(host, shard, seed, draw)} runs them again`;
 }
 
 /** One order a shard holds, with its selection and its index in the whole selection, and for a
@@ -227,7 +233,7 @@ export function formatShardOrder(held: ShardOrder): string {
 }
 
 /** The name a summary gives the eighth `eighth` of the transition cover. */
-function eighthName(eighth: OrderEighth): string {
+export function eighthName(eighth: OrderEighth): string {
   return eighth === "all"
     ? "the whole transition cover"
     : `eighth ${eighth} of the transition cover`;
@@ -246,14 +252,16 @@ export function shardPlan(
   const seeds = draw.secondSeed === random.seed ? [random.seed] : [random.seed, draw.secondSeed];
   const seeded = seeds.map((seed) => randomOrders(generated, { seed, count: random.count }));
   const orders: ShardOrder[] = [];
-  const inEighth = [...cover.orders.entries()].filter(
-    ([index]) => draw.eighth === "all" || index % 8 === draw.eighth
-  );
-  for (const [position, [index, order]] of inEighth.entries())
-    if (position % shard.count === shard.index)
+  // `inEighth` counts the eighth's orders as the loop meets them, so it is each one's position
+  // in the eighth, which the shard's partition reads.
+  let inEighth = 0;
+  for (const [index, order] of cover.orders.entries()) {
+    if (draw.eighth !== "all" && index % 8 !== draw.eighth) continue;
+    if (inEighth++ % shard.count === shard.index)
       orders.push({ selection: cover, index, order, eighth: draw.eighth });
+  }
   const held = [
-    `${orders.length} of the ${inEighth.length} orders of ${eighthName(draw.eighth)} (${cover.orders.length} orders)`,
+    `${orders.length} of the ${inEighth} orders of ${eighthName(draw.eighth)} (${cover.orders.length} orders)`,
   ];
   for (const selection of seeded) {
     const before = orders.length;
@@ -274,7 +282,7 @@ export function shardPlan(
     summary: [
       ...[cover, ...seeded].map((selection) => selectionSummary(generated, selection)),
       `${variant} runs ${eighthName(draw.eighth)} (from ${draw.eighthFrom}) and the orders of ${second}`,
-      `${variant} shard ${shard.index}/${shard.count} holds ${held.join(", ")}; in ${rerunDirectory(host)}, ${rerunLine(host, shard, random.seed, draw)} runs them again`,
+      `${variant} shard ${shard.index}/${shard.count} holds ${held.join(", ")}; ${rerunAgain(host, shard, random.seed, draw)}`,
     ].join("\n"),
   };
 }

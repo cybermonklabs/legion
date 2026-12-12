@@ -291,11 +291,10 @@ _ORDER_DIGEST_MACRO_INPUTS = [
 # The digest of the inputs the Claude Code and Codex order targets name, their srcs and data, and
 # the macro's inputs above, which each target reads through ATTEMPT_ORDERS_DIGEST_FILE. _PACKAGE
 # holds both transitions files, so both hosts' targets name the same inputs and share one digest,
-# and the two hosts draw the same eighth and second seed. Bazel refuses a label named twice in
-# srcs, so each is named once.
+# and the two hosts draw the same eighth and second seed.
 genrule(
     name = "attempt_orders_digest",
-    srcs = {f: None for f in _TEST_DATA + _ORDER_DIGEST_MACRO_INPUTS}.keys(),
+    srcs = _TEST_DATA + _ORDER_DIGEST_MACRO_INPUTS,
     outs = ["attempt-orders.sha256"],
     cmd = _ORDER_INPUTS_DIGEST,
 )

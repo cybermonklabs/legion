@@ -49,14 +49,14 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
+  eighthName,
   formatShardOrder,
   type OrderDraw,
   type OrderShard,
   orderDraw,
   orderSeed,
   orderShard,
-  rerunDirectory,
-  rerunLine,
+  rerunAgain,
   type ShardOrder,
   type ShardPlan,
   shardPlan,
@@ -143,11 +143,9 @@ function piShard(environment: Environment, seed: number): PiShard {
 /** The eighth of the transition cover and the seeds `shard`'s orders come from. */
 function drawn(shard: PiShard): string {
   const { eighth, secondSeed } = shard.draw;
-  const cover =
-    eighth === "all" ? "the whole transition cover" : `eighth ${eighth} of the transition cover`;
   const seeds =
     secondSeed === shard.seed ? `seed ${shard.seed}` : `seeds ${shard.seed} and ${secondSeed}`;
-  return `${cover} and ${seeds}`;
+  return `${eighthName(eighth)} and ${seeds}`;
 }
 
 function batchOrders(shard: PiShard, index: number): readonly PiShardOrder[] {
@@ -560,7 +558,7 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
   const shard = piShard(process.env, orderSeed());
   for (const { plan } of shard.plans) console.log(plan.summary);
   const named = `pi shard ${shard.shard.index}/${shard.shard.count}`;
-  const again = `in ${rerunDirectory("pi")}, ${rerunLine("pi", shard.shard, shard.seed, shard.draw)} runs them again`;
+  const again = rerunAgain("pi", shard.shard, shard.seed, shard.draw);
   const total = shard.orders.length;
   if (total === 0) {
     console.error(`${named} holds no orders, so no batch runs`);
@@ -583,13 +581,17 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
   const suites = join(scratch, "testsuites.xml");
   const started = performance.now();
   let rowSeconds = 0;
+  /** Adds the launcher's own failed entry for `batch`, with `message`, to the report. */
+  const launcherFailure = (batch: string, message: string): void => {
+    appendFileSync(suites, launcherEntry(batch, message));
+    totals.tests++;
+    totals.failures++;
+  };
   /** Fails the run at the launcher's bound, which kept `batch` from ending: `what` says how. */
   const outOfTime = (batch: string, what: string): void => {
     const message = `${named} reached the launcher's ${RUN_BOUND_MS / 1000} s bound ${((performance.now() - launched) / 1000).toFixed(1)} s after its start, so ${what}, and the run fails: ${ran} of its ${total} orders ran, in the ${ended} of its ${shard.batches} batches that ended; it holds ${drawn(shard)}, and ${again}`;
     console.error(message);
-    appendFileSync(suites, launcherEntry(batch, message));
-    totals.tests++;
-    totals.failures++;
+    launcherFailure(batch, message);
     failed++;
   };
   try {
@@ -626,8 +628,6 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
         child.kill("SIGKILL");
         await child.exited;
         memory.batchEnded(batch, child);
-        rmSync(reportPath, { force: true });
-        rmSync(filePath, { force: true });
         outOfTime(
           batch,
           `it stopped ${batch}, which had run for ${((performance.now() - batchStarted) / 1000).toFixed(1)} s`
@@ -662,11 +662,7 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
       }
       if ((status !== 0 || child.signalCode !== null) && failures === 0)
         faults.push(`it ended with ${ending} and reported no failed row`);
-      if (faults.length > 0) {
-        appendFileSync(suites, launcherEntry(batch, `${batch}: ${faults.join("; ")}`));
-        totals.tests++;
-        totals.failures++;
-      }
+      if (faults.length > 0) launcherFailure(batch, `${batch}: ${faults.join("; ")}`);
       rowSeconds += seconds;
       ran += orders.length;
       ended++;
