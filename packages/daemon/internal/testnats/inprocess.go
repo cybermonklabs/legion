@@ -47,8 +47,11 @@ func InProcessJetStream(t testing.TB) jetstream.JetStream {
 // StartUnbound; a failed start fails t and tears down what it started.
 func newInProcessServer(t testing.TB) *server {
 	t.Helper()
-	srv, stop := testnatsinprocess.StartUnbound(t)
-	return &server{inProcess: srv, stop: stop, url: srv.URL(), monitor: srv.MonitorURL()}
+	s, err := newServer()
+	if err != nil {
+		t.Fatalf("start NATS JetStream: %v", err)
+	}
+	return s
 }
 
 // inProcessConnections lists srv's open client connections by id and name from its own Connz,
