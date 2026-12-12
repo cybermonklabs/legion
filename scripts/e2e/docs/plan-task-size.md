@@ -92,10 +92,9 @@ The parse a write makes of a text alone (`POST /api/v2/markdown-round-trips`), a
 - `1h30m`, `2h`, `90s` and `90M`.
 
 An unrelated edit of each stored plan, a quote-anchored replace of its task's text, is taken, and the live text, `/api/v2`'s read and the new version keep the stored form, `size="90m"`, `size="0m"` or `size="10001m"`, each read giving the same JSON number.
-In `stored-plan.md` these writes are each refused, saying the build reads the attribute but cannot write it yet, and each leaves the live text, its token and version, the stored version rows, every read's attributes and the daemon's plan read unchanged:
-a whole-document upload changing `a`'s size to 45, a quote-anchored edit rewriting `a` under its own id with size 45, and an edit of `a`'s attributes giving it 45;
-the same three giving `b` size 30, and an insert at the document's end of a new task holding size 30;
-and uploads setting `a`'s size to 0 and to 10001, and attribute edits setting `b`'s to 0 and to 10001.
+In `stored-plan.md` these writes are each refused, and each leaves the live text, its token and version, the stored version rows, every read's attributes and the daemon's plan read unchanged.
+A write that changes `a`'s size is refused naming `a`, its type and the count 90 it holds, which the write may give again as `90` or `90m`, or remove: a whole-document upload changing `a`'s size to 45, a quote-anchored edit rewriting `a` under its own id with size 45, an edit of `a`'s attributes giving it 45, and uploads setting `a`'s size to 0 and to 10001.
+A write that gives a size to a task that holds none is refused saying the build reads the attribute but cannot write it yet: the same three giving `b` size 30, an insert at the document's end of a new task holding size 30, and attribute edits setting `b`'s size to 0 and to 10001.
 A whole-document upload repeating `a`'s size as `90m`, and another as `90`, each with new text, is taken, and `a` keeps `size="90m"`.
 One giving `b`, which holds no size, `size="90m"` is refused with the document unchanged.
 An attribute edit removing `a`'s size is taken, and every read then lists no size on `a`.
@@ -148,7 +147,7 @@ Each names the first assertion that must fail.
 - Refuse the stored form on read: let `parseStoredTypedAttributeValue` trim no `m`, so it reads a `minutes` value as `parseTypedAttributeValue` does.
   The read of `stored-plan.md`, which version 16 stored with `size="90m"`, must fail.
 
-- Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write a `minutes` value as the JSON string it writes for every other kind.
+- Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write every value as the JSON string `Value` holds, the count its producer gave (`Minutes`) aside.
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
 - Make size creatable at the size pull request's version, 16: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_18.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
@@ -170,7 +169,7 @@ Each names the first assertion that must fail.
 - Decode value as a string in the daemon's plan read, as `main` did before the daemon's decoder: in `packages/daemon/internal/dispatch/wire.go`, make `versionBlockAnswer`'s attribute `Value` a `string`.
   The daemon's plan read of `stored-plan.md`'s version 1, which holds the stored size 90, must fail.
 
-- Refuse only a size that the held document lacks, as the store's own rule does: in `refuseSetMinutes` in `packages/envoy/internal/dispatch/pmdoc/schema.go`, refuse a size this build cannot create as `refuseUncreatable` does, only where the document the write starts from holds no `size` at all.
+- Refuse only a size that the held document lacks, as the store's own rule does: in `refuseSetMinutes` in `packages/envoy/internal/dispatch/pmdoc/schema.go`, the step of `refuseUncreatable` that judges each `minutes` value on its own block, pass every value this build cannot create, so only the element check refuses it, and only where the document the write starts from holds no `size` at all.
   The refusal of the whole-document upload changing `a`'s size to 45 must fail, and those of the other writes on `a` and `b` after it.
 
 - Refuse the change in the markdown write alone: in `packages/proof-editor/src/typed-block-commands.ts`, `clientAttributes`, drop the refusal of an attribute value the editor cannot create yet, so the editor's update of a typed block's attribute refuses no size and only the parse of a markdown write does.

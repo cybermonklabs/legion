@@ -289,7 +289,8 @@ func TestThePlanTaskBumpInstallsFromTheStore(t *testing.T) {
 
 const (
 	planTaskSizeCreatableMigration = 20261212000635
-	// The newest migration before this one.
+	// The newest migration of the release before, the build of 16 the move follows: the store the
+	// test starts from, which creates plan_task's size from 16, as 20261210181500 wrote it.
 	releaseBeforePlanTaskSizeCreatable = 20261211035406
 )
 

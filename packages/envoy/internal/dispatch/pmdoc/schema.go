@@ -466,16 +466,16 @@ func minutesAttributeValue(value any) (float64, bool) {
 	return n, ok && n >= 1 && n <= contracts.MinutesAttributeMax
 }
 
-// maxHeldMinutes is the most minutes a `minutes` attribute a document holds can count: build
-// 6cece6d2 stored every whole count from 0 to JavaScript's largest safe integer.
+// maxHeldMinutes is the most minutes a `minutes` attribute a document holds can count: a stored
+// document may hold any whole count from 0 to JavaScript's largest safe integer
+// (parseStoredTypedAttributeValue).
 const maxHeldMinutes = 9_007_199_254_740_991
 
 // heldMinutesValue is value as a document may hold a `minutes` attribute: a whole number of
 // minutes from 0 to maxHeldMinutes, negative zero read as zero. A count outside
 // 1..contracts.MinutesAttributeMax reads, checks and renders as that count, and a write keeps it
-// where it leaves it unchanged (refuseSetMinutes). The counts outside the bound exist for the
-// documents build 6cece6d2 stored, which took any whole count; #6231's raise converts those
-// documents and removes them.
+// where it leaves it unchanged (refuseSetMinutes); a stored document may hold one
+// (parseStoredTypedAttributeValue).
 func heldMinutesValue(value any) (float64, bool) {
 	n, ok := coreNumber(value)
 	if !ok || !(n >= 0 && n <= maxHeldMinutes && math.Trunc(n) == n) {
@@ -487,22 +487,32 @@ func heldMinutesValue(value any) (float64, bool) {
 	return n, true
 }
 
-// refuseSetMinutes is the refusal of a write that makes nodes holding a `minutes` value it sets or
-// changes where it may not, naming the first in document order, or nil. A value the write leaves
-// unchanged - held, the document the write starts from, holds a typed block of the same id and type
-// holding the same count under the attribute, whatever spelling the write gave it - is kept, any
-// count among them. A value it sets or changes is refused where this build cannot create the
-// attribute yet, as refuseUncreatable refuses an element held does not hold at all: until the raise
-// that creates plan_task's size, no API or markdown write sets or changes one, even in a document
-// that holds sizes. The room takes a browser's Yjs update unchecked, though, so a page built at
-// 6cece6d2 sets and changes sizes until it reloads. Build 6cece6d2, which reads no size written in
-// the plain form, meets none all the same: every rendering writes a value of an attribute this
-// build cannot create as its count followed by one `m` (encodeTypedAttribute). Where this build
-// creates the attribute, a value set or changed outside 1..contracts.MinutesAttributeMax is refused
-// as the parse of a write refuses any other value (parseTypedAttributeValue). held is nil for a
-// write that starts from nothing, and is called once, only where nodes hold a value to compare.
-// Every write of markdown (parseForWriteHolding) and every transform that adds or changes content
-// (validateTransformed, InsertInto) runs it.
+// minutesDigits is value, a `minutes` value a document holds (heldMinutesValue), as the plain
+// base-10 digits of its count, which model.BlockAttributeValue.Minutes carries to the JSON; "" for
+// a value that is none.
+func minutesDigits(value any) string {
+	n, ok := heldMinutesValue(value)
+	if !ok {
+		return ""
+	}
+	return strconv.FormatUint(uint64(n), 10)
+}
+
+// refuseSetMinutes is the step of refuseUncreatable that judges each `minutes` value nodes hold on
+// the block it stands on, naming the first it refuses in document order, or nil. A value the block
+// of the same id and type in held, the document the write starts from, holds already, in either
+// spelling, is kept, any count among them. Where this build cannot create the attribute yet, every
+// other value is refused: one that changes the count such a block holds, naming that count, which
+// the write may give again or remove (heldMinutesRefusal), and one on a block that holds none
+// (uncreatableRefusal). So until the raise that creates plan_task's size, no API or markdown write
+// sets or changes one, even in a document that holds sizes. The room takes a browser's Yjs update
+// unchecked, though, so a page of a version-16 build of the release before sets and changes sizes
+// until it reloads. That build, which reads no size written in the plain form, meets none all the
+// same: every rendering writes a value of an attribute this build cannot create as its count
+// followed by one `m` (encodeTypedAttribute). Where this build creates the attribute, a value set
+// or changed outside 1..contracts.MinutesAttributeMax is refused as the parse of a write refuses
+// any other value (parseTypedAttributeValue). held answers nil for a write that starts from
+// nothing, and is called only where nodes hold a value to compare.
 func refuseSetMinutes(nodes []*Node, held func() *Node) error {
 	var kept map[string]*Node
 	var refusal error
@@ -528,8 +538,12 @@ func refuseSetMinutes(nodes []*Node, held func() *Node) error {
 				if kept == nil {
 					kept = heldTypedBlocks(held)
 				}
+				before, holds := heldMinutes(kept, node, attribute.Name)
+				after, ok := heldMinutesValue(value)
 				switch {
-				case keepsMinutes(kept, node, attribute.Name, value):
+				case holds && ok && before == after:
+				case !creates && holds:
+					refusal = heldMinutesRefusal(node, attribute.Name, before)
 				case !creates:
 					refusal = uncreatableRefusal(element)
 				default:
@@ -566,21 +580,27 @@ func heldTypedBlocks(held func() *Node) map[string]*Node {
 	return blocks
 }
 
-// keepsMinutes reports whether node, a typed block a write makes, holds value under its `minutes`
-// attribute name as the block of its id and type in kept (heldTypedBlocks) does: the write leaves
-// that count unchanged.
-func keepsMinutes(kept map[string]*Node, node *Node, name string, value any) bool {
+// heldMinutes is the count the block of node's id and type in kept (heldTypedBlocks) holds under
+// its `minutes` attribute name, and whether it holds one.
+func heldMinutes(kept map[string]*Node, node *Node, name string) (float64, bool) {
 	id, named := node.Attrs.BlockID.Get()
 	if !named {
-		return false
+		return 0, false
 	}
 	prior, found := kept[id]
 	if !found || prior.Type != node.Type {
-		return false
+		return 0, false
 	}
-	before, priorOK := heldMinutesValue(prior.Attrs.Block[name])
-	after, ok := heldMinutesValue(value)
-	return priorOK && ok && before == after
+	return heldMinutesValue(prior.Attrs.Block[name])
+}
+
+// heldMinutesRefusal is the refusal of a write that changes count, the `minutes` value attribute
+// name of node's block holds already, where this build cannot create the attribute yet. It names
+// the block and the count, which the write may give again, in either spelling, or remove.
+func heldMinutesRefusal(node *Node, name string, count float64) error {
+	digits := strconv.FormatUint(uint64(count), 10)
+	return fmt.Errorf("%w: typed block %q of type %q holds attribute %q as %s, and this Dispatch build cannot change it yet: give it %s or %sm, or remove it",
+		ErrSchema, node.ID(), node.Type, name, digits, digits, digits)
 }
 
 func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
@@ -641,10 +661,11 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 // stored, which is every parse but a write's (writtenReader): it also reads a `minutes` value
 // written as a base-10 integer followed by one `m` as that many minutes, any count a document holds
 // (heldMinutesValue), `0m` and `12000m` among them, and refuses every other value as
-// parseTypedAttributeValue does, in its words, `90mm`, `90 m` and `1h30m` among them. The read of
-// `<n>m` exists for the documents build 6cece6d2 stored, which wrote a size as its total minutes
-// followed by one `m`; #6231's raise converts those documents and removes it. A write reads the
-// form only for an attribute this build cannot create yet, as a value it may keep but never set
+// parseTypedAttributeValue does, in its words, `90mm`, `90 m` and `1h30m` among them. A version-16
+// build of the release before stored a size as its total minutes followed by one `m`, any whole
+// count from 0, and the documents it stored still exist: the read of `<n>m`, and of a count
+// outside 1..contracts.MinutesAttributeMax, is theirs. A write reads the form only for an
+// attribute this build cannot create yet, as a value it may keep but never set
 // (typedDirectiveRefusal, refuseSetMinutes), and writes a value back in it only there
 // (encodeTypedAttribute).
 func parseStoredTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
@@ -768,7 +789,8 @@ func (a BlockAttributeSchema) InMarkdown() bool {
 
 // typedAttributeValues is a typed block's declared attributes, their written values and the kind
 // its type declares each under, in declaration order, leaving out one the block does not hold and
-// one the markdown never carries (InMarkdown).
+// one the markdown never carries (InMarkdown). A `minutes` value carries its count as digits too
+// (minutesDigits), which the JSON gives as a number.
 func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeValue, error) {
 	values := make([]model.BlockAttributeValue, 0, len(typ.Attributes))
 	for _, attribute := range typ.Attributes {
@@ -787,9 +809,11 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeV
 		if err != nil {
 			return nil, err
 		}
-		values = append(values, model.BlockAttributeValue{
-			Name: name, Value: encoded, Kind: string(definition.Kind),
-		})
+		listed := model.BlockAttributeValue{Name: name, Value: encoded, Kind: string(definition.Kind)}
+		if definition.Kind == BlockAttributeMinutes {
+			listed.Minutes = minutesDigits(value)
+		}
+		values = append(values, listed)
 	}
 	if len(values) == 0 {
 		return nil, nil
@@ -874,11 +898,10 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 		// edit leaves unchanged among them. Where this build creates the attribute, it writes the
 		// plain decimal integer, as the parse reads it back. Where it cannot create it yet, no API
 		// or markdown write of this build sets or changes a value (refuseSetMinutes), but the room
-		// takes a browser's Yjs update unchecked, and a page built at 6cece6d2 sets and changes
-		// values until it reloads. So every value a document holds is one 6cece6d2 stored or one
-		// such a page sent, and it is written in the stored form, its count followed by one `m`,
-		// the one that build reads. That write-back exists for 6cece6d2's documents and pages;
-		// #6231's raise converts those documents and removes it.
+		// takes a browser's Yjs update unchecked, and a page of the version-16 build that stored
+		// the form sets and changes values until it reloads. So every value a document holds is
+		// one that build stored or one such a page sent, and it is written in the stored form, its
+		// count followed by one `m`, the one that build reads (parseStoredTypedAttributeValue).
 		var buffer [17]byte // 16 safe-integer digits and the minute suffix.
 		encoded := strconv.AppendUint(buffer[:0], uint64(minutes), 10)
 		if !createsElement(Element{Kind: AttributeElement, Block: blockType, Name: name}) {

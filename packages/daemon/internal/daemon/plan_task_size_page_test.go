@@ -2,17 +2,14 @@
 
 // The size driver's browser page (plan_task_size_live_test.go): the one connection to a
 // document's room that c-size-document's step "a Yjs update, as a page built at 6cece6d2631c sends
-// it" needs, and nothing more. It speaks the Hocuspocus framing Dispatch's room serves
-// (packages/envoy/internal/dispatch/docs/service.go:1210, HocuspocusFraming) as the envoy module's
-// docspeer.Peer does (packages/envoy/internal/dispatch/docs/docspeer/docspeer.go:30-42 for the
-// message kinds, :148-239 for the dial and the frames it writes, :365-373 for the token and
-// :503-620 for the frames it reads). It does not import docspeer: that is an internal package of
-// the envoy module, which this module cannot import, and its reader drops the frame this step
-// waits for, the SyncStatus (kind 8) the room answers an update with once its persistence has
-// stored it (service.go:1229, AnswerOnceStored; the frame is msgSyncStatus in
-// github.com/cybermonklabs/ygo v1.55.1-legion.17 provider/websocket/server.go:116, written by
-// sendSyncStatus in provider/websocket/peer.go:401-418). A change of the room's protocol changes
-// docspeer and this file together.
+// it" needs, and nothing more. It speaks the Hocuspocus framing Dispatch's room serves (the docs
+// service's HocuspocusFraming) as the envoy module's docspeer.Peer does: its message kinds,
+// DialContext and the frames it writes, SendAuthToken, and its reader. It does not import
+// docspeer: that is an internal package of the envoy module, which this module cannot import, and
+// its reader drops the frame this step waits for, the SyncStatus (kind 8) the room answers an
+// update with once its persistence has stored it (the docs service's AnswerOnceStored; the frame
+// is msgSyncStatus in github.com/cybermonklabs/ygo's provider/websocket, written by
+// sendSyncStatus). A change of the room's protocol changes docspeer and this file together.
 package daemon
 
 import (
@@ -33,8 +30,8 @@ import (
 
 // sizePageSchema is the block schema version a page built at 6cece6d2631c presents, as its
 // schema_version and its token, and the version it creates up to, its schema_creatable: its
-// manifest's version is 16, and size, since 16, is creatable there
-// (packages/proof-editor/src/transport.ts at that commit, :133-140 and :216-220).
+// manifest's version is 16, and size, since 16, is creatable there (the parameters and the token
+// of the provider in packages/proof-editor/src/transport.ts at that commit).
 const sizePageSchema = 16
 
 // sizePageWithin bounds the page's connection, from its dial to the room's answer to its update.

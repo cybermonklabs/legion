@@ -565,7 +565,7 @@ func creatable(element Element) bool {
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
 // one it stages while this test process creates what it stages (CreateStagedForTest), as
-// refuseUncreatable judges a write.
+// refuseUncreatable judges a write's `minutes` values (refuseSetMinutes).
 func createsElement(element Element) bool {
 	return creatable(element) || createStaged.Load()
 }
@@ -653,13 +653,30 @@ func unknownBeside(doc *Node, err error) error {
 // but may not create yet (creatable_since above SchemaVersion), naming the first one in document
 // order, or nil. The validation of every tree a write produces runs it: markdown parsed for a
 // write, Update, and the transforms that add content (Splice, InsertTableRows, RetypeBlock,
-// SetBlockAttributes, SetBlockBody). A transform that only deletes or moves blocks adds no
-// element, and reading a stored tree or stored markdown never refuses one. held is the document
+// SetBlockAttributes, SetBlockBody, InsertInto). A transform that only deletes or moves blocks adds
+// no element, and reading a stored tree or stored markdown never refuses one. held is the document
 // the write starts from, nil for a write that starts from nothing: an element held already holds
-// is not created by the write, which keeps what a newer build wrote and edits beside it. held is
-// called only when nodes hold such an element. A test process told to (CreateStagedForTest)
-// refuses none.
+// is not created by the write, which keeps what a newer build wrote and edits beside it. A
+// `minutes` value is judged first, on the block it stands on (refuseSetMinutes): one the block of
+// its id and type in held holds already is kept, and any other is refused where this build cannot
+// create the attribute yet, or lies outside the bound where it can. That judgement runs in a test
+// process told to create what the manifest stages (CreateStagedForTest), which refuses no other
+// element. held is called once at most, and only when nodes hold an element or a value to compare.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
+	var source *Node
+	read := false
+	heldOnce := func() *Node {
+		if !read {
+			read = true
+			if held != nil {
+				source = held()
+			}
+		}
+		return source
+	}
+	if err := refuseSetMinutes(nodes, heldOnce); err != nil {
+		return err
+	}
 	manifest := active.Load()
 	if len(manifest.uncreatable) == 0 || createStaged.Load() {
 		return nil
@@ -677,15 +694,13 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 		return nil
 	}
 	present := make(map[Element]bool, len(made))
-	if held != nil {
-		if source := held(); source != nil {
-			manifest.eachElement([]*Node{source}, func(element Element) bool {
-				if seen[element] {
-					present[element] = true
-				}
-				return true
-			})
-		}
+	if source := heldOnce(); source != nil {
+		manifest.eachElement([]*Node{source}, func(element Element) bool {
+			if seen[element] {
+				present[element] = true
+			}
+			return true
+		})
 	}
 	for _, element := range made {
 		if !present[element] {

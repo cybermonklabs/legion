@@ -282,9 +282,8 @@ test("task skills and docs are created at 16, size is read from 16 and created f
   }
   // A document an earlier build of 16 stored can hold a size as its total minutes followed by one
   // `m`, any whole count (`0m`, `12000m`), and a later write keeps a count outside the bound as the
-  // plain count (`12000`): the editor reads each as that count and writes the plain count. The read
-  // of `<digits>m` and the counts outside the bound exist for documents build 6cece6d2 stored;
-  // #6231's raise converts those documents and removes them.
+  // plain count (`12000`): the editor reads each as that count and writes the plain count, as
+  // pmdoc's parseStoredTypedAttributeValue reads them.
   for (const { written, minutes } of [
     ...minutesAttributeValues.stored,
     ...minutesAttributeValues.held,

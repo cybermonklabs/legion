@@ -176,9 +176,5 @@ func validateTransformed(out, doc *Node) error {
 	if err := out.Validate(); err != nil {
 		return err
 	}
-	held := func() *Node { return doc }
-	if err := refuseSetMinutes(out.Children, held); err != nil {
-		return err
-	}
-	return refuseUncreatable(out.Children, held)
+	return refuseUncreatable(out.Children, func() *Node { return doc })
 }

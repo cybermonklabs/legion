@@ -1295,19 +1295,19 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 }
 
 // Until the raise that creates plan_task's size (planTaskSizeCreatableSince), every size a document
-// holds is one a version-16 build of the release before stored, as its total minutes followed by one
-// `m`, and that build reads no other spelling. So this build keeps a stored size a write leaves
-// unchanged - an edit of another of the task's attributes, a write of the whole document giving the
-// task the count it holds in either spelling, the most permissive replacement - and writes it back
-// in the stored form; it takes a write that removes a size; and it refuses every write that sets or
-// changes one, saying it reads size but cannot write it yet, in a document that already holds sizes
-// too: a count changed to another, in markdown in either spelling or as a value, a size given to a
-// task that holds none, a new task holding one, and a new document holding one. Every `minutes`
-// attribute this build cannot create is plan_task's size, the one whose stored values that build
-// wrote. Where this process creates what the manifest stages, as the build that creates size does,
-// the size is written as the plain integer and a write of the `m` form is refused. The write-back of
-// the stored form exists for the documents 6cece6d2 stored; #6231's raise converts those documents
-// and removes it, with this test.
+// holds is one a stored document holds (parseStoredTypedAttributeValue), in the form the build that
+// stored it alone reads. So this build keeps a stored size a write leaves unchanged - an edit of
+// another of the task's attributes, a write of the whole document giving the task the count it
+// holds in either spelling, the most permissive replacement - and writes it back in the stored
+// form; it takes a write that removes a size; and it refuses every write that sets or changes one,
+// in a document that already holds sizes too. A count changed to another, in markdown in either
+// spelling, as a value or through Update, is refused naming the task and the count it holds, which
+// the write may give again or remove; a size given to a task that holds none, a new task holding
+// one and a new document holding one are refused saying this build reads size but cannot write it
+// yet. Every `minutes` attribute this build cannot create is plan_task's size, the one whose stored
+// values that build wrote. Where this process creates what the manifest stages, as the build that
+// creates size does, the size is written as the plain integer and a write of the `m` form is
+// refused.
 func TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise(t *testing.T) {
 	// Not parallel: it makes the process create what the manifest stages (CreateStagedForTest).
 	size := Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}
@@ -1327,6 +1327,14 @@ func TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise(t *testing.T) {
 		t.Helper()
 		if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
 			t.Errorf("%s = %v, want ErrSchema saying %q", what, err, refusal)
+		}
+	}
+	refusedChange := func(what, count string, err error) {
+		t.Helper()
+		want := `typed block "task" of type "plan_task" holds attribute "size" as ` + count +
+			`, and this Dispatch build cannot change it yet: give it ` + count + ` or ` + count + `m, or remove it`
+		if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s = %v, want ErrSchema saying %q", what, err, want)
 		}
 	}
 	plan := func(task, other string) string {
@@ -1380,10 +1388,19 @@ func TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise(t *testing.T) {
 		other := fmt.Sprintf("%.0f", changed)
 		for _, spelling := range []string{other, other + "m"} {
 			_, err := ParseForWrite(plan(` size="`+spelling+`"`, ""), live)
-			refused("the write changing size="+row.Written+" to "+spelling, err)
+			refusedChange("the write changing size="+row.Written+" to "+spelling, count, err)
 		}
 		_, err = SetBlockAttributes(live, "task", map[string]any{"size": changed})
-		refused("setting size="+row.Written+" to "+other, err)
+		refusedChange("setting size="+row.Written+" to "+other, count, err)
+		seeded := crdt.New()
+		fragment := seeded.GetXmlFragment("prosemirror")
+		if err := seeded.TransactE(func(txn *crdt.Transaction) error { return UpdateHolding(txn, fragment, live, live) }); err != nil {
+			t.Errorf("seeding a document holding size=%q: %v", row.Written, err)
+		}
+		moved := cloneNode(live)
+		moved.Children[0].Attrs.Block["size"] = changed
+		err = seeded.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, moved) })
+		refusedChange("the Update changing size="+row.Written+" to "+other, count, err)
 		_, err = ParseForWrite(plan(` size="`+row.Written+`"`, ` size="45"`), live)
 		refused("the write giving size=45 to a task beside one of size="+row.Written, err)
 		_, err = SetBlockAttributes(live, "other", map[string]any{"size": float64(45)})

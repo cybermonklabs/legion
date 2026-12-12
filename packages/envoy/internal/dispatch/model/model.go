@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -2255,11 +2254,12 @@ type BlockAttributeValue struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 	Kind  string `json:"kind"`
+	// Minutes is a minutes attribute's whole number of minutes as plain base-10 digits, the count
+	// pmdoc read from the value (pmdoc.TypedBlockAttributes, pmdoc.VersionSource), which MarshalJSON
+	// writes as the JSON number in Value's place. It is "" for every other kind, and for a value
+	// UnmarshalJSON read, which holds the number as Value's text.
+	Minutes string `json:"-"`
 }
-
-// blockAttributeMinutes is the kind of an attribute that holds a whole number of minutes
-// (pmdoc.BlockAttributeMinutes), whose value the JSON carries as a number.
-const blockAttributeMinutes = "minutes"
 
 // blockAttributeWire is the JSON of a BlockAttributeValue, its value held raw: a JSON number for a
 // minutes attribute and a JSON string for every other kind.
@@ -2269,27 +2269,15 @@ type blockAttributeWire struct {
 	Kind  string          `json:"kind"`
 }
 
-// MarshalJSON writes a minutes attribute's value as the JSON number of minutes its text spells,
-// the base-10 integer the parse that read the text took (pmdoc's parseTypedAttributeValue), so
-// each route that lists a block's attributes gives the estimate as a number. It writes every other
-// kind's value as a JSON string, as the fields say.
+// MarshalJSON writes the count a minutes attribute's producer read (Minutes) as the JSON number of
+// its value, so each route that lists a block's attributes gives the estimate as a number, and
+// every other value as the JSON string Value holds, as the fields say.
 func (v BlockAttributeValue) MarshalJSON() ([]byte, error) {
-	if v.Kind != blockAttributeMinutes {
+	if v.Minutes == "" {
 		type fields BlockAttributeValue
 		return json.Marshal(fields(v))
 	}
-	// A stored version's opening line can write the minutes as a base-10 integer followed by one
-	// `m`, which the parse of a stored document reads as that many minutes (pmdoc's
-	// parseStoredTypedAttributeValue), and a version's source lists the value as its line writes it
-	// (pmdoc.VersionSource). The read of `<n>m` exists for the documents build 6cece6d2 stored,
-	// which wrote a size as its total minutes followed by one `m`; #6231's raise converts those
-	// documents and removes it.
-	digits := strings.TrimSuffix(v.Value, "m")
-	minutes, err := strconv.ParseUint(digits, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("attribute %q of kind %s holds %q, which is no whole number of minutes: %w", v.Name, v.Kind, v.Value, err)
-	}
-	return json.Marshal(blockAttributeWire{Name: v.Name, Value: strconv.AppendUint(nil, minutes, 10), Kind: v.Kind})
+	return json.Marshal(blockAttributeWire{Name: v.Name, Value: json.RawMessage(v.Minutes), Kind: v.Kind})
 }
 
 // UnmarshalJSON reads what MarshalJSON writes: a value that is a JSON number is held as the text

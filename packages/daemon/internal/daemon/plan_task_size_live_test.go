@@ -63,8 +63,8 @@ const (
 	sizeCreatableSince = 18
 )
 
-// sizeMost is the most minutes a size holds, Dispatch's contracts.MinutesAttributeMax; it holds one
-// at least.
+// sizeMost is the most minutes a write may set a size to, Dispatch's contracts.MinutesAttributeMax;
+// a write sets one at least.
 const sizeMost = 10000
 
 // sizeSteps is the steps attribute of every task of every plan this driver writes.
@@ -84,12 +84,21 @@ const sizeDispatchCLIEnv = "LEGION_E2E_SIZE_DISPATCH_CLI"
 
 var (
 	// sizeRule is the words of Dispatch's refusal of a size that is no whole number of minutes
-	// from 1 to sizeMost, in a read and in a write.
+	// from 1 to sizeMost, in a write that sets or changes a size.
 	sizeRule = fmt.Sprintf("must be a whole number of minutes from 1 to %d", sizeMost)
-	// sizeStaged is the words of the ordinary build's refusal of a write that sets or changes a
-	// size: it reads a size and creates none.
+	// sizeStaged is the words of the ordinary build's refusal of a write that gives a size to a task
+	// that holds none: it reads a size and creates none.
 	sizeStaged = `this Dispatch build reads attribute "size" of typed block "plan_task" but cannot write it yet`
 )
+
+// sizeHeld is the words of the ordinary build's refusal of a write that changes the size task id
+// holds, size, a whole number of minutes in either spelling: the write may give it again or remove
+// it.
+func sizeHeld(id, size string) string {
+	count := sizeCount(size)
+	return fmt.Sprintf(`typed block %q of type "plan_task" holds attribute "size" as %s, and this Dispatch build cannot change it yet: give it %s or %sm, or remove it`,
+		id, count, count, count)
+}
 
 // sizeUnitSpellings is each spelling of a size with a unit, other than the one a version-16 build
 // stored, that no build of this source reads.
@@ -369,32 +378,33 @@ func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 	plan := stored[0]
 	a, b := plan.tasks[0], plan.tasks[1]
 	held := readSizeDocument(r, conn, plan.id, plan.versions)
+	changed := sizeHeld(a.id, a.size)
 	for _, write := range []struct {
-		what string
-		send func() (int, []byte)
+		what, rule string
+		send       func() (int, []byte)
 	}{
-		{"the whole-document upload changing task a's size to 45", func() (int, []byte) {
+		{"the whole-document upload changing task a's size to 45", changed, func() (int, []byte) {
 			return sizeReplace(r, issue, plan.name, held.Live.Token, sizeMarkdown(withSize(a, "45"), b))
 		}},
-		{"the quote-anchored edit rewriting task a with size 45", func() (int, []byte) { return sizeRewrite(r, plan.id, withSize(a, "45")) }},
-		{"the attribute edit changing task a's size to 45", func() (int, []byte) { return sizeEdit(r, plan.id, a.id, "45") }},
-		{"the whole-document upload giving task b size 30", func() (int, []byte) {
+		{"the quote-anchored edit rewriting task a with size 45", changed, func() (int, []byte) { return sizeRewrite(r, plan.id, withSize(a, "45")) }},
+		{"the attribute edit changing task a's size to 45", changed, func() (int, []byte) { return sizeEdit(r, plan.id, a.id, "45") }},
+		{"the whole-document upload giving task b size 30", sizeStaged, func() (int, []byte) {
 			return sizeReplace(r, issue, plan.name, held.Live.Token, sizeMarkdown(a, withSize(b, "30")))
 		}},
-		{"the quote-anchored edit rewriting task b with size 30", func() (int, []byte) { return sizeRewrite(r, plan.id, withSize(b, "30")) }},
-		{"the attribute edit giving task b size 30", func() (int, []byte) { return sizeEdit(r, plan.id, b.id, "30") }},
-		{"the insert of a task holding size 30", func() (int, []byte) { return sizeInsert(r, plan.id, sizeTask{"c", "30", "Add a task."}) }},
-		{"the whole-document upload setting task a's size to 0", func() (int, []byte) {
+		{"the quote-anchored edit rewriting task b with size 30", sizeStaged, func() (int, []byte) { return sizeRewrite(r, plan.id, withSize(b, "30")) }},
+		{"the attribute edit giving task b size 30", sizeStaged, func() (int, []byte) { return sizeEdit(r, plan.id, b.id, "30") }},
+		{"the insert of a task holding size 30", sizeStaged, func() (int, []byte) { return sizeInsert(r, plan.id, sizeTask{"c", "30", "Add a task."}) }},
+		{"the whole-document upload setting task a's size to 0", changed, func() (int, []byte) {
 			return sizeReplace(r, issue, plan.name, held.Live.Token, sizeMarkdown(withSize(a, "0"), b))
 		}},
-		{"the whole-document upload setting task a's size to 10001", func() (int, []byte) {
+		{"the whole-document upload setting task a's size to 10001", changed, func() (int, []byte) {
 			return sizeReplace(r, issue, plan.name, held.Live.Token, sizeMarkdown(withSize(a, "10001"), b))
 		}},
-		{"the attribute edit setting task b's size to 0", func() (int, []byte) { return sizeEdit(r, plan.id, b.id, "0") }},
-		{"the attribute edit setting task b's size to 10001", func() (int, []byte) { return sizeEdit(r, plan.id, b.id, "10001") }},
+		{"the attribute edit setting task b's size to 0", sizeStaged, func() (int, []byte) { return sizeEdit(r, plan.id, b.id, "0") }},
+		{"the attribute edit setting task b's size to 10001", sizeStaged, func() (int, []byte) { return sizeEdit(r, plan.id, b.id, "10001") }},
 	} {
 		status, body := write.send()
-		requireRefusedUnchanged(r, conn, write.what, sizeStaged, plan.id, held, status, body)
+		requireRefusedUnchanged(r, conn, write.what, write.rule, plan.id, held, status, body)
 	}
 
 	current := held

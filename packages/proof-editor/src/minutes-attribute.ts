@@ -28,9 +28,8 @@ export function minutesValue(typeName: string, name: string, value: unknown): nu
  * `value` as a document may hold a `minutes` attribute: a whole number of minutes from 0 to
  * `Number.MAX_SAFE_INTEGER`, negative zero read as zero, as pmdoc's heldMinutesValue holds it. A
  * count outside 1..`MINUTES_ATTRIBUTE_MAX` reads and is written as that count, and the editor
- * keeps it where nothing sets the attribute. The counts outside the bound exist for documents build
- * 6cece6d2 stored, which took any whole count; #6231's raise converts those documents and removes
- * them.
+ * keeps it where nothing sets the attribute. A stored document may hold such a count, as pmdoc's
+ * parseStoredTypedAttributeValue says.
  */
 function heldMinutesValue(typeName: string, name: string, value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
@@ -47,10 +46,9 @@ export function minutesText(typeName: string, name: string, value: unknown): str
 /**
  * The written value `raw` of a `minutes` attribute as the minutes it holds, any count a document
  * may hold: a base-10 integer, digits alone, as pmdoc reads it with strconv.ParseUint, or digits
- * followed by exactly one `m`, so a sign, any other unit, a fraction or a space is refused. The
- * read of `<digits>m` exists for documents build 6cece6d2 stored, which wrote a size as its total
- * minutes followed by one `m`; #6231's raise converts those documents and removes it. The editor
- * writes the plain count (`minutesText`), never that form.
+ * followed by exactly one `m`, so a sign, any other unit, a fraction or a space is refused. A stored
+ * document may hold `<digits>m`, as pmdoc's parseStoredTypedAttributeValue says. The editor writes
+ * the plain count (`minutesText`), never that form.
  */
 export function parseMinutesAttribute(typeName: string, name: string, raw: string): number {
   const match = /^([0-9]+)m?$/.exec(raw);

@@ -653,6 +653,14 @@ func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same
 	}
 }
 
+// sizedPlanLists is the skills and docs attributes of the task of each plan sizedPlanText writes.
+const sizedPlanLists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\""
+
+// sizedPlanText is a plan.md whose one task, task, holds size and sizedPlanLists.
+func sizedPlanText(size string) string {
+	return ":::plan_task{#task size=\"" + size + "\"" + sizedPlanLists + "}\nBody.\n:::\n"
+}
+
 // Each read that lists a typed block's attributes gives a task's size as the JSON number of whole
 // minutes the plan document spells (size="90"), and every other attribute as a JSON string: GET
 // /api/v1/artifacts/{id}/blocks, GET /api/v1/artifacts/{id}/versions/{n}?blocks=true, and /api/v2's
@@ -664,21 +672,17 @@ func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same
 // is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the unit form among them.
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 	// Not parallel: the hook that lets the second upload create size is process-wide.
-	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\""
-	planText := func(size string) string {
-		return ":::plan_task{#task size=\"" + size + "\"" + lists + "}\nBody.\n:::\n"
-	}
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
-	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": planText("90")})
+	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText("90")})
 	expectRefusal(t, "the upload of a plan whose task carries a size, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "size" of typed block "plan_task" but cannot write it yet`)
 
 	testcleanup.Add(t, pmdoc.CreateStagedForTest())
 	for _, size := range []string{"90m", "1h30m", "30s", "1.5", "-1", "+5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1)} {
-		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": planText(size)})
+		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText(size)})
 		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax))
 	}
-	plan := createIssueDocument(t, handler, issue.Key, "plan.md", planText("90"))
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", sizedPlanText("90"))
 	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
 	for _, target := range []string{
 		"/api/v1/artifacts/" + plan.ID + "/blocks",
@@ -693,20 +697,15 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 }
 
 // A plan a build of block schema version 16 of the release before stored, at renderer version 9,
-// holds its task's size as the total minutes followed by one `m` (size="90m"), any whole count.
-// Each read of that version lists the size as the JSON number of the count it spells, a count
-// outside 1 to contracts.MinutesAttributeMax among them: GET
+// holds its task's size as the total minutes followed by one `m` (size="90m"), any whole count
+// (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
+// number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
 // /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
 // This build cannot create size yet, so it writes a size the document holds back in that stored
 // form, and the document's text read spells it so, whether it serves the stored text or renders
-// the document. The read of `<digits>m` and that write-back exist for the documents build
-// 6cece6d2 stored; #6231's raise converts those documents and removes both, with this test.
+// the document.
 func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
 	// Not parallel: the hook that lets the upload create size is process-wide.
-	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\""
-	planText := func(size string) string {
-		return ":::plan_task{#task size=\"" + size + "\"" + lists + "}\nBody.\n:::\n"
-	}
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createArtifactIssue(t, handler)
 	stamp := pmdoc.RendererVersion
@@ -714,7 +713,7 @@ func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
 		// Only a build that creates size writes one; the reads below are this build's.
 		restore := pmdoc.CreateStagedForTest()
 		testcleanup.Add(t, restore)
-		plan := createIssueDocument(t, handler, issue.Key, "plan-"+count+".md", planText("90"))
+		plan := createIssueDocument(t, handler, issue.Key, "plan-"+count+".md", sizedPlanText("90"))
 		restore()
 		written := versionText(t, database, plan.ID, 1)
 		stored := strings.Replace(written, `size="90"`, `size="`+count+`m"`, 1)

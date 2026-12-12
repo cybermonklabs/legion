@@ -177,7 +177,7 @@ func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBl
 				}
 				span := spans[next]
 				next++
-				block.Typed = &TypedSource{From: stored(span.from), To: stored(span.to), Attributes: heldAttributes(span)}
+				block.Typed = &TypedSource{From: stored(span.from), To: stored(span.to), Attributes: heldAttributes(span, child)}
 			}
 			blocks = append(blocks, block)
 			walk(child, append(path, '.'))
@@ -192,13 +192,19 @@ func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBl
 
 // heldAttributes is each attribute of span's type that its opening line holds, in the schema's
 // order (TypedSource.Attributes). The parse refused the line before this where it holds one the
-// schema does not declare (typedDirectiveRefusal).
-func heldAttributes(span typedSpan) []model.BlockAttributeValue {
+// schema does not declare (typedDirectiveRefusal). A `minutes` value carries the count the parse
+// read onto node, span's typed node, as digits too (minutesDigits), which the JSON gives as a
+// number.
+func heldAttributes(span typedSpan, node *Node) []model.BlockAttributeValue {
 	typ, _ := typedBlock(span.name)
 	var held []model.BlockAttributeValue
 	for _, attribute := range typ.Attributes {
 		if value, ok := span.attrs[attribute.Name].(string); ok {
-			held = append(held, model.BlockAttributeValue{Name: attribute.Name, Value: value, Kind: string(attribute.Kind)})
+			listed := model.BlockAttributeValue{Name: attribute.Name, Value: value, Kind: string(attribute.Kind)}
+			if attribute.Kind == BlockAttributeMinutes {
+				listed.Minutes = minutesDigits(node.Attrs.Block[attribute.Name])
+			}
+			held = append(held, listed)
 		}
 	}
 	return held

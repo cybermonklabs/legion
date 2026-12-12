@@ -145,12 +145,10 @@ const (
 // create it yet, as it reads a plan task's `size` before the block schema version that creates it,
 // every API or markdown write that sets or changes a value is refused, such a write may give a
 // value it keeps in either form, and the server writes each value back as its count followed by one
-// `m`. The document's room takes a browser's Yjs update unchecked, though, so a page built at
-// 6cece6d2 sets and changes values until it reloads, and the server stores each as its count
-// followed by one `m` too. The `m` form exists for the documents build 6cece6d2 stored, which wrote
-// a size as its total minutes followed by one `m`; #6231's raise converts those documents and
-// removes it. JSON and Yjs store the number, and each API read of a block's attributes gives it as
-// a JSON number.
+// `m`. The document's room takes a browser's Yjs update unchecked, though, so a page of an earlier
+// build may set or change a value, and the server stores each as its count followed by one `m` too.
+// A stored document may hold the `m` form. JSON and Yjs store the number, and each API read of a
+// block's attributes gives it as a JSON number.
 type BlockAttributeKind string
 
 const (

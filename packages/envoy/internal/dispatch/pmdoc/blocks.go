@@ -916,11 +916,7 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	if fragment == nil || fragment.Type != "doc" {
 		return nil, nil, fmt.Errorf("%w: invalid insert into block %q", ErrSchema, blockID)
 	}
-	held := func() *Node { return d.doc }
-	if err := refuseSetMinutes(fragment.Children, held); err != nil {
-		return nil, nil, err
-	}
-	if err := refuseUncreatable(fragment.Children, held); err != nil {
+	if err := refuseUncreatable(fragment.Children, func() *Node { return d.doc }); err != nil {
 		return nil, nil, err
 	}
 	out = cloneNode(d.doc)

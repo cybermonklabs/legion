@@ -175,9 +175,9 @@ const HandoffBodiesMaxIDs = 20
 // and the page's loader read one number.
 const HandoffBodiesMaxBytes = 1048576
 
-// MinutesAttributeMax is the most minutes a typed block's minutes attribute holds, a plan task's
-// size among them, and it holds at least one. Generated from MINUTES_ATTRIBUTE_MAX in
-// packages/contracts so the server's refusal and the document editor's are one number.
+// MinutesAttributeMax is the most minutes a write may set a typed block's minutes attribute to, a
+// plan task's size among them, and a write sets at least one. Generated from MINUTES_ATTRIBUTE_MAX
+// in packages/contracts so the server's refusal and the document editor's are one number.
 const MinutesAttributeMax = 10000
 
 // SearchQueryMax is the longest GET /api/v1/search query, in UTF-16 units. Generated from

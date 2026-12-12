@@ -57,8 +57,7 @@ var blockReader = markdownReader{md: goldmark.New(
 // in one value alone: a `minutes` value written as ASCII digits followed by one `m`
 // (parseStoredTypedAttributeValue), which a stored document's parse reads and a write's refuses
 // where this build creates the attribute (typedDirectiveRefusal). That read, and this reader with
-// it, exist for the documents build 6cece6d2 stored, which wrote a size as its total minutes and
-// one `m`; #6231's raise converts those documents and removes both.
+// it, exist for the documents parseStoredTypedAttributeValue names.
 var writtenReader = markdownReader{md: blockReader.md, written: true}
 
 func blockParsers() []util.PrioritizedValue {
@@ -333,18 +332,15 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err != nil {
 		return nil, err
 	}
-	// A write keeps a `minutes` value held holds; it sets or changes one only where this build
-	// creates the attribute, and then within the bound (refuseSetMinutes).
-	if err := refuseSetMinutes([]*Node{doc}, func() *Node { return held }); err != nil {
-		return nil, err
-	}
 	if err := writtenContentError(doc); err != nil {
 		return nil, err
 	}
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	// A write may keep an element live holds that this build cannot create, never add one.
+	// A write may keep an element held holds that this build cannot create, never add one. It keeps
+	// a `minutes` value held holds, and sets or changes one only where this build creates the
+	// attribute, and then within the bound.
 	if err := refuseUncreatable([]*Node{doc}, func() *Node { return held }); err != nil {
 		return nil, err
 	}
