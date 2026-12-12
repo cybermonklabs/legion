@@ -10,27 +10,35 @@ name: CI job envoy-infra-go
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
-# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
-# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
-# them, runs there only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # envoy-infra-build checks the module's format, vets it as linux and as darwin compile it,
 # runs its unit tests under the race detector and proves its quoted GCP test fixtures with one
 # head-only sample per TMPDIR forcing (space, single quote, question mark).
 # A pull request runs this job.
 # envoy-infra-go runs the live tests against nats-server and Postgres, a slow suite.
-# Its `envoy_infra_go` output is held back on a pull request without the label lane:envoy_infra_go,
-# so it runs in the merge queue
-# (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+# .github/ci/pull-request-held-back.json holds the whole envoy-infra-go caller on pull requests,
+# while its fast envoy-infra-build sibling remains eligible. Merge groups request the complete
+# eligible population; labels do not override the measured placement.
 #
 # Each share job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       job:
         description: >-
@@ -72,12 +80,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       TESTCONTAINERS_RYUK_DISABLED: "true"
-      BAZEL_UNIT: envoy-infra-go/envoy-infra-go
-      BAZEL_TARGETS: >-
-        //packages/envoy/infra/core:core_test
-        //packages/envoy/infra/seed:seed_test
-        //packages/envoy/infra/gcp:gcp_test
-        //.github/ci/jobs:envoy-infra-go_steps
+      CONFIGURED_GROUP: envoy-infra-go/envoy-infra-go
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,16 +116,12 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-infra-go
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # Only what the natslive tag adds: envoy-infra-build runs core, seed and gcp's untagged tests
-      # under -race, so the filter comes from go-tagged-tests.sh at run time.
-      - name: List the natslive-tagged tests to run
-        id: tagged-tests
-        run: |
-          f1=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/core)
-          f2=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/seed)
-          f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/gcp)
-          echo "filter=$f1,$f2,$f3" >> "$GITHUB_OUTPUT"
+      # under -race, so the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Live tests of envoy-infra against nats-server (natslive)
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
@@ -131,7 +130,6 @@ jobs:
           job: envoy-infra-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
-          flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -157,13 +155,7 @@ jobs:
       component_inputs: ${{ steps.component-plan.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: envoy-infra-build/envoy-infra-build
-      BAZEL_TARGETS: >-
-        //packages/envoy/infra/...
-        -//packages/envoy/infra/internal/textcheck:all
-        -//packages/envoy/infra/scripts:all
-        -//packages/envoy/infra/host/heldportwrapper:heldport_image
-        //.github/ci/jobs:envoy-infra-build_steps
+      CONFIGURED_GROUP: envoy-infra-build/envoy-infra-build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -190,6 +182,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-infra-build
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # setup-go's gofmt, on PATH: go.mod's version, which is go.work's, the one rules_go's SDK is.
       - name: Check Go formatting
@@ -212,8 +207,6 @@ jobs:
           job: envoy-infra-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-build
-          startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800
       # Run the quoted GCP fixtures' named tests once under each forcing of TMPDIR (a space, a
       # single quote, a question mark), and keep each sample's native events. Its record goes
       # under go-test-events/quoted-path-control/, which the next step uploads.

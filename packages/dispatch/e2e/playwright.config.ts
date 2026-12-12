@@ -1,3 +1,5 @@
+import "./module-timing";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
 import { baseUrl } from "./api";
@@ -220,6 +222,7 @@ const parallelProjects = [
       /on a phone the approval chip and Request changes, pressed in More/,
       /a refused snooze wraps beside its own control and never widens the page:/,
       /on a phone the reading view answers a decision block/,
+      /on a phone Skip to the answer slides the strip away/,
       /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
     ],
     use: { ...devices["iPhone 13"] },
@@ -442,6 +445,19 @@ export default defineConfig({
     [fileURLToPath(new URL("./shard-reporter.ts", import.meta.url))],
     ...(measuring
       ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]
+      : []),
+    // tools/bazelci/cmd/bazel-cache/playwright.go reads this name and place as a browser target's
+    // native report (test.outputs/playwright-report.json). Bazel sets the variable only for a
+    // test action. A command-line --reporter replaces this list and writes no such report
+    // (e2e/README.md, reporter:). A target that runs Playwright more than once in one action
+    // keeps the last run's report.
+    ...(process.env.TEST_UNDECLARED_OUTPUTS_DIR
+      ? [
+          [
+            "json",
+            { outputFile: join(process.env.TEST_UNDECLARED_OUTPUTS_DIR, "playwright-report.json") },
+          ] as const,
+        ]
       : []),
   ] satisfies ReporterDescription[],
   timeout: testTimeout,

@@ -16,9 +16,8 @@ import (
 )
 
 // CommitLabel labels the commit a reviewer's task names (record.PhaseRow.ReviewedHead). The
-// reviewer's prompt and the merge gate of skill://legion-worker name it to the reviewer, and the
-// tests of the packages that read a reviewer's task name it by this constant rather than type it
-// again.
+// reviewer's prompt names it to the reviewer, and the tests of the packages that read a
+// reviewer's task name it by this constant rather than type it again.
 const CommitLabel = "Last reviewed commit"
 
 // EntryLabel labels the entry of the round a reviewer's task names (record.PhaseRow.Entry). The
@@ -26,6 +25,13 @@ const CommitLabel = "Last reviewed commit"
 // (intake.PullRequestReview.LegionEntry), and only a review that names the entry that stands moves
 // the commit the reviewer read (workflow's reviewedCommitStays).
 const EntryLabel = "Review entry"
+
+// LaunchHeadLabel labels the recorded head a reviewer's process was launched at
+// (supervise.Claim.ReviewLaunchHead, the commit LEGION_REVIEW_HEAD names), which each prompt to
+// a reviewer names as `Recorded review head: <sha>.`: a task just before the two sentences
+// Sentences writes, the record of a relaunch after its own sentence (supervise's
+// Delivery.message). The tests that read a reviewer's prompt name it by this constant.
+const LaunchHeadLabel = "Recorded review head"
 
 // none is what each sentence names where there is no value for it: no commit, or no entry. A
 // commit is 40 hexadecimal characters and an entry a number, so neither is ever this word.

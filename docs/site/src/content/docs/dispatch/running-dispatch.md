@@ -354,13 +354,14 @@ with Docker, Bun, and Go installed:
    packages/envoy/scripts/dev-postgres.sh
    ```
 
-   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on
-   PostgreSQL 18 (Dispatch's migrations need its `vector` extension, and 18 is the version
-   Dispatch's tests and dev databases run), and starts or reuses that container when it is already
-   there. The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes, and a
-   migration creates each of the two extensions. A `dispatch-pg` made from another image or
-   PostgreSQL major is refused, with the commands that dump its databases and restore them into a
-   new container on the right one.
+   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
+   PostgreSQL 18 is the version Dispatch's tests and dev databases run.
+   It starts or reuses that container when it is already there.
+   Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
+   A migration creates each of the three extensions.
+   A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+   On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
 
 2. Build the web app:
 
@@ -645,9 +646,13 @@ here rather than with the failures above, and its event's back-off is logged at 
 (`dispatch outbox: event waits for its role's holder`). An event that reaches the dead-letter
 threshold logs at ERROR however it was held.
 
-A copy of a comment's mention waits until every earlier event of its issue that a session may
-take first has been published, so the session takes them in order. The wait has no limit, so it
-shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
+A copy of a comment's mention waits until every earlier event of its issue that its recipient may
+take first has been published, so the recipient takes them in order. The recipient is the
+mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
+role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
+session, or the role itself, and, where the listener keeps the copy, the first session that holds
+the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
+it shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
 `envoy_dispatch_mention_send_held_oldest_seconds` is how long the oldest of them has waited.
 `envoy_dispatch_outbox_fallback_copies_held` and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` are the same for the copies the outbox

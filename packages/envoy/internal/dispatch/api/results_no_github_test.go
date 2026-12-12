@@ -330,7 +330,8 @@ func TestAMissWakesTheIssueOnceTheBackgroundReadLands(t *testing.T) {
 				t.Errorf("%s: the delivery reconcile sent %d requests of %s, want one read of the owed %s (all it sent: %s)",
 					miss.kind, drained[miss.route], miss.route, miss.owed.key(), githubRequests(drained))
 			}
-			if got := storedText(t, database, miss.stored); got != miss.wantStored {
+			if got := storedText(t, database, "the stored answer ("+miss.stored+")",
+				`select coalesce((`+miss.stored+`), 'nothing')`); got != miss.wantStored {
 				t.Errorf("%s: once the read landed the stored answer is %q, want %q", miss.kind, got, miss.wantStored)
 			}
 			want := []string{fmt.Sprintf("kind %s, repo %s", miss.kind, parityRepo)}
@@ -849,16 +850,6 @@ func landedEvents(t *testing.T, database *store.Store, issue string) []string {
 		t.Fatalf("read the %s events of %s: %v", githubReadLanded, issue, err)
 	}
 	return landed
-}
-
-// storedText is query's one text answer, or "nothing" where it answers null.
-func storedText(t *testing.T, database *store.Store, query string) string {
-	t.Helper()
-	var text string
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce((`+query+`), 'nothing')`).Scan(&text); err != nil {
-		t.Fatalf("read the stored answer (%s): %v", query, err)
-	}
-	return text
 }
 
 // storeDefaultBranch stores branch as repo's default branch, which the App can read, read at readAt,
