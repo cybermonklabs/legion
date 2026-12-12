@@ -59,13 +59,14 @@ var allowances = []allowance{
 	// The Postgres layer is the boundary. Its one acquire feeds transactions, cursors and
 	// the transitional session forms; its text methods send their callers' statements.
 	{"internal/platform/pg", "TransactRaw", "R2", 1},
-	{"internal/platform/pg", "(*Pool).BeginRaw", "R2", 2},
+	{"internal/platform/pg", "(*Pool).BeginRaw", "R2", 1},
+	{"internal/platform/pg", "(*Pool).beginOn", "R2", 1},
+	{"internal/platform/pg", "(*Pool).beginOn", "R3", 1},
+	{"internal/platform/pg", "(*Pool).TakeEpoch", "R2", 2},
 	{"internal/platform/pg", "(*Pool).Acquire", "R2", 1},
-	{"internal/platform/pg", "(*Pool).QueryText", "R2", 1},
+	{"internal/platform/pg", "(*Pool).rawText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).QueryText", "R3", 1},
-	{"internal/platform/pg", "(*Pool).QueryRowText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).QueryRowText", "R3", 1},
-	{"internal/platform/pg", "(*Pool).ExecText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).ExecText", "R3", 1},
 	{"internal/platform/pg", "(*Pool).Ping", "R2", 1},
 	{"internal/store", "(*Pool).acquire", "R2", 1},

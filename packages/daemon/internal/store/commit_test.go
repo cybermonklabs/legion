@@ -148,16 +148,6 @@ func logged(log *testlog.Buffer, message string, fields ...string) int {
 	return n
 }
 
-// noCommitLine fails the test for any line of Transact's or its watcher's in log.
-func noCommitLine(t *testing.T, log *testlog.Buffer) {
-	t.Helper()
-	for _, message := range []string{lostReplyCommitted, lostReplyUnknown, unknownCommitted, unknownAborted, unknownPoolClosed} {
-		if n := logged(log, message); n != 0 {
-			t.Errorf("the log holds %d lines %q, want none", n, message)
-		}
-	}
-}
-
 // wantHooks fails the test unless the hooks ran want times.
 func (r *commitRig) wantHooks(t *testing.T, want int32) {
 	t.Helper()
@@ -414,15 +404,24 @@ func TestACancelAfterTheIDReadCommitsNothing(t *testing.T) {
 	rig.wantHooks(t, 0)
 }
 
-func TestATransactionThatWroteNothingNeedsNoRead(t *testing.T) {
+// A write transaction takes its id in its opening batch even when it writes nothing, so a lost
+// commit reply of one is settled by that id, as every write's is (INFRA-8409's spec: "A write
+// transaction takes an id in its opening batch, even when it writes nothing"; "The rules of
+// store.settleLostReply stay, and they now always have an id"). The body already holds the id the
+// opening batch assigned, the store says the transaction committed, the line names that id, and
+// the hooks run.
+func TestATransactionThatWroteNothingIsSettledByTheIDItsOpeningBatchRead(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
 	log := captureLog(t, rig.pool)
 	ctx := poolguard.WithTransactionTracking(context.Background())
 
-	// The store refuses every connection once the reply is lost, so a read of the outcome fails.
-	fired := rig.fault.Cut("select 1", testdb.CutAfterCommitRefusing)
+	fired := rig.fault.Cut("select 1", testdb.CutAfterCommit)
+	var assigned *string
 	done := rig.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "select pg_current_xact_id_if_assigned()::text").Scan(&assigned); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, "select 1"); err != nil {
 			return err
 		}
@@ -432,10 +431,15 @@ func TestATransactionThatWroteNothingNeedsNoRead(t *testing.T) {
 	testdb.Met(t, fired)
 
 	if got := returned(t, done); got.err != nil {
-		t.Fatalf("Transact = %v, want nil: a transaction that wrote nothing holds the same rows either way", got.err)
+		t.Fatalf("Transact = %v, want nil: the store says the transaction committed", got.err)
+	}
+	if assigned == nil {
+		t.Fatal("the body's transaction holds no id: its opening batch assigned none")
 	}
 	rig.wantHooks(t, 1)
-	noCommitLine(t, log)
+	if n := logged(log, lostReplyCommitted, "transaction="+*assigned); n != 1 {
+		t.Fatalf("the log holds %d lines %q naming transaction %s, want 1: the lost reply is settled by the opening batch's id", n, lostReplyCommitted, *assigned)
+	}
 }
 
 func TestTheOutcomeWatchEndsWhenThePoolCloses(t *testing.T) {

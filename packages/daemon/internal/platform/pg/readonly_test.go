@@ -77,7 +77,8 @@ func TestAWriteTransactionThatSendsNoWriteStatementIsCountedAndLoggedOnce(t *tes
 	ctx := InClass(poolguard.WithTransactionTracking(context.Background()), ClassOutbox)
 	dsn := leaderDatabase(t, "legion_pg_wrote_nothing")
 	var log testlog.Buffer
-	pool, err := Open(ctx, dsn, WithLog(slog.New(slog.NewTextHandler(&log, nil))))
+	trips := &roundTrips{}
+	pool, err := Open(ctx, dsn, WithLog(slog.New(slog.NewTextHandler(&log, nil))), WithTracer(trips))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,9 +86,16 @@ func TestAWriteTransactionThatSendsNoWriteStatementIsCountedAndLoggedOnce(t *tes
 	const message = "a write transaction committed with no write statement"
 	count := func() uint64 { return pool.ClassCounts()[ClassOutbox].WriteNoWrite }
 
-	for range 2 {
+	for run := range 2 {
+		trips.take()
 		if err := wroteNothing(ctx, pool); err != nil { // one calling stack, twice
 			t.Fatal(err)
+		}
+		// The detection reads nothing of the server: the second run, its statement prepared,
+		// spends the opening batch, its body's one statement and COMMIT, as any write does.
+		if got := trips.take(); run == 1 && (len(got) != 3 || !strings.HasPrefix(got[0], "batch: ") ||
+			got[1] != "select 1" || !strings.EqualFold(got[2], "commit")) {
+			t.Fatalf("a counted run made the round trips %q, want the opening batch, select 1 and COMMIT", got)
 		}
 	}
 	if n, lines := count(), strings.Count(log.String(), message); n != 2 || lines != 1 {
