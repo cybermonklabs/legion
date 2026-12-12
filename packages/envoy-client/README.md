@@ -484,13 +484,14 @@ session account, with no listener relay. `startNativeSession(options)` dials (`c
 the context inbox `sessionReplyPrefix(sid, ctx)` as the connection's inbox prefix), reads the
 context's position and has the stream's leader confirm it, subscribes its live subject, the
 session's agent-stream control subject and its inbox, and resolves; the rest runs on from there.
-It registers the context with the topics its host follows through catch-up's session verbs
-(`CatchupClient`), decides each live frame's acceptance (`FrameAcceptance`), reads through
-catch-up from the durable cursor whenever the stream's tail passed what the context accounted
-for, hands each accepted copy and gap to its host in delivery order, writes the context's
-position and presence keys (`PositionKeeper`, `putPresence`), and checks the tail on each
-heartbeat. A role the context holds (`holdRole`) has its frames released by the role's committed
-position, and each copy's receipt sent to the role service (`RoleReceipts`).
+It registers the context with the follow set it holds, the host's `follows()` at its first
+registration, through catch-up's session verbs (`CatchupClient`), decides each live frame's
+acceptance (`FrameAcceptance`), reads through catch-up from the durable cursor whenever the
+stream's tail passed what the context accounted for, hands each accepted copy and gap to its host
+in delivery order, writes the context's position and presence keys (`PositionKeeper`,
+`putPresence`), and checks the tail on each heartbeat. A role the context holds (`holdRole`) has
+its frames released by the role's committed position, and each copy's receipt sent to the role
+service (`RoleReceipts`).
 A copy the host must never see reaches no host: an agent-input copy the origin rule refuses
 (`agent_input_refused`), and a copy whose body holds no envelope the contracts' `EnvelopeSchema`
 takes (`envelope_refused`), a one-line message whose `payload_summary` is only white space among
@@ -502,20 +503,32 @@ reserving through the sender budget first where the deployment sets a rate, and 
 reservation under the instance its answer named. A reservation the sender's empty budget refuses
 makes `publish()` answer `unavailable` with the reason `sender_rate_limited` and the wait until
 the budget holds one message again (`retryAfterMs`): nothing is published, and a `publish()`
-again after the wait goes under the same id and is decided again. `endNativeSession`
-is the one operation that ends a session: it retires every context it is given and closes each
-connection, while a context's `close()` only suspends it. `changeNativeScope(from, to)` moves a
-session to a new context, which reads its merged view up to its activation point while the old
-one is retired, and `returnToLegacy(contexts, delivery)` stops native delivery and builds the
-legacy relay's registration. Every time the library reads and every wait it arms goes through the
-`NativeClock` and `NativePeriods` its caller hands it (`systemClock` and `nativePeriods()` outside
-tests), so its tests drive a clock and wait on no real period, and every wire fact it uses comes
-from `@legion/contracts`.
+again after the wait goes under the same id and is decided again. `follow(topics)` and
+`unfollow(topics)` change the context's follow set, each one change on the context's catch-up
+endpoint under a change id every retry keeps (a lost answer, `unavailable`, the resend after a
+registration again), one at a time in call order. Each resolves with the change's commit answer,
+and only then does the follow set, which every later registration sends, take it; a refusal that
+is no retry and neither `retired` nor `unknown` rejects with `NativeChangeRefused`, nothing
+changed. A change refused `retired` or `unknown` runs the tail check first: where it answers
+either word, the context is registered again with the follow set still without the change, its
+gap is reported, and the change is sent again; where it answers the tail, another instance of
+the session registered the context and reported the gap, and the change is sent again with no
+gap. `endNativeSession` is the one operation that ends a session: it retires every context it is
+given and closes each connection, and reports a retirement refused `retired` or `unknown` with no
+tail check and no registration again, while a context's `close()` only suspends it.
+`changeNativeScope(from, to)` moves a session to a new context, which reads its merged view up to
+its activation point while the old one is retired, a retirement refused either word taking the
+tail check and the registration again as a change does, and `returnToLegacy(contexts, delivery)`
+stops native delivery and builds the legacy relay's registration. Every time the library reads
+and every wait it arms goes through the `NativeClock` and `NativePeriods` its caller hands it
+(`systemClock` and `nativePeriods()` outside tests), so its tests drive a clock and wait on no
+real period, and every wire fact it uses comes from `@legion/contracts`.
 
 A host hands `startNativeSession` a `NativeHost`: `handle(copy)` shows and records one copy
 through the host's durable record and answers `applied`, `already-applied` or `wait`;
 `reportGap(gap)` does the same for a gap, which names what the host reads again from Dispatch
-(`reload`); and `follows()` names the topics a context registered again follows. The rest of
+(`reload`); and `follows()` names the topics the context's first registration takes as its
+follow set. The rest of
 `NativeSessionOptions` is the session id, the decoded token answer (`decodeTokenAnswer`), the
 connection's servers and credential, the clock, the periods, the random source, the live buffer's
 bound, the presence metadata, the handler of agent-stream control messages

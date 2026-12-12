@@ -30,6 +30,8 @@ export {
   type AgentStreamControl,
   type AgentStreamControlDropReason,
   type NativeAdmissionProfile,
+  NativeChangeRefused,
+  type NativeChangeVerb,
   type NativeSession,
   type NativeSessionCounters,
   type NativeSessionEnd,

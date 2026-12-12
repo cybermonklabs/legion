@@ -162,13 +162,18 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     await Promise.all(sessions.splice(0).map((session) => session.close()));
   });
 
-  /** A session of `user` on a driven clock and a host of its own, closed by the teardown. */
+  /** A session of `user` on a driven clock and a host of its own, which follows `follows`, closed
+   *  by the teardown. */
   async function begin(
     user: NativeSessionUser,
-    options: { readonly controls?: AgentStreamControl[] } = {}
+    options: { readonly controls?: AgentStreamControl[]; readonly follows?: readonly string[] } = {}
   ) {
     const clock = drivenClock(START_MS);
-    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    const host = hostStandIn({
+      directory: hostDirectory(),
+      now: () => clock.now(),
+      ...(options.follows === undefined ? {} : { follows: options.follows }),
+    });
     const session = await startSession({
       cluster,
       user,
@@ -779,15 +784,16 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     expect(session.counters().envelopeRefused).toBe(1);
   });
 
-  test("a tail check answering retired or unknown registers the context again with the host's follows, a new change under a change id of its own, and reports one gap of each kind", async () => {
-    const retired = await begin(RETIRED);
-    const unknown = await begin(UNKNOWN);
+  test("a tail check answering retired or unknown registers the context again with the follow set its first registration took from the host, a new change under a change id of its own, and reports one gap of each kind", async () => {
+    const follows = [agentSubject(PROJECT, "sess-followed")];
+    const retired = await begin(RETIRED, { follows });
+    const unknown = await begin(UNKNOWN, { follows });
     for (const user of [RETIRED, UNKNOWN]) {
       await until("the context's first read", () => catchup.requestsOf("catchup", user).length > 0);
     }
-    const follows = [agentSubject(PROJECT, "sess-followed")];
-    retired.host.setFollows(follows);
-    unknown.host.setFollows(follows);
+    // The host's follows now are no longer what the library sends: it holds its own follow set.
+    retired.host.setFollows([]);
+    unknown.host.setFollows([]);
     catchup.tailState(RETIRED.sid, RETIRED.ctx, { state: "retired", retirementSeq: 7 });
     catchup.tailState(UNKNOWN.sid, UNKNOWN.ctx, { state: "unknown" });
     retired.clock.advance(periods.heartbeatMs);

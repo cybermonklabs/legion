@@ -429,7 +429,13 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     for (const trace of traces) expect(trace.connection().isClosed()).toBe(false);
     expect(catchup.release("retire")).toBe(1);
     const report = await settled("the end", ending);
-    expect(report.contexts.map((context) => context.retired)).toEqual([true, true]);
+    // The first context's head is a retirement, whose commit answer its retirement gets; the
+    // second's head holds no registration, so its retirement is refused `unknown`, which the end
+    // reports and acts on no further.
+    expect(report.contexts.map((context) => context.retired)).toEqual([true, false]);
+    expect(report.contexts[1]?.attempts.at(-1)).toMatchObject({
+      reply: { refusal: { code: "unknown" } },
+    });
     for (const trace of traces) expect(trace.connection().isClosed()).toBe(true);
     for (const [index, { user }] of QUIET.entries()) {
       const trace = present(traces[index], "a context's trace");

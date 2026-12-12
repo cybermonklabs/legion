@@ -148,15 +148,19 @@ describe("a wait an answer names past the longest timer", () => {
       watermark: { seq: 0, at: "2026-12-12T00:00:00Z" },
     };
     const replies: CatchupReply<"retire">[] = [retry, { result: retired }];
-    const retiring = retireContext({
-      context: "ctx",
-      clock,
-      newRequestId: () => randomId128(),
-      newChangeId: () => randomId128(),
-      retire: async () => ({ type: "answer", value: replies.shift() ?? retry }),
-      close: async () => {},
-      suspend: async () => {},
-    });
+    const retiring = retireContext(
+      {
+        context: "ctx",
+        clock,
+        newRequestId: () => randomId128(),
+        newChangeId: () => randomId128(),
+        retire: async () => ({ type: "answer", value: replies.shift() ?? retry }),
+        recheck: async () => false,
+        close: async () => {},
+        suspend: async () => {},
+      },
+      "report"
+    );
     await waitArmed(clock, retiring);
     expect(clock.pending()).toEqual([{ dueAt: NATIVE_TIMER_MAX_MS, ms: NATIVE_TIMER_MAX_MS }]);
     clock.advance(NATIVE_TIMER_MAX_MS);

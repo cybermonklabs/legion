@@ -9,8 +9,8 @@ import type { AcceptedGap } from "./frame-acceptance";
 /**
  * What the native library asks of its host, the agent host that shows messages to the agent: it
  * handles each copy, and reports each gap, through the host's durable record, and it names the
- * topics the host follows when a context must be registered again. The library selects no
- * transport and holds no host behavior; these types are the whole contract.
+ * topics the host follows when the context first registers. The library selects no transport and
+ * holds no host behavior; these types are the whole contract.
  */
 
 /**
@@ -128,7 +128,9 @@ export interface NativeHost {
   handle(copy: NativeCopy): Promise<HandleOutcome>;
   /** Shows and records one gap, a role gap keyed by the session and its gap identity. */
   reportGap(gap: NativeGapReport): Promise<HandleOutcome>;
-  /** The topics the host follows, which a context registered again follows. */
+  /** The topics the host follows, which the context's first registration takes as the follow set
+   *  the library holds from then on: `follow` and `unfollow` change it, and every later
+   *  registration sends it. */
   follows(): Promise<readonly string[]>;
 }
 

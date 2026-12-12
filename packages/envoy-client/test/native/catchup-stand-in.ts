@@ -77,16 +77,27 @@ import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
  *   place is that copy's frame and the contracts' frame decoder refuses gap headers on a copy;
  * - it holds one outstanding read per context: a second gets `unavailable` with a one-second
  *   retry until the first is answered, its answer is dropped or its answer is delayed;
- * - it answers a registration and a retirement, each a change, through the contracts' codec with
- *   the contracts' commit answer, whose `registration_stream` is the fixture digest of the identity
- *   its registration markers name (`REGISTRATION_STREAM_ID`), and a registration's watermark
- *   the pair it captured; a retry of a change (its change id again) gets the answer the first got.
- *   It stores each new registration's marker in the context's mailbox before it answers, as
- *   fan-out applies the registration, unless made with `markRegistrations: false` or told
- *   `leaveUnmarked` for the context's next one, where a test stores it with
- *   `storeRegistrationMarker` where its case puts it;
- * - after a retirement it answers the context's tail check `retired`, until it registers again;
- *   a retirement of a context it holds no registration of is refused `unknown`;
+ * - it answers a registration, a follow, an unfollow and a retirement, each a change, through the
+ *   contracts' codec with the contracts' commit answer, whose `registration_stream` is the fixture
+ *   digest of the identity its registration markers name (`REGISTRATION_STREAM_ID`), a
+ *   registration's watermark the pair it captured, and a follow's, an unfollow's and a
+ *   retirement's the registration in force's pair and watermark; a retry of a change (its change
+ *   id again) gets the answer the first got, until a test ages the record of a follow or an
+ *   unfollow out (`ageOutChanges`), after which a retry is applied as a new change. It stores each
+ *   new registration's marker in the context's mailbox before it answers, as fan-out applies the
+ *   registration, unless made with `markRegistrations: false` or told `leaveUnmarked` for the
+ *   context's next one, where a test stores it with `storeRegistrationMarker` where its case puts
+ *   it;
+ * - it holds each context's head in force (`TailState`), which a registration makes a
+ *   registration and a retirement a retirement, and a test sets with `tailState`. A follow, an
+ *   unfollow or a retirement whose head holds no registration is refused and stores nothing:
+ *   `retired`, with the retirement's sequence, for a retirement without `lost`, and `unknown` for
+ *   a head with `lost`, no head, or a context it holds no registration of; a retirement of a
+ *   context whose head is a retirement without `lost` gets that retirement's commit answer. The
+ *   tail check answers the head: its tail, `retired` or `unknown`. Told `registerOnRefusal`, it
+ *   registers the context again as another instance of the session would, right after it next
+ *   refuses one of the context's changes `retired` or `unknown` and before it serves the next
+ *   request;
  * - it keeps each request it serves under the id the service stores a queued request under, the
  *   authenticated session and context of its subject with its request id, so two contexts'
  *   requests that carry one request id are both kept and both served. Made with
@@ -116,12 +127,13 @@ import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
  * It leaves out the rest: no ENVOY_CATCHUP_REQUESTS queue, replicas, Q, D or S; no context,
  * transfer or dead-letter record in any stream (a record's sequence is a count of its own, and a
  * registration's cut is the sequence ENVOY_NOTIFICATIONS would give its record); no topic limit,
- * context cap, transfer key or profile check; no follow, unfollow or eligibility interval; no
- * retention gap but the first read's (a test hands the next read's answer one with
- * `answerGap`), and no page bound but the one a test sets with `boundNextRead`. Every reservation
- * is counted, and a test refuses one with `refuse`. A merged view under another identity is a
- * `stream_replaced` gap from its first copy. A request of a verb it does not serve (`follow`,
- * `unfollow`, `read`), or one that does not decode, is recorded and not answered.
+ * context cap, transfer key or profile check; no eligibility interval, and a follow or an unfollow
+ * changes the topics the context follows (`follows`) and not the merged view, which reads the
+ * topics its registration accepted; no retention gap but the first read's (a test hands the next
+ * read's answer one with `answerGap`), and no page bound but the one a test sets with
+ * `boundNextRead`. Every reservation is counted, and a test refuses one with `refuse`. A merged
+ * view under another identity is a `stream_replaced` gap from its first copy. A request of a verb
+ * it does not serve (`read`), or one that does not decode, is recorded and not answered.
  */
 
 /** The verbs the native library sends, which the stand-in answers. */
@@ -129,6 +141,8 @@ const SERVED_VERBS = [
   "tail",
   "catchup",
   "register",
+  "follow",
+  "unfollow",
   "retire",
   "deadletter",
   "reserve",
@@ -156,8 +170,8 @@ export interface CatchupRequestRecord {
   readonly duplicateOf?: StoredRequest;
 }
 
-/** The change id a request of a change (a registration or a retirement) named, if it decoded as
- *  one. */
+/** The change id a request of a change (a registration, a follow, an unfollow or a retirement)
+ *  named, if it decoded as one. */
 export function changeOf(record: CatchupRequestRecord | undefined): string | undefined {
   const request = record?.request;
   return request !== undefined && "change" in request ? request.change : undefined;
@@ -209,12 +223,21 @@ export interface SenderRate {
   readonly messageMs: number;
 }
 
-/** What a tail check of a context answers: its tail (`registered`), `retired` with the
- *  retirement record's sequence, or `unknown`. */
+/** A context's head in force: a registration (`registered`); a retirement (`retired`, with the
+ *  retirement record's sequence), which a whole-store recovery marked `lost`; or `unknown`, a head
+ *  with `lost`, a creation record alone, or no head. Its tail check answers its tail, `retired`
+ *  for a retirement without `lost`, and `unknown` for the rest. */
 export type TailState =
   | { readonly state: "registered" }
-  | { readonly state: "retired"; readonly retirementSeq: number }
+  | { readonly state: "retired"; readonly retirementSeq: number; readonly lost?: true }
   | { readonly state: "unknown" };
+
+/** A follow or an unfollow the stand-in applied: its verb, its topics and its commit answer. */
+export interface AppliedChange {
+  readonly verb: "follow" | "unfollow";
+  readonly topics: readonly string[];
+  readonly answer: EnvoyContextCommitAnswer;
+}
 
 /** A registration answer's first watermark: `accounted_at` is required above 0. */
 export interface Watermark {
@@ -277,7 +300,8 @@ export interface CatchupStandIn {
   /** Puts `gap` in the answer of the next catch-up read, as a read that returned no copy above
    *  the context's watermark reports a retention gap. */
   answerGap(gap: CatchupGap): void;
-  /** What the context's tail checks answer from now on. */
+  /** The context's head in force from now on, which its tail checks, follows, unfollows and
+   *  retirements answer by. */
   tailState(sid: string, ctx: string, state: TailState): void;
   /** The first watermark the context's registrations return from now on, in place of the
    *  captured tail and time. */
@@ -285,6 +309,19 @@ export interface CatchupStandIn {
   /** The results of the context's registrations, in the order they were made: a retry of one,
    *  its change id again, gets the first's result again and adds none. */
   registered(sid: string, ctx: string): readonly CatchupRegisterResult[];
+  /** The follows and unfollows the context's head applied, in order: a retry of one, its change
+   *  id again, gets the first's answer again and adds none, unless its record aged out first. */
+  applied(sid: string, ctx: string): readonly AppliedChange[];
+  /** The topics the context follows now: its registration's, and as each applied follow and
+   *  unfollow left them since. */
+  follows(sid: string, ctx: string): readonly string[];
+  /** Forgets the record of each follow and unfollow of the context, as the record of a change
+   *  ages out: a retry of one is then a new application of it, answered by the head now. */
+  ageOutChanges(sid: string, ctx: string): void;
+  /** Registers the context again as another instance of its session would, with the topics the
+   *  context follows, right after the stand-in next refuses one of its follows, unfollows or
+   *  retirements `retired` or `unknown`, before it serves the next request. */
+  registerOnRefusal(sid: string, ctx: string): void;
   /** Stores the marker of the context's registration in force in its mailbox now, as fan-out
    *  stores it when it applies the registration, and returns its sequence. */
   storeRegistrationMarker(sid: string, ctx: string): Promise<number>;
@@ -381,11 +418,22 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const held: Answer[] = [];
   /** The contexts whose read is outstanding. */
   const reading = new Set<string>();
-  const tailStates = new Map<string, TailState>();
+  /** Each context's head in force; a context with none answers its tail check as registered. */
+  const heads = new Map<string, TailState>();
   const watermarks = new Map<string, Watermark>();
   const registrations = new Map<string, CatchupRegisterResult>();
   /** Each retirement's answer, by its context and change id. */
   const retirements = new Map<string, EnvoyContextCommitAnswer>();
+  /** The commit answer of each context's retirement in force, by its context. */
+  const retiredBy = new Map<string, EnvoyContextCommitAnswer>();
+  /** Each follow's and unfollow's answer, by its context and change id, until it ages out. */
+  const changeRecords = new Map<string, EnvoyContextCommitAnswer>();
+  /** Each context's applied follows and unfollows, in order. */
+  const appliedChanges = new Map<string, AppliedChange[]>();
+  /** The topics each context follows. */
+  const followSets = new Map<string, readonly string[]>();
+  /** The contexts another instance registers again after the next refusal of a change. */
+  const otherInstance = new Set<string>();
   const storeKey = options.storeKey ?? "authenticated";
   /** Each kept request, by the key `storeKey` names, in the order it was kept. */
   const store = new Map<string, StoredRequest>();
@@ -607,6 +655,95 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     });
   }
 
+  /** The registration of change `request.change` of context `sid`.`ctx`, made at its first
+   *  request: its record, the context's registration in force, follow set and head, and its marker
+   *  unless the stand-in leaves it out. A retry of it gets its result again. */
+  async function register(
+    sid: string,
+    ctx: string,
+    request: CatchupRegisterRequest
+  ): Promise<CatchupRegisterResult> {
+    const context = `${sid}.${ctx}`;
+    const { change } = request;
+    const key = `${context}.${change}`;
+    let result = registrations.get(key);
+    if (result === undefined) {
+      const { at, identity, tail } = await capture();
+      const notifications = await jsm.streams.info(NOTIFICATIONS_STREAM);
+      recordSeq += 1;
+      result = {
+        commit: {
+          change,
+          seq: recordSeq,
+          registration_seq: recordSeq,
+          registration_stream: REGISTRATION_STREAM,
+          watermark: { seq: tail, at },
+        },
+        mailbox_stream_id: identity,
+        ...(watermarks.get(context) ?? { accounted_seq: tail, accounted_at: at }),
+      };
+      registrations.set(key, result);
+      inForce.set(context, { request, result, cut: notifications.state.last_seq + 1 });
+      followSets.set(context, [...request.topics]);
+      if (result.accounted_at === undefined) owedGaps.add(context);
+      else owedGaps.delete(context);
+      if (options.markRegistrations !== false && !unmarked.delete(context)) {
+        await storeRegistrationMarker(sid, ctx);
+      }
+    }
+    heads.set(context, { state: "registered" });
+    retiredBy.delete(context);
+    return result;
+  }
+
+  /**
+   * What a follow, an unfollow or a retirement of context `sid`.`ctx` is answered by: the commit
+   * answer of its registration in force, when its head holds one; else the refusal, `retired` for a
+   * retirement without `lost` and `unknown` for any other head. After a refusal, another instance
+   * registers the context again where a test said so (`registerOnRefusal`).
+   */
+  async function headAnswer(
+    sid: string,
+    ctx: string
+  ): Promise<{ readonly commit: EnvoyContextCommitAnswer } | { readonly refusal: CatchupRefusal }> {
+    const context = `${sid}.${ctx}`;
+    const head = heads.get(context) ?? { state: "registered" };
+    const registration = inForce.get(context);
+    if (head.state === "registered" && registration !== undefined) {
+      return { commit: registration.result.commit };
+    }
+    const refusal: CatchupRefusal =
+      head.state === "retired" && head.lost !== true
+        ? { code: "retired", retirement_seq: head.retirementSeq }
+        : { code: "unknown" };
+    if (registration !== undefined && otherInstance.delete(context)) {
+      await register(sid, ctx, {
+        ...registration.request,
+        request_id: randomId128(random),
+        change: randomId128(random),
+        topics: followSets.get(context) ?? registration.request.topics,
+      });
+    }
+    return { refusal };
+  }
+
+  /** The commit answer of the retirement at `retirementSeq` that context `context`'s head holds:
+   *  its own, or for a head a test set, one of a change of its own under the registration in
+   *  force. */
+  function retirementInForce(context: string, retirementSeq: number): EnvoyContextCommitAnswer {
+    const kept = retiredBy.get(context);
+    if (kept?.seq === retirementSeq) return kept;
+    const registration = inForce.get(context);
+    if (registration === undefined) throw new Error(`context ${context} holds no registration`);
+    const made = {
+      ...registration.result.commit,
+      change: randomId128(random),
+      seq: retirementSeq,
+    };
+    retiredBy.set(context, made);
+    return made;
+  }
+
   /** The result, or the refusal, of one decoded request of `verb`. */
   async function answer(
     verb: ServedVerb,
@@ -620,11 +757,11 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     if (refusal !== undefined) return { request_id, refusal };
     switch (verb) {
       case "tail": {
-        const state = tailStates.get(context) ?? { state: "registered" };
-        if (state.state === "retired") {
-          return { request_id, refusal: { code: "retired", retirement_seq: state.retirementSeq } };
+        const head = heads.get(context) ?? { state: "registered" };
+        if (head.state === "retired" && head.lost !== true) {
+          return { request_id, refusal: { code: "retired", retirement_seq: head.retirementSeq } };
         }
-        if (state.state === "unknown") return { request_id, refusal: { code: "unknown" } };
+        if (head.state !== "registered") return { request_id, refusal: { code: "unknown" } };
         const { at, identity, tail } = await capture();
         return { request_id, result: { mailbox_stream_id: identity, tail_seq: tail, tail_at: at } };
       }
@@ -632,53 +769,49 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         const read = request as CatchupWireTypes["CatchupCatchupRequest"];
         return { request_id, result: await catchup(sid, ctx, read) };
       }
-      case "register": {
-        const { change } = request as CatchupRegisterRequest;
+      case "register":
+        return { request_id, result: await register(sid, ctx, request as CatchupRegisterRequest) };
+      case "follow":
+      case "unfollow": {
+        const { change, topics } = request as CatchupWireTypes["CatchupFollowRequest"];
         const key = `${context}.${change}`;
-        let result = registrations.get(key);
+        let result = changeRecords.get(key);
         if (result === undefined) {
-          const { at, identity, tail } = await capture();
-          const notifications = await jsm.streams.info(NOTIFICATIONS_STREAM);
+          const held = await headAnswer(sid, ctx);
+          if ("refusal" in held) return { request_id, refusal: held.refusal };
           recordSeq += 1;
-          result = {
-            commit: {
-              change,
-              seq: recordSeq,
-              registration_seq: recordSeq,
-              registration_stream: REGISTRATION_STREAM,
-              watermark: { seq: tail, at },
-            },
-            mailbox_stream_id: identity,
-            ...(watermarks.get(context) ?? { accounted_seq: tail, accounted_at: at }),
-          };
-          registrations.set(key, result);
-          inForce.set(context, {
-            request: request as CatchupRegisterRequest,
-            result,
-            cut: notifications.state.last_seq + 1,
-          });
-          if (result.accounted_at === undefined) owedGaps.add(context);
-          else owedGaps.delete(context);
-          if (options.markRegistrations !== false && !unmarked.delete(context)) {
-            await storeRegistrationMarker(sid, ctx);
-          }
+          result = { ...held.commit, change, seq: recordSeq };
+          changeRecords.set(key, result);
+          const followed = followSets.get(context) ?? [];
+          followSets.set(
+            context,
+            verb === "follow"
+              ? [...followed, ...topics.filter((topic) => !followed.includes(topic))]
+              : followed.filter((topic) => !topics.includes(topic))
+          );
+          appliedChanges.set(context, [
+            ...(appliedChanges.get(context) ?? []),
+            { verb, topics: [...topics], answer: result },
+          ]);
         }
-        tailStates.set(context, { state: "registered" });
         return { request_id, result };
       }
       case "retire": {
         const { change } = request as CatchupWireTypes["CatchupRetireRequest"];
         const key = `${context}.${change}`;
-        let result = retirements.get(key);
-        if (result === undefined) {
-          const registration = inForce.get(context);
-          if (registration === undefined) return { request_id, refusal: { code: "unknown" } };
-          const { commit } = registration.result;
-          recordSeq += 1;
-          result = { ...commit, change, seq: recordSeq };
-          retirements.set(key, result);
-          tailStates.set(context, { state: "retired", retirementSeq: recordSeq });
+        const kept = retirements.get(key);
+        if (kept !== undefined) return { request_id, result: kept };
+        const head = heads.get(context) ?? { state: "registered" };
+        if (head.state === "retired" && head.lost !== true) {
+          return { request_id, result: retirementInForce(context, head.retirementSeq) };
         }
+        const held = await headAnswer(sid, ctx);
+        if ("refusal" in held) return { request_id, refusal: held.refusal };
+        recordSeq += 1;
+        const result = { ...held.commit, change, seq: recordSeq };
+        retirements.set(key, result);
+        retiredBy.set(context, result);
+        heads.set(context, { state: "retired", retirementSeq: recordSeq });
         return { request_id, result };
       }
       case "deadletter":
@@ -888,7 +1021,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       answerGap = next;
     },
     tailState(sid, ctx, state) {
-      tailStates.set(`${sid}.${ctx}`, state);
+      heads.set(`${sid}.${ctx}`, state);
     },
     watermark(sid, ctx, watermark) {
       watermarks.set(`${sid}.${ctx}`, watermark);
@@ -898,6 +1031,17 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       return [...registrations]
         .filter(([key]) => key.startsWith(prefix))
         .map(([, result]) => result);
+    },
+    applied: (sid, ctx) => [...(appliedChanges.get(`${sid}.${ctx}`) ?? [])],
+    follows: (sid, ctx) => [...(followSets.get(`${sid}.${ctx}`) ?? [])],
+    ageOutChanges(sid, ctx) {
+      const prefix = `${sid}.${ctx}.`;
+      for (const key of [...changeRecords.keys()]) {
+        if (key.startsWith(prefix)) changeRecords.delete(key);
+      }
+    },
+    registerOnRefusal(sid, ctx) {
+      otherInstance.add(`${sid}.${ctx}`);
     },
     storeRegistrationMarker,
     leaveUnmarked(sid, ctx) {

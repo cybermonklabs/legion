@@ -30,6 +30,8 @@ export type CatchupClientVerb =
   | "tail"
   | "catchup"
   | "register"
+  | "follow"
+  | "unfollow"
   | "retire"
   | "deadletter"
   | "reserve"
@@ -93,8 +95,9 @@ export class CatchupClient {
     return randomId128(this.random);
   }
 
-  /** A new change id: 128 random bits, one change's (a registration or a retirement), which every
-   *  retry of that change sends again, a retry after a lost answer included. */
+  /** A new change id: 128 random bits, one change's (a registration, a follow, an unfollow or a
+   *  retirement), which every retry of that change sends again, a retry after a lost answer
+   *  included. */
   newChangeId(): RandomId128 {
     return randomId128(this.random);
   }

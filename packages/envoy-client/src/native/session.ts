@@ -9,6 +9,7 @@ import {
   type CatchupFramesResult,
   type CatchupRefusal,
   type CatchupTailResult,
+  type EnvoyContextCommitAnswer,
   type NativeHeaders,
   type NativeOrigin,
   parseAgentStreamHistoryRequest,
@@ -41,6 +42,7 @@ import {
   CatchupClient,
   type CatchupClientVerb,
   type CatchupOutcome,
+  type CatchupReply,
   isRetryRefusal,
 } from "./catchup-client";
 import { NATIVE_TIMER_MAX_MS, type NativeClock, type NativePeriods } from "./clock";
@@ -116,11 +118,12 @@ import { wireText } from "./wire-text";
  *    `unavailableRetryMs` of the injected clock until it is confirmed or the connection closes.
  * 3. Subscribe the context's live subject, the session's agent-stream control subject and the
  *    context inbox, and nothing else, and confirm the three with a flush.
- * 4. Register the context with the topics its host follows, one change under a change id that
- *    every retry of it keeps; a `transfer_pending` (or another retry refusal) is sent again after
- *    its interval, with no gap and no delivery, and a lost answer at once. The answer's commit
- *    answer names the registration in force (`registration_seq`, `registration_stream`), which the
- *    position and the activation point are bound to.
+ * 4. Register the context with the follow set it holds, which its first registration takes from
+ *    the host's `follows()`: one change under a change id that every retry of it keeps; a
+ *    `transfer_pending` (or another retry refusal) is sent again after its interval, with no gap
+ *    and no delivery, and a lost answer at once. The answer's commit answer names the
+ *    registration in force (`registration_seq`, `registration_stream`), which the position and the
+ *    activation point are bound to.
  * 5. Tell the frame-acceptance machine the subscription is confirmed and send the tail check it
  *    asks for; only that answer, or a later one, lets a live frame's sequence be used.
  * 6. Read through catch-up from the durable cursor: from each new registration in force, and
@@ -157,9 +160,18 @@ import { wireText } from "./wire-text";
  * The heartbeat sends a tail check every `heartbeatMs` and the presence is put every `presenceMs`,
  * both on the injected clock. Each reconnect confirms the subscriptions again and asks a new tail
  * answer before any frame's sequence is used. A tail check answering `retired` or `unknown`
- * registers the context again with the follows its host holds and reports one context gap.
+ * registers the context again with the follow set it holds and reports one context gap.
  * A changed mailbox stream identity voids the position, reports a `stream_replaced` gap and reads
  * the new stream from its first copy, each copy through the host's durable handling.
+ *
+ * `follow` and `unfollow` change the follow set, each one change sent on the context's catch-up
+ * endpoint under a change id every retry of it keeps, one at a time in call order and each only
+ * once the context is registered. A change is applied when its commit answer comes, and only then
+ * does the follow set take it. A change refused `retired` or `unknown` runs the tail check first:
+ * a check that answers `retired` or `unknown` registers the context again with the follow set
+ * still without the change and reports its gap, as after any tail check, and the change is then
+ * sent again; a check that answers the tail, the context registered again by another instance of
+ * the session, which reported the gap, sends the change again with no gap.
  *
  * The context sends on its own connection (`prepareSend`, `./publish`). The session ends through
  * `endNativeSession` (`./session-end`), which retires every context of the session; `close()` is
@@ -285,6 +297,18 @@ export interface NativeSession {
    * body cannot be sent, found before anything is reserved or published (`NativeSends.prepare`).
    */
   prepareSend(subject: string, body: Uint8Array): PreparedSendResult;
+  /**
+   * Adds `topics` to the follow set of the context: one change, under a change id drawn once and
+   * sent again by every retry of it (after a lost answer, a retry refusal, a reconnect, and the
+   * resend once the context is registered again). It resolves with the change's commit answer once
+   * catch-up applied it, and only then does the follow set, which every later registration sends,
+   * take the topics. The changes of the context go one at a time, in call order. It rejects with
+   * `NativeChangeRefused`, nothing changed, on a refusal that is no retry and neither `retired` nor
+   * `unknown`, and with an error when the session stops before the change is applied.
+   */
+  follow(topics: readonly string[]): Promise<EnvoyContextCommitAnswer>;
+  /** Drops `topics` from the follow set of the context, one change, as `follow` adds them. */
+  unfollow(topics: readonly string[]): Promise<EnvoyContextCommitAnswer>;
   /** Resolves when the session stops. */
   readonly ended: Promise<NativeSessionEnd>;
   /**
@@ -300,7 +324,11 @@ type Work =
   | { readonly kind: "frame"; readonly accepted: AcceptedFrame; readonly activated: boolean }
   /** A held role's copy, whose receipt goes under `hold` once the host has answered. */
   | { readonly kind: "role_copy"; readonly accepted: AcceptedCopy; readonly hold: RoleHold }
-  | { readonly kind: "gap"; readonly report: NativeGapReport }
+  | {
+      readonly kind: "gap";
+      readonly report: NativeGapReport;
+      readonly reported?: () => void;
+    }
   /** A read accounted for every copy of the mailbox through its tail, once every frame before
    *  this item is handled; `registration` for a merged read sent under that registration that
    *  ended before the activation point, whose tail `read_seq` then moves to. */
@@ -347,6 +375,32 @@ class RefusedRequest extends Error {
   }
 }
 
+/** The changes of a context's follow set. */
+export type NativeChangeVerb = "follow" | "unfollow";
+
+/** A follow or an unfollow that catch-up refused with a refusal that is no retry and neither
+ *  `retired` nor `unknown` (`too_many_topics`, `private_subject`, ...): nothing changed. */
+export class NativeChangeRefused extends Error {
+  readonly verb: NativeChangeVerb;
+  readonly refusal: CatchupRefusal;
+  constructor(verb: NativeChangeVerb, refusal: CatchupRefusal) {
+    super(`the catch-up service refused the ${verb}: ${refusal.code}`);
+    this.name = "NativeChangeRefused";
+    this.verb = verb;
+    this.refusal = refusal;
+  }
+}
+
+/** The error a change rejects with when the session stops before the change is applied. */
+function stoppedBefore(verb: NativeChangeVerb): Error {
+  return new Error(`the session stopped before the ${verb} was applied`);
+}
+
+/** Whether `refusal` says the context's head holds no registration: `retired` or `unknown`. */
+function isContextGone(refusal: CatchupRefusal): boolean {
+  return refusal.code === "retired" || refusal.code === "unknown";
+}
+
 class Session implements NativeSession {
   readonly session: string;
   readonly context: string;
@@ -372,7 +426,15 @@ class Session implements NativeSession {
   private stopped = false;
   /** The context's registration is admitted; nothing is handed to the host until it is. */
   private registered = false;
-  private reregistering = false;
+  /** The registration again after a `retired` or `unknown` tail answer, while it is under way: a
+   *  change waits behind it. */
+  private recovery: Promise<void> | undefined;
+  /** The topics the context follows: the host's `follows()` as its first registration took them,
+   *  and as each applied follow and unfollow left them since. Every later registration sends
+   *  them. */
+  private follows: readonly string[] | undefined;
+  /** The last follow or unfollow called, which the next one waits out. */
+  private changes: Promise<unknown> = Promise.resolve();
   private attempt: Attempt | undefined;
   /** Another attempt is owed once the outstanding one ends. */
   private catchupAgain = false;
@@ -464,6 +526,14 @@ class Session implements NativeSession {
     return (this.sends as NativeSends).prepare(subject, body);
   }
 
+  follow(topics: readonly string[]): Promise<EnvoyContextCommitAnswer> {
+    return this.queueChange("follow", topics);
+  }
+
+  unfollow(topics: readonly string[]): Promise<EnvoyContextCommitAnswer> {
+    return this.queueChange("unfollow", topics);
+  }
+
   async close(): Promise<void> {
     await this.stop({ reason: "closed" });
   }
@@ -480,6 +550,7 @@ class Session implements NativeSession {
       newRequestId: () => client.newRequestId(),
       newChangeId: () => client.newChangeId(),
       retire: (requestId, change) => client.send("retire", requestId, { change }),
+      recheck: () => this.recheckHeld(),
       close: () => this.release({ reason: "ended" }),
       suspend: () => this.release({ reason: "closed" }),
     };
@@ -718,7 +789,7 @@ class Session implements NativeSession {
       this.act((this.acceptance as FrameAcceptance).connected());
       this.writePresence();
       this.every(this.periods.heartbeatMs, () => {
-        if (this.registered) this.sendTail();
+        if (this.registered) void this.sendTail();
       });
       this.every(this.periods.presenceMs, () => this.writePresence());
       this.drain();
@@ -729,19 +800,20 @@ class Session implements NativeSession {
   }
 
   /**
-   * Registers the context with the topics its host follows: one change, whose change id every
-   * retry sends again, sending the same request again after each retry refusal's interval and
-   * after a lost answer, so a retry is the same registration. False when the session stopped
-   * first.
+   * Registers the context with its follow set (the host's `follows()` at the first registration):
+   * one change, whose change id every retry sends again, sending the same request again after each
+   * retry refusal's interval and after a lost answer, so a retry is the same registration. False
+   * when the context closed first, or `open` (that the session has not stopped, unless given)
+   * turned false.
    */
-  private async register(): Promise<boolean> {
+  private async register(open: () => boolean = () => !this.stopped): Promise<boolean> {
     const client = this.client as CatchupClient;
     const { scope, read_only, projects } = this.options.tokenAnswer;
-    const topics = [...(await this.host.follows())];
+    const topics = this.follows ?? [...(await this.host.follows())];
     const requestId = client.newRequestId();
     const change = client.newChangeId();
     for (;;) {
-      if (this.stopped) return false;
+      if (!open()) return false;
       const outcome = await client.send("register", requestId, {
         change,
         scope,
@@ -750,7 +822,7 @@ class Session implements NativeSession {
         topics,
       });
       // An answer that comes once the session stopped, or once the end began, registers nothing.
-      if (this.stopped) return false;
+      if (!open()) return false;
       switch (outcome.type) {
         case "answer": {
           const reply = outcome.value;
@@ -762,6 +834,7 @@ class Session implements NativeSession {
             break;
           }
           const { result } = reply;
+          this.follows = topics;
           const keeper = this.keeper as PositionKeeper;
           keeper.apply({ type: "identity", mailboxStreamId: result.mailbox_stream_id });
           keeper.apply({ type: "registration", answer: result });
@@ -783,36 +856,214 @@ class Session implements NativeSession {
     }
   }
 
-  /** A tail check answered `retired` or `unknown`: register again, and report one gap. */
+  /** A tail check answered `retired` or `unknown`: register again, and report one gap. A change
+   *  waits behind both the registration and the host's gap receipt (`recovery`). */
   private contextGone(refusal: CatchupRefusal): void {
-    if (this.reregistering || this.stopped) return;
-    this.reregistering = true;
+    if (this.recovery !== undefined || this.stopped) return;
     this.registered = false;
-    const report: NativeGapReport =
-      refusal.code === "retired"
-        ? {
-            session: this.session,
-            mailbox: "context",
-            kind: "context_retired",
-            retirementSeq: BigInt(refusal.retirement_seq as number),
-            reload: "session_mail",
-          }
-        : {
-            session: this.session,
-            mailbox: "context",
-            kind: "context_unknown",
-            reload: "session_mail",
-          };
-    this.queue.push({ kind: "gap", report });
-    void this.register()
-      .then((done) => {
+    const reported = Promise.withResolvers<void>();
+    this.queue.push({
+      kind: "gap",
+      report: this.contextGapReport(refusal),
+      reported: reported.resolve,
+    });
+    this.recovery = this.register()
+      .then(async (done) => {
         if (!done) return;
-        this.reregistering = false;
         this.registered = true;
         this.act((this.acceptance as FrameAcceptance).connected());
         this.drain();
+        await Promise.race([reported.promise, this.ended]);
       })
-      .catch((error: unknown) => this.stop({ reason: "failed", error }));
+      .catch((error: unknown) => this.stop({ reason: "failed", error }))
+      .finally(() => {
+        this.recovery = undefined;
+      });
+  }
+
+  /** The gap a tail check answered `retired` or `unknown` reports: `context_retired` from the
+   *  retirement's position, or `context_unknown`. */
+  private contextGapReport(refusal: CatchupRefusal): NativeGapReport {
+    return refusal.code === "retired"
+      ? {
+          session: this.session,
+          mailbox: "context",
+          kind: "context_retired",
+          retirementSeq: BigInt(refusal.retirement_seq as number),
+          reload: "session_mail",
+        }
+      : {
+          session: this.session,
+          mailbox: "context",
+          kind: "context_unknown",
+          reload: "session_mail",
+        };
+  }
+
+  /**
+   * Sends tail checks through `send` until one is answered with the tail, `retired` or `unknown`:
+   * again at once after a lost answer, and after the interval of a retry refusal or of no
+   * responder. Undefined when `send` sends nothing (the session stopped), the context closed, or the
+   * check was refused with another word.
+   */
+  private async tailDecides(
+    send: () => Promise<CatchupOutcome<"tail"> | undefined>
+  ): Promise<CatchupReply<"tail"> | undefined> {
+    for (;;) {
+      const outcome = await send();
+      if (outcome === undefined) return undefined;
+      switch (outcome.type) {
+        case "answer": {
+          const reply = outcome.value;
+          if ("result" in reply || isContextGone(reply.refusal)) return reply;
+          if (!isRetryRefusal(reply.refusal)) return undefined;
+          await this.sleep(reply.refusal.retry_after_ms);
+          break;
+        }
+        case "no_responders":
+          await this.sleep(this.periods.unavailableRetryMs);
+          break;
+        case "lost":
+          break;
+        case "closed":
+          return undefined;
+      }
+    }
+  }
+
+  // ---- changes of the follow set ----
+
+  /** Runs `verb` of `topics` once every change called before it has settled. */
+  private queueChange(
+    verb: NativeChangeVerb,
+    topics: readonly string[]
+  ): Promise<EnvoyContextCommitAnswer> {
+    const change = this.changes.then(() => this.applyChange(verb, [...topics]));
+    this.changes = change.catch(() => {});
+    return change;
+  }
+
+  /**
+   * One follow or unfollow, once the context's first registration is answered: one change id,
+   * drawn once, and a new request id each attempt. The change is sent again at once after a lost
+   * answer, after the interval of a retry refusal or of no responder, and after the refusal path
+   * of `retired` or `unknown` (`recheck`); each attempt waits out a registration again under way.
+   * Its commit answer applies it (`applied`).
+   */
+  private async applyChange(
+    verb: NativeChangeVerb,
+    topics: readonly string[]
+  ): Promise<EnvoyContextCommitAnswer> {
+    await this.firstRegistration.promise;
+    const client = this.client as CatchupClient;
+    const change = client.newChangeId();
+    for (;;) {
+      await this.recovery;
+      if (this.stopped) throw stoppedBefore(verb);
+      const outcome = await client.send(verb, client.newRequestId(), { change, topics });
+      if (this.stopped) throw stoppedBefore(verb);
+      switch (outcome.type) {
+        case "answer": {
+          const reply = outcome.value;
+          if ("result" in reply) {
+            this.applied(verb, topics, reply.result);
+            return reply.result;
+          }
+          const { refusal } = reply;
+          if (isContextGone(refusal)) await this.recheck();
+          else if (isRetryRefusal(refusal)) await this.sleep(refusal.retry_after_ms);
+          else throw new NativeChangeRefused(verb, refusal);
+          break;
+        }
+        case "no_responders":
+          await this.sleep(this.periods.unavailableRetryMs);
+          break;
+        case "lost":
+          break;
+        case "closed":
+          throw stoppedBefore(verb);
+      }
+    }
+  }
+
+  /**
+   * A change refused `retired` or `unknown`: the tail check first, never a registration without it.
+   * A check answered `retired` or `unknown` registers the context again with the follow set still
+   * without the change and reports the gap from the check's own answer (`contextGone`), and this
+   * resolves once that registration is answered; a check answered with the tail resolves at once
+   * and reports nothing, since another instance of the session registered the context again and
+   * reported the gap.
+   */
+  private async recheck(): Promise<void> {
+    const reply = await this.tailDecides(() => this.sendTail());
+    if (reply !== undefined && "refusal" in reply) await this.recovery;
+  }
+
+  /**
+   * An applied change's commit answer: the follow set takes its topics, and the registration it
+   * names is the context's. A registration other than the context's own, which another instance of
+   * the session made since, becomes its registration in force as a registration's answer makes one:
+   * the position takes its pair and its watermark under the identity it counts in, and the merged
+   * view is read again from `read_seq` 0 up to that registration's marker.
+   */
+  private applied(
+    verb: NativeChangeVerb,
+    topics: readonly string[],
+    commit: EnvoyContextCommitAnswer
+  ): void {
+    const held = this.follows ?? [];
+    this.follows =
+      verb === "follow"
+        ? [...held, ...topics.filter((topic) => !held.includes(topic))]
+        : held.filter((topic) => !topics.includes(topic));
+    const keeper = this.keeper as PositionKeeper;
+    const position = keeper.current();
+    if (
+      position.registration_seq === commit.registration_seq &&
+      position.registration_stream === commit.registration_stream
+    ) {
+      return;
+    }
+    const mailboxStreamId = position.mailbox_stream_id as string;
+    keeper.apply({
+      type: "registration",
+      answer: {
+        commit,
+        mailbox_stream_id: mailboxStreamId,
+        accounted_seq: commit.watermark.seq,
+        accounted_at: commit.watermark.at,
+      },
+    });
+    const acceptance = this.acceptance as FrameAcceptance;
+    acceptance.registered(commit, mailboxStreamId);
+    if (!acceptance.activated()) this.accountedThrough = undefined;
+    this.requestCatchup();
+  }
+
+  /**
+   * A retirement of this held context, refused `retired` or `unknown` while its session runs on in
+   * another context (a change of scope's step 4, `retireContext`): the tail check first, on the
+   * context's own connection. A check answered `retired` or `unknown` registers the context again
+   * with its follow set and reports the gap to the host, asked again after `hostRetryMs` while it
+   * answers `wait`; a check answered with the tail does neither. True once the retirement may be
+   * sent again; false when the context closed first, the registration was refused or the host
+   * failed.
+   */
+  private async recheckHeld(): Promise<boolean> {
+    const client = this.client as CatchupClient;
+    try {
+      const reply = await this.tailDecides(() => client.send("tail", client.newRequestId(), {}));
+      if (reply === undefined) return false;
+      if ("result" in reply) return true;
+      if (!(await this.register(() => true))) return false;
+      const report = this.contextGapReport(reply.refusal);
+      while ((await this.host.reportGap(report)) === "wait") {
+        await this.sleep(this.periods.hostRetryMs);
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // ---- the frame-acceptance decisions ----
@@ -823,7 +1074,7 @@ class Session implements NativeSession {
         case "buffer":
           break;
         case "start_tail_read":
-          this.sendTail();
+          void this.sendTail();
           break;
         case "drop":
           if (
@@ -950,7 +1201,7 @@ class Session implements NativeSession {
     const acceptance = this.acceptance as FrameAcceptance;
     const held = acceptance.heldIdentity();
     if (answer.mailboxStreamId !== held) {
-      if (held !== undefined) this.sendTail();
+      if (held !== undefined) void this.sendTail();
       return undefined;
     }
     const mailbox = roleMailboxSubject(request.project, request.role);
@@ -987,16 +1238,21 @@ class Session implements NativeSession {
 
   // ---- tail checks ----
 
-  private sendTail(): void {
+  /** Sends a tail check, whose answer `tailOutcome` takes first, and resolves with what became of
+   *  it; undefined, sending nothing, once the session stopped. */
+  private sendTail(): Promise<CatchupOutcome<"tail"> | undefined> {
     const client = this.client;
     const acceptance = this.acceptance;
-    if (this.stopped || client === undefined || acceptance === undefined) return;
+    if (this.stopped || client === undefined || acceptance === undefined) {
+      return Promise.resolve(undefined);
+    }
     const requestId = client.newRequestId();
     acceptance.tailSent(requestId);
     const sentAt = ++this.requestsSent;
-    void client
-      .send("tail", requestId, {})
-      .then((outcome) => this.tailOutcome(requestId, sentAt, outcome));
+    return client.send("tail", requestId, {}).then((outcome) => {
+      this.tailOutcome(requestId, sentAt, outcome);
+      return outcome;
+    });
   }
 
   private tailOutcome(
@@ -1015,7 +1271,7 @@ class Session implements NativeSession {
     this.act(acceptance.tailLost(requestId));
     if (outcome.type === "answer" && "refusal" in outcome.value) {
       const { refusal } = outcome.value;
-      if (refusal.code === "retired" || refusal.code === "unknown") {
+      if (isContextGone(refusal)) {
         this.contextGone(refusal);
         return;
       }
@@ -1036,7 +1292,7 @@ class Session implements NativeSession {
     this.tailScheduled = true;
     this.after(ms, () => {
       this.tailScheduled = false;
-      if (this.acceptance?.heldIdentity() === undefined) this.sendTail();
+      if (this.acceptance?.heldIdentity() === undefined) void this.sendTail();
     });
   }
 
@@ -1114,7 +1370,7 @@ class Session implements NativeSession {
         if ("refusal" in reply) {
           const { refusal } = reply;
           this.attempt = undefined;
-          if (refusal.code === "retired" || refusal.code === "unknown") {
+          if (isContextGone(refusal)) {
             this.contextGone(refusal);
             return;
           }
@@ -1131,7 +1387,7 @@ class Session implements NativeSession {
           // is current before the mailbox is read again.
           this.attempt = undefined;
           this.catchupAgain = true;
-          this.sendTail();
+          void this.sendTail();
           return;
         }
         attempt.answer = result;
@@ -1232,6 +1488,7 @@ class Session implements NativeSession {
           return;
         }
         if (this.queue[0] === work) this.queue.shift();
+        if (work.kind === "gap") work.reported?.();
       }
     } finally {
       this.draining = false;

@@ -22,7 +22,10 @@ import type { NativeSession } from "./session";
  * 3. It reports each context's answers to the caller, every retried one included, each with the
  *    time its request was sent and the time its answer came. A retirement that fails (a refusal
  *    that is no retry, no answer within R, no responder) is reported so, and the context stays
- *    registered until fan-out's absence retirement retires it.
+ *    registered until fan-out's absence retirement retires it. A refusal `retired` or `unknown`
+ *    is reported as the retirement's last answer, with no tail check and no registration again:
+ *    the end stopped the context's registration again with every other step (`retireContext`'s
+ *    rule `report`).
  * 4. Then it closes each context's connection, and each context's `ended` resolves `ended`.
  */
 
@@ -79,6 +82,11 @@ export interface NativeContextEnding {
   newChangeId(): RandomId128;
   /** Sends retirement `requestId` of change `change` and resolves with what became of it. */
   retire(requestId: RandomId128, change: RandomId128): Promise<CatchupOutcome<"retire">>;
+  /** A retirement refused `retired` or `unknown` while the session runs on in another context:
+   *  the tail check, and where it answers `retired` or `unknown` the registration again with the
+   *  context's follow set and the gap reported to its host. True once the retirement may be sent
+   *  again. */
+  recheck(): Promise<boolean>;
   /** Closes the inbox and the connection, and resolves the context's `ended` as `ended`. */
   close(): Promise<void>;
   /** Closes the inbox and the connection with no retirement, and resolves the context's `ended`
@@ -136,9 +144,22 @@ export function notRetired(context: string): ContextRetirement {
   return { context, attempts: [], retired: false };
 }
 
+/**
+ * What a retirement does with a refusal `retired` or `unknown`. `report`: it is the retirement's
+ * last answer, and nothing more is sent (the end of the session, which registers no context again).
+ * `recheck`: the context's tail check first, then the registration again and its gap where the
+ * check answers either word, and the retirement is sent again under its request id and change id
+ * (a change of scope's retirement of the context it replaces, while the session runs on).
+ */
+export type RetirementRefusalRule = "report" | "recheck";
+
 /** Retires one held context on its own connection, one change, sending the same request again
- *  after each retry refusal's interval on the context's clock, and reports every answer. */
-export async function retireContext(ending: NativeContextEnding): Promise<ContextRetirement> {
+ *  after each retry refusal's interval on the context's clock, and after a refusal `retired` or
+ *  `unknown` as `rule` says, and reports every answer. */
+export async function retireContext(
+  ending: NativeContextEnding,
+  rule: RetirementRefusalRule
+): Promise<ContextRetirement> {
   const { clock } = ending;
   const requestId = ending.newRequestId();
   const change = ending.newChangeId();
@@ -153,10 +174,16 @@ export async function retireContext(ending: NativeContextEnding): Promise<Contex
     const reply = outcome.value;
     attempts.push({ type: "answer", requestId, sentAt, answeredAt: clock.now(), reply });
     if ("result" in reply) return { context: ending.context, attempts, retired: true };
-    if (!isRetryRefusal(reply.refusal)) {
-      return { context: ending.context, attempts, retired: reply.refusal.code === "retired" };
+    const { code } = reply.refusal;
+    if (isRetryRefusal(reply.refusal)) {
+      await after(clock, reply.refusal.retry_after_ms);
+    } else if (
+      rule === "report" ||
+      (code !== "retired" && code !== "unknown") ||
+      !(await ending.recheck())
+    ) {
+      return { context: ending.context, attempts, retired: code === "retired" };
     }
-    await after(clock, reply.refusal.retry_after_ms);
   }
 }
 
@@ -177,7 +204,7 @@ export async function endNativeSession(
   // answer is awaited.
   const retirements = await Promise.all(
     endings.map(({ context, ending }) =>
-      ending === undefined ? notRetired(context) : retireContext(ending)
+      ending === undefined ? notRetired(context) : retireContext(ending, "report")
     )
   );
   await Promise.all(endings.map(({ ending }) => ending?.close()));

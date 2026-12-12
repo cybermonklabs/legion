@@ -11,6 +11,9 @@ body: |-
   published, and stores a send in ENVOY_NOTIFICATIONS under one publication id, with a sender
   reservation where the deployment sets a rate, whose empty budget answers the retryable
   `unavailable` with the reason `sender_rate_limited` and its wait and publishes nothing;
+  `follow` and `unfollow` change a context's follow set, each one change under a change id every
+  retry keeps, applied when its commit answer comes and one at a time in call order, and a change
+  refused `retired` or `unknown` runs the tail check before any registration again;
   `endNativeSession` retires every context of an ending session; and `changeNativeScope` and
   `returnToLegacy` move a session to a new context or back to the legacy relay. Every period and
   clock it uses is its caller's (`NativeClock`, `nativePeriods`).
