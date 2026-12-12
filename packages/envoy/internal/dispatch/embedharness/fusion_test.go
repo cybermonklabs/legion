@@ -217,8 +217,13 @@ func (w *world) seed(t *testing.T) {
 }
 
 // index gives every owner of the world its windows, as the block-index tick's window arm writes
-// them, and has the world's embedder embed every row of its server's set through the embedding
-// queue.
+// them, has the world's embedder embed every row of its server's set through the embedding
+// queue, and then settles the world's search_items: it drains their queue and spills every bm25
+// index of the database, so that each read of the test after it, the head's searches and the
+// harness's reads alike, scores on one state of those indexes. pg_textsearch scores a row still
+// in an index's memtable with its exact length and a spilled row with a rounded one (api's
+// searchBM25ReadSQL), and a spill can come between two reads with no write between them: the
+// lift's comments, whose lengths past 40 tokens differ by one, change places across it.
 func (w *world) index(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -244,8 +249,22 @@ func (w *world) index(t *testing.T) {
 			t.Fatalf("the embedding queue failed %d rows", failed)
 		}
 		if succeeded == 0 || blocked {
-			return
+			break
 		}
+	}
+	for {
+		taken, err := w.rig.database.DrainSearchItemsQueue(ctx)
+		if err != nil {
+			t.Fatalf("drain the world's search items queue: %v", err)
+		}
+		if taken < store.SearchItemsQueueBatch {
+			break
+		}
+	}
+	if _, err := w.rig.database.Pool.Exec(ctx, `select bm25_spill_index(c.oid::regclass::text)
+  from pg_class c join pg_am a on a.oid = c.relam
+ where a.amname = 'bm25'`); err != nil {
+		t.Fatalf("spill the world's bm25 indexes: %v", err)
 	}
 }
 
