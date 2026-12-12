@@ -2024,7 +2024,7 @@ unchanged_heartbeats_window() {
   local before start=$evidence/answers/$check.start.json end=$evidence/answers/$check.end.json
   local writes=$evidence/answers/$check.entry-writes.jsonl tally=$evidence/answers/$check.entry-writes.json
   local full_start full_end unchanged_start unchanged_end want host session record was now
-  local seen seen_at age joined settle_note watching='' delta=null puts total excess straddle end_straddle
+  local seen seen_at age joined settle_note watching='' delta=null puts total excess straddle other_unseen
   local failed=()
   # Each session's first registration takes the full path, so the full count before either session
   # starts is what tells the wait below that both have made theirs. A listener that has registered
@@ -2108,34 +2108,34 @@ unchanged_heartbeats_window() {
     done
   done
   # Each session's own unchanged registrations, which the counter cannot tell apart, are read off
-  # the puts of its entry inside the window, as entry_writes_tally counts them. The unchanged path
-  # counts a write as it sends it and the watcher sees the write after that, so a heartbeat can
-  # straddle a read only one way, at most one of each session at each read: at the start read it is
-  # counted before the read and seen after it, a put the rise does not hold, and at the end read it
-  # is counted before the read and seen after it, a count the puts do not hold. Otherwise a count
-  # and a put are one write, whether the stream stores it or refuses it: the write is counted on
-  # sent just before kv.Update publishes it (SessionRegistry.updateEntry), and the watcher
+  # the puts of its entry inside the window, as entry_writes_tally counts them. A write is counted
+  # on sent just before kv.Update publishes it (SessionRegistry.updateEntry), and the watcher
   # subscribes to the entry's raw subject, $KV.envoy_sessions.<session id>, so it sees each
-  # published write. The one other count with no put is a write whose send failed before it
-  # reached the server, which only a closed NATS connection makes, since the client buffers its
-  # publishes while it reconnects, and a closed connection fails the window's freshness and
-  # full-count conditions on its own. So the puts that are not unchanged registrations of either
-  # session number at most the total less the rise plus the end read's heartbeats, which the rise
-  # holds and the puts do not (end_straddle), and never fewer than 0, and each session's puts less
-  # that excess must reach unchanged_per_session. A total or a rise that was not counted has
-  # already failed the check by name, and leaves the excess 0. The total itself may pass the rise
-  # by no more than the heartbeats that straddle its two reads (straddle).
+  # published write, whether the stream stores it or refuses it. A read samples the counter before
+  # it stamps the window's bound (observe_heartbeats), so at each read one heartbeat of each
+  # session can fall either way: in the rise and not in the puts, or in the puts and not in the
+  # rise. A session's puts less its counted unchanged registrations are then at most the total less
+  # the rise, plus the other session's heartbeats that the rise holds and the puts do not, at most
+  # one at each read. A write counted and never sent is one more such heartbeat: the client keeps
+  # no reconnect buffer, so a connection lost after BoundedOn's wait makes one, but its failure
+  # sends that session's next heartbeat to the full path, which fails the full count, so only the
+  # last heartbeat before the end read can be one, in place of that read's. The excess, the total
+  # less the rise plus those two (other_unseen), is never below 0, and each session's puts less it
+  # must reach unchanged_per_session. A total or a rise that was not counted has already failed
+  # the check by name, and leaves the excess 0. The total itself may pass the rise by no more
+  # than one heartbeat of each session at each read, in the puts and not in the rise
+  # (straddle).
   if counted "$unchanged_start" && counted "$unchanged_end"; then
     delta=$((unchanged_end - unchanged_start))
   fi
   entry_writes_tally "$writes" "$start" "$end" "$delta" "$tally" || failed+=("$reason")
   if [ -n "$watching" ]; then
     straddle=$((2 * 2))
-    end_straddle=2
+    other_unseen=2
     total=$(jq -r .entry_puts_total "$tally")
     excess=0
-    if counted "$total" && counted "$delta" && [ "$((total - delta + end_straddle))" -gt 0 ]; then
-      excess=$((total - delta + end_straddle))
+    if counted "$total" && counted "$delta" && [ "$((total - delta + other_unseen))" -gt 0 ]; then
+      excess=$((total - delta + other_unseen))
     fi
     for host in omp claude; do
       session=$(observed "$tally" "$host" session_id)
