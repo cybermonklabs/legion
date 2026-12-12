@@ -22,6 +22,8 @@ A test that publishes messages and must then pull them makes a waiting pull for 
 a loaded machine may delay the signal after the acknowledgement without losing the stored messages.
 A test whose claim is the `404 No Messages` answer of an empty consumer still uses `no_wait`.
 
+For requests about a stream or consumer just deleted on a cluster, follow [A request after a delete on a cluster](a-request-after-a-delete-on-a-cluster.md).
+
 ## Envoy bus clients and their connections
 
 A connection on which a test opens a registry, a bus handle or a watcher's `Rewatch` belongs to a bus client.

@@ -38,6 +38,7 @@ const (
 // the reference's own render from the same values, with a seed.
 func exampleListenerArgs() *envoyaws.WebhookListenerArgs {
 	return &envoyaws.WebhookListenerArgs{
+		EcsExec:   true,
 		MachineID: "example-machine",
 		NatsUrls:  pulumi.StringArray{pulumi.String("nats://example-bus.example-namespace.internal.example:4222")},
 		Image:     "example.registry/envoy@sha256:" + strings.Repeat("0", 64),

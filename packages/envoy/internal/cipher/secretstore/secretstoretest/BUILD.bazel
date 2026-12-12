@@ -24,5 +24,6 @@ go_test(
     deps = [
         ":secretstoretest",
         "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/clock/clocktest",
     ],
 )
