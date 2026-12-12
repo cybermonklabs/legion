@@ -2039,20 +2039,15 @@ describe("executeDispatchTool", () => {
     ).rejects.toThrow("it predates search paging and ignored offset 20");
   });
 
-  // A search Dispatch could not run now answers 503 SEARCH_TIMEOUT (its statement ran past the
-  // bound) or 503 SEARCH_BUSY (every meaning slot was held), and its text tells the caller to try
-  // again. Asking again at once costs the database the same load and finds nothing more, so
-  // `dispatch search` and a GET of a search route through `dispatch api` ask once, keep Dispatch's
-  // code, status and `Retry-After`, and replace its text: go on without the results rather than
-  // try again.
+  // The SEARCH_TIMEOUT fixture uses the current server's no-retry text. The SEARCH_BUSY fixture
+  // uses an older server's retry wording, which the client must strip.
   const notRun = [
     [
       "SEARCH_TIMEOUT",
-      "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+      "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
     ],
     ["SEARCH_BUSY", "Search is busy. Try again in 1 second."],
   ] as const;
-  // A search with a kind filter goes to /api/v1/search/results, which the same rewording covers.
   test.each([
     ...notRun.map(
       ([code, refusal]) =>
@@ -2109,6 +2104,7 @@ describe("executeDispatchTool", () => {
         retryAfterMs: 1000,
       });
       expect(messageFor(failure)).toStartWith(`${code}: `);
+      expect(messageFor(failure)).toContain("result is unknown, not empty.");
       expect(messageFor(failure)).not.toMatch(/try again/i);
       expect(messageFor(failure)).toMatch(/do not run this search again/i);
       expect(messageFor(failure)).toMatch(/continue without its results/i);
