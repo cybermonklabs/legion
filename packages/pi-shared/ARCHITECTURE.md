@@ -18,7 +18,7 @@ claude-envoy's bundles inline it too.
 
 - `src/agent-stream.ts`: the session's side of Dispatch's live view of an agent.
 
-- `test/`: the harness for each plugin's real Oh My Pi tests, the mock host's agent registry, and the skills guard.
+- `test/`: the harness for each plugin's real Oh My Pi tests, the lazy-schema checks both plugins run, the runner for a script that reports from a process of its own, the mock host's agent registry and its preload, and the skills guard.
 
 - `src/daemon-client.ts` owns the plugin's reader of the daemon's answers.
   It reads every response through `@legion/contracts/legion-api` schemas; the Go daemon owns the answer shape.

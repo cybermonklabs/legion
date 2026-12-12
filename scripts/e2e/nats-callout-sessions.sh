@@ -577,7 +577,7 @@ client_fifo omp
   exec env -i PATH="$PATH" HOME="$omp_home" TMPDIR="$scratch" ENVOY_CONFIG_FILE="$omp_home/envoy.json" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" ROLE_TAKEOVER_CWD="$omp_home/cwd" \
     ROLE_TAKEOVER_CLIENT_LOG="$work/logs/omp-notices.log" "${broker_env[@]}" "${omp_auth[@]}" \
-    bun --preload "$drivers/host-stub.ts" "$drivers/omp-client.ts") \
+    bun --preload "$root/packages/pi-shared/test/host-stub.ts" "$drivers/omp-client.ts") \
   <"$work/omp.stdin" >"${client_out[omp]}" 2>"$work/logs/omp.err" &
 scenario_pids+=($!)
 wait_for 90 client_ready omp || refuse "the Oh My Pi client did not start: $(tail -n 10 "$work/logs/omp.err")"

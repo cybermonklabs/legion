@@ -3,6 +3,7 @@ import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
 import { ISSUE_COMPONENTS_MODES, type ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
+import { lazySchema } from "./lazy-schema";
 import { legionStepRole } from "./legion-claim-recovery";
 
 /**
@@ -12,12 +13,9 @@ import { legionStepRole } from "./legion-claim-recovery";
  */
 
 /** An issue's coarse priority, `0` (`P0`, highest) through `3`. */
-export const IssuePrioritySchema = z.union([
-  z.literal(0),
-  z.literal(1),
-  z.literal(2),
-  z.literal(3),
-]);
+export const IssuePrioritySchema = /* @__PURE__ */ lazySchema("IssuePrioritySchema", () =>
+  z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)])
+);
 
 export type IssuePriority = z.output<typeof IssuePrioritySchema>;
 
@@ -31,15 +29,17 @@ export type IssueComponentsMode = (typeof ISSUE_COMPONENTS_MODES)[number];
  * component ids; `unknown` the effective ids a re-import has since retired; `reason` is set for
  * mode `none`.
  */
-export const IssueComponentsSchema = z
-  .strictObject({
-    mode: z.enum(ISSUE_COMPONENTS_MODES),
-    ids: z.array(z.string()),
-    unknown: z.array(z.string()),
-    reason: z.string().nullable(),
-    inherited_from: z.string().nullable(),
-  })
-  .readonly();
+export const IssueComponentsSchema = /* @__PURE__ */ lazySchema("IssueComponentsSchema", () =>
+  z
+    .strictObject({
+      mode: z.enum(ISSUE_COMPONENTS_MODES),
+      ids: z.array(z.string()),
+      unknown: z.array(z.string()),
+      reason: z.string().nullable(),
+      inherited_from: z.string().nullable(),
+    })
+    .readonly()
+);
 
 /**
  * The session (or human) working an issue: who claimed it and when. At most one claim exists
@@ -47,13 +47,15 @@ export const IssueComponentsSchema = z
  * human who answers its asks). A claim and the issue's status are separate records: claiming
  * never moves the status, and no status change claims.
  */
-export const IssueClaimSchema = z
-  .strictObject({
-    actor: ActorSchema,
-    /** RFC3339 timestamp of the claim. */
-    at: z.string(),
-  })
-  .readonly();
+export const IssueClaimSchema = /* @__PURE__ */ lazySchema("IssueClaimSchema", () =>
+  z
+    .strictObject({
+      actor: ActorSchema,
+      /** RFC3339 timestamp of the claim. */
+      at: z.string(),
+    })
+    .readonly()
+);
 
 /**
  * The state of the session holding an issue's claim, as an issue read reports it beside the
@@ -87,7 +89,7 @@ export interface IssueClaimLiveness {
   readonly takeable_at: string | null;
 }
 
-export const issueFields = {
+export const issueFields = /* @__PURE__ */ lazySchema("issueFields", () => ({
   key: z.string(),
   project: z.string(),
   number: z.number().int(),
@@ -152,9 +154,11 @@ export const issueFields = {
   // kept for one release: compat-objects
   decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
-};
+}));
 
-export const IssueSchema = z.strictObject(issueFields).readonly();
+export const IssueSchema = /* @__PURE__ */ lazySchema("IssueSchema", () =>
+  z.strictObject(issueFields).readonly()
+);
 
 /**
  * Whether an issue's route reaches a running session right now: `live` when a live session
@@ -187,7 +191,9 @@ export interface IssueRouteReach {
 
 /** When a check runs: before the merge, after it, or against the default branch. The closed
  *  enum `pmdoc/schema/blocks.json` declares under the `when` attribute's `choices`. */
-export const CheckWhenSchema = z.enum(["before_merge", "after_merge", "default_branch"]);
+export const CheckWhenSchema = /* @__PURE__ */ lazySchema("CheckWhenSchema", () =>
+  z.enum(["before_merge", "after_merge", "default_branch"])
+);
 
 export type CheckWhen = z.output<typeof CheckWhenSchema>;
 
@@ -204,51 +210,60 @@ export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>
  *  transaction. `issue.claimed` and `issue.released` carry `ancestors` too, and each other field
  *  is absent from every other `issue.*` type. Each is absent from an event written before the
  *  fields existed, which a reader takes as "anything may have changed". */
-export const issueEventChangesFields = {
-  /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
-   *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
-   *  `labels`, `route`, `repo`, `due_date`, `components`, `advances`, `blocked_by` and
-   *  `external_links`; for `issue.created`, every field the new issue holds a value in.
-   *  `resolved_priority` and `priority_from` move with the priority the issue takes and the issue
-   *  it takes it from, which a write of its own priority or of its parent can move, together or
-   *  either alone. A write that moves them on the issues under the written one, in any project,
-   *  also appends one `issue.updated` on each of those issues whose `changed` names only those of
-   *  the two that moved; such an event is quiet, and wakes no session. */
-  changed: z.array(z.string()).optional(),
-  /** The issue's parent chain after the write, parent first up to the root; `[]` for a root. */
-  ancestors: z.array(z.string()).optional(),
-  /** Present only when the status or the assignee moved: for a close or a reopen every login
-   *  with a Replies row on one of the issue's open asks, for an assignee move the assignee the
-   *  issue was taken from and the one it was given to - a side holding nobody named as the
-   *  project's default assignee, where questions without an explicit recipient go -
-   *  for the two together the sorted union of both, and for any other status move `[]`. */
-  thread_logins: z.array(z.string()).optional(),
-  /** On an `issue.created` whose create went past the near-copy refusal with `force`: `past`
-   *  names the issues that refusal named, and is the empty list when the check did not answer.
-   *  A forced create the refusal would not have stopped carries no `forced` at all. */
-  forced: z
-    .strictObject({ past: z.array(z.string()) })
-    .readonly()
-    .optional(),
-  /** Present when the write used the registered controller's authority to make work P0. */
-  p0_role: z.literal("controller").optional(),
-  /** Present only on the `issue.updated` or `issue.closed` of a marked status write
-   *  (`POST /api/v2/issues/{key}/status-writes`): the UUID its caller sent, which names the one
-   *  write that made the event. No other event of that write carries it, and no event of any
-   *  other write does. A Dispatch older than the route sends no member, and the bus's reading
-   *  (`IssueEventPayloadSchema`) drops it. */
-  write_id: z.uuid().optional(),
-};
+export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
+  "issueEventChangesFields",
+  () => ({
+    /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
+     *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
+     *  `labels`, `route`, `repo`, `due_date`, `components`, `advances`, `blocked_by` and
+     *  `external_links`; for `issue.created`, every field the new issue holds a value in.
+     *  `resolved_priority` and `priority_from` move with the priority the issue takes and the issue
+     *  it takes it from, which a write of its own priority or of its parent can move, together or
+     *  either alone. A write that moves them on the issues under the written one, in any project,
+     *  also appends one `issue.updated` on each of those issues whose `changed` names only those of
+     *  the two that moved; such an event is quiet, and wakes no session. */
+    changed: z.array(z.string()).optional(),
+    /** The issue's parent chain after the write, parent first up to the root; `[]` for a root. */
+    ancestors: z.array(z.string()).optional(),
+    /** Present only when the status or the assignee moved: for a close or a reopen every login
+     *  with a Replies row on one of the issue's open asks, for an assignee move the assignee the
+     *  issue was taken from and the one it was given to - a side holding nobody named as the
+     *  project's default assignee, where questions without an explicit recipient go -
+     *  for the two together the sorted union of both, and for any other status move `[]`. */
+    thread_logins: z.array(z.string()).optional(),
+    /** On an `issue.created` whose create went past the near-copy refusal with `force`: `past`
+     *  names the issues that refusal named, and is the empty list when the check did not answer.
+     *  A forced create the refusal would not have stopped carries no `forced` at all. */
+    forced: z
+      .strictObject({ past: z.array(z.string()) })
+      .readonly()
+      .optional(),
+    /** Present when the write used the registered controller's authority to make work P0. */
+    p0_role: z.literal("controller").optional(),
+    /** Present only on the `issue.updated` or `issue.closed` of a marked status write
+     *  (`POST /api/v2/issues/{key}/status-writes`): the UUID its caller sent, which names the one
+     *  write that made the event. No other event of that write carries it, and no event of any
+     *  other write does. A Dispatch older than the route sends no member, and the bus's reading
+     *  (`IssueEventPayloadSchema`) drops it. */
+    write_id: z.uuid().optional(),
+  })
+);
 
-export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
+export const IssueEventChangesSchema = /* @__PURE__ */ lazySchema("IssueEventChangesSchema", () =>
+  z.strictObject(issueEventChangesFields).readonly()
+);
 
 export type IssueEventChanges = z.output<typeof IssueEventChangesSchema>;
 
 /** Every `issue.*` event payload is the issue row, flat, plus what the write moved in the
  *  reference graph: a new issue's spec text is indexed in the creating transaction. */
-export const WrittenIssueEventPayloadSchema = z
-  .strictObject({ ...issueFields, ...referenceChangesFields, ...issueEventChangesFields })
-  .readonly();
+export const WrittenIssueEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenIssueEventPayloadSchema",
+  () =>
+    z
+      .strictObject({ ...issueFields, ...referenceChangesFields, ...issueEventChangesFields })
+      .readonly()
+);
 
 export type IssueEventPayload = z.output<typeof WrittenIssueEventPayloadSchema>;
 
@@ -258,21 +273,23 @@ export type IssueEventPayload = z.output<typeof WrittenIssueEventPayloadSchema>;
  * everything else dropped. A frame is untrusted, so a malformed display field must not discard a
  * valid event header, and `forced` is read loosely for the same reason.
  */
-export const IssueEventPayloadSchema = z.object({
-  title: issueFields.title.optional(),
-  labels: issueFields.labels.optional(),
-  status: issueFields.status.optional(),
-  priority: issueFields.priority.optional(),
-  resolved_priority: issueFields.resolved_priority,
-  priority_from: issueFields.priority_from,
-  rank: issueFields.rank.optional(),
-  route: issueFields.route.optional(),
-  changed: issueEventChangesFields.changed,
-  ancestors: issueEventChangesFields.ancestors,
-  thread_logins: issueEventChangesFields.thread_logins,
-  p0_role: issueEventChangesFields.p0_role,
-  forced: z.object({ past: z.array(z.string()) }).optional(),
-});
+export const IssueEventPayloadSchema = /* @__PURE__ */ lazySchema("IssueEventPayloadSchema", () =>
+  z.object({
+    title: issueFields.title.optional(),
+    labels: issueFields.labels.optional(),
+    status: issueFields.status.optional(),
+    priority: issueFields.priority.optional(),
+    resolved_priority: issueFields.resolved_priority,
+    priority_from: issueFields.priority_from,
+    rank: issueFields.rank.optional(),
+    route: issueFields.route.optional(),
+    changed: issueEventChangesFields.changed,
+    ancestors: issueEventChangesFields.ancestors,
+    thread_logins: issueEventChangesFields.thread_logins,
+    p0_role: issueEventChangesFields.p0_role,
+    forced: z.object({ past: z.array(z.string()) }).optional(),
+  })
+);
 
 /**
  * `issue.claimed` and `issue.released`: who is working the issue now, whose claim this one
@@ -282,18 +299,24 @@ export const IssueEventPayloadSchema = z.object({
  * parent chain, as on `issue.created`, `issue.updated` and `issue.closed`, absent from an event
  * written before it existed.
  */
-export const issueClaimEventPayloadFields = {
-  key: z.string(),
-  status: z.string(),
-  repo: z.string().nullable(),
-  resolved_repo: z.string().nullable(),
-  claim: IssueClaimSchema.nullable(),
-  previous_claim: IssueClaimSchema.optional(),
-  reason: z.enum(["claimed", "takeover", "forced", "released", "closed"]),
-  ancestors: issueEventChangesFields.ancestors,
-};
+export const issueClaimEventPayloadFields = /* @__PURE__ */ lazySchema(
+  "issueClaimEventPayloadFields",
+  () => ({
+    key: z.string(),
+    status: z.string(),
+    repo: z.string().nullable(),
+    resolved_repo: z.string().nullable(),
+    claim: IssueClaimSchema.nullable(),
+    previous_claim: IssueClaimSchema.optional(),
+    reason: z.enum(["claimed", "takeover", "forced", "released", "closed"]),
+    ancestors: issueEventChangesFields.ancestors,
+  })
+);
 
-export const IssueClaimEventPayloadSchema = z.strictObject(issueClaimEventPayloadFields).readonly();
+export const IssueClaimEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueClaimEventPayloadSchema",
+  () => z.strictObject(issueClaimEventPayloadFields).readonly()
+);
 
 export type IssueClaimEventPayload = z.output<typeof IssueClaimEventPayloadSchema>;
 
@@ -302,9 +325,11 @@ export type IssueClaimEventPayload = z.output<typeof IssueClaimEventPayloadSchem
  * claim in hand, whether the holder released it, a human did, or a close did. So readers of a
  * release never have to handle a missing previous claim, and must not pretend to.
  */
-export const IssueReleasedEventPayloadSchema = z
-  .strictObject({ ...issueClaimEventPayloadFields, previous_claim: IssueClaimSchema })
-  .readonly();
+export const IssueReleasedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueReleasedEventPayloadSchema",
+  () =>
+    z.strictObject({ ...issueClaimEventPayloadFields, previous_claim: IssueClaimSchema }).readonly()
+);
 
 export type IssueReleasedEventPayload = z.output<typeof IssueReleasedEventPayloadSchema>;
 
@@ -312,9 +337,13 @@ export type IssueReleasedEventPayload = z.output<typeof IssueReleasedEventPayloa
  *  route table, which `dispatch-api-owned.ts` holds this schema to): a role of an issue's claim,
  *  one of Legion's six or a role the deployment defines (`legionStepRole`), the session that holds
  *  it, and the time Dispatch first stored the pair. */
-export const IssueRoleHolderRecordSchema = z
-  .strictObject({ role: legionStepRole, session: z.string(), recorded_at: z.iso.datetime() })
-  .readonly();
+export const IssueRoleHolderRecordSchema = /* @__PURE__ */ lazySchema(
+  "IssueRoleHolderRecordSchema",
+  () =>
+    z
+      .strictObject({ role: legionStepRole, session: z.string(), recorded_at: z.iso.datetime() })
+      .readonly()
+);
 
 export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>;
 
@@ -329,13 +358,17 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
  * wakes nobody. Strict: the Go writer (`issueRoleHoldersChange` in
  * `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits exactly these three fields.
  */
-export const IssueRoleHoldersChangedEventPayloadSchema = z
-  .strictObject({
-    key: z.string(),
-    holders: z.array(IssueRoleHolderRecordSchema),
-    previous_holders: z.array(IssueRoleHolderRecordSchema),
-  })
-  .readonly();
+export const IssueRoleHoldersChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueRoleHoldersChangedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        key: z.string(),
+        holders: z.array(IssueRoleHolderRecordSchema),
+        previous_holders: z.array(IssueRoleHolderRecordSchema),
+      })
+      .readonly()
+);
 
 export type IssueRoleHoldersChangedEventPayload = z.output<
   typeof IssueRoleHoldersChangedEventPayloadSchema
@@ -351,81 +384,107 @@ export type IssueRoleHoldersChangedEventPayload = z.output<
  * reads it: nothing a deployment publishes wakes a production check. Strict: the Go writer
  * (`packages/envoy/internal/dispatch/delivery/deployed.go`) emits exactly these four fields.
  */
-export const IssueDeployedEventPayloadSchema = z.strictObject({
-  repo: z.string(),
-  number: z.number().int().positive(),
-  run_id: z.number().int().positive(),
-  completed_at: z.iso.datetime(),
-});
+export const IssueDeployedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueDeployedEventPayloadSchema",
+  () =>
+    z.strictObject({
+      repo: z.string(),
+      number: z.number().int().positive(),
+      run_id: z.number().int().positive(),
+      completed_at: z.iso.datetime(),
+    })
+);
 
 export type IssueDeployedEventPayload = z.output<typeof IssueDeployedEventPayloadSchema>;
 
 /** A recorded build that wakes an open issue with a stored live-check result in this repository. */
-export const DeployRecordedEventPayloadSchema = z.strictObject({
-  repo: z.string(),
-  program: z.string(),
-  commit: z.string(),
-  deployed_at: z.string(),
-  source: z.enum(["delivery_run", "route"]),
-});
+export const DeployRecordedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "DeployRecordedEventPayloadSchema",
+  () =>
+    z.strictObject({
+      repo: z.string(),
+      program: z.string(),
+      commit: z.string(),
+      deployed_at: z.string(),
+      source: z.enum(["delivery_run", "route"]),
+    })
+);
 export type DeployRecordedEventPayload = z.output<typeof DeployRecordedEventPayloadSchema>;
 
-export const childStatusEventPayloadFields = {
-  child_key: z.string(),
-  from: z.string(),
-  to: z.string(),
-};
+export const childStatusEventPayloadFields = /* @__PURE__ */ lazySchema(
+  "childStatusEventPayloadFields",
+  () => ({
+    child_key: z.string(),
+    from: z.string(),
+    to: z.string(),
+  })
+);
 
-export const WrittenChildStatusEventPayloadSchema = z
-  .strictObject(childStatusEventPayloadFields)
-  .readonly();
+export const WrittenChildStatusEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenChildStatusEventPayloadSchema",
+  () => z.strictObject(childStatusEventPayloadFields).readonly()
+);
 
 export type ChildStatusEventPayload = z.output<typeof WrittenChildStatusEventPayloadSchema>;
 
 /** What a reader of the bus makes of a `child.status` payload: each field optional, because a
  *  frame is untrusted and a missing one must not discard the event. */
-export const ChildStatusEventPayloadSchema = z.object({
-  child_key: childStatusEventPayloadFields.child_key.optional(),
-  from: childStatusEventPayloadFields.from.optional(),
-  to: childStatusEventPayloadFields.to.optional(),
-});
+export const ChildStatusEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "ChildStatusEventPayloadSchema",
+  () =>
+    z.object({
+      child_key: childStatusEventPayloadFields.child_key.optional(),
+      from: childStatusEventPayloadFields.from.optional(),
+      to: childStatusEventPayloadFields.to.optional(),
+    })
+);
 
-export const ChildEventPayloadSchema = z.strictObject({ child_key: z.string() }).readonly();
+export const ChildEventPayloadSchema = /* @__PURE__ */ lazySchema("ChildEventPayloadSchema", () =>
+  z.strictObject({ child_key: z.string() }).readonly()
+);
 
 export type ChildEventPayload = z.output<typeof ChildEventPayloadSchema>;
 
 /** `result.recorded`: one result recorded against a check, appended on the **check's** issue and
  *  naming in `issue` the issue it was recorded on. */
-export const CheckResultEventPayloadSchema = z
-  .strictObject({
-    result_id: z.string(),
-    issue: z.string(),
-    check_issue: z.string(),
-    check_artifact_id: z.string(),
-    check_block_id: z.string(),
-    check_version: z.number().int(),
-    when: CheckWhenSchema,
-    verdict: z.enum(["pass", "fail"]),
-    role: z.string(),
-    commit_sha: z.string(),
-  })
-  .readonly();
+export const CheckResultEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "CheckResultEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        result_id: z.string(),
+        issue: z.string(),
+        check_issue: z.string(),
+        check_artifact_id: z.string(),
+        check_block_id: z.string(),
+        check_version: z.number().int(),
+        when: CheckWhenSchema,
+        verdict: z.enum(["pass", "fail"]),
+        role: z.string(),
+        commit_sha: z.string(),
+      })
+      .readonly()
+);
 
 export type CheckResultEventPayload = z.output<typeof CheckResultEventPayloadSchema>;
 
 /** `result.retracted`: one recorded result marked wrong, appended on the **check's** issue as
  *  `result.recorded` is, and naming in `issue` the issue the result was recorded on. The result
  *  itself is neither updated nor deleted, and `reason` is why it is wrong. */
-export const CheckResultRetractedEventPayloadSchema = z
-  .strictObject({
-    result_id: z.string(),
-    issue: z.string(),
-    check_issue: z.string(),
-    check_block_id: z.string(),
-    commit_sha: z.string(),
-    reason: z.string(),
-  })
-  .readonly();
+export const CheckResultRetractedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "CheckResultRetractedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        result_id: z.string(),
+        issue: z.string(),
+        check_issue: z.string(),
+        check_block_id: z.string(),
+        commit_sha: z.string(),
+        reason: z.string(),
+      })
+      .readonly()
+);
 
 export type CheckResultRetractedEventPayload = z.output<
   typeof CheckResultRetractedEventPayloadSchema
@@ -437,16 +496,20 @@ export type CheckResultRetractedEventPayload = z.output<
  *  `from` and `to` are those two issues, either null and never both, and `source` is what
  *  decided the new one (`external_link`, `github_issue_link`, `branch`, `title_body`,
  *  `commit_message`, or `none` where the pull request is now credited to nobody). */
-export const IssuePullRequestAttributionEventPayloadSchema = z
-  .strictObject({
-    repo: z.string(),
-    number: z.number().int(),
-    url: z.string(),
-    from: z.string().nullable(),
-    to: z.string().nullable(),
-    source: z.string(),
-  })
-  .readonly();
+export const IssuePullRequestAttributionEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssuePullRequestAttributionEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        repo: z.string(),
+        number: z.number().int(),
+        url: z.string(),
+        from: z.string().nullable(),
+        to: z.string().nullable(),
+        source: z.string(),
+      })
+      .readonly()
+);
 
 export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema
@@ -456,18 +519,22 @@ export type IssuePullRequestAttributionEventPayload = z.output<
  *  named here. The event goes on the attributed issue. `status` is the issue's status at the
  *  close; `since` is when the issue entered that status, or the pull request's GitHub update
  *  time for the `idle` rule. */
-export const IssuePullRequestClosedEventPayloadSchema = z
-  .strictObject({
-    repo: z.string(),
-    number: z.number().int(),
-    url: z.string(),
-    rule: z.enum(["done", "backlog", "idle"]),
-    status: z.string(),
-    since: z.iso.datetime(),
-    comment_id: z.number().int(),
-    comment_url: z.string(),
-  })
-  .readonly();
+export const IssuePullRequestClosedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssuePullRequestClosedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        repo: z.string(),
+        number: z.number().int(),
+        url: z.string(),
+        rule: z.enum(["done", "backlog", "idle"]),
+        status: z.string(),
+        since: z.iso.datetime(),
+        comment_id: z.number().int(),
+        comment_url: z.string(),
+      })
+      .readonly()
+);
 
 export type IssuePullRequestClosedEventPayload = z.output<
   typeof IssuePullRequestClosedEventPayloadSchema

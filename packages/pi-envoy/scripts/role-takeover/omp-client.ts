@@ -18,8 +18,8 @@
  * Its input ending is the host going away: the extension's `session_shutdown` runs (it deregisters
  * the session and drains NATS), bounded at 10 s, and the process exits, writing its notices.
  *
- * Run it as `bun --preload <dir>/host-stub.ts <dir>/omp-client.ts`: the preload supplies the host
- * package the extension imports.
+ * Run it as `bun --preload @legion/pi-shared/test/host-stub <dir>/omp-client.ts`: the preload
+ * supplies the host package the extension imports.
  *
  * Protocol: one JSON object per line on stdin, one answer per line on stdout, matched by `id`.
  *

@@ -1,4 +1,4 @@
-import { asObject } from "@legion/envoy-client/dispatch-execute";
+import { asObject } from "@legion/envoy-client/dispatch-commands/context";
 
 /** The count a write's advice reports under key, 0 when it reports none. */
 function adviceCount(details: unknown, key: "decision_blocks" | "decision_blocks_added"): number {

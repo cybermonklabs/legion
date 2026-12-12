@@ -15,9 +15,9 @@
   "workspaces": {
     ".": {
       "entry": [
-        // bun test runs each: scripts/*.test.ts and scripts/dispatch in
-        // .github/workflows/ci-job-test.yaml, scripts/e2e/lib in package.json's test:e2e-lib and
-        // .github/workflows/ci-job-lint.yaml, scripts/conflicts in
+        // bun test runs each: scripts/*.test.ts, scripts/dispatch and
+        // scripts/plugin-start-memory in .github/workflows/ci-job-test.yaml, scripts/e2e/lib in
+        // package.json's test:e2e-lib and .github/workflows/ci-job-lint.yaml, scripts/conflicts in
         // .github/workflows/ci-job-conflicts-script.yaml, scripts/sessions in
         // .github/workflows/ci-job-sessions-script.yaml.
         "scripts/**/*.test.ts",
@@ -49,6 +49,10 @@
         "scripts/e2e/lib/h2-settings.ts",
         // docs/site/src/content/docs/legion/running-legion.md gives its command.
         "scripts/github-apps/create.ts",
+        // scripts/plugin-start-memory/README.md gives its command.
+        "scripts/plugin-start-memory/plugin-start-memory.ts",
+        // scripts/plugin-start-memory/plugin-start-memory.ts loads it into each omp it starts.
+        "scripts/plugin-start-memory/probe.ts",
         // scripts/semantic-line-breaks.test.ts runs it as a process.
         "scripts/semantic-line-breaks.ts",
         // scripts/sessions/__tests__/message-wait.test.ts runs it as a process.
@@ -162,7 +166,6 @@
       "entry": [
         // scripts/role-takeover/clients.sh.
         "scripts/role-takeover/claude-client.ts",
-        "scripts/role-takeover/host-stub.ts",
         "scripts/role-takeover/listener-proxy.ts",
         "scripts/role-takeover/omp-client.ts",
         // scripts/e2e/lib/codex-host.sh, at the repository root.

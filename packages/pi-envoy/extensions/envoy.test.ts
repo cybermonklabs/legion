@@ -115,6 +115,7 @@ import {
 } from "@legion/pi-shared/role-claim-bridge";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -8063,7 +8064,7 @@ describe("envoy OMP extension", () => {
   // and a child Oh My Pi starts in a PTY begins from it with the variables built from `Bun.env`
   // laid over it, so the child would act as the other session. "" lies over the value there, and
   // every reader takes "" as unset. The process here starts with the variable, loads the entry
-  // (with the host package stood in by the role takeover smoke's preload), runs its session_start
+  // (with the host package supplied by `@legion/pi-shared/test/host-stub`), runs its session_start
   // for a session with no id, and starts `env` the PTY's way: `env K=V … env`.
   test("a session with no id hands a PTY child no inherited DISPATCH_SESSION_ID", () => {
     const marker = "dispatch-session-report ";
@@ -8100,7 +8101,7 @@ describe("envoy OMP extension", () => {
       }));
       process.exit(0);
     `;
-    const hostStub = join(import.meta.dir, "..", "scripts", "role-takeover", "host-stub.ts");
+    const hostStub = Bun.resolveSync("@legion/pi-shared/test/host-stub", import.meta.dir);
     const { ENVOY_URL: _url, ENVOY_NATS_URL: _nats, ...rest } = process.env;
     const run = Bun.spawnSync([process.execPath, "--preload", hostStub, "-e", script], {
       cwd: import.meta.dir,
@@ -8119,6 +8120,53 @@ describe("envoy OMP extension", () => {
       );
     }
     expect(JSON.parse(report.slice(marker.length))).toEqual({ processEnv: "", pty: "" });
+  });
+
+  test("reads live session settings without warnings when the host's registry module is absent", () => {
+    // The harness's registry mock lasts for the test process, so only a child with no host
+    // preload can exercise the failed import. The entry must load before either settings hook
+    // runs, and both must treat the absent registry as no live session, not a failed lookup.
+    const marker = "absent-registry-report ";
+    const script = `
+      const absent = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry")
+        .then(() => false, () => true);
+      const { logger } = await import("@oh-my-pi/pi-utils");
+      const warnings = [];
+      logger.registerLogSink((entry) => {
+        if (entry.message === "envoy: could not refresh agent stream settings") {
+          warnings.push(entry.message);
+        }
+      });
+      const { createStandInHost, processSessionContext } = await import(${JSON.stringify(join(import.meta.dir, "..", "test", "stand-in-host.ts"))});
+      const { default: envoyExtension } = await import(${JSON.stringify(join(import.meta.dir, "envoy.ts"))});
+      const { handlers, pi } = createStandInHost();
+      await envoyExtension(pi);
+      const context = processSessionContext({
+        sessionID: "ses_without_registry", cwd: process.cwd(), entries: [],
+      });
+      for (const event of ["turn_start", "retry_fallback_applied"]) {
+        const handler = handlers.get(event);
+        if (handler === undefined) throw new Error("No handler for " + event);
+        await handler({}, context);
+      }
+      console.log(${JSON.stringify(marker)} + JSON.stringify({ absent, warnings }));
+      process.exit(0);
+    `;
+    const run = Bun.spawnSync([process.execPath, "--no-install", "-e", script], {
+      cwd: import.meta.dir,
+      env: { ...process.env, ...bunCacheOff, HOME: configDirectory },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30_000,
+    });
+    const report = run.stdout
+      .toString()
+      .split("\n")
+      .find((line) => line.startsWith(marker));
+    if (run.exitCode !== 0 || report === undefined) {
+      throw new Error(`the registry-absent child failed: ${run.stderr.toString()}`);
+    }
+    expect(JSON.parse(report.slice(marker.length))).toEqual({ absent: true, warnings: [] });
   });
 
   /** A context for `ses_title` whose live session name is `name()`, as agent `kind` runs it. */

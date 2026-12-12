@@ -348,6 +348,22 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
+  test("reads as a native array: Array.isArray, JSON.stringify, concat and its length", () => {
+    const specs = [...dispatchToolSpecs];
+    expect(Array.isArray(dispatchToolSpecs)).toBe(true);
+    expect(Object.prototype.toString.call(dispatchToolSpecs)).toBe("[object Array]");
+    expect(JSON.stringify(dispatchToolSpecs)).toBe(JSON.stringify(specs));
+    expect(JSON.parse(JSON.stringify(dispatchToolSpecs))).toHaveLength(specs.length);
+    const head: unknown[] = ["head"];
+    expect(head.concat(dispatchToolSpecs)).toEqual(["head", ...specs]);
+    expect(Object.getOwnPropertyDescriptor(dispatchToolSpecs, "length")).toEqual({
+      value: specs.length,
+      writable: true,
+      enumerable: false,
+      configurable: false,
+    });
+  });
+
   // An empty key is the value where this rule and `dispatch_search`'s differ: a search takes `""`
   // as no project, and a key in the request path cannot be empty.
   test("dispatch_related takes a project key and refuses anything else by name", () => {

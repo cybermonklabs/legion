@@ -5,6 +5,7 @@ import {
   HistoricalIssueTreeReadSchema,
   type HistoricalTreeMemberClass,
 } from "./dispatch-api-history";
+import { lazySchema } from "./lazy-schema";
 
 /**
  * Which members of an answer at a version (`dispatch-api-history.ts`) may be left out, and how a
@@ -663,16 +664,20 @@ export function historicalTreeAbsentProblems(
  * `historicalTreeAbsentProblems`. A reader parses this, never the body alone: only the pointers
  * tell a member the version does not record from one that does not apply.
  */
-export const HistoricalIssueTreeAnswerSchema = z
-  .strictObject({
-    body: HistoricalIssueTreeReadSchema,
-    absent: z.array(z.string()).readonly(),
-  })
-  .superRefine(({ body, absent }, context) => {
-    for (const message of historicalTreeAbsentProblems(body, absent)) {
-      context.addIssue({ code: "custom", path: ["absent"], message });
-    }
-  })
-  .readonly();
+export const HistoricalIssueTreeAnswerSchema = /* @__PURE__ */ lazySchema(
+  "HistoricalIssueTreeAnswerSchema",
+  () =>
+    z
+      .strictObject({
+        body: HistoricalIssueTreeReadSchema,
+        absent: z.array(z.string()).readonly(),
+      })
+      .superRefine(({ body, absent }, context) => {
+        for (const message of historicalTreeAbsentProblems(body, absent)) {
+          context.addIssue({ code: "custom", path: ["absent"], message });
+        }
+      })
+      .readonly()
+);
 
 export type HistoricalIssueTreeAnswer = z.output<typeof HistoricalIssueTreeAnswerSchema>;

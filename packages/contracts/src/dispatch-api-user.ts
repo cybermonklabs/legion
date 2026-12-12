@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { WhoamiAgent, WhoamiUser } from "./dispatch-api.generated";
+import { lazySchema } from "./lazy-schema";
 
 /**
  * The signed-in viewer: who Dispatch resolves a request to, and the per-viewer state the
@@ -74,38 +75,45 @@ export interface AuthenticatedUser {
  *  configured. */
 export type WhoamiResponse = WhoamiUser | WhoamiAgent;
 
-export const UserIssueStateSchema = z
-  .strictObject({
-    pinned: z.boolean(),
-    last_read_seq: z.number().int(),
-    dismissed: z.array(z.string()),
-    seq: z.number().int(),
-  })
-  .readonly();
+export const UserIssueStateSchema = /* @__PURE__ */ lazySchema("UserIssueStateSchema", () =>
+  z
+    .strictObject({
+      pinned: z.boolean(),
+      last_read_seq: z.number().int(),
+      dismissed: z.array(z.string()),
+      seq: z.number().int(),
+    })
+    .readonly()
+);
 
-export const UserStateUpdatedEventPayloadSchema = z
-  .strictObject({
-    login: z.string(),
-    /** The viewer's row for one issue as the write left it. Absent from a snooze's event, which
-     *  every signed-in feed carries and so names no issue of the writer's. */
-    state: UserIssueStateSchema.optional(),
-    /** Which of `pinned`, `last_read_seq`, `dismissed` and `snoozed` the write moved (`[]` when it
-     *  moved none), so another tab refreshes its pinned list for a pin, its whole Inbox for a snooze
-     *  or an un-snooze (`PUT`/`DELETE /api/v1/me/asks/{id}/snooze`, whose event carries only `login`
-     *  and `["snoozed"]`), and neither for a read mark. Absent from an event written before the
-     *  field existed, which a reader takes as "any of pinned, last_read_seq and dismissed may have
-     *  moved". */
-    changed: z.array(z.string()).optional(),
-  })
-  .readonly();
+export const UserStateUpdatedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "UserStateUpdatedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        login: z.string(),
+        /** The viewer's row for one issue as the write left it. Absent from a snooze's event, which
+         *  every signed-in feed carries and so names no issue of the writer's. */
+        state: UserIssueStateSchema.optional(),
+        /** Which of `pinned`, `last_read_seq`, `dismissed` and `snoozed` the write moved (`[]` when it
+         *  moved none), so another tab refreshes its pinned list for a pin, its whole Inbox for a snooze
+         *  or an un-snooze (`PUT`/`DELETE /api/v1/me/asks/{id}/snooze`, whose event carries only `login`
+         *  and `["snoozed"]`), and neither for a read mark. Absent from an event written before the
+         *  field existed, which a reader takes as "any of pinned, last_read_seq and dismissed may have
+         *  moved". */
+        changed: z.array(z.string()).optional(),
+      })
+      .readonly()
+);
 
 export type UserStateUpdatedEventPayload = z.output<typeof UserStateUpdatedEventPayloadSchema>;
 
 /** `user_agent_state.updated`: one viewer's Clear or read mark on one session's conversation
  *  changed. It carries no state; the viewer's other tabs and devices refetch theirs. */
-export const UserAgentStateUpdatedEventPayloadSchema = z
-  .strictObject({ login: z.string(), session_id: z.string() })
-  .readonly();
+export const UserAgentStateUpdatedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "UserAgentStateUpdatedEventPayloadSchema",
+  () => z.strictObject({ login: z.string(), session_id: z.string() }).readonly()
+);
 
 export type UserAgentStateUpdatedEventPayload = z.output<
   typeof UserAgentStateUpdatedEventPayloadSchema
@@ -116,9 +124,10 @@ export type UserAgentStateUpdatedEventPayload = z.output<
  *  one thread was marked (`PUT /api/v1/me/threads/{id}/read`); a mark-all
  *  (`POST /api/v1/me/inbox/read`) names no thread, since one event stands for every thread it
  *  marked in that project. */
-export const UserThreadStateUpdatedEventPayloadSchema = z
-  .strictObject({ login: z.string(), thread_id: z.string().optional() })
-  .readonly();
+export const UserThreadStateUpdatedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "UserThreadStateUpdatedEventPayloadSchema",
+  () => z.strictObject({ login: z.string(), thread_id: z.string().optional() }).readonly()
+);
 
 export type UserThreadStateUpdatedEventPayload = z.output<
   typeof UserThreadStateUpdatedEventPayloadSchema
