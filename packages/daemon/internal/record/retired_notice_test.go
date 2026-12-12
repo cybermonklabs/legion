@@ -8,18 +8,12 @@ import (
 )
 
 // A retired kind is refused when its row is built. An old architect notice of that kind still
-// decodes, so the outbox can finish it unpublished. A controller notice of that kind is no
-// controller notice at all: the controller table classes no phase-finished, so its row is
-// refused at decode as well (TestAControllerNoticeOfAKindNoRowClassesIsRefused).
+// decodes, so the outbox can finish it unpublished. A controller notice of that kind is refused
+// before, by the controller table (TestAControllerNoticeOfAKindNoRowClassesIsRefused).
 func TestARetiredNoticeKindIsNeverWritten(t *testing.T) {
 	t.Parallel()
-	for _, payload := range []OutboxPayload{
-		Notice{Kind: "phase-finished"},
-		ControllerNotice{Kind: "phase-finished"},
-	} {
-		if _, err := NewOutboxRow("LEGION-208", payload, time.Now()); err == nil || !strings.Contains(err.Error(), "phase-finished") {
-			t.Errorf("NewOutboxRow(%T) error = %v, want refusal naming phase-finished", payload, err)
-		}
+	if _, err := NewOutboxRow("LEGION-208", Notice{Kind: "phase-finished"}, time.Now()); err == nil || !strings.Contains(err.Error(), `"phase-finished" is retired`) {
+		t.Errorf("NewOutboxRow(Notice{phase-finished}) error = %v, want the refusal of a retired kind", err)
 	}
 	encoded, err := json.Marshal(Notice{Kind: "phase-finished"})
 	if err != nil {

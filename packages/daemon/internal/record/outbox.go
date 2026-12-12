@@ -3721,15 +3721,8 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	if err := validateOutboxPayload(issue, payload); err != nil {
 		return OutboxRow{}, err
 	}
-	var kind NoticeKind
-	switch value := payload.(type) {
-	case Notice:
-		kind = value.Kind
-	case ControllerNotice:
-		kind = value.Kind
-	}
-	if RetiredNotice(kind) {
-		return OutboxRow{}, fmt.Errorf("outbox notice kind %q is retired", kind)
+	if notice, ok := payload.(Notice); ok && RetiredNotice(notice.Kind) {
+		return OutboxRow{}, fmt.Errorf("outbox notice kind %q is retired", notice.Kind)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
