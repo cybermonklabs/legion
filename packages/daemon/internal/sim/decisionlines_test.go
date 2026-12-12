@@ -29,13 +29,15 @@ const decisionWalk = `["implementing","testing","reviewing","accepting","retro",
 const rankReasonBoot = "The daemon started and has read no decision since."
 
 // readDecisionLines is the window the raw reader builds from log, the daemon's lines of a window of
-// the fixtures' day from 08:00 to 20:00 under legion-v26.134.1, in which Dispatch moves ACME-1,
+// the fixtures' day from 08:00 to 20:00 under legion-v26.134.1 at its commit, whose engine writes a
+// plan of several tasks' phase lines with the issue's own phase, in which Dispatch moves ACME-1,
 // ACME-2 and ACME-3 to todo at 08:00: each the first entry of its run, generation 1.
 func readDecisionLines(t *testing.T, log ...string) window.Window {
 	t.Helper()
 	manifest := raw.RawManifest{
 		Format: raw.RawFormat, Project: "ACME", From: at(t, "08:00"), To: at(t, "20:00"), TickInterval: window.Duration(2 * time.Hour),
-		Parts: []raw.RawPart{{Start: at(t, "08:00"), Release: "legion-v26.134.1", Rule: "legion-v26.134.1", Commit: strings.Repeat("a", 40)}},
+		Parts: []raw.RawPart{{Start: at(t, "08:00"), Release: "legion-v26.134.1", Rule: "legion-v26.134.1",
+			Commit: "fca92741bccbcdcfc2028e90bc0b89a4b1fe72bf"}},
 		Files: map[string]string{},
 	}
 	files := map[string]string{raw.RawLogFile: strings.Join(log, "\n") + "\n"}
@@ -76,12 +78,16 @@ func mergeStateLine(clock string) string {
 
 // conflictRuleLine is the conflict rule's line at a read of ACME-1's pull request, logged at clock,
 // of task ("" for a run with no plan rows) standing in at the step place of its line: the answer it
-// names was for the head head and read at read, the head h1 stands confirmed conflicting, its checks
-// have concluded, and the base requires ci, which nothing makes green.
-func conflictRuleLine(clock, task string, in phase.Phase, place int, head, read string) string {
+// names was for the head head and read at read, the head h1 stands confirmed conflicting, with the
+// merge forward ask on record ("" for none), its checks have concluded, and the base requires ci,
+// which nothing makes green.
+func conflictRuleLine(clock, task string, in phase.Phase, place int, head, read, ask string) string {
 	named, why := "", "none"
 	if task != "" {
 		named = fmt.Sprintf(`"task":%q,`, task)
+	}
+	if ask != "" {
+		ask = `"mergeForward":` + ask + ","
 	}
 	if in == phase.Implementing {
 		why = "required-check-not-green"
@@ -90,9 +96,9 @@ func conflictRuleLine(clock, task string, in phase.Phase, place int, head, read 
 		`"site":"merge-state-read","project":"ACME","issue":"ACME-1","tree":"ACME-1","generation":1,%s"phase":%q,"heldForChildren":false,`+
 			`"repo":%q,"pullRequest":%d,"state":"open","head":"h1","base":"main",`+
 			`"read":{"head":%q,"base":"main","baseSha":"c0","readAt":"2001-03-05T%sZ"},"rules":{"required":["ci"],"strict":false},`+
-			`"headChecks":"concluded","checkRuns":[],"statuses":[],"green":[],"conflictingHead":"h1","stateReadAt":"2001-03-05T%sZ",`+
+			`"headChecks":"concluded","checkRuns":[],"statuses":[],"green":[],"conflictingHead":"h1",%s"stateReadAt":"2001-03-05T%sZ",`+
 			`"line":%s,"place":{"kind":"step","position":%d},"treeLingers":false,"why":%q`,
-		named, in, conflictRepo, firstPull, head, read, read, decisionWalk, place, why))
+		named, in, conflictRepo, firstPull, head, read, ask, read, decisionWalk, place, why))
 }
 
 // jsonKeys is keys as the daemon's JSON handler writes a list of them.
@@ -173,7 +179,7 @@ func onlyRead(t *testing.T, w window.Window) window.MergeStateRead {
 func TestARunDecidesAConfirmedConflictFromTheRuleLineOfItsRead(t *testing.T) {
 	t.Parallel()
 	log := []string{processStart("08:00:00"), processReady("08:00:02"), mergeStateLine("10:15:00"),
-		conflictRuleLine("10:15:00.000001", "task-1", phase.Implementing, 1, "h1", "10:15:00")}
+		conflictRuleLine("10:15:00.000001", "task-1", phase.Implementing, 1, "h1", "10:15:00", "")}
 	got, err := runConflictRead(t, onlyRead(t, readDecisionLines(t, log...)))
 	if err != nil {
 		t.Fatalf("the run refused the read the rule line names: %v", err)
@@ -198,7 +204,7 @@ func TestARuleLineOfAnotherHeadOrReadTimeStaysUnmatched(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			read := onlyRead(t, readDecisionLines(t, processStart("08:00:00"), processReady("08:00:02"), mergeStateLine("10:15:00"),
-				conflictRuleLine("10:15:00.000001", "task-1", phase.Implementing, 1, row.head, row.read)))
+				conflictRuleLine("10:15:00.000001", "task-1", phase.Implementing, 1, row.head, row.read, "")))
 			if read.Conflict != nil || read.Task != "" {
 				t.Errorf("the reader gave the read of h1 at 10:15 a line of %s at %s: task %q, conflict %+v", row.head, row.read, read.Task, read.Conflict)
 			}
@@ -229,7 +235,7 @@ func mergingEntryLine(clock, task string) string {
 // task: a confirmed CONFLICTING read at 10:15 in testing, and its rule line of task.
 func mergingEntryLog(task string) []string {
 	return []string{processStart("08:00:00"), processReady("08:00:02"), mergeStateLine("10:15:00"),
-		conflictRuleLine("10:15:00.000001", task, phase.Testing, 2, "h1", "10:15:00"),
+		conflictRuleLine("10:15:00.000001", task, phase.Testing, 2, "h1", "10:15:00", ""),
 		daemonLine("11:00:00", "workflow: phase changed",
 			`"issue":"ACME-1","tree":"ACME-1","from":"testing","to":"merging","trigger":"tester_passed","status":"in_progress"`)}
 }
@@ -291,6 +297,91 @@ func TestAnUnpairedEntryOfAMoveThatNamesNoTaskRefuses(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "conflict-entry") || !strings.Contains(err.Error(), "missing-conflict-input") {
 		t.Errorf("the run of the unpaired entry = %v, want a conflict-entry missing-conflict-input refusal", err)
+	}
+}
+
+// askOfAccepting is the implementer's ask of accepting, on record for h1, which accepting owes.
+const askOfAccepting = `{"head":"h1","base":"main","role":"implementer","phase":"accepting","why":"base-requires-current",` +
+	`"checks":[],"askedAt":"2001-03-05T10:05:00Z","earlier":[],"withdrawn":false}`
+
+// taskMoveLine is ACME-1's phase line at clock from from into to, by trigger: of task, with the
+// issue's own phase beside it, as a plan of several tasks writes it, or naming no task where task
+// is "", as a plan of one task writes it.
+func taskMoveLine(clock, task, from, to, trigger string) string {
+	if task == "" {
+		return daemonLine(clock, "workflow: phase changed", fmt.Sprintf(
+			`"issue":"ACME-1","tree":"ACME-1","from":%q,"to":%q,"trigger":%q,"status":"in_progress"`, from, to, trigger))
+	}
+	return daemonLine(clock, "workflow: phase changed", fmt.Sprintf(
+		`"issue":"ACME-1","tree":"ACME-1","task":%q,"from":%q,"to":%q,"trigger":%q,"status":"in_progress","issuePhase":%q`,
+		task, from, to, trigger, to))
+}
+
+// runTaskEntries runs the reads and the moves at 10:30 and 11:00 the reader read from log, none of
+// which an entry line pairs with, in ACME-1's testing from 10:00 to 11:00 and accepting to 12:00
+// under legion-v26.134.1, whose rank state is the native no-route state throughout. It answers the
+// two moves as the reader read them too.
+func runTaskEntries(t *testing.T, log ...string) ([]window.PhaseMove, Result, error) {
+	t.Helper()
+	built := readDecisionLines(t, log...).Issues["ACME-1"]
+	var moves []window.PhaseMove
+	for _, clock := range []string{"10:30", "11:00"} {
+		found := slices.IndexFunc(built.Timeline.Moves, func(m window.PhaseMove) bool { return m.At.Equal(at(t, clock)) })
+		if found < 0 {
+			t.Fatalf("the reader read no move of ACME-1 at %s: %+v", clock, built.Timeline.Moves)
+		}
+		moves = append(moves, built.Timeline.Moves[found])
+	}
+	iss := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Testing, "10:00", "11:00"), work(t, phase.Accepting, "11:00", "12:00"))
+	iss.Repo = conflictRepo
+	iss.Timeline.Entries = []window.Entry{{At: at(t, "10:00"), Tree: "ACME-1", Generation: 1}}
+	iss.Timeline.MergeStateReads = built.Timeline.MergeStateReads
+	iss.Timeline.Moves = moves
+	w := recordedBy(withPulls(conflictWindow(t, 1, iss), pull(firstPull, iss.Key, []window.PRHead{readHead(t, "h1")})), "legion-v26.134.1")
+	w.RankReads = []window.RankRead{{From: w.From, Evidence: "neutral native no-route state", Unread: frozenRankReasonNoRoute}}
+	got, err := Run(w, Options{Admission: "legion-v26.134.1", Merge: "recorded", Priority: "rank", Seed: 1})
+	return moves, got, err
+}
+
+// An implementing entry acts only on its own task's pull request. Task a's 10:10 read holds h1
+// confirmed conflicting and the implementer's ask of accepting on it; the implementing move at
+// 10:30 is task b's, whose phase line names it, and no entry line pairs with it, so the move keeps
+// task b and leaves task a's ask standing. When task a then enters accepting at 11:00, also with no
+// entry line, the ask that accepting owes makes the entry one the run cannot read, and it refuses.
+// Task a's own implementing entry clears that ask instead, and the run goes on to done at 12:00.
+func TestAnotherTasksImplementingEntryKeepsATasksAsk(t *testing.T) {
+	t.Parallel()
+	log := func(implementing string) []string {
+		return []string{processStart("08:00:00"), processReady("08:00:02"), mergeStateLine("10:10:00"),
+			conflictRuleLine("10:10:00.000001", "a", phase.Testing, 2, "h1", "10:10:00", askOfAccepting),
+			taskMoveLine("10:30:00", implementing, "admitted", "implementing", "gate_opened"),
+			taskMoveLine("11:00:00", "a", "testing", "accepting", "tester_passed")}
+	}
+	moves, _, err := runTaskEntries(t, log("b")...)
+	if err == nil || !strings.Contains(err.Error(), "conflict-entry") || !strings.Contains(err.Error(), "missing-conflict-input") {
+		t.Errorf("the run after task b's implementing entry = %v, want task a's entry into accepting, whose ask stands, refused with conflict-entry missing-conflict-input", err)
+	}
+	if moves[0].Task != "b" || moves[1].Task != "a" {
+		t.Errorf("the reader read the moves of tasks %q and %q, want b and a, as their phase lines name them", moves[0].Task, moves[1].Task)
+	}
+	if _, got, err := runTaskEntries(t, log("a")...); err != nil || !got.Issues["ACME-1"].Done.Equal(at(t, "12:00")) {
+		t.Errorf("the run after task a's own implementing entry = %+v, %v, want its ask cleared and ACME-1 done at 12:00", got.Issues["ACME-1"], err)
+	}
+}
+
+// A move whose phase line names no task cannot stand for a task the held state names: task a's
+// 10:10 read holds h1 confirmed conflicting and the implementer's ask of accepting, and the
+// implementing move at 10:30 names no task and has no entry line. The run neither takes task a's
+// pull request as the entry's nor clears its ask: it refuses the implementing entry.
+func TestAnImplementingMoveThatNamesNoTaskRefusesWhereANamedTaskHoldsAnAsk(t *testing.T) {
+	t.Parallel()
+	_, _, err := runTaskEntries(t, processStart("08:00:00"), processReady("08:00:02"), mergeStateLine("10:10:00"),
+		conflictRuleLine("10:10:00.000001", "a", phase.Testing, 2, "h1", "10:10:00", askOfAccepting),
+		taskMoveLine("10:30:00", "", "testing", "implementing", "tester_failed"),
+		taskMoveLine("11:00:00", "", "implementing", "accepting", "implementation_ready"))
+	if err == nil || !strings.Contains(err.Error(), "conflict-entry") || !strings.Contains(err.Error(), "missing-conflict-input") ||
+		!strings.Contains(err.Error(), "implementing entry") {
+		t.Errorf("the run of the implementing move that names no task = %v, want its entry refused with conflict-entry missing-conflict-input", err)
 	}
 }
 

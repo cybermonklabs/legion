@@ -153,11 +153,11 @@ type move struct {
 	cause                    string
 	drop                     string
 	// task is the task the move's `workflow: phase changed` line names, "" where it names none, as a
-	// plan of one task and a run with no plan rows do. entryTask and conflictEntry are what the
-	// move's PhaseEntryConflict line gives it (readDecisionLines): the task the write stood for, and
-	// the conflict state of that task's pull request, nil where the line names none.
+	// plan of one task and a run with no plan rows do, and the task of the PhaseEntryConflict line
+	// paired with it (readDecisionLines), which agrees with a task the move's own line names.
+	// conflictEntry is the conflict state of that task's pull request the paired line names, nil
+	// where no line pairs or the line names none.
 	task          string
-	entryTask     string
 	conflictEntry *window.ConflictEntry
 }
 
@@ -1056,10 +1056,11 @@ func (t *traceResult) canonicalRepos(renames repoRenames) {
 // read time, at the issue's generation there, and sets the read's Task to the line's; a
 // PhaseEntryConflict line fills the conflictEntry of the move of the same commit moment, into the
 // phase the line names, of the task the move's own line names where it names one, at the issue's
-// generation there, and sets the move's task to the line's. A line whose entered task has no pull
-// request sets the move's task alone: the frozen builds' mergeForwardOnEntry reads nothing at such
-// an entry. A line that names no read or move, or more than one, or one another line names too,
-// fills nothing, and the read or the move stays without the input.
+// generation there, and gives the move the line's task, which agrees with any its own line names.
+// A line whose entered task has no pull request gives the move its task alone: the frozen builds'
+// mergeForwardOnEntry reads nothing at such an entry. A line that names no read or move, or more
+// than one, or one another line names too, fills nothing: the read keeps no task, and the move
+// the task its own line names.
 func (iss *issueTrace) readDecisionLines() {
 	reads := iss.mergeStateReads
 	for at, line := range pairLines(len(iss.conflictRules), len(reads), func(line, read int) bool {
@@ -1081,7 +1082,7 @@ func (iss *issueTrace) readDecisionLines() {
 	}) {
 		if line >= 0 {
 			entry := &iss.phaseEntries[line]
-			moves[at].entryTask, moves[at].conflictEntry = entry.Task, entry.conflictEntry(moves[at])
+			moves[at].task, moves[at].conflictEntry = entry.Task, entry.conflictEntry(moves[at])
 		}
 	}
 }

@@ -1256,8 +1256,9 @@ func (r *run) forgetFrozenHeads(iss *issueRun, at time.Time) {
 	}
 }
 
-// A nil task is for an aggregate worker boundary, or a move whose line names no task, with no
-// retained task identity: it matches held state of any task.
+// A nil task matches held state of every task: at an aggregate worker boundary, which retains no
+// task identity, and at a move whose line names no task. It answers only whether an entry is
+// needed, so a caller refuses on it and never selects or changes a state by it.
 func (iss *issueRun) needsFrozenEntry(in phase.Phase, at time.Time, task *string) bool {
 	stage := iss.current()
 	gen := frozenStageGeneration(stage, at)
@@ -1303,20 +1304,24 @@ func (r *run) frozenPhaseEntry(iss *issueRun, move *window.PhaseMove) bool {
 	in := phase.Phase(move.To)
 	entry := move.ConflictEntry
 	if entry == nil {
-		// A move whose own line names no task is of an unknown task: the daemon's phase line names a
-		// task only for a plan of several, so its task can be any held state's. Only a named task
-		// limits which held states it can stand for; a run with no plan rows holds states of task "".
-		var task *string
-		if move.Task != "" {
-			task = &move.Task
-		}
+		// The daemon acts at an entry only on the entered task's pull request (PullRequestOfTask), so
+		// a held state stands for the move's task only where both name the same task, or neither
+		// names one, as in a run with no plan rows. Where exactly one of them names a task, the two
+		// are not established as one: a move whose line names no task, as a plan of one task's line
+		// names none, or a state that no rule line named. Such a state is never selected or changed
+		// from the move; it only refuses the move where the entry could act on it.
+		unestablished := func(held frozenConflictState) bool { return (held.task == "") != (move.Task == "") }
 		if in == phase.Implementing {
 			// Without a retained PR identity, only an unambiguous PR of this exact
 			// task/run can stand for PullRequestOfTask (native merge_forward.go:147).
 			var selected raw.PullKey
 			found := false
 			for key, held := range iss.frozenConflicts {
-				if task != nil && held.task != *task {
+				if unestablished(held) && (!held.known || held.state.Ask != nil) {
+					r.frozenConflictInput(iss, "conflict-entry", "missing the task of this implementing entry, which a tracked PR of an unestablished task could be")
+					return false
+				}
+				if held.task != move.Task {
 					continue
 				}
 				if found {
@@ -1336,7 +1341,14 @@ func (r *run) frozenPhaseEntry(iss *issueRun, move *window.PhaseMove) bool {
 			}
 			return false
 		}
-		if in != phase.Testing && in != phase.Reviewing && in != phase.Retro && iss.needsFrozenEntry(in, move.At, task) {
+		// A move that names no task needs an entry where a state of any task needs one; a move that
+		// names one, where its own task's state or a state of no established task does.
+		task, unnamed := &move.Task, ""
+		if move.Task == "" {
+			task = nil
+		}
+		if in != phase.Testing && in != phase.Reviewing && in != phase.Retro && (iss.needsFrozenEntry(in, move.At, task) ||
+			move.Task != "" && iss.needsFrozenEntry(in, move.At, &unnamed)) {
 			r.frozenConflictInput(iss, "conflict-entry", "missing independently qualified current PR/task state at native entry")
 		}
 		return false

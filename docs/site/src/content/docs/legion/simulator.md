@@ -970,9 +970,11 @@ Actual phase entries (`timeline.moves[].conflictEntry`) clear only their own tas
 Entries into testing and reviewing withdraw open implementer asks even if still owed, subject to `TreeLingers`; other phases withdraw only unowed implementer asks and keep owed asks without repeating them.
 Merger asks are not withdrawn, and a confirmed conflict is reconsidered on an open ask or an entry into merging.
 `timeline.mergeStateReads[].task` must exactly equal `conflict.state.task`, and `timeline.moves[].task` must exactly equal `conflictEntry.state.task`.
-An empty or omitted task in a read, an entry's `state` or a move with an entry names the unnamed task, not a wildcard for all tasks.
-A move with no `conflictEntry` and no `task` is of an unknown task, since the daemon's phase line names a task only for a plan of several: whether it needs an entry, and which tracked PR an implementing entry clears, read every task's tracked state.
-Without retained PR identity, an implementing entry clears an ask only when that tracked PR is unambiguous, and refuses otherwise.
+An empty or omitted task names the unnamed task, not a wildcard for all tasks.
+A move with no `conflictEntry` acts only on tracked state of its own task, as the daemon reads only the entered task's pull request: a named task's state for a move that names that task, and the unnamed task's for a move that names none, as in a run with no plan rows.
+Where exactly one of the move and a tracked state names a task, their task is not established, since the daemon's phase line names a task only for a plan of several and a read no rule line names carries none.
+Such a state is never selected or changed from the move: it refuses with `missing-conflict-input` where the entry could act on it, at an implementing entry where it is unknown or holds an ask, and in a phase that needs an entry where it would need one.
+Without retained PR identity, an implementing entry clears an ask only when its own task's tracked PR is unambiguous, and refuses otherwise.
 In `legion-v26.39.2` and `legion-v26.108.2`, accepting waits for merging only when the first accepting phase on the retained task line is immediately followed by retro.
 In `legion-v26.112.0` and `legion-v26.134.1`, accepting waits when it is the last step after removing at most one trailing merging phase and then one trailing retro phase.
 Neither predicate removes retro or merging phases elsewhere on the line, and a missing task line remains incomplete.
@@ -991,6 +993,7 @@ A `workflow: the conflict rule was evaluated` line at the site `merge-state-read
 That `conflict` holds the answer's head, base commit and read time, the rules the evaluation was passed, the head's rollup, the green contexts, its `state`, the reviewer's row and the hold, and as `results` the names of the check runs at the pull request's head with the contexts of the commit statuses stamped with that head.
 A `workflow: the conflict state at a phase entry` line fills the `conflictEntry` of the one move of the same issue at the same commit moment, into the phase it names as the reader folds phases, of the task the move's own line names where it names one, at the generation the line names, and sets that move's `task` to the line's.
 Where the entered task has no pull request while another task has one, the line names none and sets the move's `task` alone: the frozen builds' `mergeForwardOnEntry` reads nothing at such an entry.
+A move that no entry line pairs with keeps the task its own `workflow: phase changed` line names, which a plan of several tasks writes and any other run leaves out.
 A missing key is an absent value, filled from no default; outside reviewing, the absent `reviewer` is the empty row the daemon passed the rule, and a task that stands at no act has a `place` of no kind.
 No line's `why` decides a run.
 These inputs stay absent, and a run that needs one refuses with `missing-conflict-input`, at an instant before a build that writes the lines and at a line that names no read or move of the window, names more than one, names one another line names too, or names an answer with no head, base commit or read time.
