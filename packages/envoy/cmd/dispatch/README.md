@@ -183,6 +183,25 @@ Each heading below keeps the anchor of a section this README held, so an old lin
 
 [Handler error lines](../../../../docs/site/src/content/docs/dispatch/server/access-log.md#handler-error-lines)
 
+## Build and run
+
+```sh
+cd packages/envoy
+go build -o envoy-dispatch ./cmd/dispatch
+./envoy-dispatch settings
+```
+
+The image builds the server the same way, with `-ldflags "-X main.buildCommit=<commit>"` ([`docker/Dockerfile`](../../docker/Dockerfile)), and Bazel builds it as `//packages/envoy/cmd/dispatch:dispatch`.
+`envoy-dispatch settings` prints each setting and when it is required; `DATABASE_URL` is always required.
+With no argument the binary serves.
+
+```sh
+bun run dispatch:local
+```
+
+Run at the repository root, it builds the web app and this server from the tree, starts Postgres with `packages/envoy/scripts/dev-postgres.sh` unless `DATABASE_URL` names a database, seeds that database, and prints the URL that opens the dashboard signed in ([Running locally](../../../../docs/site/src/content/docs/dispatch/server/running-locally.md)).
+To run the server on a database that keeps what you put in it, follow [Running it on your machine](https://cybermonklabs.github.io/legion/dispatch/running-dispatch/#running-it-on-your-machine), which runs `go -C packages/envoy run ./cmd/dispatch` with the settings a local server needs.
+
 ## Tests
 
 ```sh
