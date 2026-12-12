@@ -202,8 +202,8 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	}
 }
 
-// The coverage report admits whoever search admits: an agent's bearer token and a browser
-// session cookie, and refuses a request with no credential exactly as GET /api/v1/search does.
+// Coverage admits an agent bearer token and a browser session cookie when each can read every
+// project, and refuses a request with no credential.
 func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -325,8 +325,10 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	if got.Code != http.StatusServiceUnavailable {
 		t.Fatalf("coverage past its bound: status=%d body=%s, want 503", got.Code, got.Body.String())
 	}
-	if refusal := decodeBody[apiErrorBody](t, got); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" || !strings.Contains(refusal.Error, bound.String()) {
-		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound", got.Body.String(), bound)
+	if want := "did not finish within its " + bound.String() + " bound, so its counts are unknown: this is not a count of zero"; decodeBody[apiErrorBody](t, got).Code != "SEARCH_COVERAGE_TIMEOUT" ||
+		!strings.Contains(got.Body.String(), want) {
+		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound and saying its counts are unknown (%q)",
+			got.Body.String(), bound, want)
 	}
 	// The coverage statement is the one statement of the trace that reads the delta rows up to a
 	// limit (embedqueue's coverageReadStatement); the fill names that table with no limit.

@@ -212,14 +212,21 @@ type AppContextOptions struct {
 	// MergeWindowQueueCaps is each of those repositories' queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// ConflictWorker is shared by the API and the merge-window evaluator.
+	ConflictWorker *api.ForwardMergeWorker
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See api.Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See api.Deps.IssueCreateScope.
+	IssueCreateScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	// SearchItemsWorkerRuns says the process runs the search items worker. See
+	// api.Deps.SearchItemsWorkerRuns.
+	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
@@ -338,6 +345,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Renames:                opts.Renames,
 		MergeWindowRepos:       opts.MergeWindowRepos,
 		MergeWindowQueueCaps:   opts.MergeWindowQueueCaps,
+		ConflictWorker:         opts.ConflictWorker,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,
 		GitHubRate:             opts.GitHubRate,
@@ -348,7 +356,9 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsURL:        opts.AgentSecretsURL,
 		AgentSecretsTokenFile:  opts.AgentSecretsTokenFile,
 		LegionStatusScope:      opts.LegionStatusScope,
+		IssueCreateScope:       opts.IssueCreateScope,
 		SearchHedgeAfter:       opts.SearchHedgeAfter,
+		SearchItemsWorkerRuns:  opts.SearchItemsWorkerRuns,
 		Files:                  opts.Files,
 		TestHooksEnabled:       opts.TestHooksEnabled,
 		RouteRosterTTL:         opts.RouteRosterTTL,
@@ -458,6 +468,11 @@ func (ctx *AppContext) Architecture() *architecture.Importer {
 // their own calls as the same App rather than loading credentials a second time.
 func (ctx *AppContext) GitHub() *githubapp.Client {
 	return ctx.apiDeps.GitHub
+}
+
+// ConflictWorker is the client the API and the merge-window evaluator share.
+func (ctx *AppContext) ConflictWorker() *api.ForwardMergeWorker {
+	return ctx.apiDeps.ConflictWorker
 }
 
 // oauthStateTTL is how long a sign-in may take between /auth/start and the issuer's callback.

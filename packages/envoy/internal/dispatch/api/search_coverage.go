@@ -4,9 +4,14 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 )
+
+// searchCoverageReaderSQL is whether the viewer bound at $1 may read every project there is: the
+// one reader the coverage report, which counts the items of every project, can answer.
+var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 
 // searchCoverage answers GET /api/v1/search/coverage and GET /api/v2/search-coverage: how much of
 // what meaning search ranks has a current vector from the embedder search embeds its queries with,
@@ -20,12 +25,35 @@ import (
 // 10 s), which ends it while the caller still waits - the coverage probe waits 30 s - and holds
 // where the cancel pgx sends when a caller leaves cannot arrive: that CancelRequest needs a
 // connection of its own, which a saturated server may refuse. A statement ended at that bound
-// counted nothing, and the route answers it 503 SEARCH_COVERAGE_TIMEOUT. Until the selected
+// did not finish, so its counts are unknown, and the route answers it 503 SEARCH_COVERAGE_TIMEOUT
+// in words that say so, so that a reader does not take it for counts of zero. Until the selected
 // counts have filled it answers 503 SEARCH_COVERAGE_NOT_FILLED; when too many marks or kept
 // deltas have not been applied it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each tells a caller
-// to ask again later.
+// to ask again later rather than read a failure; every other error answers as the handler's errors
+// do.
+//
+// The report counts the items of every project, and a count holds what a private project holds,
+// so it is answered only to a caller that may read every project now (callerViewer,
+// searchCoverageReaderSQL). Any other caller is answered 404 NOT_FOUND, as a read nobody holds,
+// before any count is read. While no project is private, a caller such as a restricted member or
+// a login with no people row is refused if it cannot see every public project.
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var everyProject bool
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !everyProject {
+		writeError(w, r, apicode.NotFound,
+			"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project")
 		return
 	}
 	identity := ""
@@ -36,7 +64,7 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, embedqueue.ErrCoverageTimedOut):
 		s.writeHandlerError(w, r, errorf(apicode.SearchCoverageTimeout,
-			"the search coverage statement ran past its %s bound, so nothing was counted; try again later", embedqueue.CoverageStatementTimeout()))
+			"the search coverage statement did not finish within its %s bound, so its counts are unknown: this is not a count of zero; try again later", embedqueue.CoverageStatementTimeout()))
 	case errors.Is(err, embedqueue.ErrCoverageNotFilled):
 		s.writeHandlerError(w, r, errorf(apicode.SearchCoverageNotFilled,
 			"%s; try again later", embedqueue.ErrCoverageNotFilled))

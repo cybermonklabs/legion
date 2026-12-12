@@ -11,8 +11,8 @@ import (
 // The pg-statements-window-*.sample fixtures are the collector's own files, reduced as
 // jq '{reset: .reset, kept: {window: .kept.window}}' reduces a step's pg-statements.json. They were
 // captured before a comparison ran, from loadgen pg-statements of this tree with
-// -keep window='insert into embedding_window_states' on a pgserver 16.2 Postgres whose
-// pg_stat_statements stack.sh's install_contrib built and common.sh's pg_conf_preload_statements
+// -keep window='insert into embedding_window_states' on the pgserver 16.2 Postgres this stack ran
+// before its native PostgreSQL 18, with pg_stat_statements built from PostgreSQL 16.2's source and
 // preloaded, over statements shaped like each build's write of an owner's windows (refs/blocks.go
 // at main and at the head) on stand-in tables: base and head each from a reset that worked, and
 // reset-failed right after the head's, by a role with pg_read_all_stats whose reset the server
@@ -131,12 +131,13 @@ func TestTheWindowStatementReportSumsItsRows(t *testing.T) {
 }
 
 // TestAComparisonStepReportsTheWindowStatement reads a head comparison step that a fresh stack ran:
-// stack.sh setup built and preloaded pg_stat_statements and its Postgres started, and run-step.sh
+// stack.sh start preloaded pg_stat_statements on the native PostgreSQL 18, and run-step.sh
 // ran the step under LOADTEST_COMPARISON_REPORTS=1 with --window-end-burst 20.
 // LOADTEST_COMPARISON_STEP names that step's directory, such as one of the comparison Job's head-N
 // archives unpacked; the test needs no stack itself, which is why it runs only where one ran. The
-// collector found the extension at 1.10 and kept the window statement, the step recorded no
-// refusal, and its report gives the window statement's calls and mean.
+// collector found the extension at 1.12, the default version PostgreSQL 18 ships, and kept the
+// window statement, the step recorded no refusal, and its report gives the window statement's calls
+// and mean.
 func TestAComparisonStepReportsTheWindowStatement(t *testing.T) {
 	dir := os.Getenv("LOADTEST_COMPARISON_STEP")
 	if dir == "" {
@@ -146,8 +147,8 @@ func TestAComparisonStepReportsTheWindowStatement(t *testing.T) {
 	if err := readJSONFile(filepath.Join(dir, pgStatementsFileName), &f); err != nil {
 		t.Fatalf("the step's collector left no file: %v", err)
 	}
-	if f.ExtensionVersion != "1.10" {
-		t.Errorf("the step's collector read %s %q, want the 1.10 stack.sh builds", pgStatementsExtension, f.ExtensionVersion)
+	if f.ExtensionVersion != "1.12" {
+		t.Errorf("the step's collector read %s %q, want the 1.12 PostgreSQL 18 ships", pgStatementsExtension, f.ExtensionVersion)
 	}
 	kept := f.Kept[windowStatementKeep]
 	if len(kept) == 0 {

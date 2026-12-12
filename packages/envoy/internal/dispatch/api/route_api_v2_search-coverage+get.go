@@ -21,11 +21,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"database holds. Every number reads one database snapshot under a 10 s statement_timeout. " +
 			"With the fleet gate on, the report combines applied counts with committed marks the upkeep worker " +
 			"has not applied. With the gate off and the kept triggers installed, it reads the kept base and " +
-			"unfolded deltas. A statement that exceeds the timeout returns 503 SEARCH_COVERAGE_TIMEOUT with no " +
-			"counts. The route returns 503 SEARCH_COVERAGE_NOT_FILLED while the kept counts need their first " +
-			"fill, or the new counts have not activated and no kept schema is available. More than 100,000 " +
-			"relevant unapplied marks or unfolded deltas returns 503 SEARCH_COVERAGE_FOLD_BEHIND. Each refusal " +
-			"is to be asked again later.",
+			"unfolded deltas. A statement that exceeds the timeout does not finish, so its counts are unknown, " +
+			"and returns 503 SEARCH_COVERAGE_TIMEOUT, which is no count of zero. The route returns 503 " +
+			"SEARCH_COVERAGE_NOT_FILLED while the kept counts need their first fill, or the new counts have not " +
+			"activated and no kept schema is available. More than 100,000 relevant unapplied marks or unfolded " +
+			"deltas returns 503 SEARCH_COVERAGE_FOLD_BEHIND. Each refusal is to be asked again later. " +
+			"The report counts the items of every project, so it is answered only to a caller that may read every " +
+			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
 		Handler:  s.searchCoverage,
 		Resource: "search-coverage", Kind: kindReport,
 		Shape: routeShape{
@@ -35,6 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"while any item waits.",
 		},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, searchCoverageTimedOutRefusal,
-			searchCoverageNotFilledRefusal, searchCoverageFoldBehindRefusal},
+			searchCoverageNotFilledRefusal, searchCoverageFoldBehindRefusal,
+			{Condition: apicode.SearchCoverageOutOfReach, Code: apicode.NotFound}},
 	}
 })

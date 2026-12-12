@@ -11,6 +11,8 @@ real_jq=$(command -v jq)
 real_timeout=$(command -v timeout)
 export LOADTEST_TEST_REAL_TIMEOUT=$real_timeout
 export LOADTEST_TEST_REAL_TAR=$real_tar LOADTEST_TEST_REAL_JQ=$real_jq
+# The fake stack records its own psql's directory as pg_bindir; an override would select another.
+unset LOADTEST_PG_BINDIR
 
 mkdir -p "$temporary_dir/bin" "$temporary_dir/fixture"
 fixture=$temporary_dir/fixture
@@ -93,9 +95,7 @@ if [[ ${LOADTEST_TEST_CASE:-} == capture-timeout ]]; then
 fi
 printf 'cccccccccccccccccccccccccccccccccccccccc\n'
 EOF
-for tool in go uv gcc; do
-  printf '#!/usr/bin/env bash\nexit 99\n' >"$temporary_dir/bin/$tool"
-done
+printf '#!/usr/bin/env bash\nexit 99\n' >"$temporary_dir/bin/go"
 cat >"$temporary_dir/bin/tar" <<'EOF'
 #!/usr/bin/env bash
 if [[ ${LOADTEST_TEST_CASE:-} == archive-failed && $1 == -czf ]]; then exit 49; fi
@@ -132,6 +132,8 @@ EOF
 cat >"$fixture/psql" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+# pg_tool reads each client's major before sql_dispatch runs it.
+if [[ ${1:-} == --version ]]; then printf 'psql (PostgreSQL) 18.1\n'; exit; fi
 root=${HOME%/home}
 [[ -e $root/postgres-running ]] || exit 81
 [[ ! -e $root/dispatch-running ]] || exit 80
@@ -185,12 +187,11 @@ mkdir -p "$root"
 printf '%s %s\n' "$1" "${LOADTEST_DISPATCH_COMMIT:-none}" >>"$root/events"
 case $1 in
   setup)
-    mkdir -p "$root/bin" "$root/logs" "$root/replay" "$root/home" "$root/tmp" \
-      "$root/pg/venv/lib/python3.12/site-packages/pgserver/pginstall/bin"
+    mkdir -p "$root/bin" "$root/logs" "$root/replay" "$root/home" "$root/tmp" "$root/pg/bin"
     cp "$LOADTEST_TEST_FIXTURE/loadgen" "$root/bin/loadgen"
-    cp "$LOADTEST_TEST_FIXTURE/psql" "$root/pg/venv/lib/python3.12/site-packages/pgserver/pginstall/bin/psql"
+    cp "$LOADTEST_TEST_FIXTURE/psql" "$root/pg/bin/psql"
     printf '{"dispatch_commit":"%s","dispatch_binary_sha256":"%064d","newest_migration":121,"patch_sha256":"SECRET_INVALID_META","credential":"SECRET_BUILD_META"}\n' "$LOADTEST_DISPATCH_COMMIT" 0 >"$root/bin/envoy-dispatch.json"
-    printf '{"ports":{"postgres":12345},"dispatch_token":"SECRET_STACK_JSON","listener_token":"SECRET_STACK_JSON"}\n' >"$root/stack.json"
+    printf '{"ports":{"postgres":12345},"pg_bindir":"%s","postgres_version":"postgres (PostgreSQL) 18.1","dispatch_token":"SECRET_STACK_JSON","listener_token":"SECRET_STACK_JSON"}\n' "$root/pg/bin" >"$root/stack.json"
     printf 'SECRET_ENV_FILE\n' >"$root/private.env"
     printf 'SECRET_SIGNING_KEY\n' >"$root/signing.key"
     cp "$LOADTEST_TEST_FIXTURE/rows.json" "$root/rows.json"

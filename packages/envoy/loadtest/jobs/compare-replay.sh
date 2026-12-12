@@ -121,7 +121,7 @@ if $prepare_only; then
 fi
 [[ $COMPARE_RUN =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo 'COMPARE_RUN must be a path component' >&2; exit 2; }
 [[ $COMPARE_POD_UID =~ ^[0-9a-f-]+$ ]] || { echo 'COMPARE_POD_UID is not a pod UID' >&2; exit 2; }
-for tool in go uv gcc jq curl flock taskset git tar timeout sha256sum stat; do
+for tool in go jq curl flock taskset git tar timeout sha256sum stat; do
   command -v "$tool" >/dev/null || { echo "toolchain image is missing $tool" >&2; exit 2; }
 done
 ((EUID != 0)) || { echo 'Postgres will not initialize as root' >&2; exit 2; }
