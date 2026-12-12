@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Keep each admission operation's fact and judgement state separate, and protect
+  the deduplication of unclassified-issue log lines when operations overlap.
+time: 2026-12-12T06:46:14Z
+custom:
+    Issue: INFRA-8390

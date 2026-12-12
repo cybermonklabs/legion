@@ -112,6 +112,7 @@ go_test(
         "memory_test.go",
         "next_change_start_test.go",
         "next_change_write_test.go",
+        "operation_race_test.go",
         "operator_tree_test.go",
         "owed_pass_outcome_test.go",
         "owed_pass_test.go",
