@@ -20,8 +20,11 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly here
+# mktemp on a line of its own, so that set -e ends the script if it fails: inside the `cd` below,
+# its failure would leave `cd ""`, which stays in the current directory, for the trap to delete.
+work="$(mktemp -d)"
 # The physical path: the script names <dir> by its physical path (pwd -P) in its receipt.
-work="$(cd "$(mktemp -d)" && pwd -P)"
+work="$(cd "$work" && pwd -P)"
 readonly work
 trap 'rm -rf "$work"' EXIT
 

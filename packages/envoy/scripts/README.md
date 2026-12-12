@@ -1894,7 +1894,8 @@ The receipt says that the script built the commit into `<dir>`, or that `<dir>` 
 The run fails without printing a success receipt if the file cannot be written; it creates no parent directory.
 Without `--receipt`, it writes no receipt file, even when `TEST_UNDECLARED_OUTPUTS_DIR` is set, so parallel browser callers do not share a receipt.
 The `dispatch_previous_build` and `dispatch_first_rollout_build` Bazel targets pass `--receipt "$TEST_UNDECLARED_OUTPUTS_DIR/build-dispatch-build-receipt"`.
-Bazel's compact execution log records that undeclared output with its digest but does not record the test's log.
+When an invocation passes both `--nozip_undeclared_test_outputs` and `--execution_log_compact_file`, as `tools/bazelci/cmd/bazel-shards` does for each test group it runs, Bazel's compact execution log records that undeclared output with its digest but does not record the test's log.
+A plain `bazel test` of the same targets (a step of `.github/workflows/ci-job-dispatch-two-builds.yaml` that calls `bazel test` directly, or a local run) writes the file too, but records no digest.
 The script's usual standard error is unchanged.
 `--resolve` rejects `--receipt`.
 
