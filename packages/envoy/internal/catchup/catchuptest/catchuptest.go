@@ -173,11 +173,23 @@ func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []
 // started, which is stopped when the test ends.
 func New(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catchup.Service {
 	t.Helper()
+	return NewWith(t, cluster, nil, extra...)
+}
+
+// NewWith is New, with configure, when it is not nil, given the service's Config to change before
+// the service is made of it: a test gives the service a clock of its own there, and a test of the
+// catch-up package its hooks.
+func NewWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
+	t.Helper()
 	values, err := catchup.ReadSettings(Environ(t, cluster, extra...))
 	if err != nil {
 		t.Fatalf("the catch-up settings for the cluster: %v", err)
 	}
-	service, err := catchup.New(catchup.Config{Settings: values})
+	config := catchup.Config{Settings: values}
+	if configure != nil {
+		configure(&config)
+	}
+	service, err := catchup.New(config)
 	if err != nil {
 		t.Fatalf("make the catch-up service: %v", err)
 	}
@@ -196,7 +208,13 @@ func New(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catch
 // request through any member reaches it.
 func Start(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catchup.Service {
 	t.Helper()
-	service := New(t, cluster, extra...)
+	return StartWith(t, cluster, nil, extra...)
+}
+
+// StartWith is Start of a service of NewWith.
+func StartWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
+	t.Helper()
+	service := NewWith(t, cluster, configure, extra...)
 	if err := service.Start(testnats.Context(t)); err != nil {
 		t.Fatalf("start the catch-up service: %v", err)
 	}

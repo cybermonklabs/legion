@@ -4,12 +4,17 @@ go_library(
     name = "catchup",
     srcs = [
         "endpoints.go",
+        "hooks.go",
+        "queue.go",
+        "reader.go",
         "service.go",
         "settings.go",
+        "tail.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/catchup",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/redact",
@@ -22,6 +27,7 @@ go_library(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_go//micro",
         "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_nats_io_nuid//:nuid",
     ],
 )
 
@@ -29,18 +35,25 @@ go_test(
     name = "catchup_test",
     srcs = [
         "endpoints_live_test.go",
+        "export_test.go",
+        "frames_live_test.go",
+        "queue_live_test.go",
+        "retention_live_test.go",
+        "rig_live_test.go",
         "start_live_test.go",
+        "tail_live_test.go",
     ],
+    embed = [":catchup"],
     # Under --config=natslive its live tests start an in-process NATS cluster and dial it.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
     deps = [
-        ":catchup",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup/catchuptest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",

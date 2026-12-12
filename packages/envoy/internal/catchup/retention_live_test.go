@@ -1,0 +1,403 @@
+//go:build natslive
+
+package catchup_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// The retention table's shortened TTL, clock skew S and read bound D, given to the service by test
+// configuration (the RetentionTTL hook, ENVOY_CATCHUP_CLOCK_SKEW and ENVOY_CATCHUP_READ_BOUND). A
+// read reports a retention gap when its service time is TTL - 2S - D = 6 seconds or more past its
+// watermark's accounted_at, so each row reads either well inside or well past that.
+const (
+	retentionTTL     = 14 * time.Second
+	retentionSkew    = time.Second
+	retentionBound   = 6 * time.Second
+	retentionCopyTTL = "14s"
+	// watermarkRefresh is how often the quiet context of row (a) reads and takes a watermark from a
+	// tail check, far inside the 6 seconds.
+	watermarkRefresh = 1500 * time.Millisecond
+)
+
+// retentionRow is what one row of the retention table runs on: the rig on the row's own subtest, a
+// context of the rig's session connected as a client, and the copies the row writes.
+type retentionRow struct {
+	t   *testing.T
+	r   *rig
+	ctx string
+	c   *client
+	// holdUntilGone holds the read of a request id at its capture until the copy at the sequence
+	// it maps to has expired, for row (f).
+	holdUntilGone *sync.Map
+}
+
+// mark takes a watermark as the library does from a tail check, which is such a read: it writes
+// the context's position with accounted_seq the answered tail and accounted_at the answered time,
+// under the answered identity, with the cursor mailboxSeq, and returns the tail answer.
+func (row retentionRow) mark(mailboxSeq uint64) listenerwire.CatchupTailResult {
+	row.t.Helper()
+	tail := row.c.tail()
+	row.r.writer.Position(rigSession, row.ctx, native.NativePosition{
+		MailboxStreamID: tail.MailboxStreamID,
+		MailboxSeq:      mailboxSeq,
+		AccountedSeq:    tail.TailSeq,
+		AccountedAt:     tail.TailAt,
+	})
+	return tail
+}
+
+// copy writes a session copy of the row's context with the table's TTL.
+func (row retentionRow) copy() uint64 {
+	row.t.Helper()
+	return row.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: row.ctx, TTL: retentionCopyTTL})
+}
+
+// read reads the context's mailbox from cursor under a fresh request id, and returns the answer's
+// result and the frames that came before it.
+func (row retentionRow) read(cursor uint64) (listenerwire.CatchupFramesResult, []native.Frame) {
+	row.t.Helper()
+	return row.readAs(newRequestID(), cursor)
+}
+
+func (row retentionRow) readAs(id string, cursor uint64) (listenerwire.CatchupFramesResult, []native.Frame) {
+	row.t.Helper()
+	row.r.idle(row.ctx)
+	row.c.send(own(id, cursor))
+	answer, at := row.c.answerOf(id)
+	result := resultOf(row.t, "a read", id, answer)
+	var frames []native.Frame
+	for _, f := range row.c.framesOf(id, at) {
+		frames = append(frames, f.frame)
+	}
+	return result, frames
+}
+
+// gone waits until ENVOY_MAILBOXES no longer holds its message seq: its TTL has expired it.
+func (row retentionRow) gone(seq uint64) {
+	row.t.Helper()
+	testwait.Until(row.t, "the copy to expire", func() (uint64, bool) {
+		return seq, expired(testnats.Context(row.t), row.r.js, seq)
+	})
+}
+
+// expired reports whether ENVOY_MAILBOXES holds no message at seq.
+func expired(ctx context.Context, js jetstream.JetStream, seq uint64) bool {
+	stream, err := js.Stream(ctx, native.MailboxStream)
+	if err != nil {
+		return false
+	}
+	_, err = stream.GetMsg(ctx, seq)
+	return errors.Is(err, jetstream.ErrMsgNotFound)
+}
+
+// sequences is the mailbox sequence of each frame.
+func sequences(frames []native.Frame) []uint64 {
+	var seqs []uint64
+	for _, f := range frames {
+		seqs = append(seqs, f.Sequence)
+	}
+	return seqs
+}
+
+// noGap fails the row unless result reports no gap.
+func (row retentionRow) noGap(what string, result listenerwire.CatchupFramesResult) {
+	row.t.Helper()
+	if result.Gap != nil {
+		row.t.Errorf("%s reported the gap %+v, want none", what, *result.Gap)
+	}
+}
+
+// retentionGap fails the row unless result reports a retention gap before the first frame above
+// accountedSeq, with first_seq that frame's sequence, or the tail L + 1 when no frame is above it.
+func (row retentionRow) retentionGap(what string, result listenerwire.CatchupFramesResult, frames []native.Frame, accountedSeq uint64) {
+	row.t.Helper()
+	first := result.TailSeq + 1
+	for _, f := range frames {
+		if f.Sequence > accountedSeq {
+			first = f.Sequence
+			break
+		}
+	}
+	if result.BoundEnded {
+		row.t.Errorf("%s ended at its read bound, so it decides nothing", what)
+	}
+	if result.Gap == nil || result.Gap.Kind != native.GapKindRetention || result.Gap.FirstSeq != first {
+		row.t.Errorf("%s reported the gap %+v, want retention from %d (frames %v, tail %d, accounted_seq %d)", what, result.Gap, first, sequences(frames), result.TailSeq, accountedSeq)
+	}
+}
+
+// The retention watermark decides each case of the parent design's rule, on a stream with no age
+// limit and per-message TTLs, with the copies' TTL, S and D shortened by test configuration, the
+// watermark taken from a test-written position key, and a role copy with Nats-TTL never kept at the
+// lowest sequence, so the stream's first sequence never moves past a session copy's expiry:
+//
+//   - (a) a quiet context that keeps reading past the TTL: no gap;
+//   - (b) sequences of other mailboxes interleaved with its own: no gap;
+//   - (c) a copy that a rising floor excluded from the view: no gap;
+//   - (d) a context away longer than the TTL: a gap;
+//   - (e) a mailbox whose unread copies all expired: a gap;
+//   - (f) a copy that expires during the read: a gap;
+//   - (g) the catch-up clock S ahead of and S behind the NATS servers: the same answers as (a) to
+//     (f);
+//   - the kept role copy below expired session copies: a gap before the later copy;
+//   - (h) a restore between two reads: stream_replaced first, then no numeric retention decision
+//     under the old identity.
+//
+// Each gap comes before the first copy the read returns above accounted_seq, with first_seq that
+// copy's sequence, or L + 1 when it returns none.
+func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigConfig{})
+	roleSeq := r.writer.RoleCopy(catchuptest.CopyProject, "reviewer", 0)
+	var offset atomic.Int64
+	holdUntilGone := &sync.Map{}
+	r.start("a", 0, replicaConfig{
+		now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
+		hooks: catchup.Hooks{
+			RetentionTTL: retentionTTL,
+			Captured: func(ctx context.Context, request listenerwire.CatchupQueuedRequest, _ uint64) {
+				seq, ok := holdUntilGone.Load(request.Request.RequestID)
+				if !ok {
+					return
+				}
+				for !expired(ctx, r.js, seq.(uint64)) {
+					pause := time.NewTimer(50 * time.Millisecond)
+					select {
+					case <-pause.C:
+					case <-ctx.Done():
+						pause.Stop()
+						return
+					}
+				}
+			},
+		},
+		env: []string{
+			catchup.ClockSkewSetting + "=" + retentionSkew.String(),
+			catchup.ReadBoundSetting + "=" + retentionBound.String(),
+		},
+	})
+	newRow := func(t *testing.T, member int) retentionRow {
+		on := r.on(t)
+		ctx := newContext()
+		return retentionRow{t: t, r: on, ctx: ctx, c: on.client(member, ctx), holdUntilGone: holdUntilGone}
+	}
+	rows := []struct {
+		name string
+		run  func(row retentionRow)
+	}{
+		{"(a) a quiet context that keeps reading past the TTL", func(row retentionRow) {
+			row.mark(0)
+			copied := row.copy()
+			storedAt := time.Now()
+			cursor := uint64(0)
+			for time.Since(storedAt) < retentionTTL+2*time.Second {
+				result, frames := row.read(cursor)
+				row.noGap("a read of the quiet context", result)
+				if len(frames) > 0 {
+					cursor = frames[len(frames)-1].Sequence
+				}
+				row.mark(cursor)
+				testwait.Span(row.t, watermarkRefresh, "the quiet context reads at its own pace, as a library's heartbeat does")
+			}
+			row.gone(copied)
+			result, _ := row.read(cursor)
+			row.noGap("the quiet context's read after its last copy expired", result)
+		}},
+		{"(b) sequences of other mailboxes interleaved with its own", func(row retentionRow) {
+			row.mark(0)
+			other := newContext()
+			var own []uint64
+			for range 3 {
+				own = append(own, row.copy())
+				row.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: other, TTL: retentionCopyTTL})
+			}
+			result, frames := row.read(0)
+			if !slices.Equal(sequences(frames), own) {
+				row.t.Errorf("the read sent %v, want the context's own copies %v", sequences(frames), own)
+			}
+			row.noGap("a read among other mailboxes' sequences", result)
+		}},
+		{"(c) a copy that a rising floor excluded from the view", func(row retentionRow) {
+			row.mark(0)
+			var copies []uint64
+			for range 3 {
+				copies = append(copies, row.copy())
+			}
+			result, frames := row.read(copies[1])
+			if !slices.Equal(sequences(frames), copies[2:]) {
+				row.t.Errorf("the read from the risen floor %d sent %v, want %v", copies[1], sequences(frames), copies[2:])
+			}
+			row.noGap("a read whose floor excluded copies above its watermark", result)
+		}},
+		{"(d) a context away longer than the TTL", func(row retentionRow) {
+			mark := row.mark(0)
+			testwait.Span(row.t, retentionTTL+time.Second, "the context stays away longer than the TTL: its absence is the case")
+			copied := row.copy()
+			result, frames := row.read(0)
+			if !slices.Equal(sequences(frames), []uint64{copied}) {
+				row.t.Errorf("the read sent %v, want the copy written on the return %d", sequences(frames), copied)
+			}
+			row.retentionGap("the read of a context away longer than the TTL", result, frames, mark.TailSeq)
+		}},
+		{"(e) a mailbox whose unread copies all expired", func(row retentionRow) {
+			mark := row.mark(0)
+			var copies []uint64
+			for range 2 {
+				copies = append(copies, row.copy())
+			}
+			for _, seq := range copies {
+				row.gone(seq)
+			}
+			result, frames := row.read(0)
+			if len(frames) != 0 {
+				row.t.Errorf("the read sent %v, want none", sequences(frames))
+			}
+			row.retentionGap("the read of a mailbox whose unread copies all expired", result, frames, mark.TailSeq)
+		}},
+		{"(f) a copy that expires during the read", func(row retentionRow) {
+			mark := row.mark(0)
+			copied := row.copy()
+			// The read starts 11 seconds after the watermark, past the 6 the rule allows and before
+			// the copy's 14-second TTL ends, and is held at its capture until the copy has expired.
+			id := newRequestID()
+			row.holdUntilGone.Store(id, copied)
+			testwait.Span(row.t, 11*time.Second, "the read must start while the copy is still stored and past the watermark's bound: the time is the case")
+			result, frames := row.readAs(id, 0)
+			row.retentionGap("the read during which its copy expired", result, frames, mark.TailSeq)
+		}},
+	}
+	for _, phase := range []struct {
+		name   string
+		offset time.Duration
+	}{
+		{"on the servers' clock", 0},
+		{"(g) the catch-up clock S ahead of the servers", retentionSkew},
+		{"(g) the catch-up clock S behind the servers", -retentionSkew},
+	} {
+		offset.Store(int64(phase.offset))
+		t.Run(phase.name, func(t *testing.T) {
+			for i, row := range rows {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					row.run(newRow(t, i%3))
+				})
+			}
+			if phase.offset != 0 {
+				return
+			}
+			t.Run("kept role copy below expired session copies", func(t *testing.T) {
+				t.Parallel()
+				row := newRow(t, 1)
+				mark := row.mark(0)
+				var copies []uint64
+				for range 2 {
+					copies = append(copies, row.copy())
+				}
+				for _, seq := range copies {
+					row.gone(seq)
+				}
+				later := row.copy()
+				if first := row.r.streamInfo(native.MailboxStream).State.FirstSeq; first != roleSeq {
+					t.Fatalf("the stream's first sequence is %d, want the kept role copy's %d below the expired session copies", first, roleSeq)
+				}
+				result, frames := row.read(0)
+				if !slices.Equal(sequences(frames), []uint64{later}) {
+					t.Errorf("the read sent %v, want the later copy %d", sequences(frames), later)
+				}
+				row.retentionGap("the read after the session copies above the role copy expired", result, frames, mark.TailSeq)
+			})
+		})
+	}
+	offset.Store(0)
+	t.Run("(h) a restore between two reads", func(t *testing.T) {
+		row := newRow(t, 1)
+		row.mark(0)
+		restoredCopy := row.copy()
+		result, frames := row.read(0)
+		row.noGap("the read before the restore", result)
+		cursor := frames[len(frames)-1].Sequence
+		before := row.mark(cursor)
+		// A watermark the rule reads as long expired, under the identity before the restore: a
+		// numeric decision under it would report retention.
+		row.r.writer.Position(rigSession, row.ctx, native.NativePosition{
+			MailboxStreamID: before.MailboxStreamID,
+			MailboxSeq:      cursor,
+			AccountedSeq:    before.TailSeq,
+			AccountedAt:     before.TailAt.Add(-time.Hour),
+		})
+		row.r.writer.SetMailboxIdentity("identity-after-the-restore")
+		later := row.copy()
+		result, frames = row.read(cursor)
+		if result.MailboxStreamID != "identity-after-the-restore" {
+			t.Errorf("the read after the restore names the identity %q, want the restored stream's", result.MailboxStreamID)
+		}
+		if result.Gap == nil || result.Gap.Kind != native.GapKindStreamReplaced || result.Gap.FirstSeq != restoredCopy {
+			t.Errorf("the read after the restore reported the gap %+v, want stream_replaced from the first copy %d", result.Gap, restoredCopy)
+		}
+		if !slices.Equal(sequences(frames), []uint64{restoredCopy, later}) {
+			t.Errorf("the read after the restore sent %v, want every copy from the stream's first, %v", sequences(frames), []uint64{restoredCopy, later})
+		}
+		for _, f := range frames {
+			if f.MailboxStreamID != "identity-after-the-restore" {
+				t.Errorf("the frame of %d names the identity %q, want the restored stream's", f.Sequence, f.MailboxStreamID)
+			}
+		}
+	})
+}
+
+// A read that reaches its bound D ends: its answer says the read ended at its bound, names the
+// last frame it sent and its captured tail, and its reader is deleted; the library's next read goes
+// on from that last frame.
+func TestAReadThatReachesItsBoundEndsAndSaysSo(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	id := newRequestID()
+	var once sync.Once
+	r.start("a", 0, replicaConfig{
+		hooks: catchup.Hooks{Framed: func(ctx context.Context, request listenerwire.CatchupQueuedRequest, _ uint64) {
+			if request.Request.RequestID != id {
+				return
+			}
+			once.Do(func() { <-ctx.Done() })
+		}},
+		env: []string{catchup.ReadBoundSetting + "=1s"},
+	})
+	ctx := newContext()
+	var copies []uint64
+	for range 2 {
+		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
+	}
+	c := r.client(1, ctx)
+	c.send(own(id, 0))
+	answer, at := c.answerOf(id)
+	result := resultOf(t, "the read held past its bound", id, answer)
+	var sent []uint64
+	for _, f := range c.framesOf(id, at) {
+		sent = append(sent, f.frame.Sequence)
+	}
+	if !result.BoundEnded || result.LastFrameSeq != copies[0] || result.TailSeq != copies[1] || !slices.Equal(sent, copies[:1]) {
+		t.Errorf("the read held past its bound answered %+v after the frames %v, want bound_ended, the last frame %d and the tail %d after the first frame alone", result, sent, copies[0], copies[1])
+	}
+	if readers := r.readers(); len(readers) != 0 {
+		t.Errorf("ENVOY_MAILBOXES still holds the consumers %v after the read ended at its bound", readers)
+	}
+	next := c.catchUp(result.LastFrameSeq)
+	if !slices.Equal(next.handled, copies[1:]) {
+		t.Errorf("the next read handled %v, want %v", next.handled, copies[1:])
+	}
+}

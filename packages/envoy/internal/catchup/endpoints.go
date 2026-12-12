@@ -36,12 +36,12 @@ type answering[Req, Ans listenerwire.CatchupWireType] struct {
 // daemon's trusted read on envoy.catchup.v1.read.daemon.<token>, and the operator's replay on
 // envoy.catchup.v1.replay.operator.<identity>, neither of which the session account imports.
 //
-// This build serves the operation of none of them, so each answers every request of its own type
-// unavailable with the one-second retry (unavailable), and the library asks again: the queue's
-// tail check and catch-up read, the contexts' registration, follow, unfollow and retirement, the
-// dead letter, the sender budget's reserve and settle, the stored read, the daemon's read and the
-// replay.
-func endpoints() []endpoint {
+// The tail check (serveTail) and the catch-up request's store in the work queue (serveCatchup) are
+// served. Each other endpoint answers every request of its own type unavailable with the
+// one-second retry (unavailable), and the library asks again: the contexts' registration, follow,
+// unfollow and retirement, the dead letter, the sender budget's reserve and settle, the stored
+// read, the daemon's read and the replay.
+func (s *Service) endpoints() []endpoint {
 	tail := answering[listenerwire.CatchupTailRequest, listenerwire.CatchupTailAnswer]{
 		requestID: func(r listenerwire.CatchupTailRequest) string { return r.RequestID },
 		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupTailAnswer {
@@ -118,8 +118,8 @@ func endpoints() []endpoint {
 		return endpoint{name: string(verb), subject: native.CatchupPrefix + string(verb) + ".session.*.*", handle: handle}
 	}
 	return []endpoint{
-		session(listenerwire.CatchupVerbTail, handler(tail, unavailable(tail))),
-		session(listenerwire.CatchupVerbCatchup, handler(catchup, unavailable(catchup))),
+		session(listenerwire.CatchupVerbTail, handler(tail, s.serveTail)),
+		session(listenerwire.CatchupVerbCatchup, handler(catchup, s.serveCatchup)),
 		session(listenerwire.CatchupVerbRegister, handler(register, unavailable(register))),
 		session(listenerwire.CatchupVerbFollow, handler(follow, unavailable(follow))),
 		session(listenerwire.CatchupVerbUnfollow, handler(unfollow, unavailable(unfollow))),
@@ -144,18 +144,22 @@ func endpoints() []endpoint {
 // handler is the handler of an endpoint that answers as a says: it reads a request's body as Req,
 // refuses a body that does not decode as one (refuseBody), so a body of another type, a JetStream
 // acknowledgement forwarded into the store account among them, does nothing, and answers one that
-// does with serve's answer.
-func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve func(ctx context.Context, subject string, request Req) Ans) func(context.Context, micro.Request) error {
+// does with serve's answer, or answers nothing where serve reports none is owed.
+func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve func(ctx context.Context, req micro.Request, request Req) (Ans, bool)) func(context.Context, micro.Request) error {
 	return func(ctx context.Context, req micro.Request) error {
 		request, err := listenerwire.DecodeCatchup[Req](req.Data())
 		if err != nil {
 			return refuseBody(req, a)
 		}
-		answer, err := listenerwire.EncodeCatchup(serve(ctx, req.Subject(), request))
+		answer, owed := serve(ctx, req, request)
+		if !owed {
+			return nil
+		}
+		encoded, err := listenerwire.EncodeCatchup(answer)
 		if err != nil {
 			return err
 		}
-		return req.Respond(answer)
+		return req.Respond(encoded)
 	}
 }
 
@@ -180,10 +184,9 @@ func refuseBody[Req, Ans listenerwire.CatchupWireType](req micro.Request, a answ
 // unavailable answers every request with the unavailable refusal and its retry,
 // listenerwire.CatchupUnavailableRetryAfterMs, after which the library sends the request again:
 // the answer of an endpoint whose operation this build does not serve.
-func unavailable[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans]) func(context.Context, string, Req) Ans {
-	return func(_ context.Context, _ string, request Req) Ans {
-		retry := uint64(listenerwire.CatchupUnavailableRetryAfterMs)
-		return a.refused(a.requestID(request), &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry})
+func unavailable[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans]) func(context.Context, micro.Request, Req) (Ans, bool) {
+	return func(_ context.Context, _ micro.Request, request Req) (Ans, bool) {
+		return a.refused(a.requestID(request), unavailableRefusal()), true
 	}
 }
 

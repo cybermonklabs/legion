@@ -72,6 +72,9 @@ type Config struct {
 	Now func() time.Time
 	// Logger takes the service's lines; nil is slog.Default().
 	Logger *slog.Logger
+	// hooks are the points a test of this package watches or holds a replica's work at, which only
+	// the package's own tests set (export_test.go).
+	hooks hooks
 }
 
 // Service is one replica of the catch-up service. New makes it; Start dials its connections, waits
@@ -93,6 +96,35 @@ type Service struct {
 	handlers sync.WaitGroup
 	// inFlight is the same count, for the in-flight gauge.
 	inFlight atomic.Int64
+	// hooks are Config's.
+	hooks hooks
+	// retentionTTL is a session copy's TTL as the retention rule reads it: native.FanoutCopyTTL,
+	// or a test's shorter one (hooks.retentionTTL).
+	retentionTTL time.Duration
+	// readers holds one token for each request this replica runs, and for the one pull that waits
+	// for a request while a reader is free: at most maxReaders.
+	readers chan struct{}
+	// activeReaders counts the requests this replica runs now, for the active-reader gauge.
+	activeReaders atomic.Int64
+	// runs counts the queue's puller and each run it started, so Stop waits for every request to
+	// be answered or handed back before it drains the connections.
+	runs sync.WaitGroup
+	// answersGivenUp counts the answers not published within the minute after their reads, and
+	// copiesRefused the stored items the frame builder refused, which no frame carries.
+	answersGivenUp *metrics.Counter
+	copiesRefused  *metrics.Counter
+
+	// Start sets each of these before it serves the endpoints and starts the puller, and none
+	// changes after.
+	//
+	// ackWait is the queue durable's AckWait: a run keeps its request in progress every third of
+	// it.
+	ackWait time.Duration
+	// js is JetStream on the storage connection, and mailboxes and requests are the handles of
+	// ENVOY_MAILBOXES and of the queue's durable that Start read.
+	js        jetstream.JetStream
+	mailboxes jetstream.Stream
+	requests  jetstream.Consumer
 
 	mu       sync.Mutex
 	health   listenerwire.Health
@@ -120,16 +152,30 @@ func New(cfg Config) (*Service, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	retentionTTL := cfg.hooks.retentionTTL
+	if retentionTTL == 0 {
+		ttl, err := time.ParseDuration(native.FanoutCopyTTL)
+		if err != nil {
+			return nil, fmt.Errorf("read a session copy's TTL %q: %w", native.FanoutCopyTTL, err)
+		}
+		retentionTTL = ttl
+	}
 	s := &Service{
-		settings:  cfg.Settings,
-		now:       now,
-		logger:    logger,
-		registry:  metrics.New(),
-		stop:      make(chan struct{}),
-		startDone: make(chan struct{}),
-		health:    listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
+		settings:     cfg.Settings,
+		now:          now,
+		logger:       logger,
+		registry:     metrics.New(),
+		stop:         make(chan struct{}),
+		startDone:    make(chan struct{}),
+		hooks:        cfg.hooks,
+		retentionTTL: retentionTTL,
+		readers:      make(chan struct{}, maxReaders),
+		health:       listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 	}
 	s.registry.NewGaugeFunc("envoy_catchup_requests_in_flight", "Catch-up requests whose handler runs now.", s.inFlight.Load)
+	s.registry.NewGaugeFunc("envoy_catchup_active_readers", "Catch-up requests this replica runs now, at most 32.", s.activeReaders.Load)
+	s.answersGivenUp = s.registry.NewCounter("envoy_catchup_answers_given_up_total", "Catch-up answers not published within the minute after their reads, and given up.")
+	s.copiesRefused = s.registry.NewCounter("envoy_catchup_copies_refused_total", "Stored mailbox items the frame builder refused, which no catch-up frame carries.")
 	return s, nil
 }
 
@@ -141,13 +187,14 @@ func (r *startRefusal) Error() string { return r.err.Error() }
 func (r *startRefusal) Unwrap() error { return r.err }
 
 // Start dials the service's two connections, waits for both to connect and for each store the
-// service reads, then serves its endpoints, and returns nil once it does. Until then Health is
-// starting and names what it waits for: a connection, or a store that does not exist yet or whose
-// read failed, which it reads again every second. No wait gives up, since the stores are their
-// owners' to make. It refuses to start, with an error naming what it refused, a queue durable whose
-// AckWait is longer than 10 seconds, and a Settings.PageBytes below the page budget of one source
-// at the deployed source limit; Health is unhealthy after a refusal. ctx bounds the start, and so
-// does Stop. A service starts once.
+// service reads, then serves its endpoints and starts taking requests from the queue's durable
+// (pull), and returns nil once it does. Until then Health is starting and names what it waits for:
+// a connection, or a store that does not exist yet or whose read failed, which it reads again
+// every second. No wait gives up, since the stores are their owners' to make. It refuses to start,
+// with an error naming what it refused, a queue durable whose AckWait is longer than 10 seconds,
+// and a Settings.PageBytes below the page budget of one source at the deployed source limit;
+// Health is unhealthy after a refusal. ctx bounds the start, and so does Stop. A service starts
+// once.
 func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.started {
@@ -195,10 +242,21 @@ func (s *Service) start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("open JetStream on the storage connection: %w", err)
 	}
+	s.js = js
 	if err := s.awaitStores(ctx, js, store); err != nil {
 		return err
 	}
-	return s.serveEndpoints(ctx, answer)
+	if err := s.serveEndpoints(ctx, answer); err != nil {
+		return err
+	}
+	// The puller's context is the stop's alone, not the start's, which ends as Start returns.
+	pulling, stopPulling := serviceboot.FromStop(context.Background(), s.stop)
+	s.runs.Add(1)
+	go func() {
+		defer stopPulling()
+		s.pull(pulling, s.requests)
+	}()
+	return nil
 }
 
 // dial is a connection to Settings.NATSURLs as the identity whose user nkey seed the file at path
@@ -249,10 +307,12 @@ type storeRead struct {
 }
 
 // awaitStores reads each store the service uses on js, in order, waiting for each until it exists:
-// ENVOY_MAILBOXES; ENVOY_NOTIFICATIONS, whose source limit sets the stored-read page bound
-// (takePageBytes); ENVOY_CATCHUP_REQUESTS and its durable, whose AckWait is at most maxAckWait;
-// and the buckets envoy_transfers, envoy_session_positions and envoy_sender_budget. store is the
-// connection js runs on, whose server's max_payload is the source limit of a stream that sets none.
+// ENVOY_MAILBOXES, whose handle every capture reads; ENVOY_NOTIFICATIONS, whose source limit sets
+// the stored-read page bound (takePageBytes); ENVOY_CATCHUP_REQUESTS and its durable, whose
+// handle the puller pulls and whose AckWait, at most maxAckWait, paces each run's in-progress
+// acknowledgements; and the buckets envoy_transfers, envoy_session_positions and
+// envoy_sender_budget. store is the connection js runs on, whose server's max_payload is the
+// source limit of a stream that sets none.
 func (s *Service) awaitStores(ctx context.Context, js jetstream.JetStream, store *nats.Conn) error {
 	stream := func(name string) func(context.Context) error {
 		return func(ctx context.Context) error {
@@ -267,7 +327,14 @@ func (s *Service) awaitStores(ctx context.Context, js jetstream.JetStream, store
 		}
 	}
 	reads := []storeRead{
-		{"stream " + native.MailboxStream, stream(native.MailboxStream)},
+		{"stream " + native.MailboxStream, func(ctx context.Context) error {
+			mailboxes, err := js.Stream(ctx, native.MailboxStream)
+			if err != nil {
+				return err
+			}
+			s.mailboxes = mailboxes
+			return nil
+		}},
 		{"stream " + bus.Stream, func(ctx context.Context) error {
 			notifications, err := js.Stream(ctx, bus.Stream)
 			if err != nil {
@@ -285,6 +352,7 @@ func (s *Service) awaitStores(ctx context.Context, js jetstream.JetStream, store
 				return &startRefusal{fmt.Errorf("the durable %s of stream %s has AckWait %s, longer than %s: a replica acknowledges its progress every third of AckWait, so another replica would take a stopped replica's request later than the service's bound allows",
 					topology.CatchupRequestsDurable, topology.CatchupRequestsStream, wait, maxAckWait)}
 			}
+			s.requests, s.ackWait = durable, durable.CachedInfo().Config.AckWait
 			return nil
 		}},
 		{"bucket " + native.TransfersBucket, bucket(native.TransfersBucket)},
@@ -375,7 +443,7 @@ func (s *Service) serveEndpoints(ctx context.Context, answer *nats.Conn) error {
 	s.mu.Lock()
 	s.service = service
 	s.mu.Unlock()
-	served := endpoints()
+	served := s.endpoints()
 	for _, e := range served {
 		if err := service.AddEndpoint(e.name, s.serve(e), micro.WithEndpointSubject(e.subject)); err != nil {
 			return fmt.Errorf("add the endpoint %s on %s: %w", e.name, e.subject, err)
@@ -450,11 +518,12 @@ func (s *Service) Handler() http.Handler {
 	return mux
 }
 
-// Stop drains the service: it reports that it stops, closes the stop channel, so Start and every
-// request's waits end at once, and waits for Start to return; then it stops the endpoints, so no
-// new request reaches a handler, waits for each request's handler to answer, and drains both
-// connections. ctx bounds it: at ctx's end it closes both connections and returns ctx's error. A
-// second Stop waits for the requests the first left running.
+// Stop drains the service: it reports that it stops, closes the stop channel, so Start, every
+// request's waits, the queue's puller and every run end at once, and waits for Start to return; then
+// it stops the endpoints, so no new request reaches a handler, waits for each request's handler to
+// answer and for each run to acknowledge its request or hand it back to the durable, and drains
+// both connections. ctx bounds it: at ctx's end it closes both connections and returns ctx's error.
+// A second Stop waits for the requests the first left running.
 func (s *Service) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.stopping {
@@ -484,6 +553,7 @@ func (s *Service) Stop(ctx context.Context) error {
 	answered := make(chan struct{})
 	go func() {
 		s.handlers.Wait()
+		s.runs.Wait()
 		close(answered)
 	}()
 	select {
