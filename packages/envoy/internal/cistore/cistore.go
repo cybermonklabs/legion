@@ -2128,7 +2128,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, appl
 		if err != nil {
 			// A replica behind the first mark can look like receipt loss. Confirm a
 			// history or size refusal with the leader before stopping the episode.
-			if !fromLeader && (errors.Is(err, errPublicationHistory) || errors.Is(err, bus.ErrTooLarge)) {
+			if false {
 				fromLeader = true
 				continue
 			}
