@@ -265,6 +265,11 @@ type Deps struct {
 	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under the test hooks), so a send to a session that
 	// is gone settles without sleeping the production window.
 	ListenerTakeoverWindow time.Duration
+	// DefineBound replaces how long one Define may run (DefineBound, definitions.go). Zero keeps
+	// 150 seconds; a deployment leaves it zero, and only a test process sets a shorter one
+	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
+	// Define the database holds sees Dispatch end it without sleeping the production bound.
+	DefineBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -332,11 +337,12 @@ type Deps struct {
 	AgentCallHook AgentCallHook
 	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
 	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
-	// earlier event of its comment's owner still owes a send its session may take
+	// earlier event of its comment's owner still owes a send its recipient may take
 	// (model.MentionCopyHolderSQL, deliverResolvedCommentMention), the order the outbox keeps for its
-	// own sends. With no outbox no event is ever sent, so there is no order to keep with them and
-	// the wait would never end: the send goes at once, as it does in every test of this package
-	// that runs no outbox.
+	// own sends; the recipient is the session the send goes to, or, for a send to a role no live
+	// session holds, the role it is published for (mentionCopyRecipientOf). With no outbox no event
+	// is ever sent, so there is no order to keep with them and the wait would never end: the send
+	// goes at once, as it does in every test of this package that runs no outbox.
 	OutboxPublishes bool
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
@@ -470,14 +476,17 @@ type DepsInput struct {
 	// the listener's audience (cmd/dispatch: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
 	// reads and presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
 	// EnvoyToken. It is the one credential the listener takes a send's source dispatch and role
-	// mark from.
+	// mark, and the post a role publish delivers, from.
 	EnvoyAccountTokenFile string
 	// EnvoyGoogleAudience is the audience of the identity token the metadata server mints for
 	// Dispatch's Google Cloud machine (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE), which every
 	// listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); empty presents none.
 	// With neither it nor EnvoyAccountTokenFile, Dispatch presents no identity and refuses every
-	// send (envoy.ErrNoListenerIdentity), since every send carries the source dispatch, which the
-	// listener takes from Dispatch's identity alone.
+	// send and every publish for a role (envoy.ErrNoListenerIdentity): every send carries the
+	// source dispatch, which the listener takes from Dispatch's identity alone, and a publish for a
+	// role no live session holds whose project answers carries that source and the post it
+	// delivers, so the listener keeps it and tells Dispatch the end of its copy's hour
+	// (publishForRole).
 	EnvoyGoogleAudience string
 	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
 	// a test exercising a receipt timeout sets a short one rather than waiting that out.
@@ -566,6 +575,8 @@ type DepsInput struct {
 	// ListenerTakeoverWindow replaces the twelve-second listener take-over window; see
 	// Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
+	// DefineBound replaces the 150-second bound of one Define; see Deps.DefineBound.
+	DefineBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace the five-second stall threshold and the
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
@@ -717,6 +728,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		StreamHeartbeat:          heartbeat,
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
+		DefineBound:              input.DefineBound,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
@@ -2902,8 +2914,9 @@ func refuseUndeclared(undeclared []string) error {
 
 // readJSONBody decodes r's body, at most limit bytes of it, into value and returns the bytes it
 // read, for the caller to judge the members value does not declare by. A body past limit is
-// tooLarge, the 413 the route answers one with. A string the body holds anywhere that carries
-// U+0000 is refused (unstorableJSON).
+// tooLarge, the 413 the route answers one with. Once readJSONBodyAllowingNUL has decoded and
+// checked the body, an issue write's dependency list included, unstorableJSON refuses a U+0000
+// in any string.
 func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) ([]byte, error) {
 	body, err := readJSONBodyAllowingNUL(r, value, limit, tooLarge)
 	if err != nil {
@@ -2921,7 +2934,9 @@ func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) (
 // since both rows' bodies say TextChecked), the inline one refusing its text's U+0000 as the
 // upload refuses its content's (postMarkdownRoundTrip) and the file one its bytes' as the upload
 // refuses its file part's (documentTextRefusal). Each of the four ignores a U+0000 in a member its
-// body does not declare.
+// body does not declare. A body that checks its own members (validateJSONBody: an issue write's
+// dependency list) checks them once its first JSON value decodes and before bytes after that value
+// are refused, as the decode's own type faults are.
 func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *apiError) ([]byte, error) {
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
 		return nil, refusal
@@ -2934,12 +2949,24 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 		if errors.As(err, &maxBytes) {
 			return nil, tooLarge
 		}
-		return nil, errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
+		if refusal := dependencyFaultFirst(value, read.Bytes(), err); refusal != nil {
+			return nil, refusal
+		}
+		return nil, invalidJSONBody(err)
+	}
+	if checked, ok := value.(interface{ validateJSONBody([]byte) error }); ok {
+		if err := checked.validateJSONBody(read.Bytes()); err != nil {
+			return nil, err
+		}
 	}
 	if decoder.More() {
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
 	return read.Bytes(), nil
+}
+
+func invalidJSONBody(err error) error {
+	return errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 }
 
 // WriteJSON writes body as the JSON response with the given status.
@@ -3071,11 +3098,12 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 	return appended, err
 }
 
-// publish hands each event to the broker and then stores the display trees of the stored texts
-// their payloads carry (storeEventDisplayTrees). ctx is the caller's own: a route's request
-// context, which by here has committed and holds no connection of the pool, or a background
-// writer's. A caller that publishes while its transaction is still open stores nothing, and loses
-// no tree by it: such an event carries a text its own write already stored.
+// publish hands each event to the broker and then the store of the display trees of the stored
+// texts their payloads carry to the server's background work (storeEventDisplayTrees). ctx is the
+// caller's own: a route's request context, which by here has committed and holds no connection of
+// the pool, or a background writer's. A caller that publishes while its transaction is still open
+// stores nothing, and loses no tree by it: such an event carries a text its own write already
+// stored.
 func (s *server) publish(ctx context.Context, committed ...model.Event) {
 	for _, event := range committed {
 		s.deps.Events.Publish(event)

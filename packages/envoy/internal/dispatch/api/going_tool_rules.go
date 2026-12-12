@@ -106,11 +106,12 @@ func goingDocumentOwnerKept(call goingRuleCall, requireArtifact, alwaysRequireAr
 const (
 	goingOwnerRule = "Exactly one of issue and project is required; with project, artifact names the document."
 
-	goingIssueUpdateFieldsRule = "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after."
-	goingIssueUpdateDoneRule   = "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note"
-	goingIssueUpdateReasonRule = "reason goes only with status done"
-	goingIssueUpdateLabelsRule = "labels_add goes without labels: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone."
-	goingIssueUpdateFenceRule  = "expected_sequence goes without reason and without status done: a close posts its reason on the issue as a message before the close is sent, and that message moves the issue's last event sequence, so a fenced close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue."
+	goingIssueUpdateFieldsRule     = "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, blocked_by, advances, components, repo, due_date, before, or after."
+	goingIssueUpdateDoneRule       = "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note"
+	goingIssueUpdateReasonRule     = "reason goes only with status done"
+	goingIssueUpdateLabelsRule     = "labels_add goes without labels: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone."
+	goingIssueUpdateFenceRule      = "expected_sequence goes without reason and without status done: a close posts its reason on the issue as a message before the close is sent, and that message moves the issue's last event sequence, so a fenced close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue."
+	goingIssueUpdateRemoveLinkRule = "remove_external_link goes without external_links, reason and status done: the removal writes the links of the command's own read less one URL, fenced on that read's sequence, so it names no links to add or clear, and a close posts its reason first, which moves that sequence. Send those in a call of their own."
 
 	goingCommentTurnRule          = "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn."
 	goingCommentMentionMax        = 10
@@ -302,8 +303,9 @@ var goingStatusOptions = []string{optionIncludeChildren, optionUnlinkChildren, o
 
 // goingStatusOptionsPatchFields are the fields of dispatch_issue_update the status change route
 // does not take, so no option goes with one of them (ISSUE_UPDATE_PATCH_FIELDS).
-var goingStatusOptionsPatchFields = []string{"title", "labels", "labels_add", "priority", "assignee", "external_links", "route",
-	"parent", "blocked_by", "advances", "advances_revision", "components", "repo", "due_date", "before", "after"}
+var goingStatusOptionsPatchFields = []string{"title", "labels", "labels_add", "priority", "assignee", "external_links",
+	"remove_external_link", "route", "parent", "blocked_by", "advances", "advances_revision", "components", "repo", "due_date",
+	"before", "after"}
 
 // The refusals of the options' parts that need no list of fields, as the spec words them.
 const (
@@ -378,17 +380,21 @@ func goingIssueReasonProblem(call goingRuleCall) string {
 // goingIssueUpdateProblem is dispatch_issue_update's rule (`issueUpdateProblem`): a reason goes
 // with status done and with nothing else; expected_sequence goes without reason and without status
 // done, since a close posts its reason as a message, which moves the sequence, before the close is
-// sent; labels and labels_add never go together, as the route refuses both (400 LABELS_INPUT); an
-// option of the status change goes with status alone (goingStatusOptionsProblem); and the update
-// names at least one field to change. It names every part of the reason's, the fence's, the
-// labels' and the options' rules the call broke, joined by one space, so its caller fixes them all
-// and calls once. The field part is read only when the call keeps those four: a call refused for
-// its reason is never told it names no field.
+// sent; labels and labels_add never go together, as the route refuses both (400 LABELS_INPUT);
+// remove_external_link goes without external_links and without a close, since the command's
+// removal is fenced on its own read; an option of the status change goes with status alone
+// (goingStatusOptionsProblem); and the update names at least one field to change. It names every
+// part of the reason's, the fence's, the labels', the removal's and the options' rules the call
+// broke, joined by one space, so its caller fixes them all and calls once. The field part is read
+// only when the call keeps those five: a call refused for its reason is never told it names no
+// field.
 func goingIssueUpdateProblem(call goingRuleCall, _ string) string {
 	broken := goingBrokenParts(
 		goingIssueReasonProblem(call),
 		goingIfBroken(!call.has("expected_sequence") || (!call.has("reason") && call["status"] != "done"), goingIssueUpdateFenceRule),
 		goingIfBroken(!(call.has("labels") && call.has("labels_add")), goingIssueUpdateLabelsRule),
+		goingIfBroken(!call.has("remove_external_link") ||
+			(!call.has("external_links") && !call.has("reason") && call["status"] != "done"), goingIssueUpdateRemoveLinkRule),
 		goingStatusOptionsProblem(call),
 	)
 	if broken != "" {
@@ -398,7 +404,7 @@ func goingIssueUpdateProblem(call goingRuleCall, _ string) string {
 	components, _ := call["components"].(map[string]any)
 	changes := call.isText("status") || call.isText("title") || call.isList("labels") || call.isList("labels_add") || numbered ||
 		(call.has("priority") && call["priority"] == nil) || call.isText("assignee") ||
-		(call.has("assignee") && call["assignee"] == nil) || call.isList("external_links") || call.isText("route") ||
+		(call.has("assignee") && call["assignee"] == nil) || call.isList("external_links") || call.isText("remove_external_link") || call.isText("route") ||
 		call.isText("parent") || (call.has("parent") && call["parent"] == nil) || call.isList("blocked_by") || call.isList("advances") || components != nil ||
 		call.isText("repo") || call.isText("due_date") || (call.has("due_date") && call["due_date"] == nil) ||
 		call.isText("before") || call.isText("after")
