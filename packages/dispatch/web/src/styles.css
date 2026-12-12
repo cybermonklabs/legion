@@ -1135,14 +1135,19 @@ html:has([data-issue-page])
   padding-left: clamp(0px, calc((100% - 0.375em - 20ch) * 1000), 0.375em);
 }
 
-/* A decision block's frame indents its content by its left border and padding (`border-l-4` and
-   `px-4`, `askBlockShell` in `features/doc/typed-block-drawing.ts`), 4px and 1rem. Where the box
-   that holds the frame leaves less than that and twenty characters, the frame steps back over
-   both as the library's quote does, so its content starts where the content of the level that
-   holds it starts, and its accent lies over that level's own indent. The percentage is of the
-   holder's content box. The rule is unlayered, so it outranks the frame's utilities. */
+/* A decision block's frame takes its content in by its borders and padding (`border border-l-4
+   px-4`, `askBlockShell` in `features/doc/typed-block-drawing.ts`): 4px and 1rem at its left,
+   1rem and 1px at its right. Where the box that holds the frame leaves less than those and twenty
+   characters, the frame steps back over its left border and padding as the library's quote does,
+   so its content starts where the content of the level that holds it starts, and its accent lies
+   over that level's own indent. It also gives up its right padding and lets its 1px right border
+   stand past the holder's edge, so its content takes the holder's whole width, which the levels
+   above leave at twenty characters or more. The percentages are of the holder's content box. The
+   rule is unlayered, so it outranks the frame's utilities. */
 .dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {
-  margin-left: clamp(calc(-4px - 1rem), calc((100% - 4px - 1rem - 20ch) * 1000), 0px);
+  margin-left: clamp(calc(-4px - 1rem), calc((100% - 5px - 2rem - 20ch) * 1000), 0px);
+  margin-right: clamp(-1px, calc((100% - 5px - 2rem - 20ch) * 1000), 0px);
+  padding-right: clamp(0px, calc(1rem + (100% - 5px - 2rem - 20ch) * 1000), 1rem);
 }
 
 /* A document's own headings are content, not the page's identity. `@legion/proof-editor` sizes
