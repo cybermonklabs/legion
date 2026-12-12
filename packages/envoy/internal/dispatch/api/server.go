@@ -118,10 +118,11 @@ type Deps struct {
 	// request writes is read as the reference its page names.
 	Origins text.Origins
 	Docs    docs.API
-	// WhoamiOrigins is the server's origins as GET /api/v1/whoami names them: the router's one
-	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
-	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
-	// is built from. nil, where neither list is set or no router built the API, names none.
+	// WhoamiOrigins is the server's origins as GET /api/v1/whoami and GET /api/v2/me name them: the
+	// router's one origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami
+	// names, so the dispatch command reads the list the page reads and the API keeps no copy of the
+	// settings it is built from. nil, where neither list is set or no router built the API, names
+	// none.
 	WhoamiOrigins []string
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
@@ -166,9 +167,10 @@ type Deps struct {
 	Attributor *delivery.Attributor
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
-	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
-	// the removal of a queue's tail for these repositories alone, with the effective cap: 0 unless
-	// the recorded base-branch required checks include merge-window.
+	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail and GET
+	// /api/v2/repositories/{owner}/{repo}/merge-window-tail plan the removal of a queue's tail for
+	// these repositories alone, with the effective cap: 0 unless the recorded base-branch required
+	// checks include merge-window.
 	MergeWindowRepos     []string
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	// ConflictWorker is shared with the merge window; repository reads use its same protocol and bound.
@@ -377,7 +379,7 @@ type Deps struct {
 	// /api/v2 thread and Inbox marks - judges it against Clock's now plus agentStateCutoffSkew
 	// (parseAgentStateCutoff). A Define use (recordDefineUse) and a Rewrite request's
 	// writing_check_events row (recordWritingCheck) are dated at Clock's now, whose UTC day a
-	// reader of those records counts them on. GET /api/v1/merge-window/repos/{owner}/{name}/tail
+	// reader of those records counts them on. The merge window's tail read of both versions
 	// makes its plan at Clock's now, which the window's bounds on its reads of GitHub and of the
 	// queue are judged from (delivery.ReadWindowTail). Nil, which every deployment leaves it, is
 	// clock.Real(), for a server Register builds and for one built directly alike
@@ -411,8 +413,8 @@ type DepsInput struct {
 	// former address keeps its target. Which address a request is answered at is the router's.
 	ServedOrigins []string
 	FormerOrigins []string
-	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami names; see
-	// Deps.WhoamiOrigins.
+	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami and GET /api/v2/me name;
+	// see Deps.WhoamiOrigins.
 	WhoamiOrigins []string
 	EnvoyURL      string
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
@@ -775,10 +777,12 @@ type RouteMux interface {
 // and GET /ws/live, answers a read-only token 403 READ_ONLY_TOKEN. A read-only token that carries a
 // cut is answered as of its cut on every row of kind answers (asOfGate); GET /api/v1/whoami and
 // GET /api/v2/me name its cut, and caller-introspection routes answer with no cut. Every other
-// read and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither
-// ResultsScope (routeDecl.ResultsScope), which no /api/v2 row states, nor CallerIntrospection
-// answers a results token 403 RESULTS_ONLY_TOKEN.
-// These refusals come before anything else the route does (refuseLimitedToken).
+// read and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. The results list stamps ResultsScope
+// on each /api/v1 route whose file declares it and on its /api/v2 successor (results_policy.go).
+// Every route that states neither ResultsScope nor CallerIntrospection answers a results token
+// 403 RESULTS_ONLY_TOKEN. These refusals precede every other route layer (refuseLimitedToken).
+// On a /api/v2 results write, gateResultsScope refuses every other credential before the body is
+// read or an Idempotency-Key is handled.
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
@@ -1103,9 +1107,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	// The route table carries both lists and the introspection routes the server will mount.
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
-	// refused a table it does not map onto; the refusal's wording is read from those rows.
-	s.resultsRefusal = resultsOnlyRefusal(routes)
+	// refused a table it does not map onto; the refusal's wording is read from those rows. The
+	// results list was compiled the same way (applyResultsPolicy, results_policy.go).
 	s.approveRefusal = approveOnlyRefusalFor(routes)
+	s.resultsRefusal = resultsOnlyRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(routes, version)
 		if err != nil {
@@ -1214,6 +1219,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
 		handler = s.readV2Body(decoder, handler)
 	}
+	// Inside the project check and outside the decoder, so a credential that may write no result
+	// is refused before the body is read and before the keyed layer, and a results token of
+	// another project's path has already been refused 403 PROJECT_SCOPE (results_policy.go). Every
+	// row but a /api/v2 row the results list names is returned unwrapped.
+	handler = s.gateResultsScope(route, handler)
 	if route.Method != http.MethodGet {
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
@@ -1251,6 +1261,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler = s.resolveIDPrefixes(route, handler)
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
+		// Just behind the decoder's query layer, so a request at a cut whose decoded query names
+		// an element the row refuses at a cut is answered 400 AS_OF_NOT_SERVED before any lookup
+		// (refuseCutElements).
+		handler = refuseCutElements(route, decoder, handler)
 		// Just inside the route's scope gate, so a query key the route does not declare is
 		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
 		handler = s.readV2Query(decoder, handler)
@@ -2028,8 +2042,9 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // routes are the exception (routeRow.CallerIntrospection). register wraps every route
 // of the table in it, both versions' alike, with the mounted route, which carries all three: its
 // read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
-// a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
-// which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
+// a results token may call it (apiRoute.ResultsScope, which applyResultsPolicy stamps on each
+// /api/v1 route whose file states routeDecl.ResultsScope and on the /api/v2 route each has as its
+// Successor) and whether an approve-only token may (apiRoute.ApproveOnly, which
 // applyApprovePolicy stamps); and GET /ws/live with the zero route, which the gate names GET
 // /ws/live (liveSocketRoute) and which classes nothing as a read and states neither. It reads
 // every credential that can be limited:
@@ -2071,8 +2086,8 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
 // reads, and the results and approve refusals' messages are the routes each list names, in words
-// (server.resultsRefusal, built by resultsOnlyRefusal, and server.approveRefusal, which names
-// both versions' routes), followed by the mounted caller-introspection routes.
+// (server.resultsRefusal and server.approveRefusal, which each name both versions' routes),
+// followed by the mounted caller-introspection routes.
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
 	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
@@ -2139,23 +2154,6 @@ func writeCredentialNeedsBrowser(w http.ResponseWriter, r *http.Request) {
 func resultsOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ResultsOnly
-}
-
-// resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
-// the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
-// then method), followed by the mounted caller-introspection routes (callerIntrospectionRefusalSuffix).
-// It is built once from the rows the server mounts (register), so it names every such route a
-// running Dispatch mounts, and no other. Only a route file states ResultsScope, so every route
-// of the results list is a /api/v1 route.
-func resultsOnlyRefusal(routes []apiRoute) string {
-	var listed []string
-	for _, route := range routes {
-		if route.ResultsScope {
-			listed = append(listed, route.Method+" "+route.Pattern)
-		}
-	}
-	return "this request's credential is a results token, which may call only the routes Dispatch's results list names (" +
-		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
 // callerIntrospectionRefusalSuffix is the end of both limited-token messages: the
@@ -2233,16 +2231,21 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // A caller whose credential carries a cut (model.Credential.Cut) reads at that cut, whatever
 // as_of it sends, so the layer reads no as_of for it: on a row that answers as_of it runs next
 // under the token's cut (serveAtCut), as it runs next under an as_of below, and on every other
-// row it runs next without a cut. The limited-token gate has already refused such a caller every
-// row but whoami, GET /api/v2/me, the rows that answer as_of and caller-introspection routes.
-// The caller is already resolved: only a broker-issued token carries a cut, and decideBrokerToken
-// resolves it before the limited-token gate.
+// row it runs next without a cut. On a row of kind answers whose query the decoder reads
+// (apiRoute.decoded), it takes each pair that names as_of out of the request's query first, a
+// pair that does not decode among them, so the decoder reads no as_of of that request, as /api/v1
+// reads none. The limited-token gate has already refused such a caller every row but whoami, GET
+// /api/v2/me, the rows that answer as_of and caller-introspection routes. The caller is already
+// resolved: only a broker-issued token carries a cut, and decideBrokerToken resolves it before
+// the limited-token gate.
 //
-// A row whose query the decoder reads (apiRoute.decoded: a /api/v2 row outside the INFRA-979
-// tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,
-// which answered no read at a past time (dispatch://INFRA-4071/spec R2). So the layer reads no
-// as_of of such a row's query, and the decoder refuses one 400 QUERY_KEY_UNKNOWN as it refuses
-// every key the row does not declare (R4). For every other caller on every other row:
+// A row whose query the decoder reads and that does not answer as_of declares its query keys, and
+// as_of is none of them, so the layer reads no as_of of such a row's query, and the decoder
+// refuses one 400 QUERY_KEY_UNKNOWN as it refuses every key the row does not declare (R4). A row
+// of kind answers whose query the decoder reads declares as_of,
+// and the layer reads it as below before the decoder, which would refuse an as_of sent twice, or a
+// query whose as_of pair does not decode, 400 INVALID_QUERY; the decoder then reads the as_of that
+// is left, a cut this layer has read. For every other caller on every other row:
 //
 //   - A request sends as_of when a pair of its query names as_of: the pair's key, as sent or
 //     decoded, is as_of. That holds for a pair that url.ParseQuery cannot decode, which it and
@@ -2278,14 +2281,21 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 	notServed := asOfParameter + ": " + name + " holds no history; it answers the present only"
 	return func(w http.ResponseWriter, r *http.Request) {
 		if credential := readOnlyCredential(r.Context()); credential != nil && !credential.Cut.IsZero() {
-			if answers {
-				serveAtCut(w, r, name, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
+			if !answers {
+				next(w, r)
 				return
 			}
-			next(w, r)
+			if queryDecoded && queryNamesAsOf(r.URL.RawQuery) {
+				kept := r.WithContext(r.Context())
+				stripped := *r.URL
+				stripped.RawQuery = queryWithoutAsOf(r.URL.RawQuery)
+				kept.URL = &stripped
+				r = kept
+			}
+			serveAtCut(w, r, name, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
 			return
 		}
-		if queryDecoded {
+		if queryDecoded && !answers {
 			next(w, r)
 			return
 		}
@@ -2363,6 +2373,51 @@ func queryNamesAsOf(raw string) bool {
 		}
 	}
 	return false
+}
+
+// queryWithoutAsOf is raw, a raw query, with each pair that names as_of taken out, as
+// queryNamesAsOf reads a pair: a pair whose key, or one of whose parts between its semicolons, names
+// as_of goes whole. Every other pair stays as it was sent.
+func queryWithoutAsOf(raw string) string {
+	var kept []string
+	for pair := range strings.SplitSeq(raw, "&") {
+		if !queryNamesAsOf(pair) {
+			kept = append(kept, pair)
+		}
+	}
+	return strings.Join(kept, "&")
+}
+
+// refuseCutElements is the layer just behind the decoder's query layer (readV2Query) on a row of
+// kind answers whose read class refuses elements of its query at a cut (readEntry.Refuses): a
+// request at a cut, from as_of or from a read-only token's cut (asOfGate), whose decoded query,
+// its defaults applied, holds one of them is answered 400 AS_OF_NOT_SERVED naming the element, and
+// next does not run. A request at no cut, and every request to every other row, runs next. Its
+// message is the same for a cut of either source, so a token's cut reads as its as_of does.
+func refuseCutElements(route apiRoute, decoder *v2Decoder, next http.HandlerFunc) http.HandlerFunc {
+	if route.Read.AsOf != asOfAnswers || len(route.Read.Refuses) == 0 {
+		return next
+	}
+	elements, err := compileCutElements(decoder.query, route.Read.Refuses)
+	if err != nil {
+		// readClassRefusals refuses such a table before register mounts it: this is a test's
+		// made-up row.
+		panic(fmt.Sprintf("%s %s: %v", route.Method, route.Pattern, err))
+	}
+	name := route.Method + " " + route.Pattern
+	return func(w http.ResponseWriter, r *http.Request) {
+		decoded, read := decodedV2(r)
+		if _, atCut := asof.CutFrom(r.Context()); atCut && read {
+			for _, element := range elements {
+				if element.holds(decoded) {
+					writeError(w, r, apicode.AsOfNotServed, asOfParameter+": at a cut "+name+" does not answer a query that names "+
+						element.text+": the records at the cut do not give its answer")
+					return
+				}
+			}
+		}
+		next(w, r)
+	}
 }
 
 // actingPerson answers the person a request acts for, on a route gateRouteScopes has already

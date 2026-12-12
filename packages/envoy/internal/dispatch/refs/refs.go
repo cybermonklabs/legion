@@ -954,6 +954,7 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 		select e.to_kind, e.to_id,
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
 		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
+		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id),
 		       coalesce(v.number, 0), coalesce(v.named, false), v.summary, coalesce(v.authors, '[]'::jsonb), coalesce(v.created_at, timestamptz 'epoch'), `+model.VersionSize+`, v.mime, v.sha256
 		from graph_edges e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
@@ -994,6 +995,7 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 			&artifact.Primary,
 			&createdBy,
 			&artifact.CreatedAt,
+			&artifact.Retired,
 			&version.Number,
 			&version.Named,
 			&version.Summary,

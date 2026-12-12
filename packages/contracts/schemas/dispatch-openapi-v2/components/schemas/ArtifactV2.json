@@ -12,7 +12,7 @@
     },
     "blocks": {
       "items": {
-        "$ref": "#/components/schemas/ArtifactBlock"
+        "$ref": "#/components/schemas/ArtifactBlockV2"
       },
       "type": "array"
     },
@@ -81,6 +81,9 @@
     },
     "ref_key": {
       "type": "string"
+    },
+    "retired": {
+      "type": "boolean"
     },
     "role": {
       "type": "string"

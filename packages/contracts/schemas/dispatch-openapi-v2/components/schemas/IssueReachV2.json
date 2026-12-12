@@ -40,13 +40,5 @@
       ]
     }
   },
-  "required": [
-    "route_status",
-    "route_holder",
-    "route_status_reason",
-    "holder_state",
-    "last_seen",
-    "takeable_at"
-  ],
   "type": "object"
 }

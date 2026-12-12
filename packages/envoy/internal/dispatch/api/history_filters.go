@@ -28,31 +28,84 @@ type myHistoryQuery struct {
 	Until string `query:"until"`
 }
 
+// historyV2Query is the decoded selection shared by caller answers and reviews.
+type historyV2Query struct {
+	pageQuery
+	Project      []string   `query:"project"`
+	Root         string     `query:"root"`
+	ThroughToken *bool      `query:"through_token"`
+	TokenName    *string    `query:"token_name"`
+	From         *time.Time `query:"from"`
+	To           *time.Time `query:"to"`
+}
+
+const historyV2Description = "project is repeatable and matches any named project, including standalone project documents. " +
+	"No project is selected by default. root selects an issue and every descendant, including their documents. " +
+	"The returned root is the root of the whole issue tree, even when the filter starts at an intermediate issue. " +
+	"A standalone project document has no issue-tree root. Unknown projects, roots and token names match no rows. " +
+	"through_token=true selects a recorded act, and false selects no recorded act. " +
+	"token_name independently matches the exact recorded token name, including a token named true or false. " +
+	"from and to are RFC 3339 bounds on the recorded write time, inclusive below and exclusive above. " +
+	"Nanosecond bounds preserve the requested interval over stored microsecond instants. " +
+	"A malformed or repeated bound, or from after to, is 400 INVALID_QUERY. Equal bounds select no rows. " +
+	"All filters combine before counting and paging. The response is {items, total, limit, offset}, " +
+	"with an exact filtered total even beyond the end. limit is 1 to 200, default 50, and offset is non-negative."
+
 type historyFilters struct {
 	projects     []string
-	root, token  string
+	root         string
+	throughToken *bool
+	tokenName    *string
 	since, until *time.Time
+	before       *time.Time
+}
+
+func (query historyV2Query) filters() (historyFilters, error) {
+	filters := historyFilters{
+		projects: query.Project, root: query.Root, throughToken: query.ThroughToken,
+		tokenName: query.TokenName, since: query.From, before: query.To,
+	}
+	if query.From != nil && query.To != nil && query.From.After(*query.To) {
+		return filters, errorf(apicode.InvalidQuery, "from must not be after to")
+	}
+	return filters, filters.validateProjects()
+}
+
+func (filters historyFilters) validateProjects() error {
+	for _, project := range filters.projects {
+		if strings.TrimSpace(project) == "" {
+			return errorf(apicode.InvalidQuery, "project must name a project key")
+		}
+	}
+	return nil
 }
 
 func parseHistoryFilters(r *http.Request) (historyFilters, error) {
 	query := r.URL.Query()
-	filters := historyFilters{projects: query["project"], root: query.Get("root"), token: query.Get("through_token")}
-	for _, project := range filters.projects {
-		if strings.TrimSpace(project) == "" {
-			return filters, errorf(apicode.InvalidQuery, "project must name a project key")
-		}
+	filters := historyFilters{projects: query["project"], root: query.Get("root")}
+	switch token := query.Get("through_token"); token {
+	case "":
+	case "yes", "no":
+		through := token == "yes"
+		filters.throughToken = &through
+	default:
+		filters.tokenName = &token
+	}
+	if err := filters.validateProjects(); err != nil {
+		return filters, err
 	}
 	for _, bound := range []struct {
 		name   string
 		target **time.Time
 	}{{"since", &filters.since}, {"until", &filters.until}} {
-		if value, present := query[bound.name]; present {
+		name := bound.name
+		if value, present := query[name]; present {
 			if len(value) != 1 {
-				return filters, errorf(apicode.InvalidQuery, "%s must be one RFC 3339 timestamp", bound.name)
+				return filters, errorf(apicode.InvalidQuery, "%s must be one RFC 3339 timestamp", name)
 			}
 			at, err := time.Parse(time.RFC3339Nano, value[0])
 			if err != nil {
-				return filters, errorf(apicode.InvalidQuery, "%s must be an RFC 3339 timestamp", bound.name)
+				return filters, errorf(apicode.InvalidQuery, "%s must be an RFC 3339 timestamp", name)
 			}
 			*bound.target = &at
 		}
@@ -77,31 +130,39 @@ func (filters historyFilters) where(args *[]any, project, issue, act, at string)
    union select child.key from issues child join subtree parent on child.parent_key = parent.key
   ) select key from subtree)`)
 	}
-	switch filters.token {
-	case "":
-	case "yes":
-		predicates = append(predicates, "coalesce("+act+", 'null'::jsonb) <> 'null'::jsonb")
-	case "no":
-		predicates = append(predicates, "coalesce("+act+", 'null'::jsonb) = 'null'::jsonb")
-	default:
-		predicates = append(predicates, act+"->>'token_name' = "+bind(filters.token))
-	}
-	// Postgres stores microseconds. Round an inclusive lower bound up and an
-	// upper bound down, rather than let the driver truncate a lower bound.
-	if filters.since != nil {
-		lower := filters.since.Truncate(time.Microsecond)
-		if lower.Before(*filters.since) {
-			lower = lower.Add(time.Microsecond)
+	if filters.throughToken != nil {
+		operator := " = "
+		if *filters.throughToken {
+			operator = " <> "
 		}
-		predicates = append(predicates, at+" >= "+bind(lower))
+		predicates = append(predicates, "coalesce("+act+", 'null'::jsonb)"+operator+"'null'::jsonb")
+	}
+	if filters.tokenName != nil {
+		predicates = append(predicates, act+"->>'token_name' = "+bind(*filters.tokenName))
+	}
+	// Stored instants have microsecond precision. Inclusive lower and exclusive
+	// upper bounds both use the ceiling, so pgx cannot truncate away an interval.
+	if filters.since != nil {
+		predicates = append(predicates, at+" >= "+bind(historyMicrosecondCeiling(*filters.since)))
 	}
 	if filters.until != nil {
 		predicates = append(predicates, at+" <= "+bind(filters.until.Truncate(time.Microsecond)))
+	}
+	if filters.before != nil {
+		predicates = append(predicates, at+" < "+bind(historyMicrosecondCeiling(*filters.before)))
 	}
 	if len(predicates) == 0 {
 		return ""
 	}
 	return " and " + strings.Join(predicates, " and ")
+}
+
+func historyMicrosecondCeiling(at time.Time) time.Time {
+	rounded := at.Truncate(time.Microsecond)
+	if rounded.Before(at) {
+		return rounded.Add(time.Microsecond)
+	}
+	return rounded
 }
 
 // historyRoot reads the authoritative parent links, not Legion's eventual facts.

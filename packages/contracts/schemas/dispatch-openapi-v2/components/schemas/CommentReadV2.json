@@ -4,7 +4,7 @@
     "anchor": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/Anchor"
+          "$ref": "#/components/schemas/AnchorV2"
         },
         {
           "type": "null"
@@ -80,7 +80,7 @@
     },
     "deliveries": {
       "items": {
-        "$ref": "#/components/schemas/CommentDelivery"
+        "$ref": "#/components/schemas/CommentDeliveryV2"
       },
       "type": [
         "array",
@@ -113,7 +113,7 @@
     },
     "replies": {
       "items": {
-        "$ref": "#/components/schemas/CommentWithTrees"
+        "$ref": "#/components/schemas/CommentV2"
       },
       "type": [
         "array",
@@ -123,7 +123,7 @@
     "reply_block": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/ReplyBlockWithTrees"
+          "$ref": "#/components/schemas/ReplyBlockV2"
         },
         {
           "type": "null"
@@ -177,7 +177,6 @@
     "issue_key",
     "artifact_id",
     "author",
-    "body",
     "anchor",
     "reply_to",
     "answers",

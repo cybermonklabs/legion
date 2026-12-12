@@ -7,13 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
-			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
+			"UTF-16 units after trimming is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
 			"blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, "+
 			"assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo, "+
@@ -35,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
-			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
+			"kind withdrawn naming the closer, and releases its claim; reopening restores those asks subject to the approval form check below. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
 			"that sequence. A parent that would make the issue its own ancestor, and a parent or blocked_by that would "+
 			"make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is "+
@@ -100,7 +101,65 @@ var _ = declareRow(func(s *server) routeRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+
-			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax),
+			"advances replaces the whole own-priority set, with [] clearing it. Inherited entries are not the issue's own relations. "+
+			"More than "+countInWords(contracts.MaxIssueAdvances, "priority ID")+" before deduplication, an unknown ID or a gone priority is 400 ADVANCES_INPUT. "+
+			"A stale advances_revision is 409 ADVANCES_REVISION, naming the stored revision. Without a revision, only one relation may change. "+
+			"A change to two or more is also 409 ADVANCES_REVISION, and a closed issue refuses advances with 409 ISSUE_CLOSED. "+
+			"parent may name another project's issue. A missing parent or a hidden private parent is 400 PARENT_INPUT. "+
+			"A parent cycle is 409 ISSUE_CYCLE, and a chain beyond %d parent links is 409 PARENT_TOO_DEEP. "+
+			"A cross-project parent passes down no repository, components or legion label. repo=null clears the issue's own repository. "+
+			"Invalid due_date changes nothing and emits no event. A closed issue refuses it even beside rank, components or external_links. "+
+			"A priority or parent PATCH takes the deployment dependency lock before any owner lock. "+
+			"Child creation and status-option unlinks take the same dependency lock, keeping priority and parent links stable through commit and descendant issue.updated events. "+
+			"The parent-status rule checks changed pairs only. A status change checks the parent and direct children, and a parent change checks the new parent. "+
+			"Repeating the current status changes no pair. A refused close can settle documents before a spec-writer or scope refusal. "+
+			"A source-side move check follows same-project descendants carrying legion for up to %d levels, when Legion does not run the moved issue itself. "+
+			"parent=null is the separate detach form. A move naming a new parent applies both source-side and destination-side checks. "+
+			"Closing resolves each open ask with kind withdrawn, the closer as actor and reason Withdrawn by the close of <KEY>. "+
+			"Each ask.resolved precedes issue.closed. Answered and resolved asks remain unchanged, and closing records no answer or approval. "+
+			"The live document reflects resolution. During mixed releases its ask block stores state=resolved. "+
+			"Settlement may save a closed document and create a version if rendered text changes. It opens no ask, sends no edit notice and carries no approval. "+
+			"It records repair events as the settlement actor. A new ask block on a closed issue records its author without creating an ask. "+
+			"Reopening to any status but done restores withdrawn asks, with ask.opened before issue.updated. "+
+			"Approval requests pass the form check against the versions the reopened request will cover. "+
+			"One failing the form of The Spec remains resolved with kind resolved, the reopener as actor and findings as reason. Reopening still answers 200. "+
+			"Its ask.resolved follows the ask.opened events. The repair pass applies the same form check to issues reopened by an older build. "+
+			"A later version write or settlement moves an open request without a form check and returns its turn to the agent. "+
+			"Only byte-for-byte unchanged settlement keeps the person's existing turn. A named version or upload returns it to the agent even with identical text. "+
+			"Approval itself refuses a version failing the form. Reopening schedules settlement to reconcile ask blocks. "+
+			"It opens new asks under their recorded authors, retracts restored asks whose blocks disappeared, restores retracted asks whose blocks returned and applies wording changes made while closed. "+
+			"When the newest version includes every stored edit, reopening moves its open approval request there and carries any applicable approval. "+
+			"Otherwise the next settlement versions those edits, moves the request and carries the approval. "+
+			"\n\nThe status-option form requires status and permits only expected_sequence and actor beside its options. "+
+			"Other PATCH fields with a true option are 400 STATUS_CHANGE_INPUT, as are a missing status or include_children with unlink_children. "+
+			"Status groups are not started (triage, icebox, backlog), in work (todo, in_progress, testing, needs_review, retro) and done. "+
+			"include_children writes every open descendant outside the requested status's group. unlink_children makes each open direct child a root without changing status. "+
+			"include_parent moves every ancestor not in work to in_progress. Options apply even when the parent-status rule requires no change. "+
+			"Before writing, Dispatch checks the plan under owner locks for every affected issue and its current and proposed parents. "+
+			"The planner tries at most %s to lock a stable plan. If every attempt finds changed issues, 409 PARENT_CONTENDED applies nothing. "+
+			"Ancestors are written highest first, then unlinks, then the requested issue. "+
+			"For done or not-started statuses, descendants are written deepest first before the requested issue. "+
+			"For in-work statuses, descendants follow it, shallowest first. Each step checks under its lock whether the change remains necessary. "+
+			"An unnecessary step writes nothing and adds no changed entry. expected_sequence is checked first, even for a dry run, and again at every step. "+
+			"An unrelated intervening event stops the call with 409 ISSUE_CHANGED. A refused step stops all later steps. "+
+			"The 200 answer is {issue, changed}. Each committed changed entry carries key, status, parent, previous_last_seq and issue, in write order. "+
+			"previous_last_seq is read under that step's lock. The top-level issue is its own write's response, not a later refresh. "+
+			"Later child.status or comment.created events can therefore advance its stored last_seq. Read it again before using expected_sequence. "+
+			"A dry run writes nothing, enforces the parent-status rule whatever its setting, and returns planned status, parent and current sequence, without each entry's issue. "+
+			"The caller is the actor of issue writes. System actor {kind: system, id: parent-status-rule} comments on each option-changed issue. "+
+			"Those comments identify the caller, requested issue and option. After successful changes, the requested issue gets one summary after the last write. "+
+			"It lists old and new statuses or unlinks within one block_units block from GET /api/v2/limit-set, counting omitted changes on its last line. "+
+			"Every omitted issue already has its own comment. With no option changes, a dry run or a refused step, no summary is written. "+
+			"Comments from committed steps remain. A keyed request writes its summary when marking the recovery point finished. "+
+			"A repeat completing the call includes earlier attempts' changes in that summary. Eligible keyed repeats resume stored progress. "+
+			"While the first attempt runs, a repeat is 409 KEY_IN_FLIGHT with the changes already committed. Router refusals carry no changed. "+
+			"Options, dry-run checks and authority refusals apply even with DISPATCH_PARENT_STATUS_RULE off. "+
+			"A conflict reports the status the planned writes would leave, with relation parent or child and only visible conflicting issues. "+
+			"An invalid trusted-proxy X-Forwarded-For chain is 400 FORWARDED_FOR_INVALID. Development sign-in can answer 421 HOST_MISMATCH. "+
+			"An unsafe cookie or IAP request without Authorization from another origin or a former address is refused 403. "+
+			"The Legion daemon's broker token holds legion-status. The shared token, personal tokens without person and other project broker tokens hold neither required scope. "+
+			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax, parentDepthCap, refs.IssueDepthCap,
+			countInWords(parentLockAttempts, "attempt")),
 		Handler:  s.patchIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},

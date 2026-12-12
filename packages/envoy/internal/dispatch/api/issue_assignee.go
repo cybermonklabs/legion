@@ -175,10 +175,20 @@ func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `select name, email from people order by email`)
+	people, err := s.directoryPeople(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	WriteJSON(w, http.StatusOK, people)
+}
+
+// directoryPeople reads the stored names without changing their normalization.
+// Both API versions use this directory, ordered by the same email column.
+func (s *server) directoryPeople(ctx context.Context) ([]directoryPerson, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `select name, email from people order by email`)
+	if err != nil {
+		return nil, err
 	}
 	people, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (directoryPerson, error) {
 		var person directoryPerson
@@ -186,13 +196,12 @@ func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
 		return person, err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	if people == nil {
 		people = []directoryPerson{}
 	}
-	WriteJSON(w, http.StatusOK, people)
+	return people, nil
 }
 
 // whoamiUser is the body GET /api/v1/whoami answers a person at a browser.

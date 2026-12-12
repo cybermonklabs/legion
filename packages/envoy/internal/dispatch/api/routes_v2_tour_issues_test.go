@@ -668,7 +668,9 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 // issue resolves to a repository Dispatch can read and holds no pull request, and no_repository
 // for one whose issue resolves to no repository, where GET /api/v1/issues/{key}/results keeps the
 // one reason no_pull_request_or_branch for both, which the deployed dispatch command keys a
-// record by.
+// record by. An after_merge check of an issue in a readable repository with no merge is
+// not_merged on both versions. Each answer holds to the schema the committed /api/v2 document
+// declares for the read, so a reason the server answers and the document leaves out fails here.
 func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _ := readThroughGitHub(t, "acme/widgets")
@@ -676,6 +678,8 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+inRepository.Key, "verification.md", twoChecks)
 	inNone := createInteractionIssue(t, handler, "CMPN", "In no repository", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+inNone.Key, "verification.md", twoChecks)
+	contract := newTourContract(t)
+	checksRead := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/issues/{key}/checks"}}
 
 	type check struct {
 		BlockID         string `json:"block_id"`
@@ -687,6 +691,7 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /api/v2/issues/%s/checks: %d %s", key, response.Code, response.Body.String())
 		}
+		contract.hold(t, checksRead, response)
 		for _, read := range decodeBody[page[check]](t, response).Items {
 			if read.BlockID == blockID {
 				return read.ComparedNothing
@@ -696,18 +701,19 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 		return ""
 	}
 	for _, row := range []struct {
-		name, key, blockID, v2 string
+		name, key, blockID, v2, v1 string
 	}{
-		{"a before_merge check of an issue holding no pull request", inRepository.Key, "k1", reasonNoPullRequest},
-		{"a before_merge check of an issue in no repository", inNone.Key, "k1", reasonNoRepository},
-		{"an after_merge check of an issue in no repository", inNone.Key, "k2", reasonNoRepository},
+		{"a before_merge check of an issue holding no pull request", inRepository.Key, "k1", reasonNoPullRequest, model.ReasonNoPullRequestOrBranch},
+		{"an after_merge check of an issue in a readable repository with no merge", inRepository.Key, "k2", model.ReasonNotMerged, model.ReasonNotMerged},
+		{"a before_merge check of an issue in no repository", inNone.Key, "k1", reasonNoRepository, model.ReasonNoPullRequestOrBranch},
+		{"an after_merge check of an issue in no repository", inNone.Key, "k2", reasonNoRepository, model.ReasonNoPullRequestOrBranch},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := v2Reason(t, row.key, row.blockID); got != row.v2 {
 				t.Errorf("/api/v2 names compared_nothing %q, want %q", got, row.v2)
 			}
-			if got := checkOf(t, readResults(t, handler, row.key), row.blockID).ComparedNothing; got != model.ReasonNoPullRequestOrBranch {
-				t.Errorf("/api/v1 names compared_nothing %q, want %q", got, model.ReasonNoPullRequestOrBranch)
+			if got := checkOf(t, readResults(t, handler, row.key), row.blockID).ComparedNothing; got != row.v1 {
+				t.Errorf("/api/v1 names compared_nothing %q, want %q", got, row.v1)
 			}
 		})
 	}

@@ -55,11 +55,14 @@ var issueStatusCase = issueStatusOrderSQL("i.status", false)
 
 // The texts of a listing at a cut (asof): the unpaged and the paged text written for a cut, which
 // read the priorities live at the cut and no component member (listingAtCut). A pinned listing at
-// a cut is refused (refuseListingFilterAtCut), so it has no such text, and /api/v2 answers no
-// listing at a cut (v2AsOf), so it has none either.
+// a cut is refused (refuseListingFilterAtCut), so it has no such text. A listing of GET
+// /api/v2/issues at a cut runs the paged text written for a cut over /api/v2's filters
+// (issueListFiltersV2), the one text it runs there: a cut refuses pinned and route_status
+// (refuseCutElements), so its page is always cut in SQL, as /api/v1's page at a cut is.
 var (
-	listIssuesQueryAtCut     = issueSummaryQuery(false, false, true, listingAtCut)
-	listIssuesPageQueryAtCut = issueSummaryQuery(false, true, true, listingAtCut)
+	listIssuesQueryAtCut       = issueSummaryQuery(false, false, true, listingAtCut)
+	listIssuesPageQueryAtCut   = issueSummaryQuery(false, true, true, listingAtCut)
+	listIssuesV2PageQueryAtCut = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, listingAtCut)
 )
 
 // listingShapes are the four texts of one source a listing of the present picks from (pick):
@@ -1452,7 +1455,12 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	// At a cut the listing's rows are the answer's elements, or a page's issues.
+	rows := ""
+	if inSQL {
+		rows = "/issues"
+	}
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, rows)
 	if !ok {
 		return
 	}
@@ -1472,10 +1480,11 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // readIssueListing is the listing both versions of GET issues read once each has parsed its
 // query into a statement and its arguments: the rows listQuery answers - one page and the count
 // of every row the filters match where inSQL, the statement cutting the page, and every matching
-// row otherwise - finished as finishIssueListing finishes them. It writes a refusal itself and
+// row otherwise - finished as finishIssueListing finishes them. At a cut, the rows omit undated
+// fields at the answer's array prefix (issueSummariesAtTheCut). It writes a refusal itself and
 // answers false.
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus, prefix string,
 ) ([]model.IssueSummary, int, bool) {
 	var issues []model.IssueSummary
 	total := 0
@@ -1489,7 +1498,7 @@ func (s *server) readIssueListing(
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false
 	}
-	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus)
+	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus, prefix)
 	return issues, total, ok
 }
 
@@ -1499,16 +1508,13 @@ func (s *server) readIssueListing(
 // stood then. A route_status read cuts its page itself from what is left, since that filter runs
 // here, after the read. It writes a refusal itself and answers false.
 func (s *server) finishIssueListing(
-	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus, prefix string,
 ) ([]model.IssueSummary, bool) {
 	var err error
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
 		// At a cut the listing reads no route roster, and the request carries no route_status
-		// (refuseListingFilterAtCut), so the page is cut in SQL whenever it is paged.
-		prefix := ""
-		if inSQL {
-			prefix = "/issues"
-		}
+		// (refuseListingFilterAtCut, refuseCutElements), so the page is cut in SQL whenever it is
+		// paged.
 		if err := s.issueSummariesAtTheCut(r.Context(), issues, prefix); err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, false

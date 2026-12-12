@@ -41,7 +41,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"unread and how many writes in it they have not read, the root's document anchor when it has one, its dismissal " +
 			"mark when it has been dismissed, and, on an agent row, the session and the ids of its unread replies. " +
 			"An ask's thread row carries ask_type: decision for a document ask block, approval for an approval " +
-			"request, otherwise question.",
+			"request, otherwise question. " +
+			"With state=inbox or state=dismissed, an issue thread also carries approval_gate. It lists configured " +
+			"steps in order, or one primary-document line when no steps apply. Each line has artifact_id and " +
+			"approval, both null for a missing document, and step when configured. state=unread, agent rows and " +
+			"project-document rows do not carry approval_gate.",
 		Handler:  s.listMyThreadsV2,
 		Resource: "threads", Kind: kindLog, Position: dismissedPosition,
 		Query: myThreadsV2Query{},

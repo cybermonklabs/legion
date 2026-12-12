@@ -71,7 +71,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 // readMyAnswers reads limit of the caller's answers and replies from offset, newest first, with
 // the display trees of their texts where the request asks for them (Dispatch-Trees): the page GET
 // /api/v1/me/answers answers and GET /api/v2/me/answers answers in the envelope. Total is the count
-// of the whole list as the page's rows carry it, so a page past the end carries none.
+// of the whole selection as the page's rows carry it. The v2 adapter recovers it for an empty page.
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")

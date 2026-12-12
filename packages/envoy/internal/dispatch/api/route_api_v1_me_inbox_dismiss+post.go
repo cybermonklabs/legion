@@ -6,6 +6,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// ownWriteDismissalText is what this route and its /api/v2 successor, PATCH /api/v2/me/marks, say
+// of which of a person's own writes takes an Inbox thread out (closeAskTx, ownReplyDismissal):
+// one definition, so neither version words the rule apart from the other.
+const ownWriteDismissalText = "A person's own answer, decline or approval review that answers an approval " +
+	"request dismisses the ask's thread at the write's time in the same transaction. A person's own reply " +
+	"leaves the thread in the Inbox if it was there, and leaves it dismissed if it was dismissed. An Agent " +
+	"reply marks the unread replies individually. A later write by somebody else brings a dismissed thread " +
+	"back unread."
+
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/me/inbox/dismiss",
@@ -23,11 +32,7 @@ var _ = declareRoute(routeDecl{
 		"newest_reply or unread_replies ID is not a UUID. (6) A restore includes seen_replies. A restore " +
 		"clears the marks without checking the displayed replies. (7) A filtered request includes " +
 		"seen_replies. The server reads the rows itself for that form. A dismissal also marks the thread " +
-		"read, so a dismissed thread counts as unread nowhere. A person's own answer, decline or approval " +
-		"review that answers an approval request dismisses the ask's thread at the write's time in the " +
-		"same transaction. A person's own reply leaves the thread in the Inbox if it was there, and leaves " +
-		"it dismissed if it was dismissed. An Agent reply marks the unread replies individually. A later " +
-		"write by somebody else brings a dismissed thread back unread.",
+		"read, so a dismissed thread counts as unread nowhere. " + ownWriteDismissalText,
 	Handler:     (*server).dismissInbox,
 	Successor:   successorIs(http.MethodPatch, "/me/marks"),
 	WriteClass:  scopeSession,

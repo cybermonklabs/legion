@@ -3,14 +3,20 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
-		Read: readNoHistory, // The includes read issue facts, reach, design gates and sampled Legion state.
+		// The includes read issue facts, reach, design gates and sampled Legion state.
+		Read: answersAtACut(readNoHistory, "At a cut the route reads the issue from its newest state event at or before the cut, "+
+			"with the documents that existed then. include=open_asks and include=children give the asks and the children "+
+			"that existed then, and include=progress counts in tasks the task items of the primary document's newest version at the cut. "+
+			"The design gates and the references to the issue keep no history, so include=design_gates and include=referenced_by_count "+
+			"leave their member out, and the route roster keeps no past state, so include=reach leaves out the route's reach of an issue "+
+			"with a route and the holder's liveness of an issue a session holds. An issue made after the cut is 404 ISSUE_NOT_FOUND.",
+			"include=legion"),
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
@@ -30,21 +36,29 @@ var _ = declareRow(func(s *server) routeRow {
 			"referenced_by_count, how many references to it stand; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
-			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +
-			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon " +
+			"daemon, state is null where the daemon does not record the issue. state carries phase, phase_since, phase_start_seen, roles, slot, waiting_line, blocked_by and waiting_on. " +
+			"phase_since is when Dispatch stored the phase, and phase_start_seen is false for the first phase it recorded. " +
+			"roles lists {role, state} for each role with a claim, or []. slot is its slot index or null. " +
+			"waiting_line is {place, length}, with place starting at 1, or null if the issue is absent from that line. " +
+			"blocked_by lists blockers in the daemon's order, or []. In awaiting_children these are the daemon's open child issues, not blocker links. " +
+			"waiting_on is {kind, ask, artifact_id, gate_version, since, answered_at, answered_by}. " +
+			"All but kind are omitted when the daemon supplied none, and no other member is included. " +
+			"It is null without a wait, or when the stored object cannot decode or names no kind. Invalid objects log the issue key. " +
+			"read is the newest read of the daemon " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist." +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
-			"/api/v1/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
+			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. This read " +
 			"does not query documents, versions, asks, comments, events or children. If Dispatch-Trees: 1 is set " +
 			"and the components attachment has mode none, the response also has the stored reason tree in " +
-			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route " +
-			"does not read at a past cut. A read-only token that carries a cut receives 403 " +
-			contracts.DispatchAsOfTokenNotServed + ". This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
-			"before any issue lookup. A server that predates exclude names that key in the refusal.",
+			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. " +
+			"At a cut the slim read answers the historical issue row too, or 404 ISSUE_NOT_FOUND if the issue " +
+			"was made after the cut; include=legion is refused 400 AS_OF_NOT_SERVED. Undeclared query keys " +
+			"are refused 400 QUERY_KEY_UNKNOWN before any issue lookup. A server that predates exclude names " +
+			"that key in the refusal.",
 		Handler:  s.getIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Query:    issueReadV2Query{},

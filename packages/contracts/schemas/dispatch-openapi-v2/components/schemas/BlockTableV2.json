@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "rows": {
+      "items": {
+        "$ref": "#/components/schemas/BlockTableRowV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "rows"
+  ],
+  "type": "object"
+}

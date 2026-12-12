@@ -459,7 +459,10 @@ func priorityPageStatement(source issueListingSource, priority string, open bool
 
 // readPriorityPage reads the complete listing or page of one priority's issues, finished as
 // every listing is (finishIssueListing). Both API versions use the same statement and scan,
-// and write their own envelope. A refusal is written here and answers ok false.
+// and write their own envelope. A refusal is written here and answers ok false. It reads the
+// present alone: priority_members keeps no history, so both callers send a request at a cut to
+// the general listing instead, and the listing's at-cut arm, the one reader of a pointer
+// prefix, never runs here.
 func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) (issues []model.IssueSummary, total int, more, ok bool) {
 	text, arguments := priorityPageStatement(source, priority, open, page)
 	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments, page)
@@ -467,7 +470,7 @@ func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false, false
 	}
-	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "")
+	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "", "")
 	return issues, total, more, ok
 }
 

@@ -11862,13 +11862,13 @@ Dispatch refuses every write of a token that names a service and no person `403 
 Dispatch serves a read-only token, one that holds `read`, on the routes classed as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
 The read class is each route file's `Read`, in its file under `packages/envoy/internal/dispatch/api`, which a test hook keeps at its `/api/v2/_test` path too, and each `routeRow`'s `Read`, in the row's own file there, for every route a `routeRow` mounts: each other `/api/v2` route, and the `GET` rows of the INFRA-979 tree at their `/api/v1` paths too.
 Other routes and `GET /ws/live` refuse it with `403 READ_ONLY_TOKEN`.
-A read-only token that carries a cut reads as of the cut on `/api/v1` routes that answer `as_of`.
+A read-only token that carries a cut reads as of the cut on each route that answers `as_of`, including the `/api/v2` reads whose `/api/v1` rows answer it.
 `GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
 Other reads and `GET /ws/live` refuse the cut token with `403 AS_OF_TOKEN_NOT_SERVED`.
-No `/api/v2` route answers `as_of`.
 The Envoy listener answers every read-only token `401`, because a verifier accepts one only where its service asks for it (`ciphertoken.Options.ServesReadOnly`), and the listener does not ask.
-Dispatch serves a result entry's token on caller-introspection routes and on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope` in each route's file under `packages/envoy/internal/dispatch/api`), currently only `POST /api/v1/projects/{key}/results`.
-Other routes and `GET /ws/live` refuse it with `403 RESULTS_ONLY_TOKEN`.
+Dispatch serves a result entry's token on caller-introspection routes and on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope` in each route's file under `packages/envoy/internal/dispatch/api`), currently `POST /api/v1/projects/{key}/results` and its `/api/v2` successor `POST /api/v2/projects/{key}/spec-check-results`.
+Both versions take that statement from the `/api/v1` route file (`applyResultsPolicy`, `results_policy.go`).
+Other routes of both versions and `GET /ws/live` refuse it with `403 RESULTS_ONLY_TOKEN`.
 The Envoy listener answers a result entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesResults`).
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and the daemon hands none out.
 

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,36 +113,114 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	}
 }
 
-// #4184's results routes, which a merge on main added after /api/v2's freeze and which
-// await their /api/v2 route (api/testdata/v1-awaiting-v2-routes.txt), answer as /api/v1
-// routes do - Deprecation, and Sunset while the end is ahead - and link GET /api/v2 on every
-// answer, a refusal the handler writes included: the read without its ?commit= is 400
-// INVALID_QUERY, and a person's write is 403 RESULTS_SCOPE_REQUIRED, since only a CI job's
-// results token writes a result. Neither reaches a store.
+// Each of these /api/v1 routes answers as every /api/v1 route does, with Deprecation, and links
+// its own /api/v2 route, filled from the request's path values, on a refusal the handler writes
+// too: the spec-form read of an id no artifact holds, a follow and a leave of the thread of a
+// comment that does not exist, the handoff bodies of an issue that does not exist, the results
+// read, a person's results write, 403 RESULTS_SCOPE_REQUIRED since only a CI job's results token
+// writes a result, and a project's spec sources: the list of a project that names none (200), a
+// save sent with no body (415 JSON_CONTENT_TYPE) and the removal of a repository that is no
+// source of the project (404 SOURCE_NOT_FOUND).
+func TestAFormerAwaitingRouteCarriesDeprecationAndLinksItsV2Route(t *testing.T) {
+	t.Parallel()
+	handler := storeRouter(t, storetest.Open(t))
+	createProject(t, handler, "LINK")
+	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
+	const (
+		missing = "5f0c2a4e-8b1d-4c3a-9e7f-6d2b1a0c9e8d"
+		commit  = "0123456789abcdef0123456789abcdef01234567"
+	)
+	followers := "/comments/" + missing + "/followers/ses-link"
+	specSource := "/projects/LINK/spec-sources/acme/spec"
+	for _, request := range []struct {
+		method, path string
+		status       int
+		code, link   string
+	}{
+		{http.MethodGet, "/artifacts/" + missing + "/spec-form", http.StatusNotFound, "ARTIFACT_NOT_FOUND", "/artifacts/" + missing + "/spec-form"},
+		{http.MethodPut, followers, http.StatusNotFound, "NOT_FOUND", followers},
+		{http.MethodDelete, followers, http.StatusNotFound, "NOT_FOUND", followers},
+		{http.MethodGet, "/issues/LINK-1/handoffs/bodies?ids=" + missing, http.StatusNotFound, "NOT_FOUND", "/issues/LINK-1/handoffs/bodies"},
+		{http.MethodGet, "/projects/LINK/results?commit=" + commit, http.StatusOK, "", "/projects/LINK/spec-check-results"},
+		{http.MethodPost, "/projects/LINK/results", http.StatusForbidden, "RESULTS_SCOPE_REQUIRED", "/projects/LINK/spec-check-results"},
+		{http.MethodGet, "/projects/LINK/spec-sources", http.StatusOK, "", "/projects/LINK/spec-sources"},
+		{http.MethodPut, specSource, http.StatusUnsupportedMediaType, "JSON_CONTENT_TYPE", specSource},
+		{http.MethodDelete, specSource, http.StatusNotFound, "SOURCE_NOT_FOUND", specSource},
+	} {
+		what := request.method + " /api/v1" + request.path
+		sent := httptest.NewRequest(request.method, "http://dispatch.test/api/v1"+request.path, nil)
+		sent.Header.Set("X-Dispatch-User", "alice@d.example")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, sent)
+		if request.code != "" {
+			requireCodedRefusal(t, what, response, request.status, request.code)
+		} else if response.Code != request.status {
+			t.Errorf("%s answered %d %s, want %d", what, response.Code, response.Body.String(), request.status)
+		}
+		link := []string{`</api/v2` + request.link + `>; rel="successor-version"`}
+		if response.Header().Get("Deprecation") != deprecation || !slices.Equal(response.Header().Values("Link"), link) {
+			t.Errorf("%s answered %d with Deprecation %q, Link %q; want %q and %q",
+				what, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"), deprecation, link)
+		}
+	}
+}
+
+// awaitingV2List is api's list of the /api/v1 routes that await their /api/v2 route (its header
+// says what it holds), beside this package in a checkout and in the test's runfiles (data).
+const awaitingV2List = "../api/testdata/v1-awaiting-v2-routes.txt"
+
+// awaitingV2Routes reads awaitingV2List: each route it holds, by "<METHOD> <pattern>", with the
+// line's ` # ` note cut off. A list that holds none fails the test: no route awaits its /api/v2
+// route, so none is left to probe.
+func awaitingV2Routes(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile(awaitingV2List)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var awaiting []string
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name, _, _ := strings.Cut(line, " # ")
+		awaiting = append(awaiting, name)
+	}
+	if len(awaiting) == 0 {
+		t.Fatalf("%s holds no route: no /api/v1 route awaits its /api/v2 route, so take out the tests that probe one", awaitingV2List)
+	}
+	return awaiting
+}
+
+// routeWildcard is a ServeMux pattern's {name}.
+var routeWildcard = regexp.MustCompile(`\{[^}]+\}`)
+
+// Each route a merge on main added after /api/v2's freeze, which awaits its /api/v2 route
+// (awaitingV2Routes), answers as /api/v1 routes do - Deprecation, and Sunset while the end is
+// ahead - and links GET /api/v2 on every answer, a refusal included. The routes are read from
+// api's list of them, so a route that gets its /api/v2 route leaves the list and this test with
+// it. Each is sent by a signed-in person, since a route that needs an identity answers 401 before
+// it reads its query, with a NUL in its query, which the route's parameter check refuses 400
+// NUL_CHARACTER before its handler runs, so it reaches no store.
 func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	t.Parallel()
+	awaiting := awaitingV2Routes(t)
 	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 	now := testAPIV1End.Add(-24 * time.Hour)
 	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
-	for _, request := range []struct {
-		method string
-		status int
-		code   string
-	}{
-		{http.MethodGet, http.StatusBadRequest, "INVALID_QUERY"},
-		{http.MethodPost, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED"},
-	} {
-		const path = "/api/v1/projects/CORE/results"
-		sent := httptest.NewRequest(request.method, "http://dispatch.test"+path, nil)
+	for _, name := range awaiting {
+		method, pattern, _ := strings.Cut(name, " ")
+		path := routeWildcard.ReplaceAllString(pattern, "AWAIT-1") + "?q=%00"
+		sent := httptest.NewRequest(method, "http://dispatch.test"+path, nil)
 		sent.Header.Set("X-Dispatch-User", "alice")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, sent)
-		requireCodedRefusal(t, request.method+" "+path, response, request.status, request.code)
+		requireCodedRefusal(t, method+" "+path, response, http.StatusBadRequest, "NUL_CHARACTER")
 		if response.Header().Get("Deprecation") != deprecation ||
 			!slices.Equal(response.Header().Values("Link"), []string{`</api/v2>; rel="successor-version"`}) ||
 			!slices.Equal(response.Header().Values("Sunset"), []string{testSunset}) {
 			t.Errorf("%s %s answered %d with Deprecation %q, Link %q, Sunset %q; want %q, the Link to /api/v2 and %q",
-				request.method, path, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"),
+				method, path, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"),
 				response.Header().Values("Sunset"), deprecation, testSunset)
 		}
 	}

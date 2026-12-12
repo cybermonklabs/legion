@@ -19,12 +19,13 @@ import (
 
 func init() { addTourSteps("projects", projectsTourSteps) }
 
-// projectsTourSteps are the route tour's steps of the project, architecture, repository,
-// near-copy check, priority, settings and related-search routes: each route, the project list with
-// its default assignees, the project patch of its gated steps alone by the deployment's daemon, of
-// its default repository alone, and of its proven-sessions setting on by the deployment's daemon
-// and off by a person, the sync of one named source and of every source, the related search with
-// the other projects' questions, and the priorities' count alone at limit 0.
+// projectsTourSteps are the route tour's steps of the project, architecture, spec source,
+// repository, near-copy check, priority, settings and related-search routes: each route, the
+// project list with its default assignees, the project patch of its gated steps alone by the
+// deployment's daemon, of its default repository alone, and of its proven-sessions setting on by
+// the deployment's daemon and off by a person, the sync of one named source and of every source,
+// the related search with the other projects' questions, and the priorities' count alone at
+// limit 0.
 func projectsTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	projectMissing := []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}}
@@ -169,6 +170,38 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/spec-sources", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project, _ := tour.specSource(t)
+				return tourRequest{Path: map[string]string{"key": project}, Query: url.Values{"limit": {"1"}}, As: alice}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project, repo := tour.specSource(t)
+				owner, name, _ := strings.Cut(repo, "/")
+				return tourRequest{Path: map[string]string{"key": project, "owner": owner, "repo": name}, As: alice}
+			},
+			Missing: []tourMissing{
+				projectMissing[0],
+				{Param: "owner", Value: "no-such-owner", Code: apicode.SourceNotFound},
+				{Param: "repo", Value: "no-such-source", Code: apicode.SourceNotFound},
+			},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				owner, name, _ := strings.Cut(tour.architectureRepo(t), "/")
+				return tourRequest{
+					Path: map[string]string{"key": tour.project(t), "owner": owner, "repo": name},
+					Body: map[string]any{"branch": "main"}, As: alice,
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Status: http.StatusOK,
 			Setup:   onSource(func(repo string) any { return map[string]any{"repos": []string{repo}} }),
 			Missing: projectMissing,
@@ -233,6 +266,21 @@ func projectsTourSteps() []tourStep {
 			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"owner": "tour", "repo": "not-installed"}, As: alice}
+			},
+		},
+		{
+			// The tour's window serves tourWindowRepo with no queue cap, so the plan lists
+			// nothing and says why (refused). {owner}/{repo} names the window's record of a
+			// repository, and one it does not serve is 404 NOT_FOUND
+			// (mergeWindowRepositoryNotServedRefusal), whichever half names none.
+			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/merge-window-tail", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				owner, repo, _ := strings.Cut(tourWindowRepo, "/")
+				return tourRequest{Path: map[string]string{"owner": owner, "repo": repo}, As: alice}
+			},
+			Missing: []tourMissing{
+				{Param: "owner", Value: "not-served", Code: apicode.NotFound},
+				{Param: "repo", Value: "not-served", Code: apicode.NotFound},
 			},
 		},
 		{
@@ -354,6 +402,34 @@ func (tour *routeTour) architectureSource(t *testing.T) (project, repo string) {
 		t.Fatalf("save the architecture source %s of %s: %d %s", repo, project, saved.Code, saved.Body.String())
 	}
 	return project, repo
+}
+
+// specSource makes a project of its own with one spec source, named through /api/v1 as alice on
+// the main branch of a repository of architectureRepo's, answering the project and the source's
+// owner/name.
+func (tour *routeTour) specSource(t *testing.T) (project, repo string) {
+	t.Helper()
+	project, repo = tour.project(t), tour.architectureRepo(t)
+	named := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+project+"/spec-sources/"+repo,
+		map[string]any{"branch": "main"}, "alice")
+	if named.Code != http.StatusOK {
+		t.Fatalf("name %s a spec source of %s: %d %s", repo, project, named.Code, named.Body.String())
+	}
+	return project, repo
+}
+
+// answerBranch tells the tour's GitHub that repo, a repository of architectureRepo's, has branch
+// beside main, at the same commit.
+func (tour *routeTour) answerBranch(t *testing.T, repo, branch string) {
+	t.Helper()
+	tour.github.answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/"+branch, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"ref": "refs/heads/" + branch, "object": map[string]string{"sha": shaOne, "type": "commit"},
+		}); err != nil {
+			t.Errorf("encode GitHub's answer: %v", err)
+		}
+	})
 }
 
 // priority writes a priority of its own through /api/v1 as alice, answering its id.

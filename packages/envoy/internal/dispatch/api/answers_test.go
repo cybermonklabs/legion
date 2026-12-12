@@ -517,12 +517,8 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	if err := json.Unmarshal(v2.Body.Bytes(), &old); err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range current.Rows {
-		delete(row, "project")
-		delete(row, "root")
-	}
 	if !reflect.DeepEqual(current.Rows, old.Items) || current.Total != old.Total {
-		t.Fatalf("v1's existing properties differ from the frozen v2 row: v1=%s v2=%s", v1.Body, v2.Body)
+		t.Fatalf("v1 and v2 history rows differ: v1=%s v2=%s", v1.Body, v2.Body)
 	}
 	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?project=TEST", nil, "alice")
 	var read struct {

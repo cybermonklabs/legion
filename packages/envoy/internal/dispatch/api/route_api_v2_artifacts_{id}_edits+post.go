@@ -1,9 +1,11 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -21,7 +23,24 @@ var _ = declareRow(func(s *server) routeRow {
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
-			specWriterDocumentText("an edit of its spec or Verification document"),
+			specWriterDocumentText("an edit of its spec or Verification document") + " " +
+			"The document is selected by id, for an issue or project document alike. A non-person-scoped batch " +
+			"that drops or retypes an answered ask block is 409 ANSWERED_ASK_KEPT and writes nothing. The refusal " +
+			"quotes each question and names its node and block address. A person's own credential with the person " +
+			"scope may make that edit. A retired document is 409 DOCUMENT_RETIRED, or 409 DECISIONS_ARE_NODES for " +
+			"an issue's retired decisions document, and writes nothing. An added or changed ask with missing " +
+			"paragraphs or a shape settlement cannot read returns 400 INVALID_ASK_BLOCK. An ask needs one or more " +
+			"paragraphs followed by at most one bullet list. An unchanged ask does not cause this refusal. An " +
+			"added or changed check that breaks a ci_check or ci_repo rule returns 400 INVALID_CI_CHECK. " +
+			"If a concurrent browser deletion removes an edit before version rendering, the entire batch " +
+			"returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. Loss detected after commit during " +
+			"publication instead returns 200 with the lost operation indexes in lost_ops. " +
+			routeDescriptionNumbers.Sprintf("Combined insertion and replacement Markdown above %d weighted elements is refused. ",
+				pmdoc.MaxDocumentElements) +
+			fmt.Sprintf("An edit is also refused if it increases stored Markdown past %d MiB, or increases rendered "+
+				"Markdown weight past %s weighted elements. A live state ygo cannot decode as one update is refused. "+
+				"Each such refusal is 413 CAP_EXCEEDED, with the reason in error and nothing written.",
+				pmdoc.MaxDocumentBytes>>20, routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)),
 		Handler:  s.editArtifactV2,
 		Resource: "edits", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: editArtifactInput{}},

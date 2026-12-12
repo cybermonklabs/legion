@@ -143,19 +143,26 @@ func TestMyReviewsOrderMatchesAnswersAcrossOwners(t *testing.T) {
 	want := []string{newer.ID, old.ID}
 	requireOrder := func() {
 		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("history: %d %s", response.Code, response.Body)
-		}
-		page := decodeBody[struct {
-			Rows []model.ArtifactReview `json:"rows"`
-		}](t, response)
-		got := make([]string, len(page.Rows))
-		for index, row := range page.Rows {
-			got[index] = row.ID
-		}
-		if !slices.Equal(got, want) {
-			t.Fatalf("review order=%v want newer owner first %v", got, want)
+		for _, version := range []string{"v1", "v2"} {
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/me/reviews", nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s history: %d %s", version, response.Code, response.Body)
+			}
+			page := decodeBody[struct {
+				Rows  []model.ArtifactReview `json:"rows"`
+				Items []model.ArtifactReview `json:"items"`
+			}](t, response)
+			rows := page.Rows
+			if version == "v2" {
+				rows = page.Items
+			}
+			got := make([]string, len(rows))
+			for index, row := range rows {
+				got[index] = row.ID
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("%s review order=%v want newer owner first %v", version, got, want)
+			}
 		}
 	}
 	requireOrder()

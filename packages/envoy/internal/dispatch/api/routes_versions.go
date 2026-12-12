@@ -413,8 +413,8 @@ type routeRow struct {
 	// Position is the field a log's after and before read (R5); zero for every route that is no
 	// log.
 	Position positionField
-	// CrossProject is a read across projects: a top-level collection that takes a repeatable
-	// `project` filter and has no default project (R1.3).
+	// CrossProject is a collection with a repeatable project filter and no default
+	// project (R1.3). Caller answer and review history keep their fixed me namespace.
 	CrossProject bool
 
 	// Query is a zero value of the struct the route's query is decoded into, each field tagged
@@ -543,11 +543,13 @@ type apiRoute struct {
 	// header names (linkSuccessor): a route file's Successor, the /api/v2 mount of a routeRow served
 	// in both versions, a test hook's /api/v2/_test path. Zero on every /api/v2 route.
 	Successor successor
-	// ResultsScope is true on the route files whose declaration states it (routeDecl.ResultsScope).
-	// No routeRow states it, so a results token may call only caller-introspection routes on
-	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	// versions that states neither ResultsScope nor CallerIntrospection, before the route does
-	// anything.
+	// ResultsScope is true on the routes a results token may call beside the caller-introspection
+	// routes: the /api/v1 route files whose declaration states it (routeDecl.ResultsScope) and the
+	// /api/v2 route each of them has as its Successor, which applyResultsPolicy stamps as the table
+	// is built (results_policy.go), and no other. The limited-token gate (refuseLimitedToken)
+	// refuses such a token on every route of both versions that states neither ResultsScope nor
+	// CallerIntrospection, before the route does anything, and register wraps a /api/v2 row that
+	// states ResultsScope in the check that holds every other credential off it (gateResultsScope).
 	ResultsScope bool
 	// ApproveOnly is true on the /api/v1 routes the approve list names (approveList) and on
 	// the /api/v2 route each of them has as its Successor, and on no other. The limited-token gate

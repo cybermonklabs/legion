@@ -76,6 +76,10 @@ go_test(
         "unreadable_key_set_test.go",
         "whoami_test.go",
     ],
+    data = [
+        # api_v1_end_test.go reads api's list of the /api/v1 routes that await their /api/v2 route.
+        "//packages/envoy/internal/dispatch/api:testdata/v1-awaiting-v2-routes.txt",  # keep
+    ],
     embed = [":routes"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.

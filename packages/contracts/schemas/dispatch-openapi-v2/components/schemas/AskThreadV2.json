@@ -36,7 +36,7 @@
     },
     "replies": {
       "items": {
-        "$ref": "#/components/schemas/CommentWithTrees"
+        "$ref": "#/components/schemas/CommentV2"
       },
       "type": [
         "array",
@@ -74,10 +74,7 @@
     "answers",
     "followers",
     "claimant",
-    "route",
-    "route_status",
-    "route_holder",
-    "route_status_reason"
+    "route"
   ],
   "type": "object"
 }

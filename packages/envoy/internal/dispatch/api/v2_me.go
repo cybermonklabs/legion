@@ -131,17 +131,20 @@ type meV2 struct {
 	// signs in on its machine (403 SIGN_IN_REQUIRED), the decision writeNeedsASignedInPerson acts
 	// on (signInRequired), as GET /api/v1/whoami answers it; false for a person at a browser.
 	SignInRequired bool `json:"sign_in_required"`
+	// Origins is the server's origins as GET /auth/whoami names them (Deps.WhoamiOrigins), as GET
+	// /api/v1/whoami answers them, absent where it names none.
+	Origins []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
 }
 
-// getMeV2 answers GET /api/v2/me: who GET /api/v1/whoami tells the caller it is, in one shape. The
-// server's origins, which whoami names beside it (Deps.WhoamiOrigins), are no member of meV2.
+// getMeV2 answers GET /api/v2/me: who GET /api/v1/whoami tells the caller it is, in one shape, with
+// the server's origins whoami names beside it (Deps.WhoamiOrigins), for every credential.
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential)}
+	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential), Origins: s.deps.WhoamiOrigins}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
@@ -233,35 +236,54 @@ func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	s.updateAgentTokenScopesFrom(w, r, actor, v2Body[updateAgentTokenScopesInput](r))
 }
 
-// myAnswersV2Query is GET /api/v2/me/answers's query: one page.
-type myAnswersV2Query struct {
-	pageQuery
-}
-
-// listMyAnswersV2 answers GET /api/v2/me/answers: the page GET /api/v1/me/answers answers
-// (readMyAnswers), in the envelope. A page past the end holds no row to carry the list's total,
-// so the total is read from the list's first row, which every list but an empty one has.
+// listMyAnswersV2 retains the shared rows, including project and whole-tree root.
+// An empty page reads its exact filtered total from the same selection's first row.
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
+	query := v2Query[historyV2Query](r)
+	filters, err := query.filters()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, filters)
 	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
 		var first displaymodel.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
+		first, err = s.readMyAnswers(r, caller, 1, 0, filters)
 		answers.Total = first.Total
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index, row := range answers.Rows {
-		items[index] = row.MyAnswerItem
+	WriteJSON(w, http.StatusOK, newPage(answers.Rows, answers.Total, query.pageQuery))
+}
+
+func (s *server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
+	caller, ok := s.actingPerson(w, r)
+	if !ok {
+		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
+	query := v2Query[historyV2Query](r)
+	filters, err := query.filters()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reviews, err := s.readMyReviews(r, caller, query.Limit, query.Offset, filters)
+	if err == nil && len(reviews.Rows) == 0 && query.Offset > 0 {
+		var first model.MyReviewsResponse
+		first, err = s.readMyReviews(r, caller, 1, 0, filters)
+		reviews.Total = first.Total
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, newPage(reviews.Rows, reviews.Total, query.pageQuery))
 }
 
 // markV2 is one mark of the caller's (the route map's section (e)): its kind, its target's id, and

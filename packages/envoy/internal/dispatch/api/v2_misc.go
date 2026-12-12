@@ -15,6 +15,7 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,6 +50,7 @@ var (
 	searchCoverageNotFilledRefusal  = apicode.Refusal{Condition: apicode.SearchCoverageCountsUnfilled, Code: apicode.SearchCoverageNotFilled}
 	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
 	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
+	searchPastTheFillRefusal        = apicode.Refusal{Condition: apicode.SearchPastTheFill, Code: apicode.AsOfSearchNotFilled}
 	searchBusyRefusal               = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
 	goingAskerNamesNobodyRefusal    = apicode.Refusal{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody}
 	goingWordsBlankRefusal          = apicode.Refusal{Condition: apicode.GoingWordsBlank, Code: apicode.GoingInput}
@@ -100,22 +103,34 @@ type sessionAnswersV2Query struct {
 	From     *time.Time `query:"from"`
 	To       *time.Time `query:"to"`
 	MaxChars *int       `query:"max_chars" min:"1" max:"100000"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 	// CommandOutcomes includes failed accepted commands only for readers that can mark them.
 	CommandOutcomes bool `query:"command_outcomes"`
 }
 
 // sessionAnswersV2 is GET /api/v2/agents/{session_id}/answers's answer: the envelope, beside the
-// session and the window it was read over, to null where the request named none.
+// session and the window it was read over, to null where the request named none, each item as
+// /api/v2 answers it (sessionAnswerV2).
 type sessionAnswersV2 struct {
 	SessionID string     `json:"session_id"`
 	From      time.Time  `json:"from"`
 	To        *time.Time `json:"to"`
-	page[model.SessionAnswer]
+	page[sessionAnswerV2]
 }
 
 // listSessionAnswersV2 answers GET /api/v2/agents/{session_id}/answers: the items GET
 // /api/v1/agents/{session_id}/answers reads (sessionanswers.List), over [from, to), one page of
 // them, the page cut at max_chars as /api/v1 cuts its whole list (sessionAnswersWithin).
+//
+// At a cut the window counts from the cut, as /api/v1's does (listSessionAnswers): from defaults
+// to the cut less 72 hours, one older than the cut less 7 days is refused, and one after the cut
+// answers an empty page, since nothing after the cut exists at it (to is refused at a cut before
+// the handler runs, refuseCutElements). Each item leaves out the question of its ask where the
+// records at the cut do not give the ask's wording (sessionAnswersAtTheCut). Where an event in the
+// window names the session's topic and the outbox had not settled it by the cut, the records at
+// the cut give neither the items nor the total, which /api/v1 leaves out and a page always holds:
+// the read is 400 AS_OF_NOT_SERVED.
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -127,9 +142,13 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[sessionAnswersV2Query](r)
 	now := time.Now().UTC()
+	cut, atCut := asof.CutFrom(r.Context())
+	if atCut {
+		now = cut.Time()
+	}
 	from := now.Add(-sessionAnswersWindow)
 	if query.From != nil {
-		if from, err = sessionAnswersStart("from", *query.From, now); err != nil {
+		if from, err = sessionAnswersStart("from", *query.From, now, atCut); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -138,18 +157,31 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from, query.CommandOutcomes)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	items := []model.SessionAnswer{}
+	if !from.After(now) {
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from, query.CommandOutcomes); err != nil {
+			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
+				writeError(w, r, apicode.AsOfNotServed, asOfParameter+": an event in the window names the session's topic, and the outbox "+
+					"had not settled it by the cut, so the records at the cut give neither the page's items nor its total; "+
+					"send a later cut, or a from after that event")
+				return
+			}
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if query.To != nil {
 		items = slices.DeleteFunc(items, func(item model.SessionAnswer) bool { return !item.At.Before(*query.To) })
 	}
-	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: pageOf(items, query.pageQuery)}
+	listed := pageOf(items, query.pageQuery)
 	if query.MaxChars != nil {
-		answer.Items = sessionAnswersWithin(answer.Items, *query.MaxChars)
+		listed.Items = sessionAnswersWithin(listed.Items, *query.MaxChars)
 	}
+	if err := s.sessionAnswersAtTheCut(r.Context(), listed.Items); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: mapPage(listed, newSessionAnswersV2(listed.Items))}
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -243,7 +275,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
 	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
-	"(each list's best %d of each kind). A comment's, a message's and an ask's hit carries author, "+
+	"(each list's best %d of each kind). %s A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
@@ -252,7 +284,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
 	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which requires its other words too, and "+
-	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
+	"the answer's query names the forms it read. %s project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
 	"item was last written. filters echoes project, [] for none. "+
@@ -268,8 +300,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
-	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
+	contracts.SearchTotalCap, contracts.SearchKindDepth, searchPastTimeRankingText, searchPastTimeWordsText,
+	searchOwnWindowBudgetDescription(), searchMaxLimit, searchDefaultLimit, contracts.SearchQueryMax,
+	searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
 type searchResultsV2Query struct {
@@ -286,6 +319,8 @@ type searchResultsV2Query struct {
 	KeywordsOnly  bool       `query:"keywords_only"`
 	// Kind keeps the rows of the kinds named alone; none is every kind (searchKinds).
 	Kind []string `query:"kind" enum:"issue,document,comment,ask,message"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // searchFiltersV2 is what a /api/v2 search narrowed the legs by: the projects, [] for every
@@ -299,10 +334,11 @@ type searchFiltersV2 struct {
 }
 
 // searchResultsV2 is GET /api/v2/search-results's answer: GET /api/v1/search/results's, its
-// results the envelope's items, and what describes the page beside them, the id of the search's
-// record among it (search_id, optional, as on /api/v1's answer).
+// results the envelope's items, and what describes the page beside them, each hit as /api/v2
+// answers it (searchResultV2), and the id of the search's record (search_id, optional, as on
+// /api/v1's answer).
 type searchResultsV2 struct {
-	page[displaymodel.SearchResult]
+	page[searchResultV2]
 	Reachable   int                      `json:"reachable"`
 	TotalCapped bool                     `json:"total_capped,omitempty"`
 	TookMS      int64                    `json:"took_ms"`
@@ -316,6 +352,12 @@ type searchResultsV2 struct {
 // (searchAnswer), over the projects the request names, read as the acting person and held to the
 // projects the caller may read now (actingViewer), as /api/v1's is, and recorded as /api/v1's is
 // (startSearchRecord), under this route's source.
+//
+// At a cut it searches as /api/v1's search does at the cut (readSearchCut): one project or every
+// project, since two or more project values and a to are refused before the handler runs
+// (refuseCutElements), the keyword table read at the cut once its fill has reached it, and each
+// ask hit leaving out what the records at the cut do not give of it, at its place among the items
+// (searchAsksAtTheCut).
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	record := s.startSearchRecord(w, r)
 	defer record.finish()
@@ -334,8 +376,12 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parameters.who, parameters.viewer = who, viewer
-	parameters.logKey = s.searchRequestKey(parameters)
-	response, err := s.searchAnswer(r, origin, parameters)
+	// The line names the search's key beside its shape, as /api/v1's does (searchRequestKey), the
+	// key taken once the cut is read.
+	if !s.readSearchCut(w, r, &parameters) {
+		return
+	}
+	response, err := s.searchAnswer(r, origin, parameters, "/items")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -354,7 +400,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		filters.To = parameters.until.Format(time.RFC3339Nano)
 	}
 	WriteJSON(w, http.StatusOK, searchResultsV2{
-		page:      newPage(response.Results, response.Total, query.pageQuery),
+		page:      newPage(newSearchResultsV2(response.Results), response.Total, query.pageQuery),
 		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
 		Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	})

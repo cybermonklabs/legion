@@ -64,9 +64,7 @@
     "kind",
     "owner",
     "id",
-    "snippet",
-    "rank",
-    "href"
+    "rank"
   ],
   "type": "object"
 }

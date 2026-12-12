@@ -17,7 +17,8 @@ var _ = declareRoute(routeDecl{
 		"after control characters and invisible format characters other than the zero-width joiner and "+
 		"non-joiner are removed. A later sign-in without a name keeps the stored name for the same account.",
 		store.MaxPersonNameRunes),
-	Handler: (*server).listPeople,
-	Read:    readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:   routeShape{Status: http.StatusOK, Response: []directoryPerson{}},
+	Handler:   (*server).listPeople,
+	Successor: successorIs(http.MethodGet, "/people"),
+	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
+	Shape:     routeShape{Status: http.StatusOK, Response: []directoryPerson{}},
 })

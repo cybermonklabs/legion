@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bodies": {
+      "items": {
+        "$ref": "#/components/schemas/HandoffBody"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "left": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "bodies",
+    "left"
+  ],
+  "type": "object"
+}

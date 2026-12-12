@@ -9,7 +9,7 @@
     },
     "items": {
       "items": {
-        "$ref": "#/components/schemas/SearchResult"
+        "$ref": "#/components/schemas/SearchResultV2"
       },
       "type": [
         "array",

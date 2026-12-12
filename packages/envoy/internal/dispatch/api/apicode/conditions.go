@@ -58,6 +58,10 @@ var (
 	// a member of POST /api/v2/projects/{key}/architecture-syncs's repos) that the project has no
 	// source from, before the route acts or while it runs.
 	ArchitectureSourceMissing = Condition{"architecture source missing"}
+	// SpecSourceMissing is the {owner}/{repo} of DELETE
+	// /api/v2/projects/{key}/spec-sources/{owner}/{repo}, a repository the project has no spec
+	// source from.
+	SpecSourceMissing = Condition{"spec source missing"}
 	// DeployRunMissing is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that names no
 	// run of the deployment's deploy repository Dispatch holds.
 	DeployRunMissing = Condition{"deploy run missing"}
@@ -531,6 +535,37 @@ var (
 	PlanOfAnotherIssue               = Condition{"plan of another issue"}
 )
 
+// The conditions of a CI job's write of the result of one check of the spec files (POST
+// /api/v1/projects/{key}/results and POST /api/v2/projects/{key}/spec-check-results,
+// spec_results.go). Each is refused with the status its /api/v1 row answers. A read of GitHub
+// that did not answer is GitHubReadFailed, the one condition /api/v2 answers 502
+// GITHUB_UNREADABLE for, where /api/v1 names the read that failed in a code of its own.
+var (
+	// CredentialNotAResultsToken is a write of a result by a credential that is no CI job's
+	// results token, which is the one credential that writes one.
+	CredentialNotAResultsToken = Condition{"credential is no results token"}
+	// ResultCommitNotTheRuns is a result for another commit than the one this token's run tested.
+	ResultCommitNotTheRuns = Condition{"result commit is not the run's"}
+	// RunRepositoryNotTheProjects is a run of a repository that is not the project's default.
+	RunRepositoryNotTheProjects = Condition{"run repository is not the project's default"}
+	// CheckRunOfAnotherCommit is a token whose check run GitHub names for another commit.
+	CheckRunOfAnotherCommit = Condition{"check run is of another commit than the run's"}
+	// CheckRunUnshown is a check run GitHub refuses Dispatch for good, with its 403 or 404: the
+	// App cannot see it, or no such run exists, so the run is not proven.
+	CheckRunUnshown = Condition{"check run not shown to the App"}
+	// SpecFilesProblematic is a commit whose spec files the graph logic refuses, which hold no
+	// check to write a result for.
+	SpecFilesProblematic = Condition{"spec files hold problems"}
+	// CheckNotInSpecFiles is a check the spec files at the run's commit do not hold.
+	CheckNotInSpecFiles = Condition{"check not in the spec files"}
+	// CheckRunNotTheChecksJob is a check run the run's workflow file does not show to be a run of
+	// the check's job.
+	CheckRunNotTheChecksJob = Condition{"check run is no run of the check's job"}
+	// WorkflowFileUnshown is the run's workflow file, which alone says whose job a check run is,
+	// that GitHub refuses Dispatch for good.
+	WorkflowFileUnshown = Condition{"workflow file not shown to the App"}
+)
+
 // The conditions of an ask's write: its reword, its answer, its decline and resolution, its
 // followers.
 var (
@@ -580,6 +615,9 @@ var (
 	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
+	// SearchPastTheFill is a search at a cut that the keyword table's fill has not reached
+	// (writeSearchNotFilled).
+	SearchPastTheFill = Condition{"search at a cut past the keyword fill"}
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
 	// no reader would be served.
 	CredentialNamesNobody = Condition{"going credential names nobody"}
@@ -600,8 +638,8 @@ var (
 	SearchRecordsWindowOverADay = Condition{"search records window over 24 hours"}
 )
 
-// The conditions of what a session group, a project, an architecture source and a priority write
-// refuses.
+// The conditions of what a session group, a project, an architecture source, a spec source and a
+// priority write refuses.
 var (
 	// SessionGroupInvalid is a session group's name or sessions the write refuses, or an edit
 	// that would leave it empty.
@@ -622,11 +660,14 @@ var (
 	// none.
 	ProjectHasNoSource = Condition{"project has no architecture source"}
 	// SourceInputInvalid is a repository that is no owner/name, or a blank branch, an
-	// architecture source's route names.
+	// architecture source's or a spec source's route names.
 	SourceInputInvalid = Condition{"source input invalid"}
 	// SourceUnreadable is a repository, or a branch of it, the GitHub App cannot read: no App
 	// key, no installation, no contents read, or no such branch.
 	SourceUnreadable = Condition{"source unreadable"}
+	// SpecSourceMoveWithoutPersonScope is a save of a spec source on another branch than the one
+	// it is read from, by a credential that does not hold the person scope.
+	SpecSourceMoveWithoutPersonScope = Condition{"spec source moved without the person scope"}
 	// PriorityInputInvalid is a priority's title, id or write that names nothing the write
 	// refuses, and an expected naming an attribute the same write does not write.
 	PriorityInputInvalid = Condition{"priority input invalid"}
@@ -643,6 +684,10 @@ var (
 	RepositoryPathInvalid = Condition{"repository path invalid"}
 	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
 	GitHubAppKeyMissing = Condition{"github app key missing"}
+	// MergeWindowRepositoryNotServed is the {owner}/{repo} of GET
+	// /api/v2/repositories/{owner}/{repo}/merge-window-tail that names no repository the merge
+	// window serves in the answering process (DISPATCH_MERGE_WINDOW_REPOS).
+	MergeWindowRepositoryNotServed = Condition{"merge window repository not served"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
@@ -781,6 +826,9 @@ var (
 	// to and from, or names one that is no dispatch:// reference: GET /api/v2/references,
 	// /reference-targets and /block-links.
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
+	// QueryHandoffIDMalformed is an id of GET /api/v2/issues/{key}/handoffs/bodies's ids that is no
+	// uuid, which the read refuses as GET /api/v1/issues/{key}/handoffs/bodies refuses it.
+	QueryHandoffIDMalformed = Condition{"query handoff id malformed"}
 )
 
 // The conditions of what the caller's credential covers.

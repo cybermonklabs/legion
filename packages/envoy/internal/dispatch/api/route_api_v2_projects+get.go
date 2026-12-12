@@ -12,7 +12,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"open_asks the open asks on its open issues and its documents, gated_steps " +
 			"the design-gate steps the Legion deployment that serves it gates, in the order it gates them ([] for " +
 			"none), default_repository " + projectDefaultRepositoryText + ", absent for a project with none, " +
-			"proven_sessions " + projectProvenSessionsText + ". include=default_assignee adds " +
+			"proven_sessions " + projectProvenSessionsText + ". rank_order is priority_first (resolved priority, then " +
+			"board rank) or board_rank_alone (board rank only). No stored value means priority_first. " +
+			"No route writes this setting in this release. Clients also read an older answer without rank_order " +
+			"as priority_first. include=default_assignee adds " +
 			"default_assignee, " + projectDefaultAssigneeText + ", which needs the person scope (403 " +
 			"OAUTH_SCOPE_REQUIRED otherwise): the default names a person. limit 1 to 200 (default 50) and offset.",
 		Handler:  s.listProjectsV2,

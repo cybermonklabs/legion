@@ -166,15 +166,17 @@ func (s *server) commentsAtTheCut(ctx context.Context, comments []model.Comment,
 }
 
 // messagesAtTheCut names what a past-time answer leaves out of each of reads, the thread at the
-// place that at(index) names in the answer ("" for an answer that is one thread): of its root
-// (/message) and of each reply (/replies/<n>), the body of a message that its author deleted
-// after the cut (deletedSinceTheCut), the text of the block that the message replies to, whether
-// it is removed and, where the answer carries display trees (trees), the text's tree, which no
-// record gives at the cut but of a deleted message (replyBlocksAtTheCut), and the members of each
-// delivery attempt that no event at the cut dates (undatedMessageAttempt). The records give the
-// body of every other message at the cut (asof.CommentBodiesNotGivenStatement says why). A
-// request at no cut leaves out nothing.
-func messagesAtTheCut(ctx context.Context, reads []messageRead, at func(index int) string, trees bool) {
+// place that at(index) names in the answer ("" for an answer that is one thread): of its root, at
+// root within the thread (/message on /api/v1, which nests the root under message, and "" on
+// /api/v2, whose thread holds the root's own members at its top), and of each reply
+// (/replies/<n>), the body of a message that its author deleted after the cut
+// (deletedSinceTheCut), the text of the block that the message replies to, whether it is removed
+// and, where the answer carries display trees (trees), the text's tree, which no record gives at
+// the cut but of a deleted message (replyBlocksAtTheCut), and the members of each delivery attempt
+// that no event at the cut dates (undatedMessageAttempt). The records give the body of every
+// other message at the cut (asof.CommentBodiesNotGivenStatement says why). A request at no cut
+// leaves out nothing.
+func messagesAtTheCut(ctx context.Context, reads []messageRead, at func(index int) string, root string, trees bool) {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return
@@ -190,7 +192,7 @@ func messagesAtTheCut(ctx context.Context, reads []messageRead, at func(index in
 	}
 	for index, read := range reads {
 		thread := at(index)
-		visit(thread+"/message", read.Message.Message)
+		visit(thread+root, read.Message.Message)
 		replyAt := elementsOf(thread + "/replies")
 		for reply, shaped := range read.Replies {
 			visit(replyAt(reply), shaped.Message)

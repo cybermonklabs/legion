@@ -77,7 +77,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 //
 // A list at a cut is read whole every time, as a page of the feed at a cut is (listIssueEvents):
 // it reads no basis (readCommentListBasis), whose counters keep no history, and nothing kept, and
-// it goes out under an ETag over the cut and its own bytes, kept under no key
+// it goes out under an ETag over the cut and the bytes the answer sends, kept under no key
 // (writePastListAnswer). An issue's list at a cut answers no page of threads
 // (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter, name string) {
@@ -294,7 +294,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
+	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), "/comment", wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -373,13 +373,14 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 // readCommentThread is the comment id names with its mentions, its delivery attempts and its
 // anchor's block position, and every comment replying to it, as who may see them, as GET
 // /api/v1/comments/{id} and GET /api/v2/comments/{id} both read it; a comment that does not exist
-// is pgx.ErrNoRows.
-func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, error) {
+// is pgx.ErrNoRows. root is the comment's place in the answer: /comment on /api/v1, which nests it,
+// and "" on /api/v2, which answers its members at the top. Replies are at /replies on both.
+func (s *server) readCommentThread(ctx context.Context, who model.Actor, id, root string, trees bool) (commentRead, error) {
 	comment, replies, err := s.readCommentThreadRows(ctx, s.deps.Store.Pool, who, id)
 	if err != nil {
 		return commentRead{}, err
 	}
-	return s.shapeCommentThread(ctx, comment, replies, trees)
+	return s.shapeCommentThread(ctx, comment, replies, root, trees)
 }
 
 // readCommentThreadWithBlocks is readCommentThread with the comment's blocks (itemBlocks), as GET
@@ -407,7 +408,7 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 	if err != nil {
 		return commentRead{}, nil, err
 	}
-	read, err := s.shapeCommentThread(ctx, comment, replies, trees)
+	read, err := s.shapeCommentThread(ctx, comment, replies, "", trees)
 	if err != nil {
 		return commentRead{}, nil, err
 	}
@@ -437,12 +438,11 @@ func (s *server) readCommentThreadRows(ctx context.Context, q queryer, who model
 	return comments[0], replies, nil
 }
 
-// shapeCommentThread is the answer readCommentThread makes of comment and its replies as
-// readCommentThreadRows read them: at a cut, what the cut leaves out of each (commentsAtTheCut),
-// the place of the comment's anchor's block (anchorBlock), and each shaped, with its display
-// trees where trees asks for them.
-func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, replies []model.Comment, trees bool) (commentRead, error) {
-	// At a cut one call reads the comment and its replies: the comment at /comment, each reply
+// shapeCommentThread shapes the comment and replies readCommentThreadRows read. At a cut it names
+// the members left out at root for the comment and /replies for its replies (commentsAtTheCut).
+// It fills the anchor's block position and display trees only where the read can answer them.
+func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, replies []model.Comment, root string, trees bool) (commentRead, error) {
+	// At a cut one call reads the comment and its replies: the comment at root, each reply
 	// at /replies/<n>. It answers whether no record gives the block id of the comment's anchor at
 	// the cut, which anchorAtTheCut takes to leave out the place of the comment's block.
 	var undatedBlocks map[string]bool
@@ -452,7 +452,7 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 		reply := elementsOf("/replies")
 		undatedBlocks, err = s.commentsAtTheCut(ctx, thread, func(index int) string {
 			if index == 0 {
-				return "/comment"
+				return root
 			}
 			return reply(index - 1)
 		}, trees)
@@ -460,7 +460,7 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 			return commentRead{}, err
 		}
 	}
-	if !anchorAtTheCut(ctx, comment.Anchor, "/comment", undatedBlocks[comment.ID]) {
+	if !anchorAtTheCut(ctx, comment.Anchor, root, undatedBlocks[comment.ID]) {
 		comment.AnchorPosition, err = s.anchorBlock(ctx, comment.Anchor)
 		if err != nil {
 			return commentRead{}, err

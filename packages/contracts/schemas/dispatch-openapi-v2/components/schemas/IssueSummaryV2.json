@@ -47,7 +47,7 @@
       ]
     },
     "components": {
-      "$ref": "#/components/schemas/IssueComponents"
+      "$ref": "#/components/schemas/ComponentsV2"
     },
     "created_at": {
       "format": "date-time",
@@ -194,9 +194,6 @@
     "repo",
     "resolved_repo",
     "due_date",
-    "route_status",
-    "route_holder",
-    "route_status_reason",
     "created_by",
     "created_at",
     "updated_at",

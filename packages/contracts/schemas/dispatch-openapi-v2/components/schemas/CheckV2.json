@@ -21,7 +21,8 @@
         "no_pull_request",
         "no_repository",
         "repository_unreadable",
-        "read_failed"
+        "read_failed",
+        "not_merged"
       ],
       "type": "string"
     },
@@ -29,10 +30,7 @@
       "items": {
         "$ref": "#/components/schemas/CheckBasis"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "issue_key": {
       "type": "string"
@@ -114,11 +112,7 @@
     "surface",
     "run",
     "negative_control",
-    "version",
-    "sha256",
-    "results",
-    "compared_with",
-    "pass_stands"
+    "results"
   ],
   "type": "object"
 }

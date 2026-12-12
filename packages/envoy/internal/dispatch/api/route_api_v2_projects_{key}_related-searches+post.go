@@ -13,10 +13,10 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Auth: authAny, Versions: onlyV2,
 		Description: fmt.Sprintf("Run the related-item check an issue create runs over a title and a text as long "+
-			"as an issue's spec (checked as the title, a "+
-			"newline and the text; either alone is enough), writing nothing - no issue, ask, suggestion or "+
-			"related_checks record - and waiting at most 5 seconds. A title over %d characters is 400 CAP_EXCEEDED, "+
-			"and the text is held to the body's 1 MiB bound. exclude_issue leaves that issue of the project and "+
+			"as an issue's spec. It checks the title, a newline and the text, with either alone sufficient. "+
+			"It writes no issue, ask, suggestion or related_checks record, and waits at most 5 seconds. "+
+			"A title over %d UTF-16 code units is 400 CAP_EXCEEDED. text can use the remaining space in the "+
+			"1 MiB JSON body, after its other fields and JSON syntax. exclude_issue leaves that issue of the project and "+
 			"everything it holds out of the results and out of the word statistics; exclude_issues leaves each of up to "+
 			"%d issues of the project out of the results alone (400 EXCLUDE_ISSUE_INPUT for a key the project does not "+
 			"hold, or a longer list); keywords_only true skips meaning search. %s "+

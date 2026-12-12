@@ -18,9 +18,10 @@ import (
 // (mergewindow.TailRemovals), printed from the window's facts in the database DATABASE_URL names,
 // read once, in one read-only transaction, with the repository's effective cap from
 // DISPATCH_MERGE_WINDOW_QUEUE_CAPS and the recorded base-branch required checks
-// (delivery.ReadWindowTail, the read GET /api/v1/merge-window/repos/{owner}/{name}/tail answers too).
-// The effective cap is 0 when no cap is configured or those checks do not include the exact name
-// merge-window, and the command then plans no removal. It prints when the queue and GitHub
+// (delivery.ReadWindowTail, the read GET /api/v1/merge-window/repos/{owner}/{name}/tail and GET
+// /api/v2/repositories/{owner}/{repo}/merge-window-tail answer too). The effective cap is 0 when no
+// cap is configured or those checks do not include the exact name merge-window, and the command
+// then plans no removal. It prints when the queue and GitHub
 // were last read and when it read them, the queue's length and its cap, the entries GitHub builds a
 // merge group for, front first, the entries to take out of the queue, tail first, each by its place
 // and pull request, and how to dequeue them (writeWindowTail). It writes nothing and dequeues
