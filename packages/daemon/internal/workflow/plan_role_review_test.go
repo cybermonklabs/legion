@@ -94,8 +94,8 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 }
 
 // A review step of a role of the plan moves the commit its agent read only where stepCommitStays
-// gives no reason, as #7281 has it, and otherwise logs that reason with the completion's fields
-// and leaves the agent's earlier head where it stands, so the step's next task still names it: the
+// gives no reason, and otherwise logs that reason with the completion's fields and leaves the
+// agent's earlier head where it stands, so the step's next task still names it: the
 // critic, a role of the plan of the type review, fails at X on its first entry, the implementer
 // pushes Y, and the critic completes its second entry at a commit not spelled as a head (Y's short
 // form), at entry 0, or with the entry's task taken off its row. The controls stay in the suite: a
