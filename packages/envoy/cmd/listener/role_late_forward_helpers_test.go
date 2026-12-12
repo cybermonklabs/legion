@@ -271,7 +271,7 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	t.Helper()
 	cost := &sendCost{}
 	agent := strconv.Quote(contracts.LegacyAgentSubject(holder))
-	everySubject := strconv.Quote(">")
+	everySubject, _ := json.Marshal(">")
 	lane := bus.KeptRoleSubject(role)
 	quotedLane := strconv.Quote(lane)
 	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
@@ -279,7 +279,7 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 		switch {
 		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
-		case strings.Contains(string(msg.Data), agent), strings.Contains(string(msg.Data), everySubject):
+		case strings.Contains(string(msg.Data), agent), strings.Contains(string(msg.Data), string(everySubject)):
 			cost.frameReads.Add(1)
 		}
 	})
