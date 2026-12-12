@@ -660,17 +660,23 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			at, atRun := moveBackStart(t, tc.back, false)
 			waited, waitedRun := moveBackStart(t, tc.back, true)
-			if waited.Task != at.Task {
-				t.Fatalf("the start after the wait for k is told %q,\nwant what the start where k was free is told: %q", waited.Task, at.Task)
-			}
-			if !atRun.Entry.MovedBack || !waitedRun.Entry.MovedBack || waitedRun.Entry.From != atRun.Entry.From {
-				t.Fatalf("the implementer's entry is counted as raised by a move back %t from %q where k was free and %t from %q after the wait for k, want both, from one phase",
-					atRun.Entry.MovedBack, atRun.Entry.From, waitedRun.Entry.MovedBack, waitedRun.Entry.From)
-			}
-			if slices.ContainsFunc(tc.names, func(name string) bool { return !strings.Contains(at.Task, name) }) ||
-				strings.Count(at.Task, "Handoff:") != tc.handoffs {
-				t.Fatalf("the start of the move back is told %q,\nwant the report %d times and the names %q", at.Task, tc.handoffs, tc.names)
-			}
+			t.Run("told", func(t *testing.T) {
+				if waited.Task != at.Task {
+					t.Fatalf("the start after the wait for k is told %q,\nwant what the start where k was free is told: %q", waited.Task, at.Task)
+				}
+			})
+			t.Run("entry mark", func(t *testing.T) {
+				if !atRun.Entry.MovedBack || !waitedRun.Entry.MovedBack || waitedRun.Entry.From != atRun.Entry.From {
+					t.Fatalf("the implementer's entry is counted as raised by a move back %t from %q where k was free and %t from %q after the wait for k, want both, from one phase",
+						atRun.Entry.MovedBack, atRun.Entry.From, waitedRun.Entry.MovedBack, waitedRun.Entry.From)
+				}
+			})
+			t.Run("report and names", func(t *testing.T) {
+				if slices.ContainsFunc(tc.names, func(name string) bool { return !strings.Contains(at.Task, name) }) ||
+					strings.Count(at.Task, "Handoff:") != tc.handoffs {
+					t.Fatalf("the start of the move back is told %q,\nwant the report %d times and the names %q", at.Task, tc.handoffs, tc.names)
+				}
+			})
 		})
 	}
 }

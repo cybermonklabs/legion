@@ -17,7 +17,7 @@ import (
 // given is work it does not have. Sent the resume, the worker spends its first turn after the boot
 // on the wrong prompt, and the completion it answers with is refused as behind that entry, so the
 // entry's own task reaches it only on the next admission pass or entry sweep. A claim level with
-// its run is resumed as before, at no entry, since it is on the entry its run names already.
+// its run is resumed with that entry as the start row's fence; the delivery itself carries no entry.
 func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: entryIssue,
@@ -28,13 +28,12 @@ func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) 
 		// (record.RoleClaim.GivenEntry).
 		given int64
 		// want is the task the boot's start must carry, "" for the phase's resume task
-		// (phaseResumeTask), and entry the entry that start must be of: the run's own for the work it
-		// names, and none for the resume, which hands the claim no work it was not already on.
+		// (phaseResumeTask); each start carries the run's entry as its fence.
 		want  string
 		entry int64
 	}{
 		{name: "behind the entry its run names", given: seededEntry - 1, want: seededEntryTask, entry: seededEntry},
-		{name: "level with the entry its run names", given: seededEntry, entry: 0},
+		{name: "level with the entry its run names", given: seededEntry, entry: seededEntry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

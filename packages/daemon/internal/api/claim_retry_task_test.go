@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"log/slog"
@@ -25,13 +26,16 @@ import (
 // heldTaskSeed is what heldTasks seeds LEGION-209 with: the phase it stands in and its hold, the
 // steps of its plan's tasks a, b and c, where c needs a and b and waits (heldTasks stamps each
 // step with the issue and its generation), the step each of a and b runs at and whether a failed
-// claim held it there, and the agent of LEGION-209's reviewer claim a retry reaches.
+// claim held it there or its owner stopped it there, and the agent of LEGION-209's claim a retry
+// reaches, with that claim's role.
 type heldTaskSeed struct {
 	phase   phase.Phase
 	hold    *record.Hold
 	steps   []record.PlanStep
 	at      []heldTaskAt
 	retried claim.Agent
+	// role is the role of the retried agent's claim, the reviewer's where it names none.
+	role claim.Role
 }
 
 // heldTaskAt is where a task of heldTaskSeed runs: the place of its step, and whether a failed
@@ -40,6 +44,9 @@ type heldTaskAt struct {
 	task  string
 	place int
 	held  bool
+	// stopped is whether its owner stopped it there instead, which ends the run of its step
+	// (workflow's stopTask), so the claim of that step runs no open run.
+	stopped bool
 }
 
 // retryHarness applies route facts through the real workflow engine and records them. It records
@@ -63,7 +70,8 @@ func retryHarness(t *testing.T) (*harness, *factRecorder) {
 }
 
 // seedHeldChild records LEGION-209 and its plan from seed, stamping its steps with the issue and
-// generation. It shares the task and hold writes used by both reviewer and implementer retries.
+// generation. It shares the task, stop and hold writes used by both reviewer and implementer
+// retries.
 func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 	t.Helper()
 	const root, key = "LEGION-208", "LEGION-209"
@@ -101,12 +109,22 @@ func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 			if err != nil {
 				return err
 			}
-			if _, err := records.StartRun(ctx, tx, task, place, record.RunStart{Claim: worker, StartedAt: v.GivenAt,
+			run, err := records.StartRun(ctx, tx, task, place, record.RunStart{Claim: worker, StartedAt: v.GivenAt,
 				Record: func(ref record.StepRef) record.StepRecord {
 					return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: at.task, Step: at.place,
 						Kind: record.PlaceStep, Role: step.Role, Agent: string(worker), Generation: 1, StartedAt: &v.GivenAt}
-				}}); err != nil {
+				}})
+			if err != nil {
 				return err
+			}
+			if at.stopped {
+				if err := records.StopTask(ctx, tx, task, "task "+at.task+" of "+key+" was stopped by its owner"); err != nil {
+					return err
+				}
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				}
+				continue
 			}
 			if !at.held {
 				continue
@@ -123,8 +141,9 @@ func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 	h.recordIssue(issue)
 }
 
-// heldTasks registers the reviewer claim named by seed, seeds the child and stops the claim
-// through the operator route, leaving it retired for a retry.
+// heldTasks registers the claim named by seed, of seed's role (the reviewer's where it names
+// none), seeds the child and stops the claim through the operator route, leaving it retired for a
+// retry.
 func heldTasks(t *testing.T, seed heldTaskSeed) (*harness, *factRecorder, claim.Token) {
 	t.Helper()
 	h, facts := retryHarness(t)
@@ -133,7 +152,7 @@ func heldTasks(t *testing.T, seed heldTaskSeed) (*harness, *factRecorder, claim.
 	if err != nil {
 		t.Fatalf("token of %s: %v", seed.retried, err)
 	}
-	h.launchAs(root, key, claim.RoleReviewer, token)
+	h.launchAs(root, key, cmp.Or(seed.role, claim.RoleReviewer), token)
 	h.ready(token, "ses_"+string(seed.retried), 1)
 	seedHeldChild(t, h, seed)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
@@ -253,6 +272,58 @@ func TestARetryOfAClaimRetriesTheHeldTaskOfItsRole(t *testing.T) {
 				t.Errorf("after %s task a is %s at %+v, want it %s at its implementer's step 1", route.name, a.State, a.Place, words)
 			}
 		})
+	}
+}
+
+// A retry of a claim whose role stands at no held step names no task: LEGION-209's owner stopped
+// task a, `implementer`, at its implementer's step, which ended that step's run, and a failed
+// claim held task b, `implementer reviewer`, at its reviewer's step, so no task runs and the issue
+// stands held from implementing, a's phase, which comes first, for the stop (workflow's
+// issuePhaseOfTasks). The operator's retry of the implementer's own claim reaches the retry of a
+// held issue (intake.RetryOrEscalate), since the step the stop ended is the implementer's
+// (worksPhase, record.Store.StoppedStep), and names no task in it: a stopped task is no held task a
+// retry releases, and b, the one held task, stands at another role's step (heldTaskOfClaim). The
+// workflow reads a retry that names no task as one of the one held task, b (workflow's heldScope),
+// whose reviewer's step another claim works, and refuses it PHASE_NOT_RESTARTED (workflow's
+// stepMovedRefusal), so a stays stopped and b held.
+//
+// The fault it catches is a retry's held task picked without its role (its control:
+// heldTaskOfClaim without its test of the task's role, `task.Role != role`), under which the
+// retry of the implementer's claim names task b, the plan's one held task, though b's step is the
+// reviewer's.
+func TestARetryOfAClaimWithNoHeldTaskOfItsRoleNamesNoTask(t *testing.T) {
+	h, facts, token := heldTasks(t, heldTaskSeed{
+		phase: phase.Held, hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped},
+		steps: []record.PlanStep{
+			{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+			{Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+			{Task: "c", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
+		},
+		at:      []heldTaskAt{{task: "a", place: 1, stopped: true}, {task: "b", place: 2, held: true}},
+		retried: "implementer",
+		role:    claim.RoleImplementer,
+	})
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("the operator's retry = %d, want %d; body %s", recorder.Code, http.StatusConflict, recorder.Body)
+	}
+	var retries []intake.RetryOrEscalate
+	for _, fact := range facts.recorded() {
+		if retry, ok := fact.(intake.RetryOrEscalate); ok {
+			retries = append(retries, retry)
+		}
+	}
+	if len(retries) != 1 || retries[0].Issue != "LEGION-209" || retries[0].Decision != intake.RetryDecision || retries[0].Task != "" || retries[0].Claim != token {
+		t.Fatalf("the operator's retry of the implementer's claim applied the retries %+v, want one retry of LEGION-209 naming no task and claim %s", retries, token)
+	}
+	tasks := taskStates(t, h)
+	if a := tasks["a"]; a.State != record.TaskStopped || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+		t.Errorf("after the retry task a is %s at %+v, want it still stopped at its implementer's step 1", a.State, a.Place)
+	}
+	if b := tasks["b"]; b.State != record.TaskHeld || b.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+		t.Errorf("after the retry task b is %s at %+v, want it still held at its reviewer's step 2", b.State, b.Place)
 	}
 }
 

@@ -32,6 +32,7 @@ type registrationBroker struct {
 	t     *testing.T
 	pod   string
 	bound string
+	now   func() time.Time
 
 	mu      sync.Mutex
 	newer   int64
@@ -45,6 +46,7 @@ type registrationWrite struct {
 	authorization, proof, contentType string
 	body                              map[string]any
 	status                            int
+	at                                time.Time
 }
 
 func newRegistrationBroker(t *testing.T, pod string) (*registrationBroker, *httptest.Server) {
@@ -63,6 +65,9 @@ func (b *registrationBroker) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.Unmarshal(raw, &write.body); err != nil {
 		b.t.Errorf("the registration's body %q is not JSON: %v", raw, err)
+	}
+	if b.now != nil {
+		write.at = b.now()
 	}
 	b.mu.Lock()
 	if len(b.outages) > 0 {
@@ -117,17 +122,29 @@ type manualTimers struct {
 	mu      sync.Mutex
 	pending []*manualTimer
 	waits   []time.Duration
+	clock   *clocktest.Fake
 }
 
 type manualTimer struct {
 	f              func()
+	at             time.Time
 	fired, stopped bool
 }
 
-func (m *manualTimers) after(d time.Duration, f func()) func() bool {
+func (m *manualTimers) now() time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	timer := &manualTimer{f: f}
+	if m.clock == nil {
+		m.clock = clocktest.New(outageStart)
+	}
+	return m.clock.Now()
+}
+
+func (m *manualTimers) after(d time.Duration, f func()) func() bool {
+	at := m.now().Add(d)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	timer := &manualTimer{f: f, at: at}
 	m.pending = append(m.pending, timer)
 	m.waits = append(m.waits, d)
 	return func() bool {
@@ -141,14 +158,13 @@ func (m *manualTimers) after(d time.Duration, f func()) func() bool {
 	}
 }
 
-// fire runs the oldest timer neither fired nor stopped, reporting whether there was one.
+// fire runs the earliest timer neither fired nor stopped, moving the clock to its turn first.
 func (m *manualTimers) fire() bool {
 	m.mu.Lock()
 	var next *manualTimer
 	for _, timer := range m.pending {
-		if !timer.fired && !timer.stopped {
+		if !timer.fired && !timer.stopped && (next == nil || timer.at.Before(next.at)) {
 			next = timer
-			break
 		}
 	}
 	if next != nil {
@@ -158,6 +174,7 @@ func (m *manualTimers) fire() bool {
 	if next == nil {
 		return false
 	}
+	m.clock.Advance(max(next.at.Sub(m.clock.Now()), 0))
 	next.f()
 	return true
 }
@@ -283,7 +300,7 @@ func TestARegistrarNotListedRefusalIsRetried(t *testing.T) {
 	defer cancel()
 
 	stop, err := c.KeepPodSession(ctx, PodSessionRenewal{
-		PodUID: "pod-uid-1", Session: session, Thumbprint: testThumbprint, Bound: time.Second, After: timers.after,
+		PodUID: "pod-uid-1", Session: session, Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 	})
 	defer stop()
@@ -321,7 +338,7 @@ func TestAPermanentRefusalEndsTheRenewal(t *testing.T) {
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: "pod-uid-2", Session: "ses_tester", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after,
+		PodUID: "pod-uid-2", Session: "ses_tester", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 	})
 	defer stop()
@@ -344,7 +361,7 @@ func TestTheRenewalEndsWithItsContext(t *testing.T) {
 	timers := &manualTimers{}
 	ctx, cancel := context.WithCancel(context.Background())
 	stop, err := c.KeepPodSession(ctx, PodSessionRenewal{
-		PodUID: "pod-uid-3", Session: "ses_architect", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after,
+		PodUID: "pod-uid-3", Session: "ses_architect", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 	})
 	defer stop()
@@ -372,7 +389,7 @@ func TestARenewalReadsAFreshTokenForEachWrite(t *testing.T) {
 	tokens := []string{"token-at-the-hello", "", "token-six-hours-on"}
 	read := 0
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: "pod-uid-4", Session: "ses_implementer", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after,
+		PodUID: "pod-uid-4", Session: "ses_implementer", Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) {
 			token := tokens[read]
 			read++
@@ -423,7 +440,7 @@ func TestARegistrationAnsweredForAnotherPodIsNotRenewed(t *testing.T) {
 
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: mine, Session: session, Thumbprint: testThumbprint, Bound: time.Second, After: timers.after,
+		PodUID: mine, Session: session, Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 	})
 	defer stop()
@@ -524,7 +541,7 @@ func TestAStopWaitsForTheWriteInFlight(t *testing.T) {
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token")}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: "pod-uid-5", Session: "ses_merger", Thumbprint: testThumbprint, Bound: time.Minute, After: timers.after,
+		PodUID: "pod-uid-5", Session: "ses_merger", Thumbprint: testThumbprint, Bound: time.Minute, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 	})
 	if err != nil {
@@ -567,7 +584,7 @@ func TestALateRenewalOfAnEarlierProcessStopsOnceSuperseded(t *testing.T) {
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after,
+		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 		// The claim has moved on to generation 3, the generation the broker answers.
 		Latest: func() int64 { return 3 },
@@ -624,7 +641,7 @@ func TestARegistrationAtAGenerationTheClaimNeverReachedIsLoggedAsForeign(t *test
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after,
+		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
 		// The claim has moved on to generation 4, still below the 9 the broker will answer.
 		Latest: func() int64 { return 4 },
@@ -688,9 +705,9 @@ func TestAPodSessionRegistrationWaitsOutA503sRetryAfter(t *testing.T) {
 			broker.outages = []keySetAnswer{keySetOutage(t).asking(row.retryAfter)}
 			clock := clocktest.New(outageStart)
 			c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), clock: clock}
-			timers := &manualTimers{}
+			timers := &manualTimers{clock: clock}
 			stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-				PodUID: pod, Session: session, Thumbprint: testThumbprint, Bound: time.Second, After: timers.after,
+				PodUID: pod, Session: session, Thumbprint: testThumbprint, Bound: time.Second, After: timers.after, Now: timers.now,
 				Token: func(context.Context) (string, error) { return testPodToken, nil },
 			})
 			defer stop()
@@ -700,7 +717,6 @@ func TestAPodSessionRegistrationWaitsOutA503sRetryAfter(t *testing.T) {
 			if got, want := timers.scheduled(), []time.Duration{row.wait}; !slices.Equal(got, want) {
 				t.Fatalf("after a 503 asking %s s the renewal of %s scheduled %v, want %v", row.retryAfter, session, got, want)
 			}
-			clock.Advance(row.wait)
 			if !timers.fire() {
 				t.Fatalf("the renewal of %s scheduled no write after the 503", session)
 			}

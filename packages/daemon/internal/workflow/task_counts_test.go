@@ -13,8 +13,7 @@ import (
 // The returns of a task are counted on that task (record.Store.ReturnCounts), so what the counts
 // tell names the task: the architect's notice at review_round_cap and each prompt a work-back hook
 // sends start `task <id>: `, since a run with plan rows can hold more than one task and the owner
-// must know which one went round. An issue that ran with no plan rows takes the default plan at
-// the upgrade; its counts still tell and prompt without gating the work (the twin below).
+// must know which one went round.
 //
 // The fault this holds: a notice or a prompt that names no task, which with two tasks at one time
 // cannot say whose review went round. Its control is taskLabel answering "" for every run, under
@@ -52,50 +51,6 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	// it ends is TestTheIssuesMessagesOfATasksCountsNameTheTask's.
 	if messages, _ := capPosts(t, pool); len(messages) != 1 {
 		t.Fatalf("the cap's messages = %q, want the one line with its fixed start", messages)
-	}
-}
-
-// The twin: an issue that ran with no plan rows takes the default plan at the upgrade. Three
-// review returns tell the cap once, fire the hook at each return and leave the work running.
-func TestAnUpgradedLegacyRunsCapAndHooksKeepTheirCounts(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := workBackEngine(3, Hook{Name: "work-back", On: HookEventWorkBack, Every: 1,
-		Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar})
-	seedWorkBackIssue(t, pool, headOne)
-	for _, round := range []string{"1", "2", "3"} {
-		reviewerRequestsChanges(t, pool, engine, round, headOne)
-	}
-
-	counts := capCounts(3, 3, 0)
-	messages, told := capPosts(t, pool)
-	if len(messages) != 1 || !strings.HasPrefix(messages[0], counts) || told != 1 {
-		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, told, counts)
-	}
-	blocked := noticesOf(t, pool, "LEGION-208", "pr-blocked")
-	if len(blocked) != 1 || blocked[0].Kind != "pr-blocked" || blocked[0].Role != claim.RoleArchitect ||
-		blocked[0].Reason != "task default: "+strings.TrimSuffix(messages[0], " Task: default.")+" "+stalledWorkWords {
-		t.Fatalf("the pr-blocked notices = %+v, want one to the architect carrying the cap's message %q and then %q", blocked, messages[0], stalledWorkWords)
-	}
-	prompts := hookPrompts(t, pool)
-	if len(prompts) != 3 {
-		t.Fatalf("the hook sent %d prompts over three returns, want one at each", len(prompts))
-	}
-	for i, prompt := range prompts {
-		if prompt.Hook != "work-back" || prompt.Role != claim.RoleImplementer || prompt.From != phase.Reviewing ||
-			prompt.To != phase.Implementing || prompt.Count != i+1 || len(prompt.Counts) != 1 ||
-			prompt.Counts["reviewing-implementing"] != i+1 || prompt.PullRequest != "sjawhar/legion#42" || prompt.Prompt == "" {
-			t.Fatalf("the hook's prompt at return %d = %+v, want the implementer prompted with that return's count and pull request", i+1, prompt)
-		}
-	}
-	if posted := firingMessages(t, pool); len(posted) != 3 {
-		t.Fatalf("the hook's messages = %q, want one at each of the three returns", posted)
-	}
-	if got := issueOf(t, pool, engine, "LEGION-208"); got.Phase != phase.Implementing || got.Hold != nil {
-		t.Fatalf("after three returns the issue stands in %s with hold %+v, want implementing and no hold", got.Phase, got.Hold)
-	}
-	if counts := returnCountsOf(t, pool, "LEGION-208"); counts.Pass != 3 || counts.Rounds != 3 {
-		t.Fatalf("the upgraded run's counts = %+v, want three returns and three review rounds", counts)
 	}
 }
 

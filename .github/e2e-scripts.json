@@ -132,6 +132,18 @@
       "jj": false
     },
     {
+      "script": "broker-boot-recovery.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["postgresql-client", "jq"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "BROKER_BOOT_RECOVERY_EVIDENCE_DIR",
+      "timeout_minutes": 150,
+      "why_hosted": "The runner gives it Docker, which runs the two nginx sidecars held to a CPU quota with --cpus; Go, which builds cipherd, Dispatch and the sign-in issuer from the head, and the driver against the head's and the merge base's daemon packages; and the job's PostgreSQL service, on which it makes the broker's and Dispatch's databases. It reaches GitHub only for the anonymous compare, the base commit and the nginx copy on ghcr.io. It runs only by dispatch: on main's nightly the merge base is the checkout itself, so no base differs and the run proves nothing K9 needs.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "issue-create-receiver.sh",
       "go_version_file": "packages/envoy/go.mod",
       "apt": ["libpq5", "patch"],
@@ -362,6 +374,17 @@
       "evidence_variable": "LIVE_RIG_SMOKE_EVIDENCE_DIR",
       "timeout_minutes": 20,
       "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/live-rig-smoke.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the script installs the nats-server it needs with go install, fetches the pinned listener's and grants' commits from the public repository with no credential, since the checkout is one commit deep, and builds that listener itself, and every pane's model is the driver's own scripted stand-in, so it needs no secret, no model route, no tmux and no container",
+      "jj": true
+    },
+    {
+      "script": "message-refused-rig.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "MESSAGE_REFUSED_RIG_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/message-refused-rig.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the script installs the nats-server it needs with go install, fetches the pinned listener's and grants' commits from the public repository with no credential, since the checkout is one commit deep, and builds that listener itself, and every pane's model is the driver's own scripted stand-in, so it needs no secret, no model route, no tmux and no container",
       "jj": true
     },
     {
