@@ -1654,10 +1654,13 @@ services_postgres=$work/services/postgres-url
 
 # start_listener serves the Envoy listener on a port the kernel chose, held from that choice until
 # the listener serves on it (lib/rig.sh's start_held), on the NATS nats_url names, and sets
-# envoy_port.
+# envoy_port. It keeps a role publish that names no source session for the role's next holder
+# (ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1): a controller's launch keeps its tick as the daemon
+# publishes a controller notice, naming none, before the controller holds its role, and a
+# controller drops a notice that names one as another agent's (rig_launch_test.go, rigLaunchSession).
 start_listener() {
   ENVOY_API_TOKEN="$(<"$S/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" \
+    ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1 \
     start_held listener envoy_port ENVOY_LISTEN_FD --env 'PORT={port}' -- "$S/envoy-listener"
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
@@ -2705,7 +2708,7 @@ worker_routes() {
 # holds the check that the implementer's seeded result and the tester's own run are against.
 # testerProof fails a run that
 # pushes a change to legion/<key>, and it cannot tell a tester that pinned a real defect with a red
-# test, which roles/core/tester.md asks for, from one that went off-task. A defect left in the
+# test, which the daemon's roles/tester.md asks for, from one that went off-task. A defect left in the
 # fixture turns correct testing into a fail.
 worker_fixture() {
   local index=$1 start=$2 C1 body worker_pr worker_pr_url pr
@@ -3246,7 +3249,8 @@ controller_session() {
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$project" controller --label "$co"
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$project" controller --label "$co" \
+    --notices "$R/texts/launch-answer.json"
   await_start daemon "$daemon_pid" "$timeout_seconds" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
   start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" \

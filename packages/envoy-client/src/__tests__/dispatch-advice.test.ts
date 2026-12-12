@@ -411,7 +411,7 @@ describe("Dispatch write advice", () => {
     const result = await executeWrite(tool, args, rawAdvice);
 
     expect(result.text).toEndWith(
-      'Posted. You\'ve sent 3 messages on DSP-42 with no human response. Progress ledger or scratchpad? If so, stop. See the `dispatch` skill, "Structure over stream".'
+      "Posted. You've sent 3 messages on DSP-42 with no human response. Progress ledger or scratchpad? If so, stop. See the `using-dispatch` skill."
     );
     expect(result.details.advice).toEqual(rawAdvice);
   });
@@ -425,7 +425,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      'Posted. You\'ve sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the `dispatch` skill, "Structure over stream".'
+      "Posted. You've sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the `using-dispatch` skill."
     );
     expect(result.details.advice).toEqual(rawAdvice);
   });
@@ -445,7 +445,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the \`dispatch\` skill, "Structure over stream".`
+      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the \`using-dispatch\` skill.`
     );
   });
 
@@ -567,7 +567,7 @@ describe("Dispatch write advice", () => {
       rawAdvice
     );
     const line =
-      'DSP-42 is still in triage — nobody can see its development status. See the `dispatch` skill, "Issue status is yours to move".';
+      "DSP-42 is still in triage — nobody can see its development status. See the `using-dispatch` skill.";
 
     expect(first.text).toEndWith(line);
     expect(second.text).toBe(
@@ -608,7 +608,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      'DSP-42 is still in triage — nobody can see its development status. See the `dispatch` skill, "Issue status is yours to move".'
+      "DSP-42 is still in triage — nobody can see its development status. See the `using-dispatch` skill."
     );
   });
 
@@ -629,8 +629,8 @@ describe("Dispatch write advice", () => {
     expect(result.text).toBe(
       [
         `Posted message message-1 (dispatch://DSP-42/message/message-1) ${issueSuffix}`,
-        `You still have an open ask on DSP-42: "${"A".repeat(80)}" (ask-1). Still needed? See the \`dispatch\` skill, "Close what you opened".`,
-        'You still have an open ask on DSP-42: "Second question" (ask-2). Still needed? See the `dispatch` skill, "Close what you opened".',
+        `You still have an open ask on DSP-42: "${"A".repeat(80)}" (ask-1). Still needed? See the \`using-dispatch\` skill.`,
+        'You still have an open ask on DSP-42: "Second question" (ask-2). Still needed? See the `using-dispatch` skill.',
       ].join("\n")
     );
     expect(result.text).not.toContain("ask-3");
@@ -654,7 +654,7 @@ describe("Dispatch write advice", () => {
     const result = await executeWrite(tool, args, rawAdvice);
 
     expect(result.text).toEndWith(
-      'You still have an open ask on DSP-42: "Choose the format?" (ask-1). Still needed? See the `dispatch` skill, "Close what you opened".'
+      'You still have an open ask on DSP-42: "Choose the format?" (ask-1). Still needed? See the `using-dispatch` skill.'
     );
     expect(result.details.advice).toEqual(rawAdvice);
   });
@@ -673,7 +673,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      'You still have an open ask on DSP-42: "Choose the format?" (aaaaaaaa-0000-4000-8000-000000000042). Still needed? See the `dispatch` skill, "Close what you opened".'
+      'You still have an open ask on DSP-42: "Choose the format?" (aaaaaaaa-0000-4000-8000-000000000042). Still needed? See the `using-dispatch` skill.'
     );
     expect(result.details.advice).toEqual(rawAdvice);
   });
@@ -719,7 +719,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      'DSP-42 is still in triage — nobody can see its development status. See the `dispatch` skill, "Issue status is yours to move".'
+      "DSP-42 is still in triage — nobody can see its development status. See the `using-dispatch` skill."
     );
     expect(result.details.advice).toEqual(rawAdvice);
   });
@@ -1856,7 +1856,7 @@ describe("a document write that moved an open approval request", () => {
     );
 
     expect(adviceLines(result.text)).toEqual([
-      'You still have an open ask on DSP-42: "Choose the format?" (ask-1). Still needed? See the `dispatch` skill, "Close what you opened".',
+      'You still have an open ask on DSP-42: "Choose the format?" (ask-1). Still needed? See the `using-dispatch` skill.',
       verificationMoved,
     ]);
   });
@@ -2225,13 +2225,9 @@ describe("the answered questions of other projects", () => {
   });
 });
 
-// A notice that cites a skill section sends the agent to read it, so each cited section must be a
-// `## ` heading of that skill's SKILL.md: the case reads every `## ` line of the file and holds
-// each cited section to them.
-test("every skill section a notice cites is a heading of that skill", () => {
+// Every skill (and optional section heading) a notice cites must ship in `skills/<name>/SKILL.md`.
+test("every skill and section a notice cites exists in skills/", () => {
   const repoRoot = path.resolve(import.meta.dir, "../../../..");
-  // The dispatcher's entry and every module of its commands: a notice's text sits with the
-  // handler that prints it, and a handler moves between modules, so all of them are read.
   const commands = path.resolve(import.meta.dir, "../dispatch-commands");
   const source = [
     readFileSync(path.resolve(import.meta.dir, "../dispatch-execute.ts"), "utf8"),
@@ -2239,17 +2235,17 @@ test("every skill section a notice cites is a heading of that skill", () => {
       .filter((file) => file.endsWith(".ts"))
       .map((file) => readFileSync(path.join(commands, file), "utf8")),
   ].join("\n");
-  const citations = [...source.matchAll(/the \\?`([a-z0-9-]+)\\?` skill, "([^"]+)"/gu)].map(
+  const citations = [...source.matchAll(/the \\?`([a-z0-9-]+)\\?` skill(?:, "([^"]+)")?/gu)].map(
     ([, skill, section]) => ({ skill, section })
   );
   expect(citations.length).toBeGreaterThan(0);
   for (const { skill, section } of citations) {
-    const headings = readFileSync(path.join(repoRoot, "skills", skill, "SKILL.md"), "utf8")
-      .split("\n")
-      .flatMap((line) => {
-        const match = line.match(/^## (.+)$/u);
-        return match === null ? [] : [match[1]];
-      });
+    const content = readFileSync(path.join(repoRoot, "skills", skill, "SKILL.md"), "utf8");
+    if (section === undefined) continue;
+    const headings = content.split("\n").flatMap((line) => {
+      const match = line.match(/^## (.+)$/u);
+      return match === null ? [] : [match[1]];
+    });
     expect(headings, `${skill} "${section}"`).toContain(section);
   }
 });

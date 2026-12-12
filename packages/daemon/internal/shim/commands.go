@@ -150,7 +150,7 @@ func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (o
 	if err != nil {
 		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: jj is not on PATH (%s); no jj to %s the workspace with", os.Getenv("PATH"), verb)
 	}
-	ctx, cancel := context.WithTimeout(s.commands, budget)
+	ctx, cancel := s.clock.WithTimeout(s.commands, budget)
 	started := time.Now()
 	start := s.children.Starter()
 	runIn := func(at string, stdin []byte, args ...string) (string, error) {

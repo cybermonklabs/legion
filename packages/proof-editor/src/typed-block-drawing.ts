@@ -98,16 +98,8 @@ function sourceEnd(node: MdastNode): number | undefined {
   return last === undefined ? undefined : sourceEnd(last);
 }
 
-/**
- * A directive drawn as its source: the opening fence line, its content (label paragraph dropped,
- * since the opening line already shows the label) and, when the source closes it, the closing
- * fence. Lines end at a "\r" or a "\n", as micromark ends them. The closing fence is the
- * directive's last source line when that line holds only container prefixes and a colon run at
- * least as long as the opening one, and only counts when it lies past the end of the last kept
- * child: an unclosed directive ends where its content ends, and that content may itself end in
- * a nested directive's own closing fence.
- */
-function drawDirective(node: MdastNode, children: MdastNode[], source: string): MdastNode[] {
+/** Where the container directive `node` starts and ends in the source. */
+function directiveSpan(node: MdastNode): { readonly start: number; readonly end: number } {
   const start = node.position?.start?.offset;
   const end = node.position?.end?.offset;
   if (start === undefined || end === undefined) {
@@ -115,10 +107,38 @@ function drawDirective(node: MdastNode, children: MdastNode[], source: string): 
       `container directive ${JSON.stringify(node.name ?? "")} has no source position`
     );
   }
-  let openingEnd = start;
-  while (openingEnd < source.length && source[openingEnd] !== "\n" && source[openingEnd] !== "\r") {
-    openingEnd++;
-  }
+  return { start, end };
+}
+
+/** The container directive `node`'s opening line as written in `source`, from its first colon,
+ *  where micromark starts the directive past any indentation, to the line's "\r" or "\n", as
+ *  micromark ends lines, or to the end of the source. */
+export function openingLineOf(node: MdastNode, source: string): string {
+  const { start } = directiveSpan(node);
+  let end = start;
+  while (end < source.length && source[end] !== "\n" && source[end] !== "\r") end++;
+  return source.slice(start, end);
+}
+
+/**
+ * The colon run of the container directive `node`'s closing fence in `source`, or undefined where
+ * the source leaves the directive unclosed; `opening` is the directive's opening line
+ * (`openingLineOf`). Lines end at a "\r" or a "\n", as micromark ends them. The closing fence is
+ * the directive's last source line when that line holds only container prefixes and a colon run
+ * at least as long as the opening one, and only counts when it lies past the end of the last kept
+ * child: an unclosed directive ends where its content ends, and that content may itself end in a
+ * nested directive's own closing fence. A drawn directive shows its fence by this rule
+ * (`drawDirective`), and the strict reader refuses a typed block standing directly in the
+ * document that it finds unclosed (./strict-typed-refusals.ts).
+ */
+export function closingFenceOf(
+  node: MdastNode,
+  source: string,
+  opening: string
+): string | undefined {
+  const { start, end } = directiveSpan(node);
+  let openingRun = 0;
+  while (opening[openingRun] === ":") openingRun++;
   let lastLineStart = end;
   while (
     lastLineStart > 0 &&
@@ -127,23 +147,31 @@ function drawDirective(node: MdastNode, children: MdastNode[], source: string): 
   ) {
     lastLineStart--;
   }
-  const opening = source.slice(start, openingEnd);
-  let openingRun = 0;
-  while (opening[openingRun] === ":") openingRun++;
   const kept = node.children?.filter((child) => !isLabel(child)).at(-1);
-  const floor = (kept === undefined ? undefined : sourceEnd(kept)) ?? openingEnd;
+  const floor = (kept === undefined ? undefined : sourceEnd(kept)) ?? start + opening.length;
   const lastLine = source.slice(lastLineStart, end);
   const fence = CLOSING_FENCE.exec(lastLine);
+  return fence !== null &&
+    fence[1].length >= openingRun &&
+    lastLineStart + lastLine.indexOf(":") >= floor
+    ? fence[1]
+    : undefined;
+}
+
+/**
+ * A directive drawn as its source: the opening fence line, its content (label paragraph dropped,
+ * since the opening line already shows the label) and, when the source closes it, the closing
+ * fence (`closingFenceOf`).
+ */
+function drawDirective(node: MdastNode, children: MdastNode[], source: string): MdastNode[] {
+  const opening = openingLineOf(node, source);
+  const fence = closingFenceOf(node, source, opening);
   const drawn: MdastNode[] = [
     { type: "paragraph", children: [{ type: "text", value: opening }] },
     ...children.filter((child) => !isLabel(child)),
   ];
-  if (
-    fence !== null &&
-    fence[1].length >= openingRun &&
-    lastLineStart + lastLine.indexOf(":") >= floor
-  ) {
-    drawn.push({ type: "paragraph", children: [{ type: "text", value: fence[1] }] });
+  if (fence !== undefined) {
+    drawn.push({ type: "paragraph", children: [{ type: "text", value: fence }] });
   }
   return drawn;
 }
