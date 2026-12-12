@@ -117,6 +117,10 @@ func TestTheFourComponentsShareOneNetworkFromTheirDefaults(t *testing.T) {
 		listenerArgs.ClusterArn = nats.ClusterArn
 		listenerArgs.CloudMapNamespaceId, listenerArgs.CloudMapNamespaceName = nats.CloudMapNamespaceId, nats.CloudMapNamespaceName
 		listenerArgs.NatsServiceArn = nats.ServiceArn
+		// As the README's defaults do: a task group made on a supplied network needs a source.
+		// Dispatch's peers rule opens this group to Dispatch's task by name, but no client can name
+		// Dispatch's group here, since Dispatch takes the listener's internalUrl and is made after it.
+		listenerArgs.IngressFromVpcCidr = true
 		listener, err := envoyaws.NewWebhookListener(ctx, "envoy-listener", listenerArgs, opts)
 		if err != nil {
 			return err
