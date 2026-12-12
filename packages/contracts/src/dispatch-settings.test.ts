@@ -253,7 +253,7 @@ test("an object setting declares the members its write body takes beside actor, 
         .sort();
     };
     for (const [name, entry] of Object.entries(DISPATCH_SETTINGS)) {
-      if (!("shape" in entry) || entry.shape !== "object") continue;
+      if (entry.shape !== "object") continue;
       expect(members(`${prefix}${entry.write}`), `${name} in ${file}`).toEqual(
         [...entry.fields].sort()
       );

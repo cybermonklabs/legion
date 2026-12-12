@@ -130,7 +130,7 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if legacyBody && (human || sessionBound) {
+	if legacyBody {
 		slog.Warn("dispatch: ignored legacy daemon DELETE body", "caller", actor.ID, "caller_kind", actor.Kind, "project", r.PathValue("key"), "content_length", r.ContentLength)
 	}
 	project, ok := s.legionProject(w, r)
@@ -167,7 +167,7 @@ func legacyDaemonDeleteBody(r *http.Request, caller model.Actor, human bool) boo
 		return n > 0 || (err != nil && !errors.Is(err, io.EOF))
 	}
 	if !credentialProvesSession(caller) {
-		return true
+		return false
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
 	if err != nil || len(body) > int(maxJSONRequestBytes) {

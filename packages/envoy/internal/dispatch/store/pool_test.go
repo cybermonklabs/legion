@@ -703,6 +703,13 @@ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 		t.Fatalf("a refusing outer step ran %q with error %v, want outer alone and its error", ran, err)
 	}
 
+	ran = nil
+	laterRefusal := errors.New("the inner step refuses")
+	laterStopped := WithBeforeCommit(WithBeforeCommit(context.Background(), step("outer", nil)), step("inner", laterRefusal))
+	if err := stepOf(laterStopped)(context.Background(), nil); !errors.Is(err, laterRefusal) || !slices.Equal(ran, []string{"outer", "inner"}) {
+		t.Fatalf("a refusing inner step ran %q with error %v, want both steps and its error", ran, err)
+	}
+
 	if got := stepOf(WithBeforeCommit(WithoutBeforeCommit(both), step("after", nil))); got == nil {
 		t.Fatal("a step installed after WithoutBeforeCommit is missing")
 	} else if ran = nil; got(context.Background(), nil) != nil || !slices.Equal(ran, []string{"after"}) {
