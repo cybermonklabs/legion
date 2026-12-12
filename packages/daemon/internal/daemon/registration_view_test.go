@@ -753,9 +753,11 @@ func wantSessionPrivacy(t *testing.T, where string, body []byte) {
 	}
 }
 
-// This is the baseline claim reader's complete field set, not the current ClaimView alias. Its
-// strict decode rejects an added field even when the new reader in this checkout accepts it.
-// The containing state and issue readers above then parse the complete bodies as well.
+// This is the claim reader of a caller just below the registration-view entry: its complete field
+// set, not the current ClaimView alias. That set holds the launch-profile entry's `launchProfile`,
+// since that entry comes before this one. Its strict decode rejects an added field even when the
+// new reader in this checkout accepts it. The containing state and issue readers above then parse
+// the complete bodies as well.
 type olderRegistrationClaimReader struct {
 	Session            string                    `json:"session"`
 	State              string                    `json:"state"`
@@ -781,6 +783,7 @@ type olderRegistrationClaimReader struct {
 	Failure            *api.ClaimFailureView     `json:"failure,omitempty"`
 	PendingCause       supervise.FailureCause    `json:"pendingCause,omitempty"`
 	LeakCheckCause     string                    `json:"leakCheckCause,omitempty"`
+	LaunchProfile      string                    `json:"launchProfile,omitempty"`
 }
 
 func readOlderRegistrationClaim(t *testing.T, view map[string]any) {
