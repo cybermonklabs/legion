@@ -572,78 +572,130 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 	}
 }
 
-// The check cannot read whether a raw string child or a content wrapper set as an attribute is
-// deleted, so it still judges and refuses each one inserted and deleted in one update: that
-// refusal is the named limit's current answer. An ApplyView method that reported an inserted
-// item's deletion would let each row apply.
+// The ygo fork reports no deleted state for a raw string child, for a content wrapper set as an
+// attribute, or for the format items of an invalid mark on text, so the check still judges and
+// refuses each one inserted and deleted in one update: that refusal is the named limit's current
+// answer. An ApplyView method that reported an inserted item's deletion would let each row apply.
 func TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		keyed bool
+		name        string
+		keyed, mark bool
 	}{
 		{name: "deleted raw string child is still refused without deletion state"},
 		{name: "deleted keyed content wrapper is still refused without deletion state", keyed: true},
+		{name: "deleted invalid mark on text is still refused without deletion state", mark: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, room, page, _, logs := pageCheckRoom(t, "")
 			state := crdt.EncodeStateAsUpdateV1(page.doc, nil)
-			parentState, parent := state, ""
-			var parts [][]byte
-			length := uint64(4)
-			if row.keyed {
-				writer := copyPageDocument(t, state, 839)
-				fragment := writer.GetXmlFragment(fragmentName)
-				parts = append(parts, docspeer.Transact(writer, func(tx *crdt.Transaction) {
-					fragment.InsertElement(tx, fragment.Len(), crdt.NewYXmlElement("ask"))
-				}))
-				parentState, parent = crdt.EncodeStateAsUpdateV1(writer, nil), "ask"
-				length = 1
-			}
-			// Encode the real content and its deletion separately, without collecting it. A keyed
-			// binary's parent is the ask's first item, 839:0; the raw string's parent is the root.
-			raw := encoding.EncodeBytes(func(enc *encoding.Encoder) {
-				enc.WriteVarUint(1) // one client group
-				enc.WriteVarUint(1) // one struct
-				enc.WriteVarUint(840)
-				enc.WriteVarUint(0) // first clock
+			// The update inserts each item of deleted and leaves it deleted once applied.
+			var update []byte
+			var deleted []crdt.ID
+			if row.mark {
+				// A mark's payload must be an object, so strong: true is invalid.
+				if err := pmdoc.CheckMark("paragraph", "strong", true); err == nil {
+					t.Fatal("the fixture's live mark is not refused")
+				}
+				// A writer that keeps deleted content inserts marked text into the first paragraph
+				// and deletes it in one transaction, so the update carries the mark's format items
+				// as deleted items rather than as collected content.
+				writer := newDocumentCopy(crdt.WithClientID(842), crdt.WithGC(false))
+				testcleanup.Add(t, writer.Destroy)
+				if err := decodeStoredState(writer, state); err != nil {
+					t.Fatal(err)
+				}
+				roomState := writer.StateVector()
+				text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "paragraph"))
+				docspeer.Transact(writer, func(tx *crdt.Transaction) {
+					text.Insert(tx, 0, "x", crdt.Attributes{"strong": true})
+					text.Delete(tx, 0, 1)
+				})
+				update = crdt.EncodeStateAsUpdateV1(writer, roomState)
+				// Collect the format items under the text as the check's view gives them.
+				probe := copyPageDocument(t, state, 843)
+				target := firstPageText(t, elementOfType(t, probe.GetXmlFragment(fragmentName), "paragraph"))
+				probe.SetApplyCheck(func(_ any, view *crdt.ApplyView) error {
+					for _, item := range view.Inserted(target) {
+						if _, ok := item.Content.(*crdt.ContentFormat); ok {
+							deleted = append(deleted, item.ID)
+						}
+					}
+					return nil
+				})
+				if err := crdt.ApplyUpdateV1(probe, update, "probe"); err != nil {
+					t.Fatal(err)
+				}
+				if len(deleted) == 0 {
+					t.Fatal("the fixture inserts no format item under the text")
+				}
+			} else {
+				parentState, parent := state, ""
+				var parts [][]byte
+				length := uint64(4)
 				if row.keyed {
-					enc.WriteUint8(0x20 | 3) // parentSub and ContentBinary
-					enc.WriteUint8(0)        // parent by item ID
-					enc.WriteVarUint(839)
-					enc.WriteVarUint(0)
-					enc.WriteVarString(pmdoc.BlockIDAttr)
-					enc.WriteVarBytes([]byte{1})
-				} else {
-					enc.WriteUint8(4) // ContentString, no origins
-					enc.WriteUint8(1) // parent by root name
-					enc.WriteVarString(fragmentName)
-					enc.WriteVarString("gone")
+					writer := copyPageDocument(t, state, 839)
+					fragment := writer.GetXmlFragment(fragmentName)
+					parts = append(parts, docspeer.Transact(writer, func(tx *crdt.Transaction) {
+						fragment.InsertElement(tx, fragment.Len(), crdt.NewYXmlElement("ask"))
+					}))
+					parentState, parent = crdt.EncodeStateAsUpdateV1(writer, nil), "ask"
+					length = 1
 				}
-				enc.WriteVarUint(0) // no deletions in this part
-			})
-			parts = append(parts, raw, refusedDeleteRangeUpdate(840, 0, length))
-			update, err := mergeUpdates(parts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			contents := insertedUnder(t, parentState, update, parent)
-			if len(contents) != 1 {
-				t.Fatalf("the fixture inserted %d items, want one", len(contents))
-			}
-			if row.keyed {
-				if _, ok := contents[0].(*crdt.ContentBinary); !ok {
-					t.Fatalf("the keyed value is %T, want ContentBinary", contents[0])
+				// Encode the real content and its deletion separately, without collecting it. A
+				// keyed binary's parent is the ask's first item, 839:0; the raw string's parent is
+				// the root.
+				raw := encoding.EncodeBytes(func(enc *encoding.Encoder) {
+					enc.WriteVarUint(1) // one client group
+					enc.WriteVarUint(1) // one struct
+					enc.WriteVarUint(840)
+					enc.WriteVarUint(0) // first clock
+					if row.keyed {
+						enc.WriteUint8(0x20 | 3) // parentSub and ContentBinary
+						enc.WriteUint8(0)        // parent by item ID
+						enc.WriteVarUint(839)
+						enc.WriteVarUint(0)
+						enc.WriteVarString(pmdoc.BlockIDAttr)
+						enc.WriteVarBytes([]byte{1})
+					} else {
+						enc.WriteUint8(4) // ContentString, no origins
+						enc.WriteUint8(1) // parent by root name
+						enc.WriteVarString(fragmentName)
+						enc.WriteVarString("gone")
+					}
+					enc.WriteVarUint(0) // no deletions in this part
+				})
+				parts = append(parts, raw, refusedDeleteRangeUpdate(840, 0, length))
+				var err error
+				update, err = mergeUpdates(parts)
+				if err != nil {
+					t.Fatal(err)
 				}
-			} else if _, ok := contents[0].(*crdt.ContentString); !ok {
-				t.Fatalf("the raw child is %T, want ContentString", contents[0])
+				contents := insertedUnder(t, parentState, update, parent)
+				if len(contents) != 1 {
+					t.Fatalf("the fixture inserted %d items, want one", len(contents))
+				}
+				if row.keyed {
+					if _, ok := contents[0].(*crdt.ContentBinary); !ok {
+						t.Fatalf("the keyed value is %T, want ContentBinary", contents[0])
+					}
+				} else if _, ok := contents[0].(*crdt.ContentString); !ok {
+					t.Fatalf("the raw child is %T, want ContentString", contents[0])
+				}
+				deleted = []crdt.ID{{Client: 840, Clock: 0}}
 			}
 			control := copyPageDocument(t, state, 841)
 			if err := decodeStoredState(control, update); err != nil {
 				t.Fatal(err)
 			}
-			if parksOrGuards(control) || !crdt.DeleteSetFromDoc(control).Has(840, 0) {
-				t.Fatal("the unchecked update did not integrate and delete its item")
+			if parksOrGuards(control) {
+				t.Fatal("the unchecked update did not integrate")
+			}
+			deleteSet := crdt.DeleteSetFromDoc(control)
+			for _, id := range deleted {
+				if !deleteSet.Has(id.Client, id.Clock) {
+					t.Fatalf("the unchecked update did not delete its item %d:%d", id.Client, id.Clock)
+				}
 			}
 			page.sendSync(encodeSyncStep2Update(update))
 			page.readTheAnswers("the room's refusal of an item without deletion state")

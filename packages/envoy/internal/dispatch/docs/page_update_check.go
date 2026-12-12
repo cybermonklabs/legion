@@ -286,8 +286,9 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.Inser
 // the update's delete set before the check runs. The view tells deletion for collected content
 // (crdt.ContentDeleted, always deleted), for a node by its containing item, and for a plain
 // attribute value by the element's live value for that key. It gives none for a raw content
-// child or a content wrapper set as an attribute, which no Yjs XML type writes, so those are
-// still judged (TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState).
+// child, a content wrapper set as an attribute or a text's format item (a mark), so those are
+// still judged (TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState): no Yjs XML type
+// writes the first two, and the editor writes no invalid mark.
 func arrivesDeleted(view *crdt.ApplyView, parent crdt.SharedType, item crdt.InsertedItem) bool {
 	if _, deleted := item.Content.(*crdt.ContentDeleted); deleted {
 		return true
