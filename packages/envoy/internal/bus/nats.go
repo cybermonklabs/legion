@@ -501,8 +501,10 @@ func WithReconnectWait(d time.Duration) DialOption {
 // take it through jetStreamWait. It also bounds two waits of the bus's own code, in place of their
 // constants: a requestConfirmed whose ctx has no deadline (confirmedWait, storedMessageWait
 // otherwise), and each stream read SessionConsumers shares, which the bus bounds whatever its
-// callers' ctx (sendStreamRead; streamReadWait, sessionStreamReadWait otherwise). RequestCore
-// keeps storedMessageWait. 0, the default, keeps the bus's waits. A deadline the bus arms itself
+// callers' ctx (sendStreamRead; streamReadWait, sessionStreamReadWait otherwise).
+// RequestCore keeps storedMessageWait. The judgement's subjects-request timeout and the publish
+// join-age threshold remain firstStreamSubjectsRead; WithRequestWait changes neither
+// (startRereadLocked, rereadForTransport). 0, the default, keeps the bus's waits. A deadline the bus arms itself
 // from RequestTimeout is no such wait: it runs on the client's clock (WithClock). A request
 // the test expects to go unanswered may take the short value, and the test waits for its give-up
 // through testwait. A request the test needs answered may share it only when the test sends it
@@ -872,8 +874,9 @@ type Client struct {
 	dialClock clock.Clock
 	// requestWait is WithRequestWait's wait of the JetStream requests nats.go runs for the client
 	// (jetStreamWait), of its requestConfirmed whose ctx has no deadline (confirmedWait) and of the
-	// stream read SessionConsumers shares (streamReadWait), zero for the bus's waits. It is set
-	// before the client connects and never changed.
+	// stream read SessionConsumers shares (streamReadWait), zero for the bus's waits.
+	// It does not set the subjects-request timeout or publish join age, both firstStreamSubjectsRead.
+	// It is set before the client connects and never changed.
 	requestWait time.Duration
 	// connectedVersion is withConnectedVersion's read of the connected server's version, which the
 	// stream's ensure and the keeper's passes decide by, nil for natsversion.ConnectedVersion
@@ -1311,11 +1314,10 @@ const streamSubjectsRefresh = 60 * time.Second
 // reached would otherwise fail as unconfirmed, since the report names another subject
 // (confirmPublished, publishDenial); a JetStream publish reads only its own subject's refusal and
 // is not affected. A client that connects in the background (WithConnectInBackground) makes this
-// read in a hook of its first connection, and its publishes do not wait for it. It bounds each
-// read a judgement makes again (startRereadLocked) too, which a fresh judgement waits for
-// (SubjectsAsk.Uncaptured), and how long such a read counts as in flight for a publish's
-// transport, which answers on the subjects the client holds meanwhile rather than wait
-// (PublishTakesJetStream).
+// read in a hook of its first connection, and its publishes do not wait for it.
+// It also supplies the judgement's request timeout after the connection-lock wait
+// (startRereadLocked) and the publish join-age threshold (rereadForTransport).
+// WithRequestWait changes neither value.
 const firstStreamSubjectsRead = 2 * time.Second
 
 // streamSubjectsRead bounds each read of the deployed stream's subjects followDeployedSubjects
@@ -3132,11 +3134,10 @@ func (c *Client) AskDeployedSubjects() SubjectsAsk {
 // fails - the answer is captured, so the caller refuses nothing and warns of nothing: a refused
 // publish of a topic the stream does capture is a message lost, and an accepted one of a topic it
 // does not is a message stored nowhere, which loses nothing a refusal would have kept. ctx bounds
-// the caller's wait and not the read, which other callers may share and which runs on to its own
-// bound, firstStreamSubjectsRead. The one exception is a client whose NATS user may not read the
-// stream (subjectsRefused): no read will ever come, the subjects it holds are all there is, and
-// the answer is theirs. A nil client answers on the subjects this build compiles, for the same
-// reason.
+// the caller's wait and not the read, which other callers may share. The one exception is a client
+// whose NATS user may not read the stream (subjectsRefused): no read will ever come, the subjects
+// it holds are all there is, and the answer is theirs. A nil client answers on the subjects this
+// build compiles, for the same reason.
 func (a SubjectsAsk) Uncaptured(ctx context.Context, topic string) bool {
 	c := a.client
 	if c.DeployedStreamCaptures(topic) {
@@ -3207,25 +3208,23 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 	}
 }
 
-// startRereadLocked starts a judgement's read of the deployed subjects on conn, within
-// firstStreamSubjectsRead, and returns the channel its end closes and its number, taken here,
-// before its request is sent, as is the moment it started (subjectsRereadStarted), which a
-// publish's transport reads to decide whether to join it (rereadForTransport). The read runs on a
-// goroutine of its own that first reads conn's status, which waits for nats.go's connection lock.
-// nats.go arms the read's bound before its request waits for that lock. Without the status read,
-// a hold that outlasted the bound made the read fail once the lock was let go. An unanswered
-// reconnect handshake can hold the lock that long. The status read waits out only a hold already
-// in progress. It does not wait for a successful connection: a failed reconnect attempt leaves
-// conn reconnecting, so the request can still fail. A reconnect after the status read can also
-// interrupt the request. Neither the caller's goroutine nor subjectsRereadMu waits for the lock.
+// startRereadLocked starts a judgement's read of the deployed subjects on conn.
+// It returns the channel its end closes and its number, recorded before the request is sent.
+// It also records the start time (subjectsRereadStarted) before the connection-lock wait.
+// A publish's transport uses that time to decide whether to join it (rereadForTransport).
+// The read runs on its own goroutine, which reads conn's status before starting the request.
+// nats.go starts its request timer before the request waits for the connection lock.
+// The firstStreamSubjectsRead request timeout excludes the preceding status/connection-lock wait.
+// An unanswered reconnect handshake can hold that lock. The status read waits out only a hold
+// already in progress. It does not wait for a successful connection: a failed reconnect attempt
+// leaves conn reconnecting, so the request can still fail. A reconnect after the status read can
+// also interrupt the request. Neither the caller's goroutine nor subjectsRereadMu waits for the lock.
 // The caller holds subjectsRereadMu and has found no such read in flight.
 func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	reading := make(chan struct{})
 	seq := c.subjectsReadSeq.Add(1)
 	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, time.Now()
 	go func() {
-		// Wait out a hold of nats.go's connection lock in progress, so the read's bound starts
-		// only once its request can go out.
 		conn.Status()
 		c.readDeployedSubjectsAs(context.Background(), conn, firstStreamSubjectsRead, seq)
 		c.subjectsRereadMu.Lock()
@@ -3485,8 +3484,8 @@ func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error
 // (UsesCoreTransport) is sent over core NATS once a read of them again within ctx agrees, and on
 // those subjects wherever that read is not made (PublishTakesJetStream): inside
 // streamSubjectsRereadGap of the last such read, while one is in flight and younger than
-// firstStreamSubjectsRead, with no connection or no grant to read the stream, and for a role
-// lane, which reads nothing. During a roll a topic only the
+// firstStreamSubjectsRead measured from its start before the connection-lock wait, with no
+// connection or no grant to read the stream, and for a role lane, which reads nothing. During a roll a topic only the
 // newer build's subject captures, added since this client last read them, would otherwise go over
 // core NATS from an older build's publish: the stream stores that copy too, but under no
 // Nats-Msg-Id, so a repeat of an envelope that earns one is stored again, and with no
