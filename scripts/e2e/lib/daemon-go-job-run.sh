@@ -68,7 +68,8 @@ daemon_go_main() {
     "$scratch/bin/nats-server" -js -a 127.0.0.1 -p -1 -m -1 -sd "$scratch/nats" >"$out/nats.log" 2>&1 &
     nats_pid=$!
     for _ in {1..120}; do
-      if grep -q 'Server is ready' "$out/nats.log"; then break; fi
+      # The backgrounded server opens nats.log, so the first iteration may find it absent and must not grep it.
+      if [ -f "$out/nats.log" ] && grep -q 'Server is ready' "$out/nats.log"; then break; fi
       kill -0 "$nats_pid" || { cat "$out/nats.log" >&2; return 3; }
       sleep 0.5
     done
