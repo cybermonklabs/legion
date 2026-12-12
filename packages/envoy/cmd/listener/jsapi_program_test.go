@@ -22,7 +22,8 @@ import (
 
 // Startup is held before the durable binds, not for a quiet interval. The early durable check,
 // marker checks, role/session connections and edge socket connection have completed at this
-// barrier. A fresh-mode health read here still takes the starting client's selection path.
+// barrier, and the census, which starts only once the durable is bound, has made no request. A
+// fresh-mode health read here still takes the starting client's selection path.
 func TestTheListenerCountsEveryJetStreamAPIRequestTheServerSaw(t *testing.T) {
 	t.Parallel()
 	binary := listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}})
@@ -66,13 +67,6 @@ func TestTheListenerCountsEveryJetStreamAPIRequestTheServerSaw(t *testing.T) {
 			listener.Control.Await(t, 0, "startup before the durable bind", func(event listenertest.Event) bool {
 				return event.Kind == listenertest.EventReached && event.Barrier == listenertest.BarrierListenerBeforeBind
 			})
-			if mode != "edge" {
-				// The census opens and creates its own durable asynchronously. Its first
-				// before-fetch barrier completes that setup before the startup endpoint.
-				listener.Control.Await(t, 0, "the census's initial API requests to complete", func(event listenertest.Event) bool {
-					return event.Kind == listenertest.EventReached && event.Barrier == listenertest.BarrierCensusBeforeFetch
-				})
-			}
 			if mode == "fresh" {
 				if status, body := listener.Call(t, http.MethodGet, "/healthz", ""); status != http.StatusOK {
 					t.Fatalf("the starting health selection read answered %d: %s", status, body)
@@ -123,6 +117,12 @@ func TestTheListenerCountsEveryJetStreamAPIRequestTheServerSaw(t *testing.T) {
 			listener.WaitForOutput(t, readyLine)
 			listener.Control.Await(t, 0, "the gain's loop pass to finish before foreground subscribe", func(event listenertest.Event) bool {
 				return event.Kind == listenertest.EventLoopPass && event.Owned != nil && *event.Owned
+			})
+			// The census starts once the durable is bound (censusStore.startAfterBind), and opens and
+			// creates its own durable asynchronously. Its first before-fetch barrier completes that
+			// setup before the opening endpoint.
+			listener.Control.Await(t, 0, "the census's initial API requests to complete", func(event listenertest.Event) bool {
+				return event.Kind == listenertest.EventReached && event.Barrier == listenertest.BarrierCensusBeforeFetch
 			})
 			readySettled := settledListenerAPICut(t, listener, recorder, prefix, mode+" opening")
 			if mode != "edge" {
