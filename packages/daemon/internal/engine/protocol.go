@@ -41,7 +41,6 @@ type taskScope struct {
 	// run is the task's place in the scheduler: nil for a task that joined a transaction or runs
 	// under Alone, which holds no key of its own.
 	run     *run
-	outer   *taskScope
 	name    string
 	keys    []Key
 	fact    *FactMark
@@ -90,7 +89,7 @@ func (s *taskScope) project() string {
 // runJoined runs t inside the transaction ctx already has open: no queue, no worker, and Body takes
 // t's keys' locks and its marks inside that transaction.
 func runJoined(ctx context.Context, e *Engine, t *Task, keys []Key) (Done, error) {
-	scope := &taskScope{engine: e, outer: scopeOf(ctx), name: t.Name, keys: keys, fact: t.Fact, route: t.Route}
+	scope := &taskScope{engine: e, name: t.Name, keys: keys, fact: t.Fact, route: t.Route}
 	return scope.result(t.Open(withScope(ctx, scope)))
 }
 
@@ -106,7 +105,7 @@ func (alone) Submit(ctx context.Context, t Task) (Done, error) {
 	if err := checkTask(&t); err != nil {
 		return Done{}, err
 	}
-	scope := &taskScope{outer: scopeOf(ctx), name: t.Name, keys: lockOrder(t.Keys), fact: t.Fact, route: t.Route}
+	scope := &taskScope{name: t.Name, keys: lockOrder(t.Keys), fact: t.Fact, route: t.Route}
 	return scope.result(t.Open(withScope(ctx, scope)))
 }
 
@@ -246,17 +245,14 @@ func Write(p *pg.Pool, fn func(ctx context.Context, tx pg.Tx, turn Turn) (Outcom
 
 // OnCommitBeforeNext runs fn once ctx's task has committed and before the next task on its keys
 // starts: within the task's release, its first commit hook, while every hook of pg.OnCommit runs
-// after the release. So what fn records in memory is there for the next task to read. A task that
-// joined another's transaction registers fn with that task. A transaction no engine task holds runs
-// fn as a hook of pg.OnCommit. A commit whose outcome is unknown runs fn late, with its other hooks,
-// so fn must be safe to run late; it holds the task's keys while it runs, so it does no I/O and
+// after the release. So what fn records in memory is there for the next task to read. A joined
+// task registers fn with pg.OnCommit, so a rolled-back savepoint discards the hook. A commit whose
+// outcome is unknown runs fn late, with its other hooks, so fn must be safe to run late; it holds
+// the task's keys while it runs, so it does no I/O and
 // waits on nothing.
 func OnCommitBeforeNext(ctx context.Context, fn func()) {
 	s := scopeOf(ctx)
-	for s != nil && s.run == nil {
-		s = s.outer
-	}
-	if s != nil {
+	if s != nil && s.run != nil {
 		s.mu.Lock()
 		registered := s.bodyRan && !s.engine.isReleased(s.run)
 		if registered {
