@@ -541,7 +541,7 @@ AUDITED_GO_SCRIPTS = {
         "ci-caches.yaml's envoy-race step runs it in packages/envoy; its one go test names testhooks "
         "and runs no test, and its only other command runs the connections sizing program",
         ((".github/workflows/ci-caches.yaml",
-          "56ad7078e2f40248458a03eee1d36195022c7418618b4bd7247e650df7544ca7"),)),
+          "35ae472f991e0eac8b85d5a8af726879305c83ca0f1dbab2781843745ef94217"),)),
     ".github/scripts/go-envoy-infra-fill-build.sh": AuditedScript(
         "792c39f2973714d37072c2c398a258cb39180f5bff954992fc9519c96f16e0a0",
         (("packages/envoy/infra", "go vet -tags pulumilive,natslive ./..."),
@@ -551,7 +551,7 @@ AUDITED_GO_SCRIPTS = {
         "It vets pulumilive,natslive, then every Darwin flag set go_build_tags.py prints, "
         "and compiles the untagged tests only on RUNNER_ARCH=X64",
         ((".github/workflows/ci-caches.yaml",
-          "56ad7078e2f40248458a03eee1d36195022c7418618b4bd7247e650df7544ca7"),)),
+          "35ae472f991e0eac8b85d5a8af726879305c83ca0f1dbab2781843745ef94217"),)),
     ".github/scripts/go_build_tags.py": AuditedScript(
         "a95e580c71ab8a73e4ec510db778dee29f3261ab096f18d91099c014beddf225", (),
         'go() runs ["go", *args] with its three callers\' argv alone: env GOROOT, tool dist list and '
