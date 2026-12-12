@@ -776,8 +776,8 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
 // no press or key of the reader's live: the selection empties, and the bar goes with the item's
 // More that held the focus, as the strip comes back with its own. That going is no act of the
 // reader's, so the focus stays on the page's body and nothing scrolls, as
-// `components/focus-place.ts` answers every such loss. The question marked is not the one opened,
-// whose going would close the view.
+// `packages/design/src/components/focus-place.ts` answers every such loss. The question marked is
+// not the one opened, whose going would close the view.
 // SLOW(>=2s): two questions and a thread seeded, one marked and another opened, then a withdrawal.
 test("on a phone a marked question another session withdraws takes the selection bar from the focus on its More, and the focus stays on the body with nothing scrolled @phone @phone-only", async ({
   browser,
@@ -815,8 +815,8 @@ test("on a phone a marked question another session withdraws takes the selection
 
 // The page's own call puts the focus on the open question's More, and another session withdraws
 // that question: the list comes back saying the item left, with the focus on the body and the list
-// and the window where they stood before the question was opened (`components/focus-place.ts`'s
-// doc has the rule).
+// and the window where they stood before the question was opened
+// (`packages/design/src/components/focus-place.ts`'s doc has the rule).
 // SLOW(>=2s): two questions and a thread seeded, one opened, then its withdrawal.
 test("on a phone an open question another session withdraws brings the list back with the focus on the body and nothing scrolled @phone @phone-only", async ({
   browser,

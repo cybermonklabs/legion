@@ -20,9 +20,11 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 - Query keys are literal arrays, reused for the same data.
 
 - `components/one-definition.test.ts` runs the package's one-definition check over `features/`, with the exceptions of `packages/dispatch/web/scripts/design-app.ts`.
-  In the eight features that `ADDRESS_FEATURES` names, the check also refuses every read or write of the address that goes round `lib/page-address.ts`.
+  The test also holds Dispatch's own address rule, which the package's check does not carry.
+  In every feature, its `HAND_JOINED_QUERY` refuses a query parameter written by hand into an address, except the API requests that `API_QUERY_EXCEPTIONS` names.
+  In the eight features that its `ADDRESS_FEATURES` names, its address marks (`ADDRESS_MARKS`) also refuse every read or write of the address that goes round `lib/page-address.ts`.
 
-- `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the eight features in `ADDRESS_FEATURES`.
+- `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the eight features in `ADDRESS_FEATURES` (`components/one-definition.test.ts`).
 
 - Show an agent only through `features/refs/AgentName.tsx`, or `useAgentText()` for a string; lint misses a namespace import (`import * as`), so review for it.
 

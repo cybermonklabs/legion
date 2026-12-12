@@ -24,7 +24,7 @@ const FollowingReaderActs = createContext<ReaderActs | undefined>(undefined);
 /**
  * Shares one following's watch across both issue layouts, nested providers and Details' portal.
  * Opening stops and continued redirects retain that permission only while it remains live (see
- * `components/focus-place.ts`).
+ * `packages/design/src/components/focus-place.ts`).
  */
 export function FollowingReaderActsProvider({
   children,
@@ -49,7 +49,8 @@ export function FollowingReaderActsProvider({
 
 /**
  * Starts the keyed watch before sibling layout effects read it. A same-following choice swap
- * expires it through suspended reveals and swaps back, as required by `components/focus-place.ts`.
+ * expires it through suspended reveals and swaps back, as required by
+ * `packages/design/src/components/focus-place.ts`.
  */
 function FollowingReaderActsWatch({
   choice,
@@ -91,7 +92,7 @@ export function useFollowingReaderActs(): ReaderActs {
  * the page's root keeps that following's watch across the move to the other issue
  * (`FollowingReaderActsProvider`), and the state says whether the watch had ended as the
  * address was replaced, for the shell's page-change landing (`app.tsx`). Both issue pages draw
- * it. See the module doc of `components/focus-place.ts`.
+ * it. See the module doc of `packages/design/src/components/focus-place.ts`.
  */
 export function ContinuedRedirect({ to }: { readonly to: string }): null {
   const following = useFollowing();

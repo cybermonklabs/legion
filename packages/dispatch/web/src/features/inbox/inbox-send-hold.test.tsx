@@ -44,6 +44,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
 import { AskThread, type AskThreadQuery } from "./AskThread";
+import { answerDraftsSignedIn } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
@@ -265,6 +266,95 @@ test("a press on the held Send sends nothing once its answer has landed", async 
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
     expect(reads).toBe(2);
     expect(sent).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+// An answer that landed is no unsent draft. The card the Inbox keeps drawn while its read after
+// the answer is out, and until that read drops the row, still reads Answer, from the pick beside
+// the cleared words; when the card leaves the pick goes too, and the tab keeps no draft of the
+// answered ask.
+test("an answered ask's pick goes when its card leaves after the Inbox's read, and the card reads Answer until then", async () => {
+  answerDraftsSignedIn("alice");
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const kept = () => window.sessionStorage.getItem("dispatch.draft:answer:ask-1");
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(send.textContent).toBe("Answer");
+    expect(heldNotDisabled(send, "Answer")).toBe(true);
+    expect(kept()).not.toBeNull();
+
+    await act(async () => nextRead.resolve([]));
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
+    expect(send.textContent).toBe("Answer");
+    // The read the Inbox adopted drops the answered ask's row, and its card with it.
+    act(() => setAnswerVisible(false));
+    expect(kept()).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("words typed after a bodyless answer lands survive leaving and returning to the card", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    await act(async () => nextRead.resolve([]));
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
+    const box = view.getByLabelText("Your answer");
+    await user.click(box);
+    await user.type(box, "Words typed after landing");
+    expect(box).toHaveValue("Words typed after landing");
+    act(() => setAnswerVisible(false));
+    act(() => setAnswerVisible(true));
+    expect(view.getByLabelText("Your answer")).toHaveValue("Words typed after landing");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The reader moves to another row once the answer has landed and comes back before the Inbox's
+// read after it is adopted: the card is drawn anew, and the Inbox's own hold on the ask, which
+// outlives the card, keeps its action at Answer, never an offer to ask back on an answered ask.
+test("an Inbox Answer drawn again after its write landed and before the Inbox's read is adopted still reads Answer", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(send.textContent).toBe("Answer");
+    act(() => setAnswerVisible(false));
+    act(() => setAnswerVisible(true));
+    const again = view.getByRole("button", { name: "Answer" });
+    expect(again).not.toBe(send);
+    expect(view.queryByRole("button", { name: "Ask back" })).toBeNull();
+    await act(async () => nextRead.resolve([]));
   } finally {
     view.unmount();
   }

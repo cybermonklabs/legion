@@ -32,7 +32,8 @@ for fault in "${faults[@]}"; do
   cd "$copy"
   printf 'COMMAND (%s): bun install --frozen-lockfile\n' "$copy"
   bun install --frozen-lockfile
-  bun packages/design/consumer/faults.ts --plant-dispatch "$fault"
+  # faults.ts plants only where this names the checkout that holds it, which keeps each fault here.
+  DESIGN_FAULT_CLONE="$copy" bun packages/design/consumer/faults.ts --plant-dispatch "$fault"
   case "$fault" in
     changed-baseline)
       baseline=$(<"$copy/baseline-fault-path.txt")

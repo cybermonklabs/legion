@@ -15,7 +15,7 @@ export function useComposerFocus(
     if (!autoFocus || autoFocused.current) return;
     // A host whose `autoFocus` answers an act's one landing hands it here (`takeAutoFocus`); with
     // none to take, a later landing it grants hands a new function and runs this again. The
-    // module doc of `components/focus-place.ts` states the rule.
+    // module doc of `packages/design/src/components/focus-place.ts` states the rule.
     if (takeAutoFocus !== undefined && !takeAutoFocus()) return;
     autoFocused.current = true;
     field.current?.textarea()?.focus();

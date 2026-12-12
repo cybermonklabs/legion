@@ -10,144 +10,62 @@ import {
   sourceFiles,
 } from "./design-app";
 import { stripComments } from "./strip-comments";
-export function createDefinitionCheck(app: DesignApp) {
-  /** One mark: what it matches, and what the failure says. */
-  interface Mark {
-    /** What was found, and what to draw instead. */
-    readonly what: string;
-    /** Matched against the whole stripped file, so a `\s` in it spans the formatter's line breaks;
-     *  each match is reported at the line it starts on. */
-    readonly pattern: RegExp;
-    /** The elements the mark leaves alone (`markScan`). */
-    readonly exceptions?: readonly MarkException[];
-  }
+/** One mark: what it matches, and what the failure says. */
+export interface Mark {
+  /** What was found, and what to draw instead. */
+  readonly what: string;
+  /** Matched against the whole stripped file, so a `\s` in it spans the formatter's line breaks;
+   *  each match is reported at the line it starts on. */
+  readonly pattern: RegExp;
+  /** The elements the mark leaves alone (`markScan`). */
+  readonly exceptions?: readonly MarkException[];
+}
 
-  /** The marks no page under `features/` may carry, whatever it is. */
+/** The line, counted from 1, where each match starts in the stripped source. */
+function matchingLines(code: string, pattern: RegExp): number[] {
+  return Array.from(
+    code.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)),
+    ({ index }) => code.slice(0, index).split("\n").length
+  );
+}
+
+/** The lines `mark` matches in `code` of `relativePath`, each of the mark's exceptions in that
+ *  file blanked out first, every character but a line break a space, so the matches that remain
+ *  keep their lines; and a refusal of each exception whose text is gone, or whose element the
+ *  mark no longer finds, with its reason. An app runs marks of its own through this too. */
+export function markScan(
+  relativePath: string,
+  code: string,
+  mark: Mark
+): { readonly lines: readonly number[]; readonly stale: readonly string[] } {
+  const stale: string[] = [];
+  let lines = matchingLines(code, mark.pattern);
+  for (const { file, text, reason } of mark.exceptions ?? []) {
+    if (file !== relativePath) continue;
+    const blanked = code.replace(text, text.replace(/[^\n]/g, " "));
+    const remaining = matchingLines(blanked, mark.pattern);
+    if (remaining.length === lines.length) {
+      stale.push(`${file} no longer needs the exception for ${text}. ${reason}`);
+      continue;
+    }
+    code = blanked;
+    lines = remaining;
+  }
+  return { lines, stale };
+}
+
+/** The one-definition check of `app`. `appMarksOf` gives the marks of the app's own that a file
+ *  earns beside the shared ones, by the file's path under its source root; none by default. */
+export function createDefinitionCheck(
+  app: DesignApp,
+  appMarksOf: (relativePath: string) => readonly Mark[] = () => []
+) {
+  /** The marks no page the check reads may carry. */
   const SHARED_MARKS: readonly Mark[] = [
     {
       what: "writes a `<table>` of its own — draw `components/TableShell.tsx` or `components/DataTable.tsx`",
       pattern:
         /<table(?![\w-])|\bcreateElement\(\s*["'`]table["'`]|role=(?:\{\s*)?["'`](?:table|grid)["'`]/,
-    },
-  ];
-
-  const HAND_JOINED_QUERY: Mark = {
-    what: "writes a query parameter by hand — use `lib/page-address.ts`'s `copyAddress` and `addressPath`, or `URL`",
-    // A query separator can start a string, follow a path literal, or follow a template
-    // interpolation with or without a path suffix. The separator and the parameter name can
-    // each be supplied by an interpolation.
-    pattern:
-      /(?:(?:["'`](?:(?:https?:\/\/|\/)[\w./~%:-]*)?|\}[\w./~%:-]*)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]*)=/,
-    exceptions: app.exemptions.apiQueries ?? [],
-  };
-
-  /** The line, counted from 1, where each match starts in the stripped source. */
-  function matchingLines(code: string, pattern: RegExp): number[] {
-    return Array.from(
-      code.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)),
-      ({ index }) => code.slice(0, index).split("\n").length
-    );
-  }
-
-  /** The lines `mark` matches in `code` of `relativePath`, each of the mark's exceptions in that
-   *  file blanked out first, every character but a line break a space, so the matches that remain
-   *  keep their lines; and a refusal of each exception whose text is gone, or whose element the
-   *  mark no longer finds, with its reason. */
-  function markScan(
-    relativePath: string,
-    code: string,
-    mark: Mark
-  ): { readonly lines: readonly number[]; readonly stale: readonly string[] } {
-    const stale: string[] = [];
-    let lines = matchingLines(code, mark.pattern);
-    for (const { file, text, reason } of mark.exceptions ?? []) {
-      if (file !== relativePath) continue;
-      const blanked = code.replace(text, text.replace(/[^\n]/g, " "));
-      const remaining = matchingLines(blanked, mark.pattern);
-      if (remaining.length === lines.length) {
-        stale.push(`${file} no longer needs the exception for ${text}. ${reason}`);
-        continue;
-      }
-      code = blanked;
-      lines = remaining;
-    }
-    return { lines, stale };
-  }
-
-  function handJoinedQueryRefusals(relativePath: string, code: string): string[] {
-    const { lines, stale } = markScan(relativePath, code, HAND_JOINED_QUERY);
-    return [...stale, ...lines.map((line) => `${relativePath}:${line} ${HAND_JOINED_QUERY.what}`)];
-  }
-
-  /** The marks only those eight carry: a direct read or write of the page address, by the names
-   *  the pages used before one module owned it, and the hooks and the redirect the router offers. */
-  const ADDRESS_MARKS: readonly Mark[] = [
-    {
-      what: "reads the address directly (`useSearchParams`) — read it through `lib/page-address.ts`",
-      pattern: /\buseSearchParams\b/,
-    },
-    {
-      what: "reads the address directly (`useCappedSearchParam`) — `lib/page-address.ts`'s `useCappedAddressParam`",
-      pattern: /\buseCappedSearchParam\b/,
-    },
-    {
-      what: "reads the address directly (`useRepeatableSearchParams`) — `lib/page-address.ts`'s `useRepeatableAddressParams`",
-      pattern: /\buseRepeatableSearchParams\b/,
-    },
-    {
-      what: "writes the address directly (`useSearchParamsUpdate`) — `lib/page-address.ts`'s `useAddressUpdate`",
-      pattern: /\buseSearchParamsUpdate\b/,
-    },
-    {
-      what: "reads the router's location (`useLocation`) — `lib/page-address.ts`'s `usePageAddress` hands back the `pathname` and `search` a route parser takes, and `useNavigationState` what a navigation carried",
-      pattern: /\buseLocation\b/,
-    },
-    {
-      what: "builds the address directly (`new URLSearchParams`) — `lib/page-address.ts`'s `copyAddress`",
-      pattern: /new (?:window\.|globalThis\.)?URLSearchParams\b/,
-    },
-    {
-      what: "navigates with a query of its own — `lib/page-address.ts`'s `useAddressNavigate`",
-      // A path holding `?`, or an object naming `search` among its own keys: the lookbehind takes
-      // `search` only where a key can stand, so `state: search` and `hash: x.search` are values
-      // and not a query. A key of an object nested in it is not the query either, and a
-      // template's `${…}` inside it is skipped whole.
-      pattern: /navigate\(\s*(?:["'`][^"'`]*\?|\{(?:[^{}]|\{[^{}]*\})*?(?<=[{,]\s*)search\s*[:,}])/,
-    },
-    {
-      what: "builds a link's query by hand (a `<Link>` to a query) — `lib/page-address.ts`'s `copyAddress` and `addressPath`",
-      // A `<Link>` or `<NavLink>` whose `to` is a query string, a template query, or an object
-      // naming `search`: the router's own link carrying an address the page joined for itself.
-      pattern: /<(?:Link|NavLink)\b[^>]*\bto=(?:["'`]\?|\{\s*`\?|\{\{\s*search\b)/,
-    },
-    {
-      what: "redirects with the router's own `<Navigate>` — `lib/page-address.ts`'s `AddressRedirect`",
-      pattern:
-        /<Navigate\b|\bNavigate\s+as\s+\w|<[A-Za-z_$][\w$]*\.Navigate\b|\bcreateElement\(\s*Navigate\b/,
-    },
-    {
-      what: "reads or writes the address through the browser's own location (`window.location`) — `lib/page-address.ts`'s `usePageAddress` to read it, `useAddressUpdate` or `useAddressNavigate` to write it",
-      // `self`, `top` and `parent` name this window as `window` does; each is matched only as a
-      // name of its own, so an object's own `parent.location` is not one.
-      pattern:
-        /(?:\b(?:window|document|globalThis)|(?<![\w$.])(?:self|top|parent))(?:\??\.(?:self|top|parent))?(?:\??\.location\b|\[["']location["']\])|\bdocument\.URL\b/,
-    },
-    {
-      what: "reads the browser's own location through the bare global (`location.search`) — `lib/page-address.ts`'s `usePageAddress`, under a name of its own, since a bare `location` is the browser's",
-      pattern: /(?<![\w$.])location(?:\??\.[A-Za-z_$]|!\.[A-Za-z_$]|\[["'])/,
-    },
-    {
-      what: "takes the browser's own location whole (`const { search } = location`) — `lib/page-address.ts`'s `usePageAddress`, under a name of its own, since a bare `location` is the browser's",
-      // The global bound to a name or destructured, which reads the address just as `location.x`
-      // does: the `=` is an assignment or a default, never a comparison (`==`, `===`, `!==`), and
-      // `location` is taken whole, not through a member (`location!.x`, `location["x"]`), which the
-      // bare-global mark above answers.
-      pattern: /(?<![=!<>])=\s*location\s*(?![\w$.?(![])/,
-    },
-    {
-      what: "writes the address through the browser's own history (`history.pushState` / `history.replaceState`), behind the router's back — `lib/page-address.ts`'s `useAddressUpdate` or `useAddressNavigate`",
-      pattern:
-        /\bhistory(?:\??\.(?:pushState|replaceState)\b|\[["'](?:pushState|replaceState)["']\])/,
     },
   ];
 
@@ -248,12 +166,10 @@ export function createDefinitionCheck(app: DesignApp) {
 
   /** `refusals` of a file's text whose comments are stripped already. */
   function codeRefusals(relativePath: string, code: string): string[] {
-    const marks = (app.exemptions.addressFeatures ?? []).some((feature) =>
-      relativePath.startsWith(`features/${feature}/`)
-    )
-      ? [...SHARED_MARKS, ...ADDRESS_MARKS]
-      : SHARED_MARKS;
-    const scans = marks.map((mark) => ({ mark, ...markScan(relativePath, code, mark) }));
+    const scans = [...SHARED_MARKS, ...appMarksOf(relativePath)].map((mark) => ({
+      mark,
+      ...markScan(relativePath, code, mark),
+    }));
     const found = scans
       .flatMap(({ lines, mark: { what } }) => lines.map((line) => ({ line, what })))
       .sort((left, right) => left.line - right.line)
@@ -267,11 +183,8 @@ export function createDefinitionCheck(app: DesignApp) {
   return {
     refusals,
     codeRefusals,
-    handJoinedQueryRefusals,
     codeOf,
-    HAND_JOINED_QUERY,
     SHARED_MARKS,
-    ADDRESS_MARKS,
   };
 }
 export function controlFiles(app: DesignApp): (readonly [string, string])[] {
@@ -318,11 +231,7 @@ export function checkOneDefinition(app: DesignApp): Finding[] {
   }
   for (const [name, file] of files) {
     const code = checker.codeOf(name, file);
-    findings.push(
-      ...[...checker.codeRefusals(name, code), ...checker.handJoinedQueryRefusals(name, code)].map(
-        (message) => ({ file, message })
-      )
-    );
+    findings.push(...checker.codeRefusals(name, code).map((message) => ({ file, message })));
     for (const { name: symbol, defines } of names)
       if (defines.test(code)) findings.push({ file, message: `defines shared control ${symbol}` });
     if (file !== owner && /\bdeclare\s+module\s+["'`]@tanstack\//.test(code))

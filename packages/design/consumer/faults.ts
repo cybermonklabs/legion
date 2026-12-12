@@ -413,8 +413,38 @@ function descendants(root: string): string[] {
   });
 }
 
-/** These mutators are called only after dispatch-faults.sh creates its isolated checkout. */
+/** `path` with its symbolic links resolved, or `undefined` where nothing is there. */
+function existingRealpath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/** Throws, naming both paths, unless `DESIGN_FAULT_CLONE` names `checkout`: dispatch-faults.sh
+ *  sets it to the fresh clone it made, and in any other checkout a planted fault would overwrite
+ *  the files of a tree someone works in. */
+function refuseOutsideFaultClone() {
+  const target = realpathSync(checkout);
+  const clone = process.env.DESIGN_FAULT_CLONE;
+  const named = clone ? existingRealpath(clone) : undefined;
+  if (named === target) return;
+  const given = !clone
+    ? "unset"
+    : `"${clone}"${named === undefined ? ", which does not exist" : `, which is ${named}`}`;
+  throw new Error(
+    `--plant-dispatch refused: it writes into ${target}, the checkout holding faults.ts, ` +
+      "and plants only in the fresh clone dispatch-faults.sh makes and names in " +
+      `DESIGN_FAULT_CLONE; DESIGN_FAULT_CLONE is ${given}`
+  );
+}
+
+/** These mutators write into `checkout`; `refuseOutsideFaultClone` keeps them to the clone
+ *  dispatch-faults.sh makes. */
 function plantDispatch(name: string) {
+  refuseOutsideFaultClone();
   const appSource = "packages/dispatch/web/src";
   const extension = name === "copied-font" ? "woff2" : name === "copied-control" ? "tsx" : "ts";
   const path = `${appSource}/consumer-${name}-fault.${extension}`;

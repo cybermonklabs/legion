@@ -3257,7 +3257,7 @@ test("a reply sent to a turn of the history takes the focus to the reader's new 
 });
 
 // Keeps the send's watch through the read drawing its turn; the module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("a reply's landing leaves the focus where the reader moved before its new turn was drawn", async () => {
   const { box, field, queryClient, restore, writer } = await drawLandingHistory();
   const { result, unmount } = renderHook(() => useLeavingWatch());

@@ -2616,7 +2616,8 @@ test("a message address whose record opens after Tab keeps the focus on the read
 });
 
 // @webkit: the focused-control removal clause of "The Playwright configuration": a second tab
-// removes New thread by storing its page choice; see the module doc of `components/focus-place.ts`.
+// removes New thread by storing its page choice; see the module doc of
+// `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): seeds an issue, loads Threads, then turns off the new issue page in a second tab.
 test("an issue page choice another tab stores, under the focus at a Threads address, leaves the focus on the body and scrolls nothing @webkit", async ({
   browser,

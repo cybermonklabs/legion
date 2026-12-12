@@ -984,7 +984,7 @@ test("a whoami 401 drops every other read the page holds", async () => {
 });
 
 // A stored choice removes the rail at the same Threads address, then a link changes the page;
-// see the module doc of `components/focus-place.ts`.
+// see the module doc of `packages/design/src/components/focus-place.ts`.
 test("a page identity change at an unchanged location leaves the focus on the body, while navigation focuses main", async () => {
   const user = userEvent.setup();
   const storageKey = userPreferenceStorageKey("alice", "issue.page");
@@ -1187,7 +1187,7 @@ function loadOwnedCommentUnderAnotherKey() {
 
 // The owner issue read stays out while the shell's landing is checked, then answers for the
 // addressed-row check. Back, Forward and following the same address again each renew permission;
-// see the module doc of `components/focus-place.ts`.
+// see the module doc of `packages/design/src/components/focus-place.ts`.
 test("an item's address under another issue's key, sent to the owner issue after the reader's key, keeps their focus until a new navigation", async () => {
   const page = loadOwnedCommentUnderAnotherKey();
   try {

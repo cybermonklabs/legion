@@ -250,7 +250,7 @@ export function SplitButton({
                       aria-disabled={item.refused !== undefined}
                       // The key is drawn beside the label and told to a screen reader as the
                       // item's shortcut, so the item's name is its label alone.
-                      aria-keyshortcuts={item.hotkey === "Esc" ? "Escape" : item.hotkey}
+                      aria-keyshortcuts={item.hotkey}
                       aria-label={item.label}
                       className={`group justify-between text-left aria-disabled:text-text-muted ${tooltips ? "" : ON_PAGE.item}`}
                       closeOnClick={false}

@@ -22,7 +22,7 @@ function focusableAroundCard(form: HTMLElement): HTMLElement | null {
  *  goes to no other row, and in the reading column the column's own focus stop
  *  (`PANE_SCROLLER_SELECTOR`) - else null. Any other ancestor holds more than the ask, as the
  *  Dashboard's main content does, and takes no focus; the module doc of
- *  `components/focus-place.ts` states the rule. */
+ *  `packages/design/src/components/focus-place.ts` states the rule. */
 export function handOffPlace(form: HTMLElement): HTMLElement | null {
   const place = focusableAroundCard(form);
   return place?.matches(`${ROW_SELECTOR}, ${PANE_SCROLLER_SELECTOR}`) === true ? place : null;
@@ -31,7 +31,7 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
 /** A reader-owned close (`byReader`) immediately moves keyboard focus to the nearest focusable
  *  ancestor outside the card. Other losses use the same ask's row or column stop only while the
  *  focus remains lost, rechecking the column's ask after commit and keeping body focus without a
- *  suitable place (see `components/focus-place.ts`). */
+ *  suitable place (see `packages/design/src/components/focus-place.ts`). */
 export function handOffFocus(form: HTMLElement, byReader = false): void {
   const lost = document.activeElement;
   if (lost === null || !form.contains(lost)) return;

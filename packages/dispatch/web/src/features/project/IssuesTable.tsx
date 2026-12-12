@@ -644,7 +644,7 @@ export function IssuesTable({
   // last rows scroll clear of it however many lines the bar wraps onto. The Inbox's bar writes a
   // property of its own, so the drawer's bar over the List gives the List no room. Below `sm` the
   // bar stands under the header, and the section keeps no room at its end. The box takes the
-  // window less that padding (`components/table-layout.ts`).
+  // window less that padding (`packages/design/src/components/table-layout.ts`).
   return (
     <section
       aria-label={name}

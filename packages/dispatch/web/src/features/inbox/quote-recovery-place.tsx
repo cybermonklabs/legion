@@ -15,7 +15,7 @@ import {
 import { onQuote } from "../threads/quote-reply";
 
 /** Quote's pending landing accepts only acts that continue its Retry, without renewing it.
- *  See the module doc of `components/focus-place.ts`. */
+ *  See the module doc of `packages/design/src/components/focus-place.ts`. */
 export function useQuoteLanding() {
   const pending = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => pending.current?.abort(), []);
@@ -62,7 +62,7 @@ interface PendingQuote {
 }
 
 /** A quote's words wait independently of its landing, including through its thread's retry.
- *  See the module doc of `components/focus-place.ts`. */
+ *  See the module doc of `packages/design/src/components/focus-place.ts`. */
 export function useQuoteRecovery({
   quoteName,
   retry,
@@ -170,7 +170,7 @@ export function useQuoteRecovery({
         },
         take: () => {
           // A touch only continues the landing once its native click activates this Retry.
-          // See the module doc of components/focus-place.ts.
+          // See the module doc of packages/design/src/components/focus-place.ts.
           const blocked = quiet();
           endTouch();
           return quoteFocus.take() && !blocked;
@@ -222,7 +222,7 @@ interface QuoteRecoveryPlaceProps {
 /** Holds only the recovering ask's existing turn list through a quiet quote's draw and intake.
  *  The hold starts before DOM mutations, reads its style back, and ends two rendering frames
  *  after intake. It never moves a scroll offset or changes the document's anchoring policy.
- *  See components/focus-place.ts's module doc. */
+ *  See packages/design/src/components/focus-place.ts's module doc. */
 export class QuoteRecoveryPlace extends Component<QuoteRecoveryPlaceProps, object, null> {
   private readonly anchoring = new AnchoringHold();
 

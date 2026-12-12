@@ -133,7 +133,7 @@ export interface OutlineWriter {
 export type WriterKind = "ask" | "comment";
 
 /** A line's target for the outline or history, with a send's focus watch where given;
- *  the module doc of `components/focus-place.ts` states the rule. */
+ *  the module doc of `packages/design/src/components/focus-place.ts` states the rule. */
 export interface Landing {
   readonly mayFocus?: () => boolean;
   /** `newest`: the reader's newest node under `under` - the reply, the comment or the question
@@ -323,7 +323,7 @@ export function OutlineWriterProvider({
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
   // Routes the landing by the reads both trees share and opens the phone's sheet where needed;
-  // the module doc of `components/focus-place.ts` states the rule.
+  // the module doc of `packages/design/src/components/focus-place.ts` states the rule.
   const land = useCallback(
     (asked: Landing) => {
       detailsAct.current?.abort();
@@ -343,7 +343,8 @@ export function OutlineWriterProvider({
       const opensDetails =
         history && drawer?.open === false && window.matchMedia(PHONE_VIEWPORT_QUERY).matches;
       // The sheet takes focus itself as it opens; its next reader act ends the landing's
-      // hold instead of that automatic focus, per the module doc of `components/focus-place.ts`.
+      // hold instead of that automatic focus, per the module doc of
+      // `packages/design/src/components/focus-place.ts`.
       const act = opensDetails ? abortOnReaderAct() : undefined;
       detailsAct.current = act;
       setLanding({

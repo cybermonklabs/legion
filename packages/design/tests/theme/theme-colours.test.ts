@@ -132,9 +132,9 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ...Object.entries(FIXED_ROLES).map(([token, swatch]): TokenRow => [token, swatch]),
 ];
 
-/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 70 read
- *  from `THEME_COLORS` and the 6 aliases `PROGRESS_TRACK`, `PROGRESS_FILL`, `BADGE_LOW_BG`,
- *  `BADGE_LOW_TEXT`, `STATUS_OFFLINE_BG` and `STATUS_OFFLINE_TEXT`. */
+/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 59 read
+ *  from `THEME_COLORS` and the 4 aliases `BADGE_LOW_BG`, `BADGE_LOW_TEXT`, `STATUS_OFFLINE_BG`
+ *  and `STATUS_OFFLINE_TEXT`. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   ASK_BLOCK_PILL_BLOCKING_BG: "badge-danger-raised",
   ASK_BLOCK_PILL_HIGH_BG: "badge-warning-raised",
@@ -167,26 +167,18 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   CALLOUT_WARNING_TEXT: "callout-warning-title",
   CANVAS: "canvas",
   CARD_HOVER_ACCENT: "accent-soft",
-  CHANGED_SINCE_READ_BG: "callout-info",
   CONTROL_HOVER_ACCENT: "accent",
   DANGER_HOVER_BORDER: "danger-hover-line",
   DANGER_HOVER_TEXT: "danger-hover",
   DANGER_TEXT: "danger",
-  DECISION_UNSURE_BORDER: "warning-line",
-  DECISION_UNSURE_TEXT: "warning-ink",
-  DIFF_REMOVED_BG: "badge-danger-raised",
   FOCUS_ACCENT: "focus",
   INLINE_WARNING_TEXT: "warning-ink",
   LINK: "link",
   LINK_HOVER: "link-hover",
   PRIMARY_BUTTON_DISABLED_BG: "surface-hover",
-  PROGRESS_FILL: "success",
-  PROGRESS_TRACK: "surface-muted-strong",
   QUOTE_BODY_TEXT: "ink-muted-strong",
-  SEARCH_HIT_BG: "badge-warning",
   SELECTED_CARD_BG: "callout-info",
   SELECTED_CARD_BORDER: "accent",
-  STALE_BLOCK_BORDER: "warning-line",
   STATUS_CONNECTED_BG: "status-connected",
   STATUS_CONNECTED_TEXT: "callout-success-body",
   STATUS_CONNECTING_BG: "badge-warning",
@@ -197,10 +189,6 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   STATUS_PILL_TEXT: "status-pill-ink",
   SUCCESS_HOVER_TEXT: "success-hover",
   SUCCESS_TEXT: "success",
-  SUGGESTION_ADDED_BG: "callout-success",
-  SUGGESTION_ADDED_TEXT: "callout-success-body",
-  SUGGESTION_REMOVED_BG: "callout-danger",
-  SUGGESTION_REMOVED_TEXT: "badge-danger-ink",
   SURFACE: "surface",
   SURFACE_MUTED: "surface-muted",
   SURFACE_MUTED_STRONG: "surface-muted-strong",
@@ -211,7 +199,6 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   TEXT_OPTION_DESCRIPTION: "ink-muted-strong",
   TEXT_PRIMARY: "ink-primary",
   TEXT_SECONDARY: "ink-secondary",
-  TRUST_WARNING_BORDER: "warning-line",
 };
 
 // ------------------------------------------------------------------------------------------
@@ -378,17 +365,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "calloutInfoBg",
   "calloutInfoTitleText",
   "inlineWarningText",
-  "PROGRESS_TRACK",
-  "PROGRESS_FILL",
-  "TRUST_WARNING_BORDER",
-  "DECISION_UNSURE_TEXT",
-  "DECISION_UNSURE_BORDER",
-  "SUGGESTION_ADDED_BG",
-  "SUGGESTION_ADDED_TEXT",
-  "SUGGESTION_REMOVED_BG",
-  "SUGGESTION_REMOVED_TEXT",
-  "DIFF_REMOVED_BG",
-  "SEARCH_HIT_BG",
   "BADGE_BLOCKING_BG",
   "BADGE_BLOCKING_TEXT",
   "BADGE_HIGH_BG",
@@ -440,8 +416,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "errorCodeBlockText",
   "highlightRing",
   "scrollFadeTrailing",
-  "STALE_BLOCK_BORDER",
-  "CHANGED_SINCE_READ_BG",
 ];
 
 /** Expected colours by sheet role, or explicit light/dark names for colour keywords.
@@ -763,7 +737,7 @@ describe("the colour tokens of the web app's classes", () => {
         problems.push(`${name}: an exported colour pair no class-role token is pinned for`);
       }
     }
-    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(76);
+    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(63);
     expect(problems).toEqual([]);
   });
 

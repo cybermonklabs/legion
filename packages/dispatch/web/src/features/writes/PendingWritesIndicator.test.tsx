@@ -791,9 +791,9 @@ test("a press elsewhere that leaves the focus in the indicator keeps where the f
 
 // A write that ends by itself is no press of the reader's: with nothing armed (`armHandOff`), the
 // going of its Stop trying while it holds the focus is answered as the page answered such a loss
-// before it had any hand-off (`components/focus-place.ts`). The indicator moves no focus and
-// scrolls nothing, whether the write lands and its row goes or Dispatch refuses it and its row
-// draws Retry in Stop trying's place: the focus stays on the page's body.
+// before it had any hand-off (`packages/design/src/components/focus-place.ts`). The indicator moves
+// no focus and scrolls nothing, whether the write lands and its row goes or Dispatch refuses it and
+// its row draws Retry in Stop trying's place: the focus stays on the page's body.
 test("a write that lands by itself, or is refused, while its Stop trying holds the focus leaves the focus on the body and scrolls nothing", async () => {
   for (const end of ["lands", "is refused"] as const) {
     jest.useFakeTimers();

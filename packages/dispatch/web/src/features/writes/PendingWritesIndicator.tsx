@@ -28,6 +28,7 @@ import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
 import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { conflictWords } from "./conflicts";
+import { discardWrite } from "./discard-write";
 import {
   notConfirmedRowNote,
   notSentRowNote,
@@ -155,20 +156,20 @@ function focusFirst(candidates: Iterable<HTMLElement | null>): boolean {
  * `main-content`), which the shell focuses on a page change too. A write that ends by itself - a
  * late write that lands or is refused while its Stop trying holds the focus - is a loss the reader
  * did not cause, so the hook moves no focus and scrolls nothing: the focus stays on the page's
- * body, as `components/focus-place.ts` states for every loss with no press of the reader's armed.
- * A focus the reader takes out of the panel, by a Tab or by a press that leaves the focus outside
- * it, is forgotten, so nothing moves a focus the reader put somewhere else; a press elsewhere that
- * leaves the focus in the panel, as on a control whose `mousedown` is prevented or on a scrollbar,
- * forgets nothing. A focus a pointer press puts in the panel is forgotten too, never noted:
- * Chromium focuses a pressed button and draws it no focus ring, so a hand-off would move that
- * focus, unseen, onto another row's control, and the next Space or Enter would press it - Discard,
- * first in a row waiting to send. A press lasts from its `pointerdown` until its `click` has been
- * dispatched, or it is cancelled: on a touch screen the browser moves the focus only once the
- * finger lifts, on the `mousedown` it sends after the `pointerup`, which can come well after the
- * press began; and a touch that scrolls the panel's list ends in a `pointercancel` and no `click`,
- * after which a press still under way would forget every focus that enters the panel, the
- * hand-off's own too. A key pressed in between ends it as well, so the focus the keyboard moves is
- * noted even after a press no `click` ended.
+ * body, as `packages/design/src/components/focus-place.ts` states for every loss with no press of
+ * the reader's armed. A focus the reader takes out of the panel, by a Tab or by a press that leaves
+ * the focus outside it, is forgotten, so nothing moves a focus the reader put somewhere else; a
+ * press elsewhere that leaves the focus in the panel, as on a control whose `mousedown` is
+ * prevented or on a scrollbar, forgets nothing. A focus a pointer press puts in the panel is
+ * forgotten too, never noted: Chromium focuses a pressed button and draws it no focus ring, so a
+ * hand-off would move that focus, unseen, onto another row's control, and the next Space or Enter
+ * would press it - Discard, first in a row waiting to send. A press lasts from its `pointerdown`
+ * until its `click` has been dispatched, or it is cancelled: on a touch screen the browser moves
+ * the focus only once the finger lifts, on the `mousedown` it sends after the `pointerup`, which
+ * can come well after the press began; and a touch that scrolls the panel's list ends in a
+ * `pointercancel` and no `click`, after which a press still under way would forget every focus that
+ * enters the panel, the hand-off's own too. A key pressed in between ends it as well, so the focus
+ * the keyboard moves is noted even after a press no `click` ended.
  * Returns the panel's ref.
  */
 function usePanelFocusReturn(): RefObject<HTMLElement | null> {
@@ -364,7 +365,7 @@ export function PendingWritesIndicator(): ReactNode {
                         {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                       </Button>
                     ) : null}
-                    <Button className="shrink-0" onClick={() => writes.discard(row.id)}>
+                    <Button className="shrink-0" onClick={() => discardWrite(writes, row)}>
                       {DISCARD_LABEL}
                     </Button>
                   </>
@@ -382,7 +383,7 @@ export function PendingWritesIndicator(): ReactNode {
                       {row.label} — Waiting for a sign-out in another tab
                     </span>
                     {waitingToSend(row) ? (
-                      <Button className="shrink-0" onClick={() => writes.discard(row.id)}>
+                      <Button className="shrink-0" onClick={() => discardWrite(writes, row)}>
                         {DISCARD_LABEL}
                       </Button>
                     ) : null}
@@ -392,7 +393,7 @@ export function PendingWritesIndicator(): ReactNode {
                     <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
                       {row.label} — Waiting to send
                     </span>
-                    <Button className="shrink-0" onClick={() => writes.discard(row.id)}>
+                    <Button className="shrink-0" onClick={() => discardWrite(writes, row)}>
                       {DISCARD_LABEL}
                     </Button>
                   </>

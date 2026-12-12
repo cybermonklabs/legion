@@ -3436,8 +3436,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     const aliceReplies = await alice.newPage();
     const bobReplies = await bob.newPage();
-    await aliceReplies.goto("/?type=reply");
-    await bobReplies.goto("/?type=reply");
+    // An ask's thread row is the type of its ask, so these threads are listed under Question.
+    await aliceReplies.goto("/?type=question");
+    await bobReplies.goto("/?type=question");
     await expect(inboxRow(aliceReplies, replyRowId(moved.id))).toBeVisible();
     await expect(inboxRow(bobReplies, replyRowId(moved.id))).toHaveCount(0);
 
@@ -9504,7 +9505,8 @@ for (const address of ["collaborators", "activity"] as const) {
   });
 }
 
-// WebKit: the followed link can leave without focusout; see components/focus-place.ts's module doc.
+// WebKit: the followed link can leave without focusout; see
+// packages/design/src/components/focus-place.ts's module doc.
 // SLOW(>=2s): cache an issue, then follow real in-app links away and back to its collaborators.
 test("a cached Collaborators address followed back through real in-app links keeps its own focus and position @webkit", async ({
   browser,

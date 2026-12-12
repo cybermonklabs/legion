@@ -714,7 +714,7 @@ export function IssueHistory({
     anchor.current?.keepRow(null);
   });
   // The write's watch gates both the turn's scroll and its first control's focus;
-  // the module doc of `components/focus-place.ts` states the rule.
+  // the module doc of `packages/design/src/components/focus-place.ts` states the rule.
   useHistoryLanding({
     bringIntoBox: (element) => {
       if (landing?.mayFocus?.() !== false) bringIntoBox(element);
@@ -940,10 +940,10 @@ interface HeldParts {
  * `focusout` that names no next element, read once the change that sent it is done. An element
  * that left the page went with a change the reader did not make - a live update that drew its
  * entry anew or took it away, or painted again the words it stood in (`useRenderedMarkdown`) -
- * and the focus stays on the page's body, as `components/focus-place.ts` states. A focus that
- * moved to another element, or off an element that is still a control, is the reader's or the
- * page's, and stays there too. Where a browser sends a removed element no `focusout`, the next
- * change of size, the reader's next act or the next hand-on ends the keeping.
+ * and the focus stays on the page's body, as `packages/design/src/components/focus-place.ts`
+ * states. A focus that moved to another element, or off an element that is still a control, is the
+ * reader's or the page's, and stays there too. Where a browser sends a removed element no
+ * `focusout`, the next change of size, the reader's next act or the next hand-on ends the keeping.
  * Returns the keeping, which aborting ends sooner, as the next hand-on does.
  */
 function keepFocusedInView(

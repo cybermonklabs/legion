@@ -148,7 +148,7 @@ export function DecisionsFilterBody({
   root,
   view,
 }: {
-  /** The following's reader-act watch for its landing; see `components/focus-place.ts`'s module doc. */
+  /** The following's reader-act watch for its landing; see `packages/design/src/components/focus-place.ts`'s module doc. */
   addressActs?: RefObject<AbortController | undefined>;
   /** Each artifact of the issue by its slug, which is how a decision names the document a Keep
    *  is written against (`issue-artifacts.ts`). */
@@ -388,7 +388,8 @@ export function DecisionsFilterBody({
     return () => acts.abort();
   }, [addressActs]);
   // The address lands on its entry, or on the question a write-up answers, before the
-  // following's first reader act; see the module doc of `components/focus-place.ts`.
+  // following's first reader act; see the module doc of
+  // `packages/design/src/components/focus-place.ts`.
   const taken = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (reveal === undefined || taken.current === reveal) return;
@@ -470,7 +471,7 @@ export function DecisionsFilterBody({
     [placeFoot]
   );
   // The opening tries the foot once its reads hold, and ends at the first act or commit where
-  // it cannot land; see the module doc of `components/focus-place.ts`.
+  // it cannot land; see the module doc of `packages/design/src/components/focus-place.ts`.
   const footReached = useRef(false);
   // That frame, which goes with the body: the body cancels it as it leaves the page.
   const footAgain = useRef<number | undefined>(undefined);

@@ -704,12 +704,13 @@ jobs:
     # Only main moves `latest` or releases. targets too: this job runs no script to derive the
     # image, so it reads targets' output.
     # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-needs-and-when-it-runs
-    needs: [build, dispatch_grant, image_index, ref, release_build, release_names, targets]
+    needs: [attest, build, dispatch_grant, image_index, merge_window_attest, ref, release_build, release_names, targets]
     # On `always()`, so a skipped release_build does not skip this job; every job whose outputs
     # the `if:` or the steps below read has its result tested, targets' and ref's among them.
     if: >-
       always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true' &&
       needs.build.result == 'success' && needs.image_index.result == 'success' &&
+      needs.attest.result == 'success' && needs.merge_window_attest.result == 'success' &&
       needs.targets.result == 'success'
     concurrency:
       # One run at a time, and every run's turn comes (`queue: max`).

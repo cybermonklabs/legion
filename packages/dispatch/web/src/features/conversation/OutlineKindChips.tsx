@@ -1,5 +1,6 @@
 import { Chip } from "@legion/design/components/Chip";
 import type { ReactNode } from "react";
+import { pageComposer } from "../../theme/classes";
 import type { ComposerKind } from "./composer-model";
 
 export function OutlineKindChips({
@@ -19,7 +20,12 @@ export function OutlineKindChips({
       hooks={{ "data-composer-kind": choice.kind }}
       key={choice.kind}
       onClick={() => onKindChange?.(choice.kind)}
-      pageShape={{ composerKind: choice.kind }}
+      pageShape={{
+        composerColours: {
+          off: pageComposer.chipOff[choice.kind],
+          on: pageComposer.chipOn[choice.kind],
+        },
+      }}
       selected={kind === choice.kind}
     >
       {choice.label}

@@ -2639,8 +2639,8 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
   });
 });
 
-// WebKit and Firefox: "A focused control taken away, itself or with a parent" in e2e/README.md; see the module doc of `components/focus-place.ts`.
-// SLOW(>=2s): Seeds 21 pins and waits for another device's unpin to replace the focused row with the held-back pin; see the module doc of `components/focus-place.ts`.
+// WebKit and Firefox: "A focused control taken away, itself or with a parent" in e2e/README.md; see the module doc of `packages/design/src/components/focus-place.ts`.
+// SLOW(>=2s): Seeds 21 pins and waits for another device's unpin to replace the focused row with the held-back pin; see the module doc of `packages/design/src/components/focus-place.ts`.
 test("an Unpin in Details' Pinned that another device takes away, with no press of the reader's, gives the focus to no other pin's Unpin @firefox @webkit", async ({
   browser,
 }) => {
@@ -2707,7 +2707,7 @@ test("an Unpin in Details' Pinned that another device takes away, with no press 
 
 // @webkit: Exercises "Delayed margin disclosures" in README.md's Playwright configuration.
 // Holds Details' comments through a Close and a Tab, then reads the closed drawer and focus;
-// see the module doc of `components/focus-place.ts`.
+// see the module doc of `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): seeds an anchored comment, holds its read through a reader act, then waits for the load to settle.
 test("a marked card that reaches Details after the reader's first act leaves Details closed and preserves the focus @webkit", async ({
   browser,

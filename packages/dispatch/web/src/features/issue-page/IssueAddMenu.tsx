@@ -243,7 +243,8 @@ export function IssueAddMenu({
           aria-label={CONTROL_LABELS.add}
           className={`${pageMenu} left-0`}
           // The arrow keys walk the entries, as they walk the page's other lists
-          // (`shell/roving.ts`); the press is the menu's, and no key of the page's sees it.
+          // (`packages/design/src/shell/roving.ts`); the press is the menu's, and no key of the
+          // page's sees it.
           onKeyDown={(event) => {
             if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
             event.preventDefault();

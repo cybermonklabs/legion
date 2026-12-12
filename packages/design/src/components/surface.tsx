@@ -7,11 +7,11 @@ export interface SurfaceLooks {
       Record<"resting" | "warning" | "neutral" | "blocking" | "high" | "low" | "med", string>
     >;
     readonly pillShape: string;
+    /** The composer's kind chip: its shape and its control size. Each kind chip's colours come
+     *  with its `pageShape` (`Chip`), from the host's own table of kinds. */
     readonly composer: {
       readonly shape: string;
       readonly control: string;
-      readonly on: Readonly<Record<string, string>>;
-      readonly off: Readonly<Record<string, string>>;
     };
   };
   readonly copyButton: { readonly look: string; readonly copied: string; readonly failed: string };

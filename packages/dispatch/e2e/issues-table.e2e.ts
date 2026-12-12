@@ -1668,7 +1668,7 @@ const STEADY_EVERY_MS = 250;
 // looked at, below the table, in place, which held the pager's place on the screen too, so the next
 // measure grew the box again, without end: on the Priorities page at 1600x1000, `scrollHeight`
 // went from 167,444 px to over 2,100,000 px in about 1.5 s. The measure now reads the pager's
-// place in the document (`useTableLayout`, web/src/components/table-layout.ts).
+// place in the document (`useTableLayout`, packages/design/src/components/table-layout.ts).
 // A priority's own page draws its work table above its margin below 1024 px, where the two stack
 // (`lg:flex-row`, PriorityPage.tsx), and the margin lists each issue the priority holds, so at
 // 900x800 the end of the document's scroll lies past the table's pager. From there the window goes

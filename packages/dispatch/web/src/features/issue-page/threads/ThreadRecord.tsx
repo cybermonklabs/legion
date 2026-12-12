@@ -141,7 +141,7 @@ export function OpenedRecord({
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
   // The record reads the following's acts after its layout watch has started, before focusing
-  // or scrolling on mount; see the module doc of `components/focus-place.ts`.
+  // or scrolling on mount; see the module doc of `packages/design/src/components/focus-place.ts`.
   useEffect(() => {
     if (addressActs?.current?.signal.aborted === true) return;
     if (article.current !== null) placeInView(article.current, { block: "nearest" });

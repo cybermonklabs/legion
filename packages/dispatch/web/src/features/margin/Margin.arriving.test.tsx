@@ -226,7 +226,7 @@ test("the margin is aria-busy until its arrival has run, and the thread it opens
 // The same arrival after the reader's own act: the thread whose reply is held stays shut, the
 // reply held for it, and no focus moves (`useMarginSheet`'s `answersArrival`); the reader's own
 // press opens the thread with the reply and its note, the focus in its field. The module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("an arrival after the reader acted elsewhere opens no held thread and moves no focus, and still clears", async () => {
   const queryClient = threadsUnread();
   const createComment = spyOn(api, "createComment");

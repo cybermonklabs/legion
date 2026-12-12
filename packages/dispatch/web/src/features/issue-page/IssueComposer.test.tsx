@@ -8,6 +8,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
+import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import {
   endAsAReload,
   newQueryClient,
@@ -18,6 +19,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Agent,
@@ -54,6 +56,7 @@ import {
   BOBS_COMMENT,
   type BoxPage,
   type BoxReads,
+  type BoxTree,
   commentNode,
   commentRecord,
   composerBox,
@@ -82,8 +85,9 @@ import {
   targetWords,
   writeField,
 } from "./composer-fixture";
+import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { FOOT_HEIGHT_PROPERTY } from "./identity-block";
-import type { TreeNode } from "./issue-tree";
+import { buildIssueTree, type TreeNode } from "./issue-tree";
 import type { OutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import {
@@ -144,7 +148,7 @@ function answeredAsk(at: string, text: string, user = READER): IssueAskRow {
  *  page mounted again in the same tab, its held sends with it. */
 function renderPage(
   place: Place = {},
-  root: TreeNode = outline(),
+  root: BoxTree = outline(),
   client = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -1150,7 +1154,7 @@ test("a box mounted again over a refused reply retried keeps the reader's own li
 // tab's page choice drawing the page anew - shows it aimed at its row with its draft and its
 // refusal, and takes no focus for it (`OutlineWriter.replyKept`): the Reply that put the caret in
 // the box has ended. The reader's next Reply puts the caret back. The module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("a box mounted again over a refused reply takes no focus, and the reader's next Reply does", async () => {
   const user = userEvent.setup();
   stub(
@@ -1316,6 +1320,82 @@ test("an edit saves the comment's words", async () => {
   // The outline draws the comment again from the read that answers after the save.
   expect(commentsRead.mock.calls.length).toBeGreaterThan(readsBefore);
   await waitFor(() => expect(focusedRowId()).toBe("comment-2"));
+});
+
+test("the outline edit's held comments read survives the viewer's edit event and draws the saved words with their mark", async () => {
+  const user = userEvent.setup();
+  const saved = commentRecord("comment-2", ALICE, "My better words");
+  const first = Promise.withResolvers<CommentWithTrees[]>();
+  const landing = Promise.withResolvers<CommentWithTrees[]>();
+  const answer = reads.comments.map((comment) => (comment.id === saved.id ? saved : comment));
+  const marked = answer.map((comment) =>
+    comment.id === saved.id ? { ...comment, edited_at: EDITED_AT } : comment
+  );
+  commentsRead
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => landing.promise)
+    .mockResolvedValue(marked);
+  const save = stub(
+    spyOn(api, "saveCommentBody").mockResolvedValue({
+      blocks: [],
+      body: saved.body,
+      id: saved.id,
+      indexed: false,
+    })
+  );
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const page = renderPage(
+    {},
+    (comments) => buildIssueTree({ comments, issue: issueDetails(), viewer: READER }),
+    client
+  );
+  try {
+    await editHoldingFrames(page, saved.id, "My own words");
+    const field = within(composerBox()).getByRole<HTMLTextAreaElement>("textbox", {
+      name: CONTROL_LABELS.composer_edit,
+    });
+    await user.clear(field);
+    await user.paste(saved.body);
+    await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.save }));
+    await waitFor(() => expect(commentsRead).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith(
+      commentBodyRequest(saved.id, { body: saved.body }, '"0"'),
+      keyedAttempt
+    );
+
+    expectReadKept(client, ["comments", KEY], correction("comment", saved.id, true), READER);
+
+    expect(commentsRead).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(rowOf(saved.id).querySelector("[data-node-edited]")).toHaveTextContent(
+        CONTROL_LABELS.post_edited
+      )
+    );
+
+    await act(async () => first.resolve(answer));
+    await waitFor(() => expect(commentsRead).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(page.writer().editing).toBeUndefined());
+    await waitFor(() => expect(rowOf(saved.id)).toHaveTextContent(saved.body));
+    expect(rowOf(saved.id).querySelector("[data-node-edited]")).toHaveTextContent(
+      CONTROL_LABELS.post_edited
+    );
+    await act(async () => landing.resolve(marked));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(commentsRead).toHaveBeenCalledTimes(2);
+    expect(rowOf(saved.id)).toHaveTextContent(saved.body);
+    expect(rowOf(saved.id).querySelector("[data-node-edited]")).toHaveTextContent(
+      CONTROL_LABELS.post_edited
+    );
+  } finally {
+    await act(async () => {
+      first.resolve(answer);
+      landing.resolve(marked);
+      cleanup();
+    });
+    client.clear();
+  }
 });
 
 // R7 and decision 527: with the look, the field's description and the list of mention targets
@@ -1589,7 +1669,7 @@ test("under a view a sent write leaves no landing and gives the focus back where
 });
 
 // Holds the view's send across a focus move; the module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("under a view a send leaves the focus where the reader moved during the send", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<CommentWithTrees>();

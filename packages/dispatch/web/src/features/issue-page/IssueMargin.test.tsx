@@ -459,8 +459,8 @@ function waiterUpdated(
 }
 
 /** Every Escape that reaches the window from now on, by whether a control marked it taken: the
- *  page's keys pass over a taken press (`shell/keymap.ts`), and the phone's Details sheet closes
- *  on an Escape no control took (`shell/useDialog.ts`). */
+ *  page's keys pass over a taken press (`packages/design/src/shell/keymap.ts`), and the phone's
+ *  Details sheet closes on an Escape no control took (`packages/design/src/shell/useDialog.ts`). */
 function watchEscapes(): { readonly stop: () => void; readonly taken: boolean[] } {
   const taken: boolean[] = [];
   const record = (event: KeyboardEvent) => {
@@ -1034,8 +1034,9 @@ test("an Escape that ends an IME composition leaves the blocked-by editor open w
  *  editor's Save (named `save`) and, the editor opened again, on its Cancel. Each press is the
  *  editor's, as Escape in its box is: the editor (its box named `box`) is closed, the row's
  *  control holds the focus again, and the press reached the window, where the page's own Escape
- *  that closes Details and the phone's Details sheet listens (`shell/keymap.ts`, `useDialog.ts`),
- *  only marked taken, which that Escape passes over, or not at all, where the editor stopped it. */
+ *  that closes Details and the phone's Details sheet listens
+ *  (`packages/design/src/shell/keymap.ts`, `useDialog.ts`), only marked taken, which that Escape
+ *  passes over, or not at all, where the editor stopped it. */
 async function expectEscapeLeavesEditor(
   user: UserEvent,
   { box, control, save }: { box: string; control: string; save: string }
@@ -4926,9 +4927,10 @@ test("the line moved by a write elsewhere into an Advances row at the cap leaves
   }
 });
 
-// `checkVisibility()` is missing from browsers Dispatch still runs on (`shell/roving.ts`), and
-// there `usableControl` reads the attributes alone: a control that takes a press is still
-// listed, and an element that has left the page still takes none.
+// `checkVisibility()` is missing from browsers Dispatch still runs on
+// (`packages/design/src/shell/roving.ts`), and there `usableControl` reads the attributes alone: a
+// control that takes a press is still listed, and an element that has left the page still takes
+// none.
 test("with no checkVisibility, Add still lists a control that takes a press", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();

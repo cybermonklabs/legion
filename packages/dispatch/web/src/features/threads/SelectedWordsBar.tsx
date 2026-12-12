@@ -131,7 +131,8 @@ function BarButton({
 }
 
 /** The bar, while the reader has words of an ask, a comment or a message selected. Its name is
- *  not `SelectionBar`, which is the shared bar of marked rows (`components/SelectionBar.tsx`). */
+ *  not `SelectionBar`, which is the shared bar of marked rows
+ *  (`packages/design/src/components/SelectionBar.tsx`). */
 export function SelectedWordsBar(): ReactNode {
   const [shown, setShown] = useState<{ selection: QuotableSelection; touch: boolean } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);

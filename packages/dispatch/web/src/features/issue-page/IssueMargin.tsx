@@ -266,11 +266,12 @@ export function IssueMarginPanel({
   const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
   // The row's own control takes the focus back as the reader leaves its editor - by a save, by
   // Cancel or by Escape - since the box that held it goes with the editor; only where the focus
-  // fell to the document, the one focus the page takes back for the reader (`shell/roving.ts`).
-  // It passes over a control that takes no press (`usableControl`). On a closed issue the Parent
-  // row draws no control, so the focus goes to the parent's link where the issue has a parent,
-  // and the route's control is disabled; where the row holds nothing that takes the focus, it
-  // goes to Development's heading, the button that opens and closes the section these rows are in.
+  // fell to the document, the one focus the page takes back for the reader
+  // (`packages/design/src/shell/roving.ts`). It passes over a control that takes no press
+  // (`usableControl`). On a closed issue the Parent row draws no control, so the focus goes to the
+  // parent's link where the issue has a parent, and the route's control is disabled; where the row
+  // holds nothing that takes the focus, it goes to Development's heading, the button that opens and
+  // closes the section these rows are in.
   const parentControl = useRef<HTMLButtonElement>(null);
   const parentValue = useRef<HTMLDivElement>(null);
   const routeControl = useRef<HTMLButtonElement>(null);

@@ -40,7 +40,7 @@ export interface SubscribedAgentsProps {
  * "via" and its topic, because a disabled Unsubscribe raises no tooltip that could say why.
  *
  * Each row's session id keys its Details keeper item (`data-details-property`); see the module
- * doc of `components/focus-place.ts`.
+ * doc of `packages/design/src/components/focus-place.ts`.
  */
 export function SubscribedAgents({
   onUnsubscribe,

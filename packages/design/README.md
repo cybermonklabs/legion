@@ -137,15 +137,19 @@ The package has no default configuration: before the call, `designConfig()` thro
   The reader's place stays outside folded blocks.
   Without `folds`, nothing is folded.
 
-Dispatch passes its own constants and its reference preview's predicates (`packages/dispatch/web/src/main.tsx`):
+Dispatch keeps its configuration in one object, `DISPATCH_DESIGN_CONFIG` (`packages/dispatch/web/src/design-config.ts`): its own constants, its reference preview's predicates, its selected-words keys and its folds.
 
 ```ts
-configureDesign({
+export const DISPATCH_DESIGN_CONFIG: DesignConfig = {
   actionBounds: { sendMs: SEND_DEADLINE_MS, requestMs: REQUEST_DEADLINE_MS },
   searchMaxLength: SEARCH_QUERY_MAX,
   hoverCard: { contains: refPreviewCardContains, openedIn: refPreviewOpenedIn },
-});
+  selectionKeys: selectionBarKeys,
+  folds: { anchor: foldAnchor, hiddenAttribute: OUTLINE_HIDDEN_ATTR },
+};
 ```
+
+Its app (`web/src/main.tsx`) and its unit tests' preload (`web/src/__tests__/setup.ts`) each call `configureDesign(DISPATCH_DESIGN_CONFIG)`.
 
 ## Keymap scopes
 
@@ -214,8 +218,8 @@ Dispatch's is `packages/dispatch/web/scripts/design-app.ts`, and the consumer's 
   `rawColorDirectories` excludes directories from the raw-colour scan.
   `literalFiles` permits source colour literals in named files, and `tokenExcludeRoots` excludes trees from the theme-token scan.
   `textIdentifiers` excludes named recipes from text/background classification, and `pairs` excuses `textIdentifier|backgroundIdentifier` pairs.
-  `chip` and `apiQueries` excuse exact source elements or expressions by file, matching text and reason.
-  `addressFeatures` enables the address rules for named feature directories, and `controlRoots` selects the one-definition scan's roots.
+  `chip` excuses exact source elements by file, matching text and reason.
+  `controlRoots` selects the one-definition scan's roots.
   `swatchModules` adds the app's swatches to the stylesheet pin check.
   `structural` approves a structural match by its app file, its original package file and a reason.
 

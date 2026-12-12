@@ -20,7 +20,7 @@ import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
   liveTextQueryOptions,
@@ -61,7 +61,7 @@ function blockElement(root: ParentNode, blockId: string): HTMLElement | null {
  * before any heading has no section, and the column then scrolls to the top and draws no bar.
  */
 function sectionHeadingId(content: HTMLElement, blockId: string): string | undefined {
-  const blocks = [...content.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}]`)];
+  const blocks = [...content.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)];
   const at = blocks.findIndex((block) => block.dataset.blockId === blockId);
   for (let index = at - 1; index >= 0; index -= 1) {
     const block = blocks[index];

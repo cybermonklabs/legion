@@ -234,7 +234,7 @@ test("a comment of the issue, named on the Plan view's address, draws the outlin
 });
 
 // A key on the step ends the address's landing before the outline replaces the view;
-// see the module doc of `components/focus-place.ts`.
+// see the module doc of `packages/design/src/components/focus-place.ts`.
 test("`j` on the Plan view's step ends the landing before the outline replaces the view for a comment", async () => {
   answerVerificationReads();
   const commentsOut = Promise.withResolvers<Comment[]>();
@@ -306,9 +306,9 @@ test("a fragment the browser changes under one key, from a block the tree holds 
 });
 
 // `FollowingReaderActsProvider` starts the original following's watch above the issue read;
-// its keyed layout watch precedes the page and views. See `components/focus-place.ts`'s module
-// doc. A browser fragment change under the one key "default" is a new following with its own
-// watch, so the new node lands as the first did.
+// its keyed layout watch precedes the page and views. See
+// `packages/design/src/components/focus-place.ts`'s module doc. A browser fragment change under the
+// one key "default" is a new following with its own watch, so the new node lands as the first did.
 test("after the reader pressed a key, a fragment the browser changes under one key lands on its row of the outline", async () => {
   answerVerificationReads();
   const conversation = presetPath(KEY, "conversation");

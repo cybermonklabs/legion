@@ -730,7 +730,8 @@ test("at 390 px a click on a row's mark that leaves the focus on Inbox options h
 // and no press or key of the reader's live. A refetch the reader did not cause takes the marked row
 // off the list, so the selection empties and the bar goes with the Next item that held the focus,
 // and the strip comes back with its own. That going is no act of the reader's, so the focus stays
-// on the page's body and nothing scrolls, as `components/focus-place.ts` answers every such loss.
+// on the page's body and nothing scrolls, as `packages/design/src/components/focus-place.ts`
+// answers every such loss.
 test("at 390 px a refetch that takes the marked row off the list takes the bar from the focus on its Next item with no press of the reader's: the focus stays on the body and nothing scrolls", async () => {
   const user = userEvent.setup();
   const restoreViewport = phoneViewport();
@@ -1024,7 +1025,7 @@ test.each(["no act", "a wheel", "a key"] as const)(
 // row: no press of the reader's here names it, so the bar's hand-off never names it leaving and
 // owes nothing. The view gives way to the list at the row's place, saying the row left, as for any
 // row that leaves on its own, and nothing takes the focus: it stays on the body, no row or mark
-// takes it (`components/focus-place.ts`'s doc has the rule).
+// takes it (`packages/design/src/components/focus-place.ts`'s doc has the rule).
 test("at 390 px the open row another device dismissed is named leaving by nothing: the view gives way to the list at its place, and the bar's hand-off lands nothing", async () => {
   const user = userEvent.setup();
   const width = movableReadingPaneWidth(390);
@@ -1844,7 +1845,7 @@ test("below 1280 px Escape on the view head's Snooze goes back to the list, at t
 
 // The server takes the open question away with nothing of the reader's on it: the list comes back
 // at its place and says the row left, and the page moves no focus and scrolls nothing
-// (`components/focus-place.ts`'s doc has the rule).
+// (`packages/design/src/components/focus-place.ts`'s doc has the rule).
 test("below 1280 px an open row that leaves on its own brings the list back at its place and says so, with the focus on the body and nothing scrolled", async () => {
   const user = userEvent.setup();
   const rows = [

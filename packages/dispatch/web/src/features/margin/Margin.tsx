@@ -101,9 +101,10 @@ export function Margin({
   // a move: the drawer opens once per navigation, the first time the margin holds that card, and
   // a reader who closes it keeps it closed (`MarginDrawer.closedByReader`). Opening Details puts
   // the focus on its Close, so that card opens it only while the address's watch is live
-  // (`addressActs`); see the module doc of `components/focus-place.ts`. An address that names a
-  // node of the issue's outline marks that item and is no pick: it lands on the node, and Details
-  // stays as it was (R20). Every other page has no drawer, and nothing here runs there.
+  // (`addressActs`); see the module doc of `packages/design/src/components/focus-place.ts`. An
+  // address that names a node of the issue's outline marks that item and is no pick: it lands on
+  // the node, and Details stays as it was (R20). Every other page has no drawer, and nothing here
+  // runs there.
   const pickedCard = model.selection.selectedItemId;
   const routeMarked = model.selection.routeMarkedItemId;
   const handledCard = useRef(pickedCard);

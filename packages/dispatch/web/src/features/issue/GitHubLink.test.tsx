@@ -1,11 +1,11 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
-import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { onRealTurns, realClock, tick } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import type { ExternalLink } from "../../api/types";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 
@@ -76,6 +76,93 @@ test("a pull request whose checks could not be read says so beside its title and
   } finally {
     view.unmount();
     githubRest.mockRestore();
+  }
+});
+
+test("GitHubLink keeps the pull title and marks a first-byte-stalled checks stream unavailable at thirty seconds", async () => {
+  jest.useFakeTimers();
+  let signal: AbortSignal | undefined;
+  let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let waiting = false;
+  let fetch: Mock<typeof globalThis.fetch> | undefined;
+  let client: QueryClient | undefined;
+  let view: RenderResult | undefined;
+  try {
+    fetch = spyOn(globalThis, "fetch");
+    fetch.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = input.toString();
+      if (path.endsWith("/pulls/7")) {
+        return Response.json({ head: { sha: "abc123" }, state: "open", title: "Streamed checks" });
+      }
+      if (!path.includes("/check-runs?")) throw new Error(`Unexpected GitHub read: ${path}`);
+      signal = init?.signal ?? undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              body = controller;
+              signal?.addEventListener("abort", () => controller.error(signal?.reason), {
+                once: true,
+              });
+            },
+            pull() {
+              waiting = true;
+            },
+          },
+          { highWaterMark: 0 }
+        )
+      );
+    }) as typeof globalThis.fetch);
+    client = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+    });
+    view = render(
+      <QueryClientProvider client={client}>
+        <GitHubLink link={{ kind: "github_pr", url: "https://github.com/acme/widgets/pull/7" }} />
+      </QueryClientProvider>
+    );
+    const { container } = view;
+    await onRealTurns(() => waiting, "GitHubLink waiting for the first checks byte");
+    act(() => jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1));
+    expect(signal?.aborted).toBe(false);
+    expect(within(container).queryByText("checks: unavailable")).toBeNull();
+    act(() => jest.advanceTimersByTime(1));
+    expect(signal?.aborted).toBe(true);
+    expect(signal?.reason).toMatchObject({ name: "AbortError" });
+    await onRealTurns(
+      () => within(container).queryByText("checks: unavailable") !== null,
+      "GitHubLink showing the failed checks read",
+      { each: () => act(() => jest.advanceTimersByTime(1)) }
+    );
+    expect(within(container).getByText("Streamed checks")).toBeInTheDocument();
+    expect(within(container).getByText("open")).toBeInTheDocument();
+    expect(within(container).getByRole("link")).toHaveAttribute(
+      "href",
+      "https://github.com/acme/widgets/pull/7"
+    );
+  } finally {
+    // Each step runs whatever the step before it threw, in this order.
+    try {
+      view?.unmount();
+    } finally {
+      try {
+        client?.clear();
+      } finally {
+        try {
+          body?.error(new Error("the checks reader was removed"));
+        } finally {
+          try {
+            fetch?.mockRestore();
+          } finally {
+            try {
+              realClock();
+            } finally {
+              jest.useRealTimers();
+            }
+          }
+        }
+      }
+    }
   }
 });
 

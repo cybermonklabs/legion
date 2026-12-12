@@ -100,13 +100,27 @@ const THEME_TOKENS: readonly TokenRow[] = [
 const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set(Object.keys(classes.THEME_COLORS));
 
 /** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 5 read
- *  from `FEATURE_COLORS`. */
+ *  from `FEATURE_COLORS`, 11 read from the package's `THEME_COLORS`, and the 2 aliases
+ *  `PROGRESS_TRACK` and `PROGRESS_FILL` of the package's own constants. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
+  CHANGED_SINCE_READ_BG: "callout-info",
+  DECISION_UNSURE_BORDER: "warning-line",
+  DECISION_UNSURE_TEXT: "warning-ink",
   DIFF_ADDED_BG: "diff-added",
   DIFF_ADDED_TEXT: "diff-added-ink",
+  DIFF_REMOVED_BG: "badge-danger-raised",
   DIFF_REMOVED_TEXT: "diff-removed-ink",
+  PROGRESS_FILL: "success",
   PROGRESS_FILL_DONE: "success-strong",
+  PROGRESS_TRACK: "surface-muted-strong",
+  SEARCH_HIT_BG: "badge-warning",
   SEARCH_HIT_TEXT: "search-hit-ink",
+  STALE_BLOCK_BORDER: "warning-line",
+  SUGGESTION_ADDED_BG: "callout-success",
+  SUGGESTION_ADDED_TEXT: "callout-success-body",
+  SUGGESTION_REMOVED_BG: "callout-danger",
+  SUGGESTION_REMOVED_TEXT: "badge-danger-ink",
+  TRUST_WARNING_BORDER: "warning-line",
 };
 
 /** The script-read tokens: those a script reads with `getComputedStyle` (the delivery charts and a
@@ -398,25 +412,36 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
 /** The baseline export names of Dispatch's `classes.ts`. */
 const BASE_CLASSES_EXPORTS: readonly string[] = [
   "issueStatusScale",
+  "PROGRESS_TRACK",
+  "PROGRESS_FILL",
   "PROGRESS_FILL_DONE",
   "progressTrack",
   "progressFill",
   "progressFillDone",
+  "TRUST_WARNING_BORDER",
   "trustWarningBorder",
+  "DECISION_UNSURE_TEXT",
+  "DECISION_UNSURE_BORDER",
   "decisionUnsureText",
   "decisionUnsureBorder",
   "decisionUnsureAccent",
+  "SUGGESTION_ADDED_BG",
+  "SUGGESTION_ADDED_TEXT",
+  "SUGGESTION_REMOVED_BG",
+  "SUGGESTION_REMOVED_TEXT",
   "suggestionAddedBg",
   "suggestionAddedText",
   "suggestionRemovedBg",
   "suggestionRemovedText",
   "DIFF_ADDED_BG",
   "DIFF_ADDED_TEXT",
+  "DIFF_REMOVED_BG",
   "DIFF_REMOVED_TEXT",
   "diffAddedBg",
   "diffAddedText",
   "diffRemovedBg",
   "diffRemovedText",
+  "SEARCH_HIT_BG",
   "SEARCH_HIT_TEXT",
   "searchHitBg",
   "searchHitText",
@@ -487,7 +512,9 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "switchThumbBg",
   "brushBand",
   "chartBar",
+  "STALE_BLOCK_BORDER",
   "staleBlockMark",
+  "CHANGED_SINCE_READ_BG",
   "changedSinceReadMark",
 ];
 
@@ -759,6 +786,20 @@ const THEME_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
   )
 );
 
+/** The package's `THEME_COLORS`: each shared class-role token's colour pair. */
+const SHARED_THEME_COLORS: ReadonlyMap<string, classes.ColorPair> = new Map(
+  Object.entries(classes.THEME_COLORS)
+);
+
+/** A shared class-role token's row, read from the package's `THEME_COLORS`, which the package's
+ *  own test holds to its class-role table; a token fixed in both schemes has no dark value. */
+function sharedThemeRow(token: string): TokenRow | undefined {
+  const pair = SHARED_THEME_COLORS.get(token);
+  if (pair === undefined) return undefined;
+  const light = pair.light.name;
+  return [token, light, pair.dark.name === light ? undefined : pair.dark.name];
+}
+
 /** `THEME_TINTS` of `classes.ts`: the tint tokens a class names, which no swatch renders. */
 const THEME_TINT_NAMES: ReadonlySet<string> = new Set<string>(classes.THEME_TINTS);
 
@@ -835,16 +876,23 @@ describe("the colour tokens of the web app's classes", () => {
     expect(problems).toEqual([]);
   });
 
-  test("every exported ColorPair constant in classes.ts derives from FEATURE_COLORS and matches styles.css light and dark declarations", () => {
+  test("every exported ColorPair constant in classes.ts derives from FEATURE_COLORS or the package's THEME_COLORS and matches styles.css light and dark declarations", () => {
     const rows = new Map(THEME_TOKENS.map((row) => [row[0], row] as const));
     const featureColors: ReadonlyMap<string, classes.ColorPair> = new Map(
       Object.entries(classesFeature.FEATURE_COLORS)
     );
     const problems: string[] = [];
     for (const [constant, token] of Object.entries(COLOR_PAIR_TOKENS)) {
-      const row = rows.get(token);
+      // A Dispatch role's row is the table above's, held to its pair in `FEATURE_COLORS`; a shared
+      // role's row is its pair in the package's `THEME_COLORS`.
+      const feature = featureColors.get(token);
+      const row = feature === undefined ? sharedThemeRow(token) : rows.get(token);
       if (row === undefined) {
-        problems.push(`${constant}: pinned to ${token}, which the class-role table has no row for`);
+        problems.push(
+          feature === undefined
+            ? `${constant}: pinned to ${token}, which neither FEATURE_COLORS nor THEME_COLORS has`
+            : `${constant}: pinned to ${token}, which the class-role table has no row for`
+        );
         continue;
       }
       const names = swatchNames(Reflect.get(classesFeature, constant));
@@ -858,12 +906,12 @@ describe("the colour tokens of the web app's classes", () => {
           `${constant} is ${names.light}/${names.dark}, its token ${token} is ${light}/${dark}`
         );
       }
-      const pair = featureColors.get(token);
-      if (pair === undefined) {
-        problems.push(`${constant}: FEATURE_COLORS has no "${token}"`);
-      } else if (pair.light.name !== names.light || pair.dark.name !== names.dark) {
+      if (
+        feature !== undefined &&
+        (feature.light.name !== names.light || feature.dark.name !== names.dark)
+      ) {
         problems.push(
-          `${constant} is ${names.light}/${names.dark}, FEATURE_COLORS["${token}"] is ${pair.light.name}/${pair.dark.name}`
+          `${constant} is ${names.light}/${names.dark}, FEATURE_COLORS["${token}"] is ${feature.light.name}/${feature.dark.name}`
         );
       }
       problems.push(...themeTokenProblems(row).map((problem) => `${constant}: ${problem}`));
@@ -873,7 +921,7 @@ describe("the colour tokens of the web app's classes", () => {
         problems.push(`${name}: an exported colour pair no class-role token is pinned for`);
       }
     }
-    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(5);
+    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(18);
     expect(problems).toEqual([]);
   });
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
@@ -994,21 +1042,12 @@ describe("the colour tokens of the web app's classes", () => {
         problems.push(`${path}: no longer exported, the baseline has colours there`);
     }
     for (const token of tokens) {
-      const theme = THEME_TOKENS.find(([name]) => name === token);
+      const theme = THEME_TOKENS.find(([name]) => name === token) ?? sharedThemeRow(token);
       const tint = TINT_TOKENS.find(([name]) => name === token);
       if (theme !== undefined) problems.push(...themeTokenProblems(theme));
       else if (tint !== undefined)
         problems.push(...tokenProblems(token, "@theme", tint[1], tint[2]));
-      else if (Object.hasOwn(classes.THEME_COLORS, token)) {
-        const pair = Reflect.get(classes.THEME_COLORS, token) as classes.ColorPair;
-        problems.push(
-          ...themeTokenProblems([
-            token,
-            pair.light.name,
-            pair.light.name === pair.dark.name ? undefined : pair.dark.name,
-          ])
-        );
-      } else problems.push(`${token}: a token a class reads that no class-role or tint row holds`);
+      else problems.push(`${token}: a token a class reads that no class-role or tint row holds`);
     }
     expect(problems).toEqual([]);
   });

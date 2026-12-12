@@ -8,33 +8,6 @@ import type {
 } from "@legion/design/checks/design-app";
 
 const source = join(import.meta.dir, "../src");
-const API_QUERY_EXCEPTIONS = [
-  {
-    file: "features/artifacts/ArtifactHeader.tsx",
-    text: `\`\${url}?download=true\``,
-    reason: "The artifact version download requests the Dispatch API, not a page.",
-  },
-  {
-    file: "features/issue/GitHubLink.tsx",
-    text: `api.githubRest(\`\${path}\${separator}per_page=\${pageSize}&page=\${page}\`)`,
-    reason: "The pagination parameters belong to a GitHub API request, not a page.",
-  },
-  {
-    file: "features/issue/GitHubLink.tsx",
-    text: `\`\${repositoryPath}/actions/runs?head_sha=\${headSHA}\``,
-    reason: "The workflow runs path is a GitHub API request URL, not a page.",
-  },
-] as const;
-const ADDRESS_FEATURES = [
-  "agents",
-  "architecture",
-  "artifacts",
-  "delivery",
-  "inbox",
-  "priorities",
-  "project",
-  "search",
-];
 const localSwatch = (symbol: string) => ({
   file: join(source, "theme/palette.ts"),
   symbol,
@@ -484,8 +457,6 @@ export const designApp: DesignApp = {
     // The asymmetric error-code-block pair reuses primary text on surface in light and danger
     // callout text in dark, so it needs no third contrast registration.
     pairs: ["errorCodeBlockText|errorCodeBlockBg"],
-    apiQueries: API_QUERY_EXCEPTIONS,
-    addressFeatures: ADDRESS_FEATURES,
     controlRoots: [join(source, "features")],
     swatchModules: [join(source, "theme/palette.ts")],
     structural: [

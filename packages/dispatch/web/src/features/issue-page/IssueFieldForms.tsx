@@ -1,7 +1,13 @@
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { focusBorder } from "@legion/design/theme/classes";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
-import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
+import {
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+} from "react";
 import type { IssueDetails } from "../../api/types";
 import { pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
@@ -157,15 +163,7 @@ function EditorForm({
       className="flex w-full min-w-0 flex-wrap items-center gap-2"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
-        if (inputMethodKey(event)) {
-          // The input method's Escape that arrives after its compositionend (Safari's keyCode 229,
-          // `isComposing` false) is marked with preventDefault, so an enclosing Escape that passes
-          // over a press already taken leaves it alone too, as the key registry does with every
-          // input method's key (`shell/keymap.ts`), and the editor is not cancelled. A press still
-          // composing is the input method's alone.
-          if (!event.nativeEvent.isComposing) event.preventDefault();
-          return;
-        }
+        if (inputMethodEscape(event)) return;
         event.preventDefault();
         event.stopPropagation();
         cancel();
@@ -175,6 +173,18 @@ function EditorForm({
       {children}
     </form>
   );
+}
+
+/** Whether the Escape `event` in an editor's form is an input method's (`inputMethodKey`), which
+ *  the form passes over. The input method's Escape that arrives after its compositionend (Safari's
+ *  keyCode 229, `isComposing` false) is marked with preventDefault, so an enclosing Escape that
+ *  passes over a press already taken leaves it alone too, as the key registry does with every
+ *  input method's key (`packages/design/src/shell/keymap.ts`), and the editor is not cancelled. A
+ *  press still composing is the input method's alone. */
+export function inputMethodEscape(event: ReactKeyboardEvent<HTMLFormElement>): boolean {
+  if (!inputMethodKey(event)) return false;
+  if (!event.nativeEvent.isComposing) event.preventDefault();
+  return true;
 }
 
 /** Where the issue's messages go: the box for the route, its buttons, and the words that say what

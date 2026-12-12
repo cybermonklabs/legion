@@ -121,7 +121,9 @@ test("inside NoTooltips the composer's kind shape draws the composer's classes f
       <Chip
         hooks={{ "data-composer-kind": "ask" }}
         onClick={() => {}}
-        pageShape={{ composerKind: "ask" }}
+        pageShape={{
+          composerColours: { off: pageComposer.chipOff.ask, on: pageComposer.chipOn.ask },
+        }}
         selected={selected}
       >
         <span aria-hidden="true">?</span>

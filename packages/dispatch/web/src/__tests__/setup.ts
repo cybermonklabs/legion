@@ -3,14 +3,10 @@
 // is not (`register-dom.ts` and package.json's `test:web` script say why).
 import { afterEach, beforeEach, expect, jest } from "bun:test";
 import { join } from "node:path";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
 import { configureDesign } from "@legion/design/config";
-import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
-import { refPreviewCardContains, refPreviewOpenedIn } from "../features/refs/ref-preview-card";
-import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 // happy-dom has no IndexedDB; the store of a document's unsent edits (`@legion/proof-editor`'s
 // `pending-edits.ts`) runs on this in-memory one, which keeps IndexedDB's transaction ordering.
 import "fake-indexeddb/auto";
@@ -18,9 +14,10 @@ import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { resetWhereThePageLeftIt } from "@legion/design/shell/readers-place";
 import { installActRule } from "@legion/design/testing/act-rule";
 import { notifyManager } from "@tanstack/react-query";
-import { REQUEST_DEADLINE_MS, resetPageGoing } from "../api/client";
+import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
+import { DISPATCH_DESIGN_CONFIG } from "../design-config";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
 import { resetDraftStorage } from "../features/inbox/draft-store";
@@ -29,20 +26,14 @@ import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetTimestampTick } from "../features/refs/Timestamp";
 import { resetOpenedHits } from "../features/search/opened-hits";
-import { resetQuotes, selectionBarKeys } from "../features/threads/quote-reply";
+import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { reportableJestDomMatchers } from "./jest-dom-matchers";
 import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
 
-configureDesign({
-  actionBounds: { sendMs: SEND_DEADLINE_MS, requestMs: REQUEST_DEADLINE_MS },
-  searchMaxLength: SEARCH_QUERY_MAX,
-  hoverCard: { contains: refPreviewCardContains, openedIn: refPreviewOpenedIn },
-  selectionKeys: selectionBarKeys,
-  folds: { anchor: foldAnchor, hiddenAttribute: OUTLINE_HIDDEN_ATTR },
-});
+configureDesign(DISPATCH_DESIGN_CONFIG);
 
 // The DOM assertions (`toBeInTheDocument`, `toHaveAttribute`, `toHaveFocus`, …): one matcher that
 // says what it asks for and prints the element it read when it fails, in place of a hand-written

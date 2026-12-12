@@ -139,7 +139,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       }
       // Keeps a live narrowing press through React's deferred width commit, covering both panes
       // and their shared controls. An unchanged-width measurement needs no hold (see
-      // `components/focus-place.ts`).
+      // `packages/design/src/components/focus-place.ts`).
       if (narrow && changed && box.parentElement?.contains(focused)) {
         narrowingHold.current();
         narrowingHold.current = holdHandOff();

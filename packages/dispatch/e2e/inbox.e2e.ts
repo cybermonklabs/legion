@@ -681,13 +681,14 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
       session
     );
     // No reload: the new ask reaches the open list on the event feed, and the card below is
-    // what waits for it.
+    // what waits for it. The ask offers options and none is picked, so the split button's action
+    // is Ask back, and one press of it sends the question.
     const questionCard = await askCard(page, questionShaped.id);
-    await questionCard.getByLabel("Your answer").fill("How does this fit our release plan?");
-    await questionCard.getByRole("button", { exact: true, name: "Answer" }).click();
-    const clarification = questionCard.getByRole("button", { name: "Ask back instead" });
-    await expect(clarification).toBeFocused();
-    await clarification.press("Enter");
+    await questionCard
+      .getByLabel("Ask a question back")
+      .fill("How does this fit our release plan?");
+    await expect(questionCard.getByRole("button", { exact: true, name: "Answer" })).toHaveCount(0);
+    await questionCard.getByRole("button", { exact: true, name: "Ask back" }).click();
     await expect(questionCard.getByTestId(`thread-${questionShaped.id}`)).toContainText(
       "How does this fit our release plan?"
     );
@@ -2015,7 +2016,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
 });
 
 // @webkit: The Playwright configuration's focused-control-removal clause covers Un-snooze going
-// below; the doc of `components/focus-place.ts` states the hand-off rule.
+// below; the doc of `packages/design/src/components/focus-place.ts` states the hand-off rule.
 // SLOW(>=2s): seed an agent and a snoozed ask, receive its unsnooze, then show another tab's sidebar.
 test("a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit", async ({
   browser,

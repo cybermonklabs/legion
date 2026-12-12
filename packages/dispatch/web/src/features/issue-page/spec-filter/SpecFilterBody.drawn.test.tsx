@@ -1149,7 +1149,8 @@ test("the Spec view opened more than 30 s after whoami answered asks for it noth
 });
 
 // A wheel before the reads settle ends the stage's take as well as the addressed landing,
-// without moving the tab stop; see the module doc of `components/focus-place.ts`.
+// without moving the tab stop; see the module doc of
+// `packages/design/src/components/focus-place.ts`.
 test("a Spec address whose statements arrive after a wheel keeps focus on the body and the stop off the addressed statement", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -1186,7 +1187,8 @@ test("a Spec address whose statements arrive after a wheel keeps focus on the bo
       expect(row).toHaveAttribute("tabindex", "0");
       return row;
     });
-    // The landing's frame is read too; see `components/focus-place.ts`'s module doc.
+    // The landing's frame is read too; see `packages/design/src/components/focus-place.ts`'s module
+    // doc.
     await act(() => nextFrame());
     const addressed = rowOf(view, "spec#b-r2");
     expect(document.activeElement).toBe(document.body);

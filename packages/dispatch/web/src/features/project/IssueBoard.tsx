@@ -478,9 +478,9 @@ export function IssueBoard({
   const clickBelongsToDrop = useRef(false);
   useEffect(() => {
     // `capture: true` on `window` is load-bearing, not decoration: the keymap listens for keys on
-    // window's bubble phase (`shell/KeymapProvider.tsx`), and `o` and Enter open the focused card
-    // by clicking its link, so this has to have dropped the mark before that key is acted on. In
-    // the bubble phase it would run after the click it is meant to let through.
+    // window's bubble phase (`packages/design/src/shell/KeymapProvider.tsx`), and `o` and Enter
+    // open the focused card by clicking its link, so this has to have dropped the mark before that
+    // key is acted on. In the bubble phase it would run after the click it is meant to let through.
     const forgetDrop = () => {
       clickBelongsToDrop.current = false;
     };
@@ -595,7 +595,7 @@ export function IssueBoard({
     laneId === null
       ? `[data-board-column="${status}"]`
       : `[data-board-column="${status}"][data-board-lane="${laneId}"]`;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `columns`/`boardLanes` are the trigger, not a read; `boardNode` reads a ref
+  // `columns`/`boardLanes` are the trigger, not a read; `boardNode` reads a ref.
   useEffect(() => {
     const pending = focusAfterMove.current;
     if (pending === null) {

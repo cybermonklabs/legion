@@ -1,6 +1,7 @@
 import { Button } from "@legion/design/components/Button";
 import { dangerText, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
+import { discardWrite } from "./discard-write";
 import { SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
@@ -52,7 +53,7 @@ export function KeptWrites(): ReactNode {
                           ? notConfirmedRowText(row.label, row.made)
                           : `${row.label} — Not saved`}
                       </span>
-                      <Button className="shrink-0" onClick={() => writes.discard(row.id)}>
+                      <Button className="shrink-0" onClick={() => discardWrite(writes, row)}>
                         {DISCARD_LABEL}
                       </Button>
                     </>

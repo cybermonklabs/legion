@@ -1392,15 +1392,15 @@ function faultAddress(fault: (typeof PRIORITY_FAULTS)[number], count: number): s
  *  them, in the order a row takes them: the first one, two, three or all six, each one chip.
  *  Every page keeps its bar under all six, and the seed keeps rows under the first three. The
  *  Inbox keeps every row under all six: each of its asks is a question on CORE, and its one
- *  thread a reply on CORE. The Board narrows by every label it names at once and each seeded
- *  issue carries one, so its last two leave it no card; a priority's own issue has no ask, so
- *  `needs-you` leaves its table no row; the Agents page's role and the Delivery page's last four
+ *  thread a comment thread on CORE. The Board narrows by every label it names at once and each
+ *  seeded issue carries one, so its last two leave it no card; a priority's own issue has no ask,
+ *  so `needs-you` leaves its table no row; the Agents page's role and the Delivery page's last four
  *  name nothing the seed holds; no reading of a bar needs a row. The search bar keeps its
  *  narrowings in its dialog, and an issue's Artifacts tab has none but its words (`narrowBar`). */
 const BAR_NARROWINGS: Partial<Record<SurfaceName, readonly string[]>> = {
   Inbox: [
     "type=question",
-    "type=reply",
+    "type=comment",
     "type=decision",
     "type=approval",
     "type=agent",
@@ -1453,7 +1453,7 @@ const BAR_NARROWINGS: Partial<Record<SurfaceName, readonly string[]>> = {
 /** The Inbox's six, as a reader picks them from its Filter panel: a field, and its option. */
 const INBOX_PICKS: readonly (readonly [string, RegExp])[] = [
   ["type", /^Question,/],
-  ["type", /^Reply,/],
+  ["type", /^Comment,/],
   ["type", /^Decision,/],
   ["type", /^Approval,/],
   ["type", /^Agent message,/],
@@ -2393,11 +2393,12 @@ const RESTING_FILL_FRAMES = 20;
 
 /** The fill **Filter**'s trigger in `bar` rests on, read with the pointer off it. A trigger drawn
  *  quiet, as one that lost its tint is, takes the hover fill under the pointer
- *  (`web/src/components/bar-look.tsx`), so the pointer leaves it before the fill is read: it moves
- *  to the window's corner, as `expectBarDesign`'s `toRest` moves it. Every button fades its fill
- *  over 150 ms (`web/src/styles.css`), so the fill is taken once the trigger's own transitions have
- *  ended and two frames running read the same fill with no transition on it. A fill that does not
- *  hold within `RESTING_FILL_FRAMES` frames fails, naming `where` and the fills it read. */
+ *  (`packages/design/src/components/bar-look.tsx`), so the pointer leaves it before the fill is
+ *  read: it moves to the window's corner, as `expectBarDesign`'s `toRest` moves it. Every button
+ *  fades its fill over 150 ms (`web/src/styles.css`), so the fill is taken once the trigger's own
+ *  transitions have ended and two frames running read the same fill with no transition on it. A
+ *  fill that does not hold within `RESTING_FILL_FRAMES` frames fails, naming `where` and the fills
+ *  it read. */
 async function restingTriggerFill(page: Page, bar: Locator, where: string): Promise<string> {
   const viewport = page.viewportSize();
   if (viewport === null) {
