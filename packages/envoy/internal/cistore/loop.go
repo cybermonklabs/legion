@@ -718,7 +718,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 	hash := cached.Hash()
 	if cached.Claim != nil {
 		staleBefore := now - claimWindow(cached.Claim, debounce).Milliseconds()
-		if cached.Claim.ownBasis() && cached.Claim.Verify == (store.verify && !cached.resettled) && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
+		if cached.Claim.ownBasis() && !cached.Claim.Verify && cached.Claim.Verify == (store.verify && !cached.resettled) && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
 			state, taken, err := store.TakeOverClaim(key, cached.Generation, hash, staleBefore, now, debounce)
 			if err != nil {
 				logger.Warn("checks claim takeover failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
