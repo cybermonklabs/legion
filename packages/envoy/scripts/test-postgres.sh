@@ -185,39 +185,57 @@ owner="legion.test-postgres.pid=$$-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'
 readonly name owner
 
 # The reaper owns the Docker start as well as removal: it waits for an in-flight start before it
-# searches for this invocation's random label. It runs in another session, so group signals cannot
-# interrupt its Docker client. Closing the pipe, including on SIGKILL, requests cleanup.
+# searches for this invocation's random label, and its last line reports that cleanup. It runs in
+# another session, so group signals cannot interrupt its Docker clients. Closing the pipe,
+# including on SIGKILL, requests cleanup.
+#
+# cleanup then reads the reaper's output to its end, which also waits for a start in flight when
+# the reaper has died, since that start holds the pipe too. It looks the label up again itself,
+# with its Docker clients in a session of their own as well, and removes what the reaper left.
+
+# Whether no container carries this run's label within ten seconds: the daemon refuses a removal
+# while another one, such as a dead reaper's, is still in flight.
+# shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
+label_cleared() {
+  local attempt left
+  for ((attempt = 0; attempt < 20; attempt++)); do
+    left=$(setsid -w docker ps -aq --filter "label=$owner") || return 1
+    [ -n "$left" ] || return 0
+    sleep 0.5
+  done
+  return 1
+}
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
-  local result=$? reaper_status=0 ids
-  trap '' HUP INT TERM
+  local result=$? report="" ids="" problem=""
+  # Neither a signal nor an error output nobody reads can stop the cleanup below.
+  trap '' HUP INT TERM PIPE
   if [ -n "${reaper_in:-}" ]; then
     exec {reaper_in}>&-
-    # The Docker start holds the reaper's output pipe until it finishes, even if the reaper dies.
-    # Drain it before the fallback lookup so a late container cannot appear after cleanup.
-    cat <&"$reaper_out" >/dev/null || true
-    wait "$reaper_pid" || reaper_status=$?
-    if [ "$reaper_status" -ne 0 ]; then
-      say "the Docker reaper failed (status $reaper_status); cleaning up $owner"
-      [ "$result" -ne 0 ] || result=1
-    fi
-    if ! ids=$(docker ps -aq --filter "label=$owner"); then
-      say "cannot list $owner; inspect with: docker ps -a --filter label=$owner"
-      [ "$result" -ne 0 ] || result=1
+    report=$(cat <&"$reaper_out") || true
+    if ! ids=$(setsid -w docker ps -aq --filter "label=$owner"); then
+      problem="cannot list $owner"
     elif [ -n "$ids" ]; then
       # Docker IDs cannot contain whitespace.
       # shellcheck disable=SC2086
-      if ! docker rm -f -v $ids >&2; then
-        say "could not remove $name; inspect with: docker ps -a --filter label=$owner"
-        [ "$result" -ne 0 ] || result=1
+      if ! setsid -w docker rm -f -v $ids >/dev/null && ! label_cleared; then
+        problem="could not remove $name"
       fi
+    fi
+    if [ "${report##*$'\n'}" != "reaped 0" ]; then
+      say "the Docker reaper did not complete its cleanup; the launcher looked up $owner itself" || true
+      [ "$result" -ne 0 ] || result=1
+    fi
+    if [ -n "$problem" ]; then
+      say "$problem; inspect with: docker ps -a --filter label=$owner" || true
+      [ "$result" -ne 0 ] || result=1
     fi
   fi
   exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
-trap 'say "interrupted; waiting for Docker startup and cleanup"; exit 130' INT
+trap 'say "interrupted; waiting for Docker startup and cleanup" || true; exit 130' INT
 trap 'exit 143' TERM
 
 not_started() {
@@ -234,36 +252,52 @@ import subprocess
 import sys
 
 name, owner, *args = sys.argv[1:]
+
+
+def tell(line):
+    try:
+        print(line, flush=True)
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+def reaped(code):
+    tell(f"reaped {code}")
+    sys.exit(code)
+
+
 start_pipe = os.dup(sys.stdout.fileno())
 status = subprocess.run(["docker", "run", "-d", "--name", name, "--label", owner, *args],
                         stdout=subprocess.DEVNULL, pass_fds=(start_pipe,)).returncode
 os.close(start_pipe)
-try:
-    print(status if status >= 0 else 128 - status, flush=True)
-    sys.stdin.buffer.read()
-except BrokenPipeError:
-    pass
+tell(status if status >= 0 else 128 - status)
+sys.stdin.buffer.read()
 
 listing = subprocess.run(["docker", "ps", "-aq", "--filter", "label=" + owner],
                          capture_output=True, text=True)
 if listing.returncode:
     print(f"test-postgres: cannot list {owner}: {listing.stderr.strip()}", file=sys.stderr)
-    sys.exit(1)
+    reaped(1)
 ids = listing.stdout.split()
 if ids:
     removal = subprocess.run(["docker", "rm", "-f", "-v", *ids], capture_output=True, text=True)
     if removal.returncode:
         print(f"test-postgres: could not remove {name} ({removal.stderr.strip()}); "
               f"inspect with: docker ps -a --filter label={owner}", file=sys.stderr)
-        sys.exit(1)
+        reaped(1)
     print(f"test-postgres: removed {name} and its anonymous volumes", file=sys.stderr)
+reaped(0)
 ' "$name" "$owner" --cpus "$cpu_limit" --memory "$memory_limit" "${env_flags[@]}" -p 127.0.0.1::5432 \
     "${options[@]}" "$image" "${server_command[@]}"
 }
 # shellcheck disable=SC2153 # Bash assigns REAPER_PID for the coprocess.
 reaper_pid=$REAPER_PID
+# A copy of the reaper's output outlives the coprocess descriptors Bash closes when the reaper dies.
+exec {reaper_out}<&"${REAPER[0]}"
 reaper_in=${REAPER[1]}
-reaper_out=${REAPER[0]}
+# cleanup reads the reaper's report, not its exit status, so the reaper is no job of this shell
+# and its death prints no job notice.
+disown "$reaper_pid"
 IFS= read -r -u "$reaper_out" run_status || die "the Docker reaper ended before reporting the start"
 [[ $run_status =~ ^[0-9]+$ ]] || die "the Docker reaper returned invalid status: $run_status"
 [ "$run_status" -eq 0 ] || exit "$run_status"

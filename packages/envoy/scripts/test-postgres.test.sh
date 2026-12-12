@@ -24,6 +24,7 @@ case $1 in
   run)
     printf '%s\n' "$@" >"$state/run"
     printf '%s\n' "$PPID" >"$state/reaper"
+    readlink "/proc/$PPID/fd/0" "/proc/$PPID/fd/1" >"$state/reaper-pipes" 2>/dev/null || true
     mkdir -p "$state/containers"
     printf '%s\n' 'legion.test-postgres.pid=another-owner' >"$state/containers/sentinel-labelled"
     : >"$state/containers/sentinel-unlabelled"
@@ -109,8 +110,19 @@ case $1 in
     ;;
   logs) echo "fake server: its last log line" ;;
   rm)
+    shift
+    [ "${1:-}" = -f ] && [ "${2:-}" = -v ] || exit 2
+    shift 2
+    # The daemon refuses a second removal of a container whose removal is in flight.
+    for id in "$@"; do
+      if [ -e "$state/removing-$id" ]; then
+        echo "Error response from daemon: removal of container $id is already in progress" >&2
+        exit 1
+      fi
+    done
     if [ -n "${FAKE_RM_GATE:-}" ]; then
-      python3 - "$FAKE_RM_GATE" <<'PY' || exit $?
+      for id in "$@"; do : >"$state/removing-$id"; done
+      python3 - "$FAKE_RM_GATE" <<'PY' || { gate_status=$?; for id in "$@"; do rm -f "$state/removing-$id"; done; exit "$gate_status"; }
 import pathlib, signal, sys, time
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 signal.signal(signal.SIGTERM, signal.SIG_DFL)
@@ -121,20 +133,23 @@ while not gate.exists():
 PY
     fi
     if [ -n "${FAKE_RM_STATUS:-}" ]; then
+      for id in "$@"; do rm -f "$state/removing-$id"; done
       echo "Error response from daemon: the fake removal failed" >&2
       exit "$FAKE_RM_STATUS"
     fi
-    shift
-    [ "${1:-}" = -f ] && [ "${2:-}" = -v ] || exit 2
-    shift 2
     for id in "$@"; do
-      [ -f "$state/containers/$id" ] || { echo "No such container: $id" >&2; exit 1; }
+      if [ ! -f "$state/containers/$id" ]; then
+        rm -f "$state/removing-$id"
+        echo "No such container: $id" >&2
+        exit 1
+      fi
       rm -f "$state/containers/$id"
       if [ "$id" = "$(sed -n '/^--name$/{n;p;q;}' "$state/run")" ]; then
         rm -f "$state/exists"
       fi
-      printf '%s\n' "$id"
+      rm -f "$state/removing-$id"
     done
+    printf '%s\n' "$@"
     ;;
   *) echo "fake docker: unexpected command: $*" >&2; exit 2 ;;
 esac
@@ -158,10 +173,10 @@ fail() {
 }
 pass() { printf 'PASS: %s\n' "$1"; }
 
-# The command each case runs: it marks its run among the docker calls and writes the two variables
-# it was given to $SEEN.
+# The command each case runs: it records the files it holds open, marks its run among the docker
+# calls and writes the two variables it was given to $SEEN.
 # shellcheck disable=SC2016 # expanded by the command's own bash
-readonly record='echo "command ran" >>"$FAKE_CALLS"; printf "%s" "$PPID" >"$FAKE_STATE/launcher"; printf "%s\n%s\n" "$DISPATCH_TEST_DATABASE_URL" "$BROKER_TEST_DATABASE_URL" >"$SEEN"'
+readonly record='for fd in /proc/$$/fd/*; do readlink "$fd"; done >"$FAKE_STATE/command-fds" 2>/dev/null; echo "command ran" >>"$FAKE_CALLS"; printf "%s" "$PPID" >"$FAKE_STATE/launcher"; printf "%s\n%s\n" "$DISPATCH_TEST_DATABASE_URL" "$BROKER_TEST_DATABASE_URL" >"$SEEN"'
 # Starts its arguments with INT, TERM and HUP at their default action, which a shell started with
 # one of them ignored (a background job, nohup) cannot trap.
 readonly default_signals=(python3 -c 'import os, signal, sys
@@ -199,6 +214,10 @@ run_case() {
     fi
     if [ -f "$state/launcher" ] && [[ $owner != legion.test-postgres.pid="$(cat "$state/launcher")"-* ]]; then
       fail "ownership label names the launcher process"
+    fi
+    if [ -s "$state/reaper-pipes" ] && [ -f "$state/command-fds" ] \
+      && grep -qxFf "$state/reaper-pipes" "$state/command-fds"; then
+      fail "the command holds none of the reaper's pipes"
     fi
   fi
 }
@@ -539,7 +558,9 @@ try:
     os.kill(int((state / "reaper").read_text()), signal.SIGKILL)
     gate.touch()
     _, err = proc.communicate(timeout=30)
-    if proc.returncode == 0 or (state / "exists").exists() or b"reaper" not in err.lower():
+    # The launcher says the reaper failed; Bash's job notice, which quotes the reaper, stays out.
+    if proc.returncode == 0 or (state / "exists").exists() \
+            or b"test-postgres: the Docker reaper" not in err or b"coproc" in err or b"Killed" in err:
         raise RuntimeError(f"reaper kill: exit={proc.returncode}, container remains="
                            f"{(state / 'exists').exists()}, stderr={err.decode()}")
     for name in ("sentinel-labelled", "sentinel-unlabelled"):
@@ -602,6 +623,146 @@ then
 else
   fail "reaper death during startup waits for creation before cleanup"
 fi
+
+# Cases of the lifecycle with the reaper dead, each in its own directory under $temporary_dir.
+cat >"${temporary_dir}/lifecycle.py" <<'PY'
+import os, pathlib, select, signal, subprocess, sys, time
+
+script, root, case = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
+where = root / case
+where.mkdir()
+state = where / "state"
+state.mkdir()
+command_gate = where / "command-gate"
+gated_command = ["python3", "-c", "import pathlib, sys, time\n"
+                 "pathlib.Path(sys.argv[1]).touch()\n"
+                 "while not pathlib.Path(sys.argv[2]).exists():\n"
+                 "    time.sleep(0.05)\n", str(where / "command-started"), str(command_gate)]
+
+
+def start(command, stderr=None, **env):
+    env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+               FAKE_STATE=str(state), FAKE_CALLS=str(where / "calls"), **env)
+    return subprocess.Popen(["bash", script, "--", *command], env=env, stdout=subprocess.DEVNULL,
+                            stderr=stderr or open(where / "stderr", "wb"), start_new_session=True,
+                            preexec_fn=preexec)
+
+
+def until(what, ready, proc, seconds=30):
+    deadline = time.monotonic() + seconds
+    while not ready():
+        if proc.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError(f"{case}: {what} did not happen (launcher status {proc.poll()})")
+        time.sleep(0.05)
+
+
+def kill_reaper():
+    reaper = int((state / "reaper").read_text())
+    os.kill(reaper, signal.SIGKILL)
+    deadline = time.monotonic() + 2
+    while pathlib.Path(f"/proc/{reaper}").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+def removals():
+    calls = where / "calls"
+    return sum(line.startswith("rm -f -v ") for line in calls.read_text().splitlines())
+
+
+def finish(proc, want):
+    status = proc.wait(timeout=30)
+    stderr = (where / "stderr").read_bytes() if (where / "stderr").exists() else b""
+    if status != want or (state / "exists").exists():
+        raise RuntimeError(f"{case}: status {status}, want {want}; container remains: "
+                           f"{(state / 'exists').exists()}; stderr: {stderr.decode()}")
+    for name in ("sentinel-labelled", "sentinel-unlabelled"):
+        if not (state / "containers" / name).is_file():
+            raise RuntimeError(f"{case}: removed foreign container {name}")
+    return stderr
+
+
+preexec = None
+if case.startswith("broken-stderr-ignored"):
+    preexec = lambda: signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+proc = None
+try:
+    if case == "interrupt-after-reaper-death":
+        # The start is held; the reaper dies and an interrupt reaches the launcher alone.
+        run_gate = where / "run-gate"
+        proc = start(["true"], FAKE_RUN_GATE=str(run_gate))
+        until("the held start", lambda: (state / "run-waiting").exists(), proc)
+        kill_reaper()
+        os.kill(proc.pid, signal.SIGINT)
+        time.sleep(1)
+        if proc.poll() is not None:
+            raise RuntimeError(f"{case}: the launcher exited (status {proc.poll()}) before the start finished")
+        run_gate.touch()
+        finish(proc, 130)
+    elif case.startswith("group-signal-during-fallback-"):
+        # The reaper dies during the command; a group signal lands while the launcher's own
+        # removal is in flight.
+        rm_gate = where / "rm-gate"
+        proc = start(gated_command, FAKE_RM_GATE=str(rm_gate))
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        kill_reaper()
+        command_gate.touch()
+        until("the launcher's removal", lambda: rm_gate.with_suffix(".ready").exists(), proc)
+        os.killpg(proc.pid, getattr(signal, case.rsplit("-", 1)[1]))
+        time.sleep(0.3)
+        rm_gate.touch()
+        finish(proc, 1)
+    elif case.startswith("broken-stderr-"):
+        # Nobody reads the launcher's error output once its command runs; then the reaper dies.
+        proc = start(gated_command, stderr=subprocess.PIPE)
+        seen, deadline = b"", time.monotonic() + 30
+        while b" serves " not in seen:
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"{case}: the launcher never said it serves: {seen.decode()}")
+            if select.select([proc.stderr], [], [], 0.1)[0]:
+                chunk = os.read(proc.stderr.fileno(), 65536)
+                if not chunk:
+                    raise RuntimeError(f"{case}: the launcher ended: {seen.decode()}")
+                seen += chunk
+        proc.stderr.close()
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        kill_reaper()
+        command_gate.touch()
+        finish(proc, 1)
+    elif case == "removal-races-dead-reaper":
+        # The reaper dies while its own removal is in flight; the launcher's removal is refused
+        # and the reaper's orphaned one then completes.
+        rm_gate = where / "rm-gate"
+        proc = start(gated_command, FAKE_RM_GATE=str(rm_gate))
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        command_gate.touch()
+        until("the reaper's removal", lambda: rm_gate.with_suffix(".ready").exists(), proc)
+        kill_reaper()
+        until("the launcher's removal", lambda: removals() >= 2, proc)
+        rm_gate.touch()
+        if b"could not remove" in finish(proc, 1):
+            raise RuntimeError(f"{case}: a removal that completed was reported as failed")
+    else:
+        raise RuntimeError("unknown case " + case)
+finally:
+    for gate in ("run-gate", "rm-gate", "command-gate"):
+        (where / gate).touch()
+    if proc is not None and proc.poll() is None:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+PY
+for lifecycle in interrupt-after-reaper-death group-signal-during-fallback-SIGINT \
+  group-signal-during-fallback-SIGTERM broken-stderr-ignored broken-stderr-default \
+  removal-races-dead-reaper; do
+  : >"$out"
+  : >"$calls"
+  status=0
+  python3 "${temporary_dir}/lifecycle.py" "$script" "$temporary_dir" "$lifecycle" >"$err" 2>&1 || status=$?
+  if [ "$status" -ne 0 ]; then
+    fail "reaper dead: $lifecycle"
+  else
+    pass "reaper dead: $lifecycle"
+  fi
+done
 
 
 run_case "$script" -- bash -c "$record; exit 7"
