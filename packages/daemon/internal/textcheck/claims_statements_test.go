@@ -160,13 +160,18 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	}
 }
 
-// The boot's full restore and its legacy census are the only temporary
-// whole-project exceptions; all other whole answers use the shown set.
+// The boot's full restore, its legacy census and its replay of unapplied launches (#7574, which
+// merged after this rule was written) are the only temporary whole-project exceptions; all other
+// whole answers use the shown set. Each of the three runs once a boot.
 func TestNoClaimStatementReadsTheWholeProject(t *testing.T) {
+	bootDatabase := map[string]bool{
+		"internal/store Store.HasLegacySandboxClaims 1":    true,
+		"internal/daemon workflowRuntime.replayLaunches 1": true,
+	}
 	for key, line := range readInventory(t, filepath.Join(*claimsRoot, claimsInventory)) {
 		if line.kind == "project-page" ||
 			(line.kind == "project" && key != "internal/store Store.EveryClaimOfProjectTx 1") ||
-			(line.kind == "boot-database" && key != "internal/store Store.HasLegacySandboxClaims 1") {
+			(line.kind == "boot-database" && !bootDatabase[key]) {
 			t.Errorf("unexpected whole-project claim read %s (%s)", key, line.kind)
 		}
 	}
