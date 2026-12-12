@@ -157,6 +157,7 @@ harness_test(
     src = "dev-stack.test.sh",
     data = [
         ":files",
+        "//:go_work",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     tags = ["x86_64"],
@@ -272,6 +273,7 @@ harness_test(
     data = [
         ":database_skips_go_srcs",
         ":files",
+        "//:bun_install_inputs",
         "//:go_work",
         "//bazel:bazel_patterns.py",
         "//packages/envoy/cmd/cipherd:all_files",
@@ -279,6 +281,7 @@ harness_test(
         "//packages/envoy/internal/dispatch/api:all_files",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/holdrecord:all_files",
+        "//packages/proof-editor:all_files",
     ],
     tags = [
         "no-sandbox",
@@ -416,6 +419,7 @@ filegroup(
     srcs = [
         "lib/exec-env.sh",
         "lib/nats-host.sh",
+        "markdown-engine.sh",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
@@ -706,7 +710,9 @@ harness_test(
     data = [
         ":callout_check_go_srcs",
         ":files",
+        "//:bun_install_inputs",
         "//:go_work",
+        "//packages/proof-editor:all_files",
         "//scripts/e2e/lib:all_files",
     ],
     tags = [

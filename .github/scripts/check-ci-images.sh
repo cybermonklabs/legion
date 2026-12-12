@@ -148,6 +148,8 @@
 #     image the build fetches. A `FROM` naming an earlier stage of the same Dockerfile is not a
 #     reference. A `FROM` on a variable the Dockerfile declares with no default anywhere is not
 #     one either: whoever runs the build passes that value, so no image can be read here;
+#   * a `COPY --from=` argument naming an external image. A named or numbered stage already
+#     declared in the same Dockerfile is not a reference;
 #   * the image a `docker pull`, `docker run` or `docker create` fetches, in a `run:` script or a
 #     shell file. Every literal reference the command holds is read. A command holding none must
 #     name a variable this check can follow: one the same file assigns a literal reference to, or
@@ -1314,12 +1316,12 @@ def expand(text: str, defaults: dict[str, str]) -> str:
 
 
 def scan_dockerfile(path: Path, lines: list[str]) -> None:
-    """Rules 4, 5 and 6 over a Dockerfile: every FROM, read with the ARG defaults substituted
-    into it. A FROM naming an earlier stage of the same Dockerfile is not a reference, and
-    neither is a FROM on a variable the Dockerfile declares with no default anywhere."""
+    """Image reads of FROM and COPY --from, excluding existing named or numbered stages.
+    FROM reads ARG defaults; an ARG without a default is supplied by the build caller."""
     defaults: dict[str, str] = {}
     declared: set[str] = set()
     stages: set[str] = set()
+    stage_count = 0
     for line, command in shell_lines("\n".join(lines), 1):
         words = command.split()
         if not words:
@@ -1333,8 +1335,19 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
             if equals:
                 defaults[name] = unquote(value)
             continue
+        if verb == "COPY":
+            for word in words[1:]:
+                if word.startswith("--from="):
+                    image = unquote(word.removeprefix("--from="))
+                    if image.lower() in stages or (
+                        image.isascii() and image.isdecimal() and int(image) < stage_count
+                    ):
+                        continue
+                    note(path, line, image, "this COPY --from")
+            continue
         if verb != "FROM":
             continue
+        stage_count += 1
         rest = [word for word in words[1:] if not word.startswith("--")]
         if not rest:
             problems.append(

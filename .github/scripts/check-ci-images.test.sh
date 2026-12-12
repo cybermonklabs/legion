@@ -1164,6 +1164,45 @@ check "rejects the expression line as an unreadable image" \
 check "names the unused step input, its source, and what to delete" \
   "$(contains "$out" "ci-job-envoy-smoke\.yaml${colon}1: IMAGE_FROM names steps\.base-images\.outputs\.images here,.*step input uses it .*packages/envoy/docker/Dockerfile.*Delete the entry\.")"
 
+echo "case: COPY --from names a published image or an existing build stage"
+root=$(fixture copy-from-image)
+cat >> "$root/packages/envoy/docker/Dockerfile" <<YAML
+COPY --from=build /source /named-stage
+COPY --from=0 /source /numbered-stage
+COPY --from=$REGISTRY@$NATS /source /external-image
+YAML
+run_check tree "$root"
+check "named stages, numbered stages and a published image pass" "$(is "$status" 0)"
+
+root=$(fixture copy-from-unknown-digest)
+printf 'COPY --from=%s@%s /source /dest\n' "$REGISTRY" "$UNKNOWN" \
+  >> "$root/packages/envoy/docker/Dockerfile"
+run_check tree "$root"
+check "a COPY from a digest outside the rows fails" "$(is "$status" 1)"
+check "names the COPY and its line" \
+  "$(contains "$out" "packages/envoy/docker/Dockerfile${colon}4: this COPY --from names a digest no row")"
+
+root=$(fixture copy-from-other-registry)
+printf 'COPY --from=docker.io/library/debian@%s /source /dest\n' "$NATS" \
+  >> "$root/packages/envoy/docker/Dockerfile"
+run_check tree "$root"
+check "a COPY from another registry fails" "$(is "$status" 1)"
+check "names the external registry" \
+  "$(contains "$out" 'this COPY --from names docker.io/library/debian')"
+
+root=$(fixture copy-from-tag)
+printf 'COPY --from=%s:nats /source /dest\n' "$REGISTRY" \
+  >> "$root/packages/envoy/docker/Dockerfile"
+run_check tree "$root"
+check "a COPY from a tag fails" "$(is "$status" 1)"
+check "says the tag can move" "$(contains "$out" 'a name the registry can move')"
+
+root=$(fixture copy-from-unknown-stage)
+printf 'COPY --from=2 /source /dest\n' >> "$root/packages/envoy/docker/Dockerfile"
+run_check tree "$root"
+check "an index that names no existing stage is read as an external image" "$(is "$status" 1)"
+check "names the COPY source" "$(contains "$out" 'this COPY --from names 2')"
+
 echo "case: a FROM that is neither a stage nor an ARG"
 root=$(fixture from-undeclared)
 cat > "$root/packages/envoy/docker/Dockerfile" <<'YAML'
