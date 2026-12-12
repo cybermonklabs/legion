@@ -105,7 +105,10 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 			claim.RoleArchitect, claim.RoleMerger} {
 			c := wakeClaim(claim.Token("legion-legion-legion-209-"+string(role)), StateSuspended)
 			c.Role = role
-			if got := WakeQueue(&c); got != wakepace.Second {
+			// The claim ran a process in its issue's run 1, so its launch there is a restart, which
+			// this rule is of (FirstStart).
+			c.ProcessRun = 1
+			if got := WakeQueue(&c, WakeLaunch, 1); got != wakepace.Second {
 				t.Errorf("a paced wake of the %s's claim with no mark waits in the %s queue, want the second (other)", role, got)
 			}
 		}
@@ -117,7 +120,8 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		died := wakeClaim(thirdToken, StateWorking)
 		died.DeathCharged = true
 		for _, c := range []Claim{messaged, died} {
-			if got := WakeQueue(&c); got != wakepace.First {
+			c.ProcessRun = 1
+			if got := WakeQueue(&c, WakeLaunch, 1); got != wakepace.First {
 				t.Errorf("a paced wake of %s (message mark %s, death charged %t) waits in the %s queue, want the first (message)",
 					c.Token, c.MessageMarkAt, c.DeathCharged, got)
 			}
@@ -166,7 +170,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		// mark stands until the turn that start's task begins.
 		h.clock.Advance(time.Second)
 		h.signOffStart(h.m, 41)
-		if c := h.claim(); !c.SignOffMarked() || WakeQueue(&c) != wakepace.First {
+		if c := h.claim(); !c.SignOffMarked() || WakeQueue(&c, WakeLaunch, 0) != wakepace.First {
 			t.Fatalf("the sign-off's mark of %s over a session ready at %s does not stand", c.SignOffMarkAt, c.LastReady)
 		}
 		h.clock.Advance(time.Second)

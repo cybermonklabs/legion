@@ -745,6 +745,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// from; Stage 2's supervision runs on claims alone, where every delivery holds and every
 		// tree closes.
 		plan.phaseHolds, plan.rootHears, plan.treeClosable = workflow.phaseHolds, workflow.rootHears, workflow.treeClosable
+		plan.issueRun = workflow.issueRun
 		plan.lookHolds = workflow.lookHolds
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
@@ -1759,6 +1760,9 @@ type plan struct {
 	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	workingCopy          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable         func(ctx context.Context, c supervise.Claim) (bool, error)
+	// issueRun is the workflow's answer to the run of a claim's issue that a start of its role
+	// serves (supervise.Deps.IssueRun); nil without a workflow, where no launch is a first start.
+	issueRun func(ctx context.Context, c supervise.Claim) (uint64, error)
 	// phaseRole is the workflow's answer to which role works an issue's current phase, which the
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
@@ -2920,6 +2924,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Secrets:                   p.secretsEnroller,
 		Registrar:                 p.secretsRegistrar,
 		PhaseHolds:                p.phaseHolds,
+		IssueRun:                  p.issueRun,
 		LookHolds:                 p.lookHolds,
 		RetroWakeHolds:            p.retroWakeHolds,
 		RetroAfterCloseHolds:      p.retroAfterCloseHolds,

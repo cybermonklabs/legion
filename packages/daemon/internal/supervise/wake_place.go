@@ -1,15 +1,18 @@
 package supervise
 
-// A wake's place in the pacing's queues: the queue a paced wake of a claim waits in and the reason
-// it goes ahead there (WakeQueue, wakeReason), the place it takes there (placeFor), the moves a
-// message mark, a sign-off mark and a place the boot took earlier make it (markMessage,
-// markSignOff, takeEarlierPlace), the position a suspension or stop keeps for the claim's next
-// launch (keepWakePlace), and the binding of the machine's TimerWake to that place (bindWake,
-// placeTimer). Whether a launch waits for its place, runs at once or is held by the pause is the
-// wake gate's decision, in wake.go (reserveWake, wakeNow).
+// A wake's place in the pacing's three queues: the queue a paced wake of a claim waits in, a first
+// start's or a restart's, and the reason a restart goes ahead (WakeQueue, FirstStart, LaunchQueue,
+// wakeReason), the place it takes there (placeFor), the moves a message mark, a sign-off mark and a
+// place the boot took earlier make it (markMessage, markSignOff, takeEarlierPlace), of which a mark
+// moves a second-queue place alone and leaves a first start's place where it is, the position a
+// suspension or stop keeps for the claim's next launch (keepWakePlace), and the binding of the
+// machine's TimerWake to that place (bindWake, placeTimer). Whether a launch waits for its place,
+// runs at once or is held by the pause is the wake gate's decision, in wake.go (reserveWake,
+// wakeNow).
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -49,30 +52,99 @@ func (w *wake) leave() {
 	}
 }
 
-// WakeQueue is the queue a paced wake of c waits in, and the one statement of the rule that sorts
-// them (dispatch://INFRA-5682 R1, R2): the first queue (wakepace.First) for a claim with a reason
-// to go ahead (wakeReason), and the second (wakepace.Second) for every other. A displaced relaunch
-// charges no death, and neither does the relaunch of an end from outside the pod, though its
-// decision writes Claim.DeathCharged (decidedFromOutside), so each waits in the second queue with
-// the rest of a restart's backlog, which the pacer still lets out one turn in four. The gate reads
-// it for the place it joins (placeFor), a mark that comes while the wake waits moves the wake by
-// it (markMessage, markSignOff), the release of a launch a pause held joins it (letOutHeldLaunch),
-// and the boot reads it for the places it takes (internal/daemon's placeRelaunches), so none of
-// them sorts a claim apart.
+// WakeQueue is the queue a paced wake of kind of c waits in while its issue's run is run, and the
+// one statement of the rule that sorts them (dispatch://INFRA-9073/spec#b-r-first-start-first,
+// dispatch://INFRA-5682 R1, R2):
+//
+//   - the new queue (wakepace.New) for the claim's first start in the run (FirstStart), whatever
+//     mark the claim carries, which the pacer lets out before every restart and plugin refresh;
+//   - the first queue (wakepace.First) for every other wake of a claim with a reason to go ahead
+//     (wakeReason);
+//   - the second (wakepace.Second) for every other wake, the rest of a restart's backlog, which
+//     the pacer still lets out one turn in four while the first queue holds places. A displaced
+//     relaunch charges no death, and neither does the relaunch of an end from outside the pod,
+//     though its decision writes Claim.DeathCharged (decidedFromOutside), so each waits here.
+//
+// A first start is the launch of a claim that has run no process since its issue's run began: the
+// root architect's start at an admission or a re-admission, a child architect's first start, and
+// the first start of each phase worker's claim in the run. Every other launch is a restart: the
+// resume of a claim the idle release suspended; the relaunch after a death, a displacement, an end
+// from outside the pod, a daemon boot, or a controller's or operator's restart; and the launch of a
+// claim that ran a process in the run and now works a later step. A first start the runtime refused
+// before it started a process is still one at its next attempt, and the boot's relaunch of one it
+// finds not yet launched is one too, since the claim's record of the runs it ran a process in is
+// durable and moves only with a process (Claim.ProcessRun). A plugin refresh is never a first
+// start, and a catch-up, which no machine parks, keeps the second queue (internal/daemon's
+// catch-up lane).
+//
+// The gate reads it for the place it joins (placeFor, through LaunchQueue), the release of a
+// launch a pause held joins it (letOutHeldLaunch), and the boot reads it for the places it takes
+// (internal/daemon's placeRelaunches), so none of them sorts a claim apart. A mark that comes while
+// the wake waits moves a second-queue place to the first and leaves a place in the new queue where
+// it is (markMessage, markSignOff, wakepace.Place.Mark).
 //
 // The controller's or the operator's suspension or stop of a claim whose launch waits keeps that
 // launch's position in memory (keepWakePlace): its queue, its order among the pacing's joins, and
 // its original join time and turn. The claim's next launch takes the position back ahead of every
-// wake that joined that queue later (placeFor), in the first queue where the position was kept
-// there, even once the charged death that put it there is cleared, or where this rule names the
-// first now, including a standing sign-off mark. The line its let-out writes counts its wait and
-// turns from the original join, and a returned position counts in the bound the pacer keeps for a
-// first-queue wake (wakepace.Pacer).
-func WakeQueue(c *Claim) wakepace.Queue {
-	if wakeReason(c) != "" {
+// wake that joined that queue later (placeFor, wakepace.KeptPlace.Rejoin): in the new queue where
+// the position was kept there or this rule names it now, so a kept first start stays one;
+// otherwise in the first queue where the position was kept there, even once the charged death that
+// put it there is cleared, or where this rule names the first now, including a standing sign-off
+// mark. The line its let-out writes counts its wait and turns from the original join, and a
+// returned position counts in the bound the pacer keeps for a first-queue wake (wakepace.Pacer).
+func WakeQueue(c *Claim, kind WakeKind, run uint64) wakepace.Queue {
+	switch {
+	case FirstStart(c, kind, run):
+		return wakepace.New
+	case wakeReason(c) != "":
 		return wakepace.First
 	}
 	return wakepace.Second
+}
+
+// FirstStart is whether a wake of kind of c is the claim's first start in its issue's run run
+// (WakeQueue): a launch (WakeLaunch, never WakePluginRefresh) of a claim that has run no process in
+// run (ranProcessIn). Run 0 is a run no read answered — a daemon with no workflow, an issue the
+// record does not hold, a read that failed — and has no first start.
+func FirstStart(c *Claim, kind WakeKind, run uint64) bool {
+	return kind == WakeLaunch && run > 0 && !c.ranProcessIn(run)
+}
+
+// ranProcessIn is whether c ran a process in run: it records a process that is alive now
+// (processAlive), which was alive when run began or started since, or it records run, or a later
+// one, as a run it ran a process in (Claim.ProcessRun).
+func (c *Claim) ranProcessIn(run uint64) bool {
+	return c.processAlive() || c.ProcessRun >= run
+}
+
+// processAlive is whether c records a process whose end it does not record (Claim.ProcessEnded):
+// the daemon knows that process alive.
+func (c *Claim) processAlive() bool {
+	return c.Locator != nil && c.ProcessEndedAt().IsZero()
+}
+
+// LaunchQueue is the queue a paced wake of kind of c waits in now (WakeQueue), with the run of c's
+// issue read through deps (Deps.IssueRun). A wake that is no first start whatever the run — a kind
+// other than WakeLaunch, or a claim whose process is alive — reads nothing, and neither does a
+// daemon that reads no run. A read that fails logs a Warn line naming the claim and the error, and
+// the wake is classed as one of no run, so it waits as a restart rather than not at all. The gate
+// reads it (placeFor), and so does the boot's placement (internal/daemon's placeRelaunches), which
+// is why it is exported: both take one class.
+func LaunchQueue(ctx context.Context, deps *Deps, c *Claim, kind WakeKind) wakepace.Queue {
+	if deps.IssueRun == nil || kind != WakeLaunch || c.processAlive() {
+		return WakeQueue(c, kind, 0)
+	}
+	run, err := deps.IssueRun(ctx, *c)
+	if err != nil {
+		log := deps.Log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("supervise: could not read the run of the claim's issue; its launch waits as a restart",
+			"claim", string(c.Token), "error", err)
+		run = 0
+	}
+	return WakeQueue(c, kind, run)
 }
 
 // WakeReason is why a paced wake of a claim goes ahead in the pacing's first queue (wakeReason),
@@ -105,18 +177,23 @@ func wakeReason(c *Claim) WakeReason {
 	return ""
 }
 
-// placeFor is the place a paced launch of this claim waits in: carried, the place its caller took
-// for it (RequestSpawn.Place, RecordedDeath.Place), by the rule RequestSpawn.Place states; else,
-// where a suspension or stop kept an unspent position for the claim's launch (Machine.keptPlace),
-// that position taken back (wakepace.KeptPlace.Rejoin), in the first queue where it was kept there
-// or where the claim's current reason names the first, and in the second otherwise. A position
+// placeFor is the place a paced launch of this claim, a wake of kind, waits in, by the class the
+// claim reads now (LaunchQueue): carried, the place its caller took for it (RequestSpawn.Place,
+// RecordedDeath.Place), by the rule RequestSpawn.Place states; else, where a suspension or stop
+// kept an unspent position for the claim's launch (Machine.keptPlace), that position taken back
+// (wakepace.KeptPlace.Rejoin) in the greater of the queue it was kept in and the class's: in the
+// new queue where it was kept there or the launch is a first start, in the first queue where it was
+// kept there or the claim's current reason names the first, and in the second otherwise. A position
 // spent before Rejoin joins afresh, as does a launch with no position. A carried place that waits
 // in the second queue while the claim's current reason names the first moves there
 // (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage, markSignOff). A carried
-// place the pacer let out an interval or more before now is not run at once: the launch joins its
-// queue afresh, and the gate says so.
-func (m *Machine) placeFor(carried *wakepace.Place, now time.Time) *wakepace.Place {
-	queue := WakeQueue(&m.claim)
+// place that waits outside the new queue while the launch is a first start is given up, and the
+// launch joins the new queue afresh, with a line that says so: the boot classes each launch by the
+// same rule (internal/daemon's placeRelaunches), so only a class that moved since its pass, or a
+// read of the run that failed there, leaves one. A carried place the pacer let out an interval or
+// more before now is not run at once: the launch joins its queue afresh, and the gate says so.
+func (m *Machine) placeFor(ctx context.Context, carried *wakepace.Place, now time.Time, kind WakeKind) *wakepace.Place {
+	queue := LaunchQueue(ctx, &m.deps, &m.claim, kind)
 	if carried == nil {
 		if kept := m.keptPlace; !kept.IsZero() {
 			return kept.Rejoin(queue)
@@ -125,7 +202,14 @@ func (m *Machine) placeFor(carried *wakepace.Place, now time.Time) *wakepace.Pla
 	}
 	let, out := carried.Let()
 	if !out {
-		if queue == wakepace.First {
+		switch was := carried.Queue(); {
+		case queue == wakepace.New && was != wakepace.New:
+			carried.Leave()
+			place := m.deps.WakePace.Pacer.Join(queue)
+			m.log.Info("supervise: the place this first start's caller took waits outside the new queue; it is given up, and the launch joins the new queue",
+				"carriedQueue", was.String(), "queue", queue.String(), "due", place.Estimate())
+			return place
+		case queue == wakepace.First:
 			carried.Mark()
 		}
 		return carried
@@ -277,8 +361,9 @@ func messageMarked(m *Machine, _ context.Context, ev Event) error {
 // mark becomes at where none stands, and of two standing marks the earlier is kept, since it is
 // the message that has waited longest, and the first Envoy drops. A wake of the claim that waits
 // in the pacing's second queue moves to the first (wakepace.Place.Mark), its turns still counted
-// from its join, so the class every paced wake of the claim waits in stays the one WakeQueue
-// names. It writes nothing to the store, as MessageMarked states.
+// from its join, and a first start's wake in the new queue stays where it is, which goes before
+// the first queue already, so the class every paced wake of the claim waits in stays the one
+// WakeQueue names. It writes nothing to the store, as MessageMarked states.
 func (m *Machine) markMessage(at time.Time) {
 	c := &m.claim
 	if !c.MessageMarked() || at.Before(c.MessageMarkAt) && at.After(c.LastTurnStart) {
@@ -302,7 +387,8 @@ func signOffMarked(m *Machine, _ context.Context, ev Event) error {
 // replaces the claim's, and an ended mark of the claim's own row ends the claim's copy; nothing
 // marks a row the claim holds already, so a retry of a row whose mark ended never revives it, as
 // the store never marks such a row again (store.MarkClaimSignOff). A wake of the claim that waits
-// in the pacing's second queue, a launch a start raised before the mark came, moves to the first.
+// in the pacing's second queue, a launch a start raised before the mark came, moves to the first;
+// a first start's wake in the new queue stays where it is (moveWakeToFirst).
 func (m *Machine) markSignOff(marked SignOffMarked) {
 	c := &m.claim
 	switch {
@@ -320,7 +406,8 @@ func (m *Machine) markSignOff(marked SignOffMarked) {
 // moveWakeToFirst is the move a mark that stands makes of the claim's waiting wake (markMessage,
 // markSignOff): a wake whose place waits in the pacing's second queue moves to the back of the
 // first, its turns still counted from its join (wakepace.Place.Mark), and writes line with the
-// mark that moved it.
+// mark that moved it. A place in the first queue, or in the new queue, which holds a first start
+// whatever its mark and goes before the first, is left where it is, and nothing is written.
 //
 // The line names the due time the wake held before the move and the one it holds after it, since
 // a move to the back of a long first queue can put a wake later than it stood.

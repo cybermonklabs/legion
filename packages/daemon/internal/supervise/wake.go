@@ -2,12 +2,14 @@ package supervise
 
 // The wake unit: the pacing that holds back the wakes this package causes, so that a restart or a
 // plugin wave starts a project's claims at the rate its operator set rather than all at once
-// (dispatch://INFRA-976). One wake takes a place in one of the pacing's two queues at the gate
+// (dispatch://INFRA-976). One wake takes a place in one of the pacing's three queues at the gate
 // (reserveWake, WakeQueue), waits on the machine until the pacing lets it out (waitOnMachine)
 // and runs then (wakeNow); a request a person is waiting on is let through unpaced (exemptWake).
-// A wake for a role with an Envoy message waiting, and the relaunch of a role whose own process
-// died, wait in the first queue, ahead of a restart's backlog (dispatch://INFRA-5682 R1, R2), and
-// so does the merger's start after the owner's sign-off. A request that reaches a claim a wake
+// An agent's first start in its issue's run waits in the new queue, ahead of every restart and
+// plugin refresh (dispatch://INFRA-9073/spec#b-r-first-start-first). A wake for a role with an
+// Envoy message waiting, and the relaunch of a role whose own process died, wait in the first
+// queue, ahead of a restart's backlog (dispatch://INFRA-5682 R1, R2), and so does the merger's
+// start after the owner's sign-off. A request that reaches a claim a wake
 // parked over no process takes that wake off the machine first, its place kept, and gives it back
 // if it launched nothing (dropWakeFor, reparkWake), an operator's retry no row of the state the
 // gate found decides runs that wake's launch there and then (runDroppedLaunchForRetry), and an
@@ -362,7 +364,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 	// pacing could have held it: the daemon hands a Pacer only while the operator's rate is above
 	// 0 (the daemon's run).
 	now := m.deps.Clock.Now()
-	place := m.placeFor(carried, now)
+	place := m.placeFor(ctx, carried, now, kind)
 	if let, out := m.bindWake(place); out {
 		m.wakeLetOut(let.At)
 		// A place the burst let out at its join waited nothing, and the launch writes its one

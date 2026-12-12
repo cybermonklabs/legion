@@ -190,13 +190,15 @@ func (r *pacingLive) root(n int, priority liveDispatchPriority, claims ...superv
 
 // unfinished is the implementer of issue as a daemon stopped mid-launch left it (unfinishedLaunch):
 // launching with no process, which the boot relaunches through the pacing, here with the session a
-// resume reads and this daemon's plugin contract.
+// resume reads and this daemon's plugin contract. It ran a process in its issue's run, the
+// generation 1 root seeds (supervise.Claim.ProcessRun), so its relaunch is a restart, which waits
+// in the queue its mark names rather than in the queue of first starts.
 func (r *pacingLive) unfinished(n int, issue string) supervise.Claim {
 	r.t.Helper()
 	c := unfinishedLaunch(r.t, n)
 	token := r.token(issue, claim.RoleImplementer)
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, r.project, issue, issue, claim.RoleImplementer
-	c.ServingGeneration, c.PluginContract = 1, api.DaemonAPIVersion()
+	c.ServingGeneration, c.PluginContract, c.ProcessRun = 1, api.DaemonAPIVersion(), 1
 	c.Session, c.SessionFile = "ses_"+string(token), "/sessions/"+string(token)+".jsonl"
 	return c
 }

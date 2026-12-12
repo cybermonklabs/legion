@@ -670,6 +670,22 @@ type Claim struct {
 	// try (writeTry). An earlier writer that moves the generation without these columns cannot
 	// leave a queue time that dates another launch.
 	StartOwedGeneration uint64
+	// ProcessRun is the newest run of the claim's issue in which the daemon knew a process of this
+	// claim alive, and 0 for none. A run is the generation a start of the claim's role serves
+	// (claim.StartGeneration: the tree's run for the tree's own architect, the issue's own
+	// generation for every other claim), which Deps.IssueRun reads from the record. It is what
+	// tells a launch that is the claim's first start in its issue's run from a restart
+	// (FirstStart, WakeQueue): neither Generation, which grows before a try that may start no
+	// process (writeTry), nor the count of launches can. Three decisions stamp it, each keeping the
+	// larger of the stamp and the run it names: the launch try that starts a process, with the run
+	// its start serves (launchTries, Start.Generation); the first gone verdict of the process the
+	// claim records (markProcessEnded), which persistEndedObservation writes with that end; and the
+	// let-go of a process whose end is not recorded, which was alive until then (letGo). The last
+	// two read the run at that moment (stampRunNow). Nothing clears it, not a forget, a retry, a
+	// revive or NormalizeClaim, so a first start the runtime refused before it started a process
+	// stays a first start at its next attempt, a daemon boot's included, and a refused restart
+	// stays a restart. The store holds it (claims.process_run).
+	ProcessRun uint64
 	// MessageMarkAt is the moment a wake for a waiting Envoy message marked the claim, and the
 	// zero time for none. The store holds it (claims.message_mark_at) and no write of this
 	// package's reaches it there: the daemon stores the mark in the transaction of the listener's
@@ -1542,6 +1558,14 @@ type Deps struct {
 	// never put to it, which the machine decides rather than this answer. d's generation is 0 for a
 	// task of no run, and its entry 0 for a task of no entry. nil holds every delivery.
 	PhaseHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	// IssueRun is the run of c's issue that a start of c's role serves now, read from the record
+	// (record.Issue.GenerationOf of a start: the tree's run for the tree's own architect, the
+	// issue's own generation for every other role), and 0 for an issue the record does not hold
+	// (internal/daemon's workflowRuntime.issueRun). A launch's class reads it (LaunchQueue,
+	// FirstStart), and the gone verdict and the let-go of a live process stamp the claim with it
+	// (stampRunNow, Claim.ProcessRun). nil — a daemon with no workflow, and every harness that sets
+	// none — reads none: no launch is a first start, and neither stamp reads a run.
+	IssueRun func(ctx context.Context, c Claim) (uint64, error)
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue
 	// is out of the workflow, and lookID is non-empty and equal to the check's current look id
@@ -4825,7 +4849,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			// (Claim.AgentResumeGeneration), and the repository the process works reach the store in
 			// this one write with the process they name, so a claim that records that process always
 			// records them with it. The start's work is done with once its process runs: no later
-			// launch of the claim is that start's (Claim.Start).
+			// launch of the claim is that start's (Claim.Start). The process runs in the run that
+			// start serves, which the claim records first, from memory (Claim.ProcessRun); the zero
+			// StartWork of an operator's request records none.
+			m.claim.stampProcessRun(m.claim.Start.Generation)
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
 			// The profile this try was built on is the claim's from here, the profile of its last
@@ -6682,6 +6709,12 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
+	// A process whose end is not recorded was alive until this let-go, so the claim ran a process in
+	// the run read now; the stamp made at the gone verdict of one whose end is recorded stands
+	// (markProcessEnded, Claim.ProcessRun).
+	if m.claim.processAlive() {
+		m.stampRunNow(ctx, "let-go")
+	}
 	// The record of the process's end goes with the process it is of (Claim.ProcessEnded); the
 	// start the claim is owed stays, through the launch this let-go may be part of, until that
 	// start's ready (Claim.StartOwedSince).
@@ -6790,7 +6823,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) (err error) {
 	waitingRelaunch := m.launchWaits() && m.wake.deathRelaunch && m.claim.chargedDeath()
 	cleared, delivery, outlived := m.recordProcessVerdict(observation)
-	marked := processReadOf(observation.Kind) == ProcessGone && m.markProcessEnded()
+	marked := processReadOf(observation.Kind) == ProcessGone && m.markProcessEnded(ctx)
 	defer func() {
 		if marked && err != nil && m.refusal == nil && !m.claim.ProcessEndedAt().IsZero() {
 			err = errors.Join(err, m.persistEndedObservation(ctx))
@@ -7076,8 +7109,10 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 // markProcessEnded records the first end of the process the claim records (Claim.ProcessEnded).
 // A standing queue time belongs to that end's relaunch only if a launch still waits on the
 // machine or a start is under way. Otherwise the old start is over and the relaunch takes its
-// own raise time. A claim that records no process has none to mark.
-func (m *Machine) markProcessEnded() bool {
+// own raise time. The process was alive until this verdict, so the claim ran a process in the run
+// read now, which it records with the end (stampRunNow, Claim.ProcessRun). A claim that records no
+// process has none to mark.
+func (m *Machine) markProcessEnded(ctx context.Context) bool {
 	if m.claim.Locator == nil || !m.claim.ProcessEndedAt().IsZero() {
 		return false
 	}
@@ -7086,7 +7121,45 @@ func (m *Machine) markProcessEnded() bool {
 	}
 	m.claim.ProcessEnded = EndedProcess{At: m.deps.Clock.Now(), Generation: m.claim.Generation,
 		Incarnation: m.claim.Locator.Incarnation}
+	m.stampRunNow(ctx, "gone verdict")
 	return true
+}
+
+// stampRunNow stamps the claim with the run of its issue read now (Deps.IssueRun) as a run it ran a
+// process in (Claim.ProcessRun), at the decision at names: the first gone verdict of the process
+// the claim records (markProcessEnded) or the let-go of a process that was alive until then
+// (letGo). A daemon that reads no run stamps nothing here. A read that fails logs a Warn line and
+// stamps the newest run the claim itself knows of instead (Claim.knownRun), so a run the claim
+// served still reads as one it ran a process in.
+func (m *Machine) stampRunNow(ctx context.Context, at string) {
+	if m.deps.IssueRun == nil {
+		return
+	}
+	run, err := m.deps.IssueRun(ctx, m.claim)
+	if err != nil {
+		run = m.claim.knownRun()
+		m.log.Warn("supervise: could not read the run of the claim's issue; the claim records the newest run it knows of as one it ran a process in",
+			"at", at, "run", run, "error", err)
+	}
+	m.claim.stampProcessRun(run)
+}
+
+// stampProcessRun records run as a run the claim ran a process in (Claim.ProcessRun): the larger of
+// the stamp and run stands, so no stamp lowers it.
+func (c *Claim) stampProcessRun(run uint64) {
+	c.ProcessRun = max(c.ProcessRun, run)
+}
+
+// knownRun is the newest run of its issue the claim itself knows of, which a stamp takes where the
+// read of the run fails (stampRunNow): the largest of the run it last served (ServingGeneration),
+// the run of the entry it was last queued (Handshake.Generation) and the run of the task it holds
+// (Pending.Generation).
+func (c *Claim) knownRun() uint64 {
+	run := max(c.ServingGeneration, c.Handshake.Generation)
+	if c.Pending != nil {
+		run = max(run, c.Pending.Generation)
+	}
+	return run
 }
 
 // persistEndedObservation writes the observed end and its owed-start fact after an error leaves
@@ -7098,9 +7171,10 @@ func (m *Machine) markProcessEnded() bool {
 // TurnEndBefore): that undo belongs to the decision's close of the turn (closeEndedTurn), which
 // this write leaves unwritten, so a durable undo always stands beside the close it undoes. A row
 // that already records this end keeps its own record, the first one, with the undo of the close
-// the row holds.
+// the row holds. The stamp of the run the verdict read goes with the end (markProcessEnded): the
+// larger of the row's and memory's (Claim.ProcessRun).
 func (m *Machine) persistEndedObservation(ctx context.Context) error {
-	observed, token := m.claim.ProcessEnded, m.claim.Token
+	observed, token, run := m.claim.ProcessEnded, m.claim.Token, m.claim.ProcessRun
 	ended := EndedProcess{At: observed.At, Generation: observed.Generation, Incarnation: observed.Incarnation}
 	owed, owedGeneration := m.claim.OwedStartSince(), m.claim.StartOwedGeneration
 	err := m.writeClaim(ctx, func(ctx context.Context) error {
@@ -7121,6 +7195,7 @@ func (m *Machine) persistEndedObservation(ctx context.Context) error {
 			stored.ProcessEnded = recorded
 		}
 		stored.StartOwedSince, stored.StartOwedGeneration = owed, owedGeneration
+		stored.stampProcessRun(run)
 		return m.deps.Store.PutClaim(ctx, StoredClaim(stored))
 	})
 	return m.claimWriteFailed("PutClaim", err)

@@ -1932,6 +1932,28 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 	return true, nil
 }
 
+// issueRun answers supervise's Deps.IssueRun from the issue record in one read-only transaction:
+// the run of c's issue that a start of c's role serves now (record.Issue.GenerationOf of a start,
+// the tree's run for the tree's own architect and the issue's own generation for every other
+// role), and 0 for an issue the record does not hold, such as an operator's spawn's, whose launch is
+// then no first start. The wake pacing reads it to tell a claim's first start in its issue's run
+// from a restart (supervise.WakeQueue), and the claim's machine stamps it at the gone verdict and
+// the let-go of its process (supervise.Claim.ProcessRun).
+func (w *workflowRuntime) issueRun(ctx context.Context, c supervise.Claim) (uint64, error) {
+	var issue *record.Issue
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		issue, err = w.records.Issue(ctx, tx, c.Issue)
+		return err
+	}); err != nil {
+		return 0, fmt.Errorf("read %s for the run its %s's start serves: %w", c.Issue, c.Role, err)
+	}
+	if issue == nil {
+		return 0, nil
+	}
+	return issue.GenerationOf("start", c.Role), nil
+}
+
 // signOffEntryHolds is whether the merger of issue, read in tx, still stands on entry, given in the
 // issue's generation: the entry of the merger's start a sign-off mark was written for
 // (supervise.Claim.SignOffMarkEntry). A move back out of merging and each later entry into it
