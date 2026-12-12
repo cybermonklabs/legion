@@ -100,8 +100,11 @@ func legacyRegistrations(t *testing.T, children map[string]pulumitest.Registrati
 }
 
 func TestLegacyInputsReproduceMain(t *testing.T) {
-	for _, component := range []string{"nats", "listener", "dispatch"} {
+	for _, component := range []string{"nats", "listener", "dispatch", "broker"} {
 		for _, placement := range []string{"made", "named"} {
+			if component == "broker" && placement == "named" {
+				continue // the broker's one case is its made store on a tailnet
+			}
 			t.Run(component+"-"+placement, func(t *testing.T) {
 				var children map[string]pulumitest.Registration
 				switch component {
@@ -144,6 +147,10 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 					}
 					var err error
 					children, err = runDefaultDispatch(t, args)
+					require.NoError(t, err)
+				case "broker":
+					var err error
+					children, err = runDefaultBroker(t, minimalBrokerArgs())
 					require.NoError(t, err)
 				}
 				for name, registration := range children {
