@@ -756,20 +756,25 @@ func (r *idleWakeRig) github() string {
 	return idleRigGitHub(r.owner(), pulls)
 }
 
-// idleRigGitHub is GitHub's REST API answering what repositoriesGitHub answers
-// (answerRepositoryRead), the reads each launch makes of its repository and of its role file, and
-// each pull request of pulls, a pull request number to its issue's key, open on its issue's branch
-// at its head (idleRigHead) on a base tip of its own, from which a reviewer's launch reads its base
+// idleRigGitHub is GitHub's REST API answering what repositoriesGitHub answers, each repository
+// with default branch main and a launch's reads of its role file (answerRoleFileRead), and each
+// pull request of pulls, a pull request number to its issue's key, open on its issue's branch at
+// its head (idleRigHead) on a base tip of its own, from which a reviewer's launch reads its base
 // (readReviewBase). Every other request is answered 404.
 func idleRigGitHub(t *testing.T, pulls map[int]string) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		if answerRepositoryRead(w, req) {
+		rest, isRepository := strings.CutPrefix(req.URL.Path, "/repos/")
+		parts := strings.Split(rest, "/")
+		if req.Method == http.MethodGet && isRepository && len(parts) == 2 {
+			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 			return
 		}
-		parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/repos/"), "/")
+		if answerRoleFileRead(w, req) {
+			return
+		}
 		number := 0
-		if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/repos/") && len(parts) == 4 && parts[2] == "pulls" {
+		if req.Method == http.MethodGet && isRepository && len(parts) == 4 && parts[2] == "pulls" {
 			number, _ = strconv.Atoi(parts[3])
 		}
 		key, known := pulls[number]

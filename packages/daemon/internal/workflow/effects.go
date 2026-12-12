@@ -1156,12 +1156,9 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 // of its issue. The zero value marks none of them, which is a start of the work of an entry the
 // claim is behind, resuming the session the claim records, and news of the issue.
 type startMarks struct {
-	// resend says the start hands the role the work of the entry its phases row already names
-	// rather than a new entry, so the claim's given entry does not decline the task
-	// (record.SuperviseRequest.ResendEntry). The held phase's retry sets it (restart), because
-	// the claim it reaches may hold that very entry as its given one; sendOwedEntry sends the
-	// entry its row names too and sets it not, because the claim it reaches is behind that entry
-	// and the entry test passes the task on its own. It is the entry fence's mark alone.
+	// resend marks work of the entry the role's row already names: a held phase's retry or
+	// a level-entry resume. The latter uses that entry to fence its start row and queues its
+	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
 	resend bool
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
@@ -1234,15 +1231,13 @@ type startMarks struct {
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
-// that works a phase and composed the task itself, at the entry that task is of — 0 for a
-// resume that hands the role no new work, which is the boot's resume, the cutover's repair and
-// the silence repair of a claim level with the entry its phases row names (startSuspendedOwner,
-// which booted and cutoverMergerRepair share, and repairSilence) — and each of which names its
-// own marks. Its request is built by startRequest, so a reader asking what such a row carries
-// reads that request, and a field added there reaches every one of those starts. Two starts of a
-// phase worker are built by startRequest and enqueued directly rather than through startOrOwe:
-// the ready of a worker level with its entry (below), and the boot's start of a phase owner level
-// with its entry that the project release stopped (resume.go's startStoppedClaim), each with its
+// that works a phase and composed the task itself. A level resume carries the existing entry as
+// its row's fence; its delivery carries entry zero. Each caller names its own marks. Its request
+// is built by startRequest, so a reader asking what such a row carries reads that request, and a
+// field added there reaches every one of those starts. Two level resumes of a phase worker are
+// built by startRequest and enqueued directly rather than through startOrOwe: the ready of a
+// worker level with its entry (readyWorkerTask), and the boot's start of a phase owner level with
+// its entry that the project release stopped (resume.go's startStoppedClaim), each with its
 // phase's resume task and no slot mark, since neither puts a worker to work on a phase it was not
 // already at (the list StartOrOwe's comment gives). The agent of the step the start is a run of
 // (record.SuperviseRequest.Agent, plan.AgentID) is worked out by its builder (startRequest) from

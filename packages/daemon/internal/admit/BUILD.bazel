@@ -1,4 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# These concurrency tests must run with the race detector.
+# keep
+OPERATION_RACE_TESTS = [
+    "TestConcurrentFactsKeepAdmissionPassStateSeparate",
+    "TestConcurrentUnclassifiedLogsAreDeduplicated",
+]
 
 go_library(
     name = "admit",
@@ -112,6 +119,7 @@ go_test(
         "memory_test.go",
         "next_change_start_test.go",
         "next_change_write_test.go",
+        "operation_race_test.go",
         "operator_tree_test.go",
         "owed_pass_outcome_test.go",
         "owed_pass_test.go",
@@ -189,6 +197,10 @@ go_test(
         "waiting_slot_work_test.go",
         "worker_claim_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(OPERATION_RACE_TESTS),
+    ],  # keep
     data = [
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
@@ -240,6 +252,17 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "admit_operation_race_test",
+    timeout = "short",
+    of = "admit_test",
+    args = [
+        "-test.run",
+        anchored(OPERATION_RACE_TESTS),
     ],
 )
 

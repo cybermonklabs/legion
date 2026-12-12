@@ -218,6 +218,46 @@ func (s *refusingStore) wantOneRefusalLast(t *testing.T, mark int, method string
 	}
 }
 
+func TestARefusalRebuildKeepsUnwrittenBackgroundLoss(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		lost bool
+	}{{"background work lost", true}, {"fresh report of no background work", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := refusingHarness(t, queuedClaim())
+			h.reach(StateIdle)
+			completion := PhaseCompletion{Session: h.claim().Session, Generation: 1, Phase: "testing", Entry: 1, Revision: 1}
+			seedCompletedWork(h, completion)
+			if tc.lost {
+				h.reportActivity("subagent")
+			} else {
+				h.reportActivity()
+			}
+			mark := s.mark()
+			s.refuseCalls("PutClaim")
+			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, NeverHold: true}); !errors.Is(err, s.err) {
+				t.Fatalf("the suspension returned %v, want the store's refusal", err)
+			}
+			s.wantOneRefusalLast(t, mark, "PutClaim")
+			got := h.claim()
+			current := got.CompletedPhase.Matches(completion.Session, completion.Generation, completion.Phase,
+				completion.PlanTask, completion.Entry, got.WorkRevision)
+			if current == tc.lost {
+				t.Fatalf("after the refused write, completion current = %v at revision %d; want %v", current, got.WorkRevision, !tc.lost)
+			}
+			s.refuseWhere(nil)
+			h.advance(testProbe)
+			stored := h.store.load(h.token)
+			current = stored.CompletedPhase.Matches(completion.Session, completion.Generation, completion.Phase,
+				completion.PlanTask, completion.Entry, stored.WorkRevision)
+			if current == tc.lost {
+				t.Fatalf("after the probe window, stored completion current = %v at revision %d; want %v", current, stored.WorkRevision, !tc.lost)
+			}
+		})
+	}
+}
+
 func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 	for _, tc := range []struct {
 		method string
@@ -267,6 +307,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 		}},
 		{"PauseStopped", func(h *harness, pause *pauseFlag, refuse func()) error {
 			h.reach(StateIdle)
+			h.reportActivity()
 			pause.set(7)
 			refuse()
 			return h.handle(pauseStop(h.token, 7))
@@ -310,6 +351,7 @@ var rebuildFields = map[string]string{
 	"turnsEnded":             "kept: a count the daemon reads across decisions",
 	"seq":                    "kept: a timer armed before the rebuild stays fenced out by its sequence",
 	"goroutines":             "kept: sends and revocations still running report to it",
+	"registrationEvents":     "kept: Taken callbacks of the registration still running report to it",
 	"startMu":                "kept: a start's cancel belongs to the decision that holds mu",
 	"cancelStart":            "kept: a start's cancel belongs to the decision that holds mu",
 	"startStopped":           "kept: a start's cancel belongs to the decision that holds mu",
@@ -336,6 +378,7 @@ var rebuildFields = map[string]string{
 	"askDelivered":           "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
 	"adoptionBackgroundHold": "kept: a refused claim write must not repeat an adoption hold log or notice",
 	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
+	"bootRelaunchOwed":       "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":             "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":          "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
@@ -361,6 +404,8 @@ var rebuildFields = map[string]string{
 	"answeredBusy":           built,
 	"resulted":               built,
 	"ranTask":                built,
+	"completedTask":          built + ": a rebuild has no proven result of an outstanding prompt",
+	"workAdvance":            built + ": reread reapplies any later invalidation after rebuilding",
 	"restoredDoubt":          built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":           built,
 	"askFirst":               built,
@@ -612,7 +657,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		},
 		{
 			name: "idle: an operator's suspension", claim: queuedClaim(),
-			before: func(h *harness) *orderedConn { h.reach(StateIdle); return nil },
+			before: func(h *harness) *orderedConn { h.reach(StateIdle); h.reportActivity(); return nil },
 			refuse: refuseMethod("PutClaim"),
 			decide: func(h *harness) error { return h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) },
 		},
@@ -916,6 +961,7 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 				h.workingOnATask("implement the plan")
 				started := h.clock.Now()
 				h.advance(backstopBound + time.Minute)
+				h.reportActivity()
 				refuse(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
 				return h.handle(h.backstop(started))
 			},

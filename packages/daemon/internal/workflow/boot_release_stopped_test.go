@@ -153,12 +153,12 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 			t.Fatalf("the boot's start = %+v, want one with no task, no entry, phase %q, the ruleResume mark and no slot", start, wantPhase)
 		}
 	}
-	resuming := func(t *testing.T, start record.SuperviseRequest, issue record.Issue) {
+	resuming := func(t *testing.T, start record.SuperviseRequest, issue record.Issue, entry int64) {
 		t.Helper()
-		if want := phaseResumeTask(t, pool, testEngine(config.DesignGateRootIssues, nil), issue.Key); start.Task != want || !start.ResumeTask || start.Entry != 0 || start.Phase != issue.Phase ||
-			!start.RuleResume || start.NeedsSlot || start.CheckLook != 0 {
-			t.Fatalf("the boot's start = %+v, want one of phase %q carrying the resume task %q, marked ResumeTask and ruleResume, with no entry and no slot",
-				start, issue.Phase, want)
+		if want := phaseResumeTask(t, pool, testEngine(config.DesignGateRootIssues, nil), issue.Key); start.Task != want || !start.ResumeTask ||
+			start.Entry != entry || !start.ResendEntry || start.Phase != issue.Phase || !start.RuleResume || start.NeedsSlot || start.CheckLook != 0 {
+			t.Fatalf("the boot's start = %+v, want one of phase %q carrying the resume task %q, marked ResumeTask and ruleResume, a level resume of entry %d and no slot",
+				start, issue.Phase, want, entry)
 		}
 	}
 
@@ -166,7 +166,7 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 		taskless(t, one(t, root, claim.RoleArchitect), "")
 	})
 	t.Run("a phase owner level with its entry", func(t *testing.T) {
-		resuming(t, one(t, root, claim.RoleImplementer), record.Issue{Key: root, Title: "root", Phase: phase.Implementing})
+		resuming(t, one(t, root, claim.RoleImplementer), record.Issue{Key: root, Title: "root", Phase: phase.Implementing}, seededEntry)
 	})
 	t.Run("a phase owner behind its entry", func(t *testing.T) {
 		start := one(t, "LEGION-209", claim.RoleTester)
@@ -179,7 +179,7 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 		taskless(t, one(t, root, claim.RolePlanner), "")
 	})
 	t.Run("a cut turn holding its task", func(t *testing.T) {
-		resuming(t, one(t, "LEGION-210", claim.RoleImplementer), record.Issue{Key: "LEGION-210", Title: "LEGION-210", Phase: phase.Implementing})
+		resuming(t, one(t, "LEGION-210", claim.RoleImplementer), record.Issue{Key: "LEGION-210", Title: "LEGION-210", Phase: phase.Implementing}, 0)
 	})
 	t.Run("the role of an open production check look", func(t *testing.T) {
 		start := one(t, "LEGION-212", claim.RoleTester)
@@ -670,9 +670,9 @@ func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T
 				t.Fatalf("the boot's start of the checker = %+v, want a start of its phase, step, marked ruleResume", start)
 			}
 			if tc.level {
-				if resume := phaseResumeTask(t, pool, engine, key); start.Task != resume || !start.ResumeTask || start.Entry != 0 || start.NeedsSlot {
-					t.Fatalf("the boot's start of the checker level with its entry = %+v, want the phase's resume task %q, marked ResumeTask, with no entry and no slot",
-						start, resume)
+				if resume := phaseResumeTask(t, pool, engine, key); start.Task != resume || !start.ResumeTask || start.Entry != seededEntry || !start.ResendEntry || start.NeedsSlot {
+					t.Fatalf("the boot's start of the checker level with its entry = %+v, want the phase's resume task %q, marked ResumeTask, a level resume of entry %d and no slot",
+						start, resume, seededEntry)
 				}
 				return
 			}
@@ -770,8 +770,8 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		if len(starts) != 1 {
 			t.Fatalf("the boot left the tester step the starts %+v, want one resume start on the step it works", starts)
 		}
-		if start := starts[0]; start.Claim != worker || start.Phase != phase.Testing || start.Entry != 0 || !start.RuleResume || !start.ResumeTask || start.NeedsSlot {
-			t.Fatalf("the boot's start = %+v, want claim %s in testing with resumeTask, ruleResume and no slot", start, worker)
+		if start := starts[0]; start.Claim != worker || start.Phase != phase.Testing || start.Entry != seededEntry || !start.ResendEntry || !start.RuleResume || !start.ResumeTask || start.NeedsSlot {
+			t.Fatalf("the boot's start = %+v, want claim %s in testing with resumeTask, ruleResume, a level resume of entry %d and no slot", start, worker, seededEntry)
 		}
 	})
 
@@ -815,8 +815,8 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		if len(ofWorker) != 1 {
 			t.Fatalf("the keyed agent %s has the tester starts %+v, want one: the start of the tester's own token does not cover it", worker, ofWorker)
 		}
-		if start := ofWorker[0]; start.Phase != phase.Testing || start.Entry != 0 || !start.RuleResume || !start.ResumeTask || start.NeedsSlot {
-			t.Fatalf("the boot's start of %s = %+v, want one in testing with resumeTask, ruleResume and no slot", worker, start)
+		if start := ofWorker[0]; start.Phase != phase.Testing || start.Entry != seededEntry || !start.ResendEntry || !start.RuleResume || !start.ResumeTask || start.NeedsSlot {
+			t.Fatalf("the boot's start of %s = %+v, want one in testing with resumeTask, ruleResume, a level resume of entry %d and no slot", worker, start, seededEntry)
 		}
 	})
 

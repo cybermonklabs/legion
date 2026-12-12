@@ -144,8 +144,8 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			t.Fatalf("apply the boot: %v", err)
 		}
 		starts := superviseRowsOf(t, pool, entryIssue, "start")
-		if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Claim != keyed || !starts[0].ResumeTask || starts[0].Entry != 0 || !starts[0].RuleResume {
-			t.Fatalf("the boot queued %+v, want the one resume start of the tester's step, naming %s, at entry 0, marked ruleResume", starts, keyed)
+		if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Claim != keyed || !starts[0].ResumeTask || starts[0].Entry != seededEntry || !starts[0].ResendEntry || !starts[0].RuleResume {
+			t.Fatalf("the boot queued %+v, want the one resume start of the tester's step, naming %s, a level resume of entry %d, marked ruleResume", starts, keyed, seededEntry)
 		}
 	})
 
