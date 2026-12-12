@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "ids": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureImportIdentity"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "ids"
+  ],
+  "type": "object"
+}

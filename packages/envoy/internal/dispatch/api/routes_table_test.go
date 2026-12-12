@@ -229,6 +229,8 @@ var testHookNames = []string{
 	"POST /api/v1/comments/_test/import",
 	"POST /api/v1/messages/_test/import",
 	"POST /api/v1/asks/_test/import",
+	"POST /api/v1/results/_test/import",
+	"POST /api/v1/fixtures/_test/complete",
 	"POST /api/v1/artifacts/{id}/_test/outside-schema",
 	"POST /api/v1/artifacts/{id}/_test/newer-content",
 	"POST /api/v1/artifacts/{id}/_test/emptied-task",

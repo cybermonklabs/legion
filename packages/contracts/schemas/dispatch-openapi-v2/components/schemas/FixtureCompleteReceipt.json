@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "checked": {
+      "type": "integer"
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "missing": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureImportIdentity"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "complete",
+    "checked",
+    "missing"
+  ],
+  "type": "object"
+}

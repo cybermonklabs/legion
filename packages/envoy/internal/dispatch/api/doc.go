@@ -370,8 +370,8 @@
 // POST /api/v1/artifacts/_test/import copies one artifact of another Dispatch into this database.
 //
 // The body names its owner (issue or project), the artifact as its source recorded it, every
-// version the copy needs, the complete source-to-copy map of the comments, asks and messages its
-// selected texts cite, and the ask each ask block of the latest selected text has. The copy keeps
+// version the copy needs, the complete source-to-copy map of comments, asks, messages and results
+// its selected texts cite, and the ask each ask block of the latest selected text has. The copy keeps
 // the artifact's id, slug, name, kind, creator and creation time, and every version's number,
 // authors, name, summary, type, size, file hash and creation time.
 //
@@ -464,6 +464,30 @@
 // events and recording real artifact_reviews through QueueReview for answered approval requests.
 // Nothing is published to the outbox or live subscribers and no artifact version is added. Both
 // test-hook switches and authentication are required before body decoding.
+//
+// POST /api/v1/results/_test/import imports one historical check_results row after its document
+// settles. The strict body names issue_key, check_artifact_id, check_block_id, optional
+// check_issue_key (otherwise resolved from the document), source_id, id, source_observed and its
+// source_sha256, check_version, check_sha256, actor, created_at, and the whole ids map. It keeps
+// source surface, run, verdict, commit_sha, failed/skipped/excluded counts, role, screenshots and
+// session. Optional source_negative_control has its own source_negative_control_sha256. An optional
+// retraction names reason or source_reason, its source_sha256, actor, session and created_at.
+//
+// Every source text digest is verified before deriving mapped references. Under both issue owner
+// locks the import refuses an occupied result id, an unknown check and a check proved by CI
+// (409 CHECK_PROVED_BY_CI), and validates verdict, commit and counts. Subject and program come from
+// the target check, not the request. It inserts the historical result and optional retraction with
+// their explicit source timestamps, appending result.recorded and result.retracted without
+// publishing them. It never writes artifact_versions. Its 201 receipt reports source and target
+// ids, the result, allocation/create lists, source and stored digests and unresolved references.
+// Ordinary result recording and retraction keep their existing rules and clocks.
+//
+// POST /api/v1/fixtures/_test/complete accepts the whole ids map, with unique sources and unique
+// targets, of kinds comment, ask, message and result. It reads every target in its kind's table in
+// one snapshot. Any unconsumed identity is 409 FIXTURE_INCOMPLETE naming every missing kind,
+// source and target; otherwise it returns 200 {complete: true, checked: len(ids), missing: []}.
+// Both hooks require authentication and both test-hook switches before decoding. Artifact imports
+// also refuse duplicate map targets and block-ask ids that collide with the artifact or map targets.
 //
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //

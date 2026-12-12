@@ -31,8 +31,8 @@ import (
 //
 // A selected body is held to the fixed digest its source answered before anything parses it
 // (verifyImportedSources). The copy's Markdown is then derived on this server alone, from that
-// verified source and the complete source-to-copy map of the comments, asks and messages its text
-// cites (deriveImportedMarkdown), and written once: the latest version's text is the document's
+// verified source and the complete source-to-copy map of the comments, asks, messages and results
+// its text cites (deriveImportedMarkdown), and written once: the latest version's text is the document's
 // live text, seeded through the one write the import makes of a text (seedImportedBody), and every
 // selected version's row stores the derived text itself. Nothing rewrites it afterwards.
 //
@@ -65,9 +65,8 @@ const (
 )
 
 // importedReferenceKinds are the kinds of record a source's text cites by id that the
-// source-to-copy map rewrites: a comment, an ask and a message, cited by their uuid, which a copy
-// replaces with its own uuid of the same length.
-var importedReferenceKinds = map[string]bool{"comment": true, "ask": true, "message": true}
+// source-to-copy map rewrites, replacing each UUID with its copy's UUID of the same length.
+var importedReferenceKinds = map[string]bool{"comment": true, "ask": true, "message": true, "result": true}
 
 // ImportedVersion is one version a fixture import copies: its metadata as the source recorded it,
 // and, for a selected version, its source body - Markdown or bytes, nil for an unselected version
@@ -87,7 +86,7 @@ type ImportedVersion struct {
 	SourceSHA256   string
 }
 
-// ImportedIdentity is one entry of the source-to-copy map: a comment, an ask or a message the
+// ImportedIdentity is one entry of the source-to-copy map: a comment, ask, message or result the
 // source's text may cite, by its source id, and the id its copy takes.
 type ImportedIdentity struct {
 	Kind   string
@@ -136,8 +135,8 @@ type FixtureImport struct {
 	BlockAsks []ImportedBlockAsk
 }
 
-// ImportedReference is one reference a selected version's source text makes to a comment, an ask
-// or a message that the import left as the source wrote it: unresolved, where the map names no
+// ImportedReference is one reference a selected version's source text makes to a comment, ask,
+// message or result that the import left as the source wrote it: unresolved, where the map names no
 // copy of its target, or protected, where it stands inside an ask block (Block), whose words are
 // the ask's and stay unchanged. Offset is where the reference's id starts in the source's bytes.
 // Version is zero for a fixture item's body, which has no document version.
@@ -385,6 +384,20 @@ func (s *Service) ImportFixture(ctx context.Context, request FixtureImport) (Fix
 	if err != nil {
 		return FixtureImported{}, err
 	}
+	if len(request.BlockAsks) > 0 {
+		nonAskTargets := make(map[string]bool, len(identities)+1)
+		nonAskTargets[strings.ToLower(request.Artifact.ID)] = true
+		for key, target := range identities {
+			if !strings.HasPrefix(key, "ask/") {
+				nonAskTargets[target] = true
+			}
+		}
+		for _, ask := range request.BlockAsks {
+			if nonAskTargets[strings.ToLower(ask.ID)] {
+				return FixtureImported{}, importRefusal("block ask %s collides with the artifact id or a non-ask mapped target", ask.ID)
+			}
+		}
+	}
 
 	var artifact model.Artifact
 	var documentNode graphstore.Uncaused
@@ -586,19 +599,24 @@ func hashOf(hash *string) string {
 }
 
 // importedIdentities is the source-to-copy map by kind and lower-cased source id, each copy id
-// lower-cased: the form a store writes a uuid in. A kind the map does not rewrite, and a source
-// named twice, are refused.
+// lower-cased: the form a store writes a uuid in. Unknown kinds, repeated sources and repeated
+// targets are refused: each chosen target belongs to exactly one source identity.
 func importedIdentities(entries []ImportedIdentity) (map[string]string, error) {
 	identities := make(map[string]string, len(entries))
+	targets := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		if !importedReferenceKinds[entry.Kind] {
-			return nil, importRefusal("the map names a %q; it maps comments, asks and messages", entry.Kind)
+			return nil, importRefusal("the map names a %q; it maps comments, asks, messages and results", entry.Kind)
 		}
 		key := entry.Kind + "/" + strings.ToLower(entry.Source)
 		if _, repeated := identities[key]; repeated {
 			return nil, importRefusal("the map names %s %s twice", entry.Kind, entry.Source)
 		}
-		identities[key] = strings.ToLower(entry.Target)
+		target := strings.ToLower(entry.Target)
+		if targets[target] {
+			return nil, importRefusal("the map names target %s twice", entry.Target)
+		}
+		identities[key], targets[target] = target, true
 	}
 	return identities, nil
 }

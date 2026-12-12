@@ -409,6 +409,8 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/live/_test/rotate":                                       noObject,
 	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
 	"POST /api/v1/artifacts/_test/import":                                  noObject, // Its empty body names no owner and no artifact, so it is refused before it writes.
+	"POST /api/v1/results/_test/import":                                    noObject, // Results have no graph node; the empty import is refused.
+	"POST /api/v1/fixtures/_test/complete":                                 noObject, // Completion reads only, and requires an explicit ids array.
 	"POST /api/v1/settings/new-issue/_test":                                noObject,
 	"POST /api/v1/writes/_test/slow":                                       noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,

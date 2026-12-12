@@ -900,6 +900,8 @@ func TestFixtureImportKeepsAnUnselectedFileAbsentBesideASelectedOneOfTheSameHash
 		fileVersion(2, content, importTime(3, 0), false))
 	requireImported(t, handler, input)
 	requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
+	requireVersionBytes(t, handler, input.Artifact.ID, 1, "application/octet-stream", content)
+	requireVersionRefused(t, handler, input.Artifact.ID, 2, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
 	base := "/api/v2/artifacts/" + input.Artifact.ID + "/versions/"
 	served := dispatchRequest(t, handler, http.MethodGet, base+"1", nil, "alice")
 	if served.Code != http.StatusOK || served.Body.String() != string(content) || served.Header().Get("ETag") == "" {
@@ -1253,4 +1255,123 @@ func TestFixtureImportRefusesAnUndeclaredNestedMember(t *testing.T) {
 	requireRefusedImportBody(t, handler, database, input, body, http.StatusBadRequest, apicode.InvalidJSON, "the hook does not take", `"bogus"`)
 
 	requireImported(t, handler, input)
+}
+
+// A valid CI check survives the import's settlement and an explicitly owed later pass beside an
+// ordinary check. Neither pass writes block.invalid or adds to the copied version history.
+// Control: import a result against c1 without the CI guard; the forced pass then invalidates c1
+// and versions its repair. For the import itself, the cursor/head and identical-text guards of
+// TestFixtureImportSettlementAddsNoVersion keep settlement from adding an identical version.
+func TestFixtureImportCICheckSettlementAddsNoVersion(t *testing.T) {
+	t.Parallel()
+	handler, database, documents := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	input := fixtureVerification(t, handler, issue.Key)
+	requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
+	before := documentVersions(t, handler, input.Artifact.ID)
+	if len(before) != len(input.Versions) {
+		t.Fatalf("CI fixture has %d versions after its own settlement, want %d imported", len(before), len(input.Versions))
+	}
+	for range 2 {
+		forceFixtureSettlement(t, database, documents, issue.Key, input.Artifact.ID)
+		if after := documentVersions(t, handler, input.Artifact.ID); !reflect.DeepEqual(after, before) {
+			t.Fatalf("CI settlement changed versions from %+v to %+v, want zero added", before, after)
+		}
+		if invalid := importIssueEvents(t, database, issue.Key, "block.invalid"); invalid != 0 {
+			t.Fatalf("CI settlement wrote %d block.invalid events, want zero", invalid)
+		}
+	}
+	if check := checkOf(t, readResults(t, handler, issue.Key), "c1"); check.CICheck != ciCheckRun {
+		t.Fatalf("imported CI check = %+v, want its ci_check retained", check)
+	}
+}
+
+// Control: remove importedIdentities' repeated-target check. Distinct sources must not allocate
+// the same target, even across kinds or with a different UUID spelling.
+func TestFixtureImportRefusesDuplicateMappedTargets(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"comment", "ask", "message", "result"} {
+		t.Run(kind, func(t *testing.T) {
+			handler, database, _ := fixtureImportServer(t)
+			issue := createArtifactIssue(t, handler)
+			body := storedSource(t, handler, "# Notes\n\nNo shared target identities.\n")
+			input := fixtureArtifact(issue.Key, "doc", "notes.md", "notes-md", selectedText(1, body, importTime(2, 0), fixtureAlice))
+			target := uuid.NewString()
+			input.IDs = []fixtureImportIdentity{
+				{Kind: "comment", Source: uuid.NewString(), Target: target},
+				{Kind: kind, Source: uuid.NewString(), Target: strings.ToUpper(target)},
+			}
+			requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.ArtifactInput, "target", target, "twice")
+			input.IDs[1].Target = uuid.NewString()
+			requireImported(t, handler, input)
+		})
+	}
+}
+
+// Control: remove ImportFixture's block-ask collision refusal. Open asks otherwise collide only
+// after the artifact commits; decided asks could consume a target allocated to another record.
+func TestFixtureImportRefusesBlockAskIdentityCollisionsBeforeWriting(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"open", "answered"} {
+		for _, collision := range []string{"artifact", "comment", "message", "result"} {
+			t.Run(state+"/"+collision, func(t *testing.T) {
+				handler, database, documents := fixtureImportServer(t)
+				issue := createArtifactIssue(t, handler)
+				source := sourceIssue(t, handler)
+				uploadAs(t, handler, source.Key, "choices.md", ":::ask{#q1 urgency=\"med\" multiple=\"false\"}\n"+transportQuestion+":::\n", "bob")
+				settleIssue(t, documents, source.Key)
+				var answer *model.AskAnswer
+				if state == "answered" {
+					recorded := answerSourceAsk(t, handler, documents, source.Key, "q1")
+					answer = &recorded
+				}
+				version := latestSourceVersion(t, handler, source.Key, "choices.md")
+				input := fixtureArtifact(issue.Key, "doc", "choices.md", "choices-md", version)
+				askID := uuid.NewString()
+				input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: askID, State: state}}
+				if state == "answered" {
+					input.BlockAsks[0].Author = fixtureBob
+					input.BlockAsks[0].Answer = answer
+				}
+				if collision == "artifact" {
+					input.Artifact.ID = askID
+				} else {
+					input.IDs = []fixtureImportIdentity{{Kind: collision, Source: uuid.NewString(), Target: strings.ToUpper(askID)}}
+				}
+				requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.ArtifactInput, "block ask", askID, "collides")
+				var rows int
+				if err := database.Pool.QueryRow(t.Context(), `select count(*) from asks where id = $1::uuid`, askID).Scan(&rows); err != nil || rows != 0 {
+					t.Fatalf("refused block ask left %d rows (%v), want none", rows, err)
+				}
+				// With the collision removed, the same source and chosen ask id import.
+				// With the collision removed (and even with an ask-kind map entry naming the
+				// block ask's own target id so citations rewrite to it), the import succeeds.
+				if collision == "artifact" {
+					input.Artifact.ID = uuid.NewString()
+				} else {
+					input.IDs[0] = fixtureImportIdentity{Kind: "ask", Source: uuid.NewString(), Target: strings.ToUpper(askID)}
+				}
+				requireImported(t, handler, input)
+				if ask := readBlockAsk(t, handler, askID); ask.State != state {
+					t.Fatalf("noncolliding ask = %+v, want %s under its chosen id", ask, state)
+				}
+			})
+		}
+	}
+}
+
+// Control: leave result out of importedReferenceKinds; the source UUID then survives derivation.
+func TestFixtureImportRewritesMappedResultReferences(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	source, target := uuid.NewString(), uuid.NewString()
+	body := storedSource(t, handler, "# Notes\n\nRecorded by dispatch://result/"+source+".\n")
+	input := fixtureArtifact(issue.Key, "doc", "results.md", "results-md", selectedText(1, body, importTime(2, 0), fixtureAlice))
+	input.IDs = []fixtureImportIdentity{{Kind: "result", Source: source, Target: target}}
+	receipt := requireImported(t, handler, input)
+	requireVersionMarkdown(t, handler, input.Artifact.ID, 1, strings.ReplaceAll(body, source, target))
+	if !slices.Equal(receipt.AllocatedNotCreated, []string{target}) || len(receipt.Unresolved) != 0 {
+		t.Fatalf("result reference receipt = %+v, want the target allocated but not consumed", receipt)
+	}
 }
