@@ -19,11 +19,14 @@ func TestAnUnheldLegionRoleMentionPublishesTheCommentForItsFirstHolder(t *testin
 	t.Parallel()
 	var mu sync.Mutex
 	var published []map[string]any
+	// The listener's answers as #6218's stand-in gives them (newStoppedAgentListener): a role lookup's
+	// no-holder 404 with no answering field, and a 202 that keeps the publish for the first holder.
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no holder","reason":"unclaimed"}`))
+			_, _ = w.Write([]byte(`{"error":"no holder for role ` + strings.TrimPrefix(r.URL.Path, "/v1/roles/") +
+				`","reason":"unclaimed","claim_revision":0}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -34,8 +37,12 @@ func TestAnUnheldLegionRoleMentionPublishesTheCommentForItsFirstHolder(t *testin
 			mu.Lock()
 			published = append(published, body)
 			mu.Unlock()
+			topic, _ := body["topic"].(string)
 			w.WriteHeader(http.StatusAccepted)
-			_, _ = w.Write([]byte(`{"event_id":"kept-first-message","kept":true,"kept_until":2000000000000}`))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"event_id": "kept-first-message", "topic": topic, "kept": true,
+				"kept_reason": "unclaimed", "kept_until": 2000000000000,
+			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
