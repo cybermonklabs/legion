@@ -112,7 +112,7 @@ var proseRegistry = map[reflect.Type]map[string]proseMark{
 	},
 	reflect.TypeFor[stepRecordInput](): {
 		"session": markPerson, "model": markIdentifier, "set_model": markIdentifier,
-		"result": markEnum, "report": markIdentifier,
+		"profile": markName, "result": markEnum, "report": markIdentifier,
 	},
 	reflect.TypeFor[stepAnswerInput]():     {"model": markIdentifier},
 	reflect.TypeFor[stepRatingInput]():     {"rating_reason": markRatingReason},
