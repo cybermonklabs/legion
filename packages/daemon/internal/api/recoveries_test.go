@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -25,6 +26,72 @@ func assertRecoveryRefusal(t *testing.T, refusal *Refusal, status int, code, mes
 	t.Helper()
 	if refusal == nil || refusal.Status != status || refusal.Code != code || refusal.Message != message {
 		t.Fatalf("refusal = %+v, want status %d, code %q and message %q", refusal, status, code, message)
+	}
+}
+
+func mustRecoveries(t *testing.T, opts Options) *Recoveries {
+	t.Helper()
+	recoveries, err := NewRecoveries(opts)
+	if err != nil {
+		t.Fatalf("construct recoveries: %v", err)
+	}
+	return recoveries
+}
+
+func TestNewRecoveriesRequiresSharedRouteDecisions(t *testing.T) {
+	t.Parallel()
+	if got, err := NewRecoveries(Options{}); got != nil || !errors.Is(err, errRecoveryDecisionsRequired) {
+		t.Fatalf("without shared decisions, got %v, error %v; want no recovery value and the constructor error", got, err)
+	}
+	shared := NewRouteDecisions()
+	recoveries := mustRecoveries(t, Options{Decisions: shared})
+	if recoveries.server.decisions != shared {
+		t.Error("the recovery effects did not retain the caller's shared route decisions")
+	}
+	for _, caller := range []string{"effect", "HTTP route"} {
+		t.Run(caller+" holds the shared decision", func(t *testing.T) {
+			h := newPauseHarness(t, pauseCapable())
+			opts := h.pauseOptions(h.svc)
+			decisions := h.decisions
+			effect := mustRecoveries(t, opts)
+			token := readyImplementer(t, h.harness)
+			conn := connected(h.harness, token)
+			release := conn.HoldCompact()
+			released := false
+			defer func() {
+				if !released {
+					release()
+				}
+			}()
+			done := make(chan *Refusal, 1)
+			if caller == "effect" {
+				go func() {
+					_, refusal := effect.Compact(context.Background(), token, supervise.SuspendedByOperator)
+					done <- refusal
+				}()
+			} else {
+				go func() {
+					response := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
+					if response.Code != http.StatusOK {
+						done <- &Refusal{Status: response.Code, Message: response.Body.String()}
+						return
+					}
+					done <- nil
+				}()
+			}
+			waitForCompacting(t, h.harness, token)
+			if !decisions.Holds(token) {
+				t.Fatalf("the %s did not hold the shared decision while compaction waited", caller)
+			}
+			release()
+			released = true
+			if refusal := <-done; refusal != nil {
+				t.Fatalf("the %s refused compaction: %+v", caller, refusal)
+			}
+			if decisions.Holds(token) {
+				t.Fatalf("the %s left its shared decision held after compaction", caller)
+			}
+		})
 	}
 }
 
@@ -60,7 +127,7 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		if answer := decodeCompaction(t, response); !answer.Compacted {
 			t.Fatalf("route did not compact: %+v", answer)
 		}
-		answer, refusal := NewRecoveries(h.pauseOptions(h.svc)).Compact(context.Background(), token, supervise.SuspendedByOperator)
+		answer, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).Compact(context.Background(), token, supervise.SuspendedByOperator)
 		if refusal != nil || !answer.Compacted {
 			t.Fatalf("effect compacted = %+v, refusal = %+v", answer, refusal)
 		}
@@ -76,21 +143,21 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 		token := readyImplementer(t, h.harness)
 		response := compactDoors()[0].ask(t, h.harness, "LEGION-209", claim.RoleImplementer)
-		_, refusal := NewRecoveries(opts).Compact(context.Background(), token, supervise.SuspendedByOperator)
+		_, refusal := mustRecoveries(t, opts).Compact(context.Background(), token, supervise.SuspendedByOperator)
 		check(t, response, refusal, http.StatusConflict, "CLAIM_NOT_ON_OMP")
 	})
 	t.Run("compact a stopped claim", func(t *testing.T) {
 		h := newPauseHarness(t, pauseCapable())
 		token := suspendedImplementer(t, h.harness, supervise.SuspendedByDaemon)
 		response := compactDoors()[0].ask(t, h.harness, "LEGION-209", claim.RoleImplementer)
-		_, refusal := NewRecoveries(h.pauseOptions(h.svc)).Compact(context.Background(), token, supervise.SuspendedByOperator)
+		_, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).Compact(context.Background(), token, supervise.SuspendedByOperator)
 		check(t, response, refusal, http.StatusConflict, "CLAIM_NOT_RUNNING")
 	})
 	t.Run("fresh session of controller", func(t *testing.T) {
 		h := newPauseHarness(t, pauseCapable())
 		token, _ := h.launchController()
 		response := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: true})
-		_, _, refusal := NewRecoveries(h.pauseOptions(h.svc)).FreshSession(context.Background(), token, supervise.SuspendedByOperator)
+		_, _, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).FreshSession(context.Background(), token, supervise.SuspendedByOperator)
 		check(t, response, refusal, http.StatusConflict, "NOT_THE_CONTROLLER")
 	})
 	t.Run("missing claim", func(t *testing.T) {
@@ -100,7 +167,7 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		for _, action := range []string{"compact", "fresh-session"} {
 			response := h.request(http.MethodPost, "/legion/v1/claims/"+action,
 				ClaimRequest{GrantID: grant, Issue: "LEGION-777", Role: string(claim.RoleTester)}, nil)
-			r := NewRecoveries(h.pauseOptions(h.svc))
+			r := mustRecoveries(t, h.pauseOptions(h.svc))
 			var refusal *Refusal
 			if action == "compact" {
 				_, refusal = r.Compact(context.Background(), token, supervise.SuspendedByController)
@@ -137,7 +204,7 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 			if pause.Pause == nil || pause.Pause.ID != began.ID {
 				t.Fatalf("route lost standing pause: %+v", pause)
 			}
-			r := NewRecoveries(h.pauseOptions(h.svc))
+			r := mustRecoveries(t, h.pauseOptions(h.svc))
 			var refusal *Refusal
 			if action == "compact" {
 				_, refusal = r.Compact(context.Background(), token, supervise.SuspendedByOperator)
@@ -153,8 +220,8 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 	t.Run("fresh session starts again", func(t *testing.T) {
 		h := freshSessionHarness(t, &phaseRestarter{})
 		token := suspendedImplementer(t, h, supervise.SuspendedByDaemon)
-		after, started, refusal := NewRecoveries(Options{
-			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(),
+		after, started, refusal := mustRecoveries(t, Options{
+			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
 			Handlers: []intake.Handler{&phaseRestarter{}},
 		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
 		if refusal != nil || !started || after.result == nil || after.result.outcome != freshStarted {
@@ -169,9 +236,9 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		waitingTree(t, h)
 		token := controllerSuspendedImplementer(t, h)
 		spawns, resumes := len(h.runtime.CallsOf("Spawn")), len(h.runtime.CallsOf("Resume"))
-		answer, started, refusal := NewRecoveries(Options{
+		answer, started, refusal := mustRecoveries(t, Options{
 			Supervisor: h.supervisor, Project: testProject, DispatchProject: testDispatchProject,
-			Pool: h.store.Pool(), Record: records, Releaser: h.runtime, Trees: h.store,
+			Pool: h.store.Pool(), Record: records, Releaser: h.runtime, Trees: h.store, Decisions: h.decisions,
 			Handlers: []intake.Handler{engine},
 		}).FreshSession(h.ctx, token, supervise.SuspendedByController)
 		if !started || refusal != nil {
@@ -197,8 +264,8 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 	t.Run("fresh session waits for an admission slot", func(t *testing.T) {
 		h := freshSessionHarness(t, &phaseRestarter{})
 		token := stoppedWaitingImplementer(t, h)
-		answer, started, refusal := NewRecoveries(Options{
-			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(),
+		answer, started, refusal := mustRecoveries(t, Options{
+			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
 			Handlers: []intake.Handler{&phaseRestarter{}},
 		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
 		if refusal != nil || started || answer.result == nil || answer.result.outcome != freshLeft ||
@@ -210,8 +277,8 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		h := compactHarness(t, nil)
 		token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 		h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-		answer, started, refusal := NewRecoveries(Options{
-			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(),
+		answer, started, refusal := mustRecoveries(t, Options{
+			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
 		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
 		if started || refusal == nil || !refusal.AfterStop || answer.PhaseNotRestarted == "" ||
 			answer.result == nil || answer.result.outcome != freshStopped {

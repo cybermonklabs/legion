@@ -37,7 +37,7 @@ import (
 // phase known (phase.RoleFor), which the start of a phase worker whose process is gone reads.
 func freshSessionHarness(t *testing.T, handler intake.Handler) *harness {
 	t.Helper()
-	return freshSessionHarnessStopping(t, handler, context.Background(), NewRouteDecisions())
+	return freshSessionHarnessStopping(t, handler, context.Background(), nil)
 }
 
 // freshSessionHarnessStopping is freshSessionHarness with the daemon's stop and the set the
@@ -46,11 +46,14 @@ func freshSessionHarness(t *testing.T, handler intake.Handler) *harness {
 func freshSessionHarnessStopping(t *testing.T, handler intake.Handler, stopping context.Context, decisions *RouteDecisions) *harness {
 	t.Helper()
 	h := newHarness(t)
+	if decisions != nil {
+		h.decisions = decisions
+	}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
 		Handlers: []intake.Handler{handler},
-		Stopping: stopping, Decisions: decisions,
+		Stopping: stopping, Decisions: h.decisions,
 	}).Handler
 	return h
 }

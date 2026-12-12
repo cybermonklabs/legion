@@ -29,9 +29,14 @@ type Recoveries struct {
 	machine *supervise.Machine
 }
 
-// NewRecoveries builds recovery operations with the daemon's dependencies.
-func NewRecoveries(opts Options) *Recoveries {
-	return &Recoveries{server: newServer(opts)}
+var errRecoveryDecisionsRequired = errors.New("recovery operations require shared route decisions")
+
+// NewRecoveries builds recovery operations with the daemon's shared route decisions.
+func NewRecoveries(opts Options) (*Recoveries, error) {
+	if opts.Decisions == nil {
+		return nil, errRecoveryDecisionsRequired
+	}
+	return &Recoveries{server: newServer(opts)}, nil
 }
 
 func (r *Recoveries) machineFor(token claim.Token) (*supervise.Machine, bool) {
