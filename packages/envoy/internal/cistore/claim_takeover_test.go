@@ -809,3 +809,64 @@ func TestPublishErrorReleaseOnIdentifiedClaimPreservesIdentityAndFencesEarlierHo
 		t.Fatalf("settled state after retry = %+v; want settled generation %d with no claim", settled, firstClaim.Generation)
 	}
 }
+
+// A verify-on claim that authorizes and publishes a settlement, then stops before MarkSettled,
+// keeps its Claim.ID, Generation, and surviving verify request across takeover. The restarted
+// holder adopts that request without writing a new one, republishes the exact same EventID,
+// DedupeKey, and Payload once authorized, and fences the earlier holder out of ClaimStillHeld,
+// ReleaseClaim, and MarkSettled.
+func TestIdentifiedVerifyClaimPublishCrashRecoveryPreservesIdentityAndFencesEarlierHolder(t *testing.T) {
+	h := claimThatRunsOut(t)
+	answer(t, h.writer, h.request, h.s)
+
+	firstNow := h.fake.Now().UnixMilli()
+	authorized, held, err := h.s.ClaimStillHeld(verifyRecordKey, h.claimed.Generation, h.claimed.Hash(), h.claimed.Claim.ID, h.claimed.Claim.ClaimedAt, h.request, firstNow, 0)
+	if err != nil || !held {
+		t.Fatalf("first holder ClaimStillHeld before crash = (%t, %v), want true, nil", held, err)
+	}
+	firstEnv, err := settlementEnvelope(authorized, firstNow)
+	if err != nil {
+		t.Fatalf("first settlementEnvelope: %v", err)
+	}
+	// The first holder published firstEnv and stopped before calling MarkSettled.
+	if err := h.pub.Publish(firstEnv); err != nil {
+		t.Fatalf("first holder publish: %v", err)
+	}
+
+	restarted := openVerifyingStore(t, h.conn, h.fake)
+	waitHeadCached(t, func(st State) bool { return st.Claim != nil && st.VerifiedRev >= h.request }, restarted)
+	z, pub := testSummarizer(restarted, 0), &recPub{}
+	h.fake.Set(h.lapse)
+	lapseNow := h.lapse.UnixMilli()
+
+	z.pass(pub, logging.New("restarted"), lapseNow)
+	h.requireTakenAgain(t, z, restarted, "the restarted listener's takeover after publish-before-mark crash")
+
+	// Delayed earlier holder is fenced before the second holder even marks the settlement.
+	if _, held, err := h.s.ClaimStillHeld(verifyRecordKey, authorized.Generation, authorized.Hash(), authorized.Claim.ID, authorized.Claim.ClaimedAt, h.request, lapseNow, 0); err != nil || held {
+		t.Fatalf("delayed earlier holder ClaimStillHeld after verify takeover = (%t, %v), want false, nil", held, err)
+	}
+	if released, err := h.s.ReleaseClaim(verifyRecordKey, authorized.Generation, authorized.Claim.ID, authorized.Claim.ClaimedAt); err != nil || released {
+		t.Fatalf("delayed earlier holder ReleaseClaim after verify takeover = (%t, %v), want false, nil", released, err)
+	}
+	if marked, err := h.s.MarkSettled(verifyRecordKey, authorized); err != nil || marked {
+		t.Fatalf("delayed earlier holder MarkSettled after verify takeover = (%t, %v), want false, nil", marked, err)
+	}
+
+	// Next pass checks the adopted surviving verify request, sees the existing answer, and republishes.
+	z.pass(pub, logging.New("restarted"), lapseNow)
+	if pub.count() != 1 {
+		t.Fatalf("restarted verify-on holder published %d settlements, want 1", pub.count())
+	}
+	secondEnv := pub.last()
+	if secondEnv.EventID != firstEnv.EventID || secondEnv.DedupeKey != firstEnv.DedupeKey || secondEnv.Payload != firstEnv.Payload {
+		t.Fatalf("verify-on recovery settlement diverged:\nfirst:  event=%q dedupe=%q payload=%s\nsecond: event=%q dedupe=%q payload=%s",
+			firstEnv.EventID, firstEnv.DedupeKey, firstEnv.Payload,
+			secondEnv.EventID, secondEnv.DedupeKey, secondEnv.Payload)
+	}
+	settled, _ := recordRunsStored(t, restarted)
+	if !settled.SettledEmitted || settled.Claim != nil || settled.Generation != h.claimed.Generation || settled.SettledHash != h.claimed.Hash() {
+		t.Fatalf("settled verify-on state after recovery = %+v; want SettledEmitted with preserved generation %d and SettledHash %q",
+			settled, h.claimed.Generation, h.claimed.Hash())
+	}
+}
