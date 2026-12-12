@@ -343,6 +343,109 @@ function PanelRows({ children, open }: { children: () => ReactNode; open: boolea
 }
 
 /**
+ * What this issue blocks, in one row whose read-only observers redraw only this leaf as their
+ * answers change. It stays mounted with the panel, retaining the previous set's titles while
+ * a changed set is read (`keptUntilFailed`); `BlocksReads` owns the active readers separately.
+ * The row draws nothing while its first answer is out, None for an empty answer, and a failure
+ * with Retry where the read stands failed (`standsFailed`). Issues whose titles could not be
+ * read keep their keys, with the titles' failure line, as Blocked by does.
+ *
+ * A Retry of what waits on the issue hands its focus to the first issue drawn, or to None for
+ * an empty answer. The titles' Retry hands it to the first issue only when the read pressed for
+ * answers (`useTitlesRetry`); a changed set or an answer without that press hands nothing on.
+ */
+function BlocksRow({ issueReference }: { issueReference: string }): ReactNode {
+  const queryClient = useQueryClient();
+  const blockingRead = waitingOnQuery(issueReference);
+  const blocking = useQuery({ ...blockingRead, enabled: false });
+  const waiting = waitingKeys(blocking.data);
+  const waitingRead = issueTitlesQuery(waiting);
+  const waitingTitles = useQuery({
+    ...waitingRead,
+    enabled: false,
+    placeholderData: keptUntilFailed(queryClient, waitingRead.queryKey),
+  });
+  const blocks = waiting.map((key) => ({ key, title: issueTitleIn(waitingTitles.data, key) }));
+  const blocksValue = useRef<HTMLDivElement>(null);
+  const blocksNone = useRef<HTMLSpanElement>(null);
+  const firstWaiting = () => blocksValue.current?.querySelector<HTMLElement>("a[href]");
+  const blockingRetry = useRetryHandOff(() => firstWaiting() ?? blocksNone.current);
+  const waitingRetry = useTitlesRetry(waitingTitles, waitingRead.queryKey, firstWaiting);
+
+  return (
+    <Row glyph={CIRCLED_DOT} label={PROPERTY_LABELS.blocks} valueRef={blocksValue}>
+      {standsFailed(blocking) ? (
+        <DetailsErrorLine
+          error={blocking.error}
+          failure={blocking.errorUpdateCount}
+          message="Could not read what this issue blocks."
+          onRetry={retryRead(blocking)}
+          {...blockingRetry}
+          retrying={blocking.isFetching}
+        />
+      ) : blocking.isPending ? null : blocks.length === 0 ? (
+        <span
+          className={`outline-none ${pageQuietText}`}
+          ref={blocksNone}
+          tabIndex={-1}
+          {...pageChrome}
+        >
+          {CONTROL_LABELS.none}
+        </span>
+      ) : (
+        <>
+          <IssueList issues={blocks} />
+          {standsFailed(waitingTitles) ? (
+            <DetailsErrorLine
+              error={waitingTitles.error}
+              failure={waitingTitles.errorUpdateCount}
+              message={TITLES_READ_FAILED}
+              {...waitingRetry}
+              retrying={waitingTitles.isFetching}
+            />
+          ) : null}
+        </>
+      )}
+    </Row>
+  );
+}
+
+/**
+ * Blocks' active readers, mounted only under Development's existing `PanelRows` stage. Its
+ * read-only observer follows the waiting set without subscribing the panel, so the titles'
+ * active reader starts here once that set is known. Each keyed reader adopts an opening read's
+ * answer or failure without a second mount fetch (`AdoptedRead`).
+ */
+function BlocksReads({
+  issueReference,
+  openingReads,
+}: {
+  issueReference: string;
+  openingReads: Set<string>;
+}): ReactNode {
+  const blockingRead = waitingOnQuery(issueReference);
+  const blocking = useQuery({ ...blockingRead, enabled: false });
+  const waiting = waitingKeys(blocking.data);
+  const waitingRead = issueTitlesQuery(waiting);
+  return (
+    <>
+      <AdoptedRead
+        key={`blocks:${hashKey(blockingRead.queryKey)}`}
+        openingReads={openingReads}
+        query={blockingRead}
+      />
+      {waiting.length > 0 ? (
+        <AdoptedRead
+          key={`blocks-titles:${hashKey(waitingRead.queryKey)}`}
+          openingReads={openingReads}
+          query={waitingRead}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/**
  * The margin's own side of the issue page's panel: the margin's cards, and - where the margin
  * keeps a column for that panel - the host the panel is moved into, under them.
  *
@@ -528,15 +631,18 @@ export function IssueMarginPanel({
   // The reads Details makes beyond the issue - the titles of the issues this one waits on, what
   // waits on it and the titles of those, its links on GitHub, and what references it - are made
   // only while the drawer and their section are open. A closed section keeps its rows hidden
-  // (`PropertySection`), but unmounts those readers. `PanelRows` reads the deferred rows stage
-  // without drawing this panel again; `PanelOpeningReads` sends the opening's reads from the
-  // synchronous store notification, before layout and that stage.
+  // (`PropertySection`), but unmounts those readers. `PanelRows` keeps deferred-stage updates
+  // local; answers redraw their data observers. `PanelOpeningReads` sends the opening's reads
+  // from the synchronous store notification, before layout and that stage.
   const developmentOpen = sections.isOpen("development");
   const referencesSectionOpen = sections.isOpen("references");
   const blockers = issue.blocked_by ?? [];
-  // The titles of the issues this one waits on, and below them those of the issues that wait on
-  // it, are each a names read of the issues' addresses (`issueTitlesQuery`). Each draws the
-  // answer of the set before while the read of a changed set is out (`keptUntilFailed`).
+  // The titles of the issues this one waits on are a names read of the issues' addresses
+  // (`issueTitlesQuery`). The row draws the answer of the set before while the read of a changed
+  // set is out (`keptUntilFailed`).
+  // The titles' data observer stays read-only (`enabled: false`), preserving its previous-answer
+  // placeholder across key changes. `<AdoptedRead />` below owns its active subscription once
+  // Development's `PanelRows` draws it, adopting any opening read without retrying an early failure.
   const queryClient = useQueryClient();
   const blockerRead = issueTitlesQuery(blockers);
   const blockerTitles = useQuery({
@@ -545,26 +651,12 @@ export function IssueMarginPanel({
     placeholderData: keptUntilFailed(queryClient, blockerRead.queryKey),
   });
   const titleOf = (key: string) => issueTitleIn(blockerTitles.data, key);
-  const blockingRead = waitingOnQuery(issueReference);
-  const blocking = useQuery({ ...blockingRead, enabled: false });
-  const waiting = waitingKeys(blocking.data);
   // The list Referenced by opens, as the cache holds it: this never reads it itself, so the
   // control has a number only once the list has been read, and then it is the rows the list
   // shows, since the issue's count also holds its own asks, comments and messages, which the list
   // leaves out (`listedEdges`).
   const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
   const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, true)?.length;
-  const waitingRead = issueTitlesQuery(waiting);
-  const waitingTitles = useQuery({
-    ...waitingRead,
-    enabled: false,
-    placeholderData: keptUntilFailed(queryClient, waitingRead.queryKey),
-  });
-  // The data observers above stay read-only (`enabled: false`), preserving their previous-answer
-  // placeholders across key changes. `<AdoptedRead />` below owns their active subscription once
-  // Development's `PanelRows` draws it, adopting any opening read without retrying an early failure.
-  // A waiting issue whose title is not read is drawn by its key alone, as Blocked by draws one.
-  const blocks = waiting.map((key) => ({ key, title: issueTitleIn(waitingTitles.data, key) }));
   // The line of a read that stands failed (`standsFailed`) goes once the read answers; a refresh
   // that fails over an answer the read holds draws no line, and the row keeps what that answer
   // drew. Each titles' Retry notes its own press and the read it was pressed for
@@ -581,10 +673,7 @@ export function IssueMarginPanel({
   // finds it (`blockedByControlName`), and where the row draws none - on a closed issue, or while
   // its editor is open - to the first issue the row waits on, each passing over a control that
   // takes no press (`usableControl`). The row draws that issue whenever the read has answered,
-  // since the titles are read only for a set that holds one. In Blocks, which has no control, the
-  // focus of the Retry of what waits on the issue goes to the first issue the row draws, or else
-  // to the None it says, which the row draws only once that read has answered; and that of the
-  // Retry of their titles goes to the first issue the row draws.
+  // since the titles are read only for a set that holds one.
   const blockedByValue = useRef<HTMLDivElement>(null);
   const titlesRetry = useTitlesRetry(blockerTitles, blockerRead.queryKey, () =>
     firstUsable(
@@ -594,11 +683,6 @@ export function IssueMarginPanel({
       blockedByValue.current?.querySelector<HTMLElement>("a[href]")
     )
   );
-  const blocksValue = useRef<HTMLDivElement>(null);
-  const blocksNone = useRef<HTMLSpanElement>(null);
-  const firstWaiting = () => blocksValue.current?.querySelector<HTMLElement>("a[href]");
-  const blockingRetry = useRetryHandOff(() => firstWaiting() ?? blocksNone.current);
-  const waitingRetry = useTitlesRetry(waitingTitles, waitingRead.queryKey, firstWaiting);
   const priority = usePriorityHandOffs(issue, developmentHeading);
   // The Repository row's control draws its own refused write, and hands it to the row to say
   // (`sayFailure`), as Details says its own. A failed read of the project list, which the box's
@@ -873,47 +957,7 @@ export function IssueMarginPanel({
             />
           ) : null}
         </Row>
-        {/* What this issue blocks: drawn whenever the panel is, with None where the answer holds
-            nothing that waits on it, nothing while that answer is still out, and the failure
-            where the read stands failed (`standsFailed`), as every other row of the panel says
-            what it holds. The issues are drawn by their keys where their titles could not be
-            read, and the row says so, as Blocked by does. This row's None takes the focus of the
-            failure's Retry when it replaces that line once the read the reader's press of Retry
-            sent answers. */}
-        <Row glyph={CIRCLED_DOT} label={PROPERTY_LABELS.blocks} valueRef={blocksValue}>
-          {standsFailed(blocking) ? (
-            <DetailsErrorLine
-              error={blocking.error}
-              failure={blocking.errorUpdateCount}
-              message="Could not read what this issue blocks."
-              onRetry={retryRead(blocking)}
-              {...blockingRetry}
-              retrying={blocking.isFetching}
-            />
-          ) : blocking.isPending ? null : blocks.length === 0 ? (
-            <span
-              className={`outline-none ${pageQuietText}`}
-              ref={blocksNone}
-              tabIndex={-1}
-              {...pageChrome}
-            >
-              {CONTROL_LABELS.none}
-            </span>
-          ) : (
-            <>
-              <IssueList issues={blocks} />
-              {standsFailed(waitingTitles) ? (
-                <DetailsErrorLine
-                  error={waitingTitles.error}
-                  failure={waitingTitles.errorUpdateCount}
-                  message={TITLES_READ_FAILED}
-                  {...waitingRetry}
-                  retrying={waitingTitles.isFetching}
-                />
-              ) : null}
-            </>
-          )}
-        </Row>
+        <BlocksRow issueReference={issueReference} />
         <Row glyph={HOUSE} label={PROPERTY_LABELS.repository} valueRef={repoValue}>
           <RepoControl
             disabled={isClosed}
@@ -1224,18 +1268,7 @@ export function IssueMarginPanel({
                 query={blockerRead}
               />
             ) : null}
-            <AdoptedRead
-              key={`blocks:${hashKey(blockingRead.queryKey)}`}
-              openingReads={openingReads}
-              query={blockingRead}
-            />
-            {waiting.length > 0 ? (
-              <AdoptedRead
-                key={`blocks-titles:${hashKey(waitingRead.queryKey)}`}
-                openingReads={openingReads}
-                query={waitingRead}
-              />
-            ) : null}
+            <BlocksReads issueReference={issueReference} openingReads={openingReads} />
           </>
         )}
       </PanelRows>
