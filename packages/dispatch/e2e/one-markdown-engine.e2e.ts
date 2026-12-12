@@ -49,6 +49,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { frontLiveView } from "./live-views";
 import { engineDocument, engineDocumentWriting } from "./read-back";
+import { settledValue } from "./settled";
 import { type Browser, expect, type Locator, type Page, type Route, test } from "./test";
 import { withAlice } from "./users";
 
@@ -1528,83 +1529,82 @@ test("a textarea list item's Tab waits for the one assembly's parser, then nests
   await expect(field).toHaveValue("- one\n- two");
 });
 
-/** A text that writes one reference to each of eight issues, each in another code context: plain
- *  text, a code span, a fenced code block, an indented code block, a code span whose backtick run
- *  holds a backtick, a backtick no run closes, a fence line inside a block of HTML, and the line
- *  after a hard break that opens with a closing tag with a space after its slash. `KEY-n` is
- *  replaced by the nth issue's key. */
+/** A text that writes one party reference to each of eight sessions, each in another code
+ *  context: plain text, a code span, a fenced code block, an indented code block, a code span
+ *  whose backtick run holds a backtick, a backtick no run closes, a fence line inside a block of
+ *  HTML, and the line after a hard break that opens with a closing tag with a space after its
+ *  slash. `PARTY-n` is replaced by the nth session's address. */
 const CODE_CONTEXTS = [
-  "Plain text names KEY-1 here.",
-  "A span `KEY-2` here.",
-  "```text\nKEY-3\n```",
-  "    KEY-4 indented",
-  "A wider span `` a ` KEY-5 `` here.",
-  "A lone ` backtick before KEY-6 here.",
-  "<div>\n```\nKEY-7\n```\n</div>",
-  "x\\\n</ div> KEY-8",
+  "Plain text names PARTY-1 here.",
+  "A span `PARTY-2` here.",
+  "```text\nPARTY-3\n```",
+  "    PARTY-4 indented",
+  "A wider span `` a ` PARTY-5 `` here.",
+  "A lone ` backtick before PARTY-6 here.",
+  "<div>\n```\nPARTY-7\n```\n</div>",
+  "x\\\n</ div> PARTY-8",
 ].join("\n\n");
 
-// Step (8), a reference's code context: the page reads where a text writes code from the one
-// parser (`code-ranges.ts`), and a draft's pills leave out each reference it reads inside code
-// (`draft-pills.tsx`); the server reads the same text's code contexts for its reference index
-// (`mentions.Mentions`), whose links from the stored text `GET /api/v1/references?from=` answers.
-// The text holds a reference in each of eight contexts; the issues the draft's pills name are the
-// issues the server's index links the stored text to.
-// SLOW(>=2s): nine issues and a message written, the index read, a draft typed and its pills read.
-test("a draft's references outside code are the server's references of the same text", async ({
+/** The eight live sessions `CODE_CONTEXTS` names, one to a context. */
+const CODE_CONTEXT_SESSIONS: readonly FakeSession[] = Array.from({ length: 8 }, (_, at) => ({
+  capabilities: ["btw"],
+  machine_id: "one-engine-host",
+  session_id: `019a1c0e-6d4b-7e8f-9a10-0000000000c${at + 1}`,
+  title: `Context ${at + 1}`,
+}));
+
+// Step (8), a reference's code context: a draft's parties are read from where the one parser says
+// the text writes code (`draftParties`, `code-ranges.ts`), and the composer lists each party
+// written outside code under its box ("Mention targets"). The server reads the same text's code
+// contexts from its engine's syntax tree (`text.ReadSyntax`, `Located.InCode`), and a comment
+// names only the parties written outside code (`readBodyParties`); its reference index keeps the
+// references in code too, so it holds no code context to compare. The text holds a party in each
+// of eight contexts; once the page has loaded its parser, the parties the box lists are the
+// parties the server's comment of the same text names.
+// SLOW(>=2s): eight sessions seeded, a comment written, the composer drawn with its parser loaded.
+test("a draft's parties outside code are the parties the server's comment of the same text names", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const targets: string[] = [];
-  for (let at = 1; at <= 8; at += 1) {
-    targets.push(
-      (await createIssue({ project: "CORE", spec: "Context.", title: `Target ${at}` })).key
-    );
-  }
+  await setLiveSessions([...CODE_CONTEXT_SESSIONS]);
   const text = CODE_CONTEXTS.replace(
-    /KEY-(\d)/g,
-    (_, at: string) => `dispatch://${targets[Number(at) - 1]}`
+    /PARTY-(\d)/g,
+    (_, at: string) => `dispatch://agent/${CODE_CONTEXT_SESSIONS[Number(at) - 1]?.session_id}`
   );
   const issue = await createIssue({ project: "CORE", spec: "Context.", title: "Code contexts" });
-  const message = await createMessage(issue.key, { body: text });
-  const from = `dispatch://${issue.key}/message/${message.id}`;
-  let indexed: string[] = [];
-  await expect
-    .poll(
-      async () => {
-        const response = await fetch(
-          new URL(`/api/v1/references?from=${encodeURIComponent(from)}`, baseUrl),
-          { headers: await userHeaders() }
-        );
-        const answer = (await response.json()) as { edges?: unknown[] | null };
-        const named = JSON.stringify(answer.edges ?? []).match(/CORE-\d+/g) ?? [];
-        indexed = [...new Set(named)].filter((key) => targets.includes(key)).sort();
-        return indexed.length;
-      },
-      { message: "the server's index links the stored text to an issue" }
-    )
-    .toBeGreaterThan(0);
+  const comment = await createComment(issue.key, { body: text });
+  const named = (comment.mentions ?? []).map(({ target }) => target).sort();
 
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(100_000));
   await page.setViewportSize(WIDE);
   await page.goto(`/issues/${issue.key}/conversation`);
   const composer = page.getByRole("form", { name: "Comment composer" });
   await composer.getByLabel("Comment").fill(text);
-  const pills = composer.locator('section[aria-label="References"] a');
-  await expect(pills.first()).toBeVisible();
-  const hrefs = await pills.evaluateAll((links) => links.map((link) => link.getAttribute("href")));
-  const drafted = hrefs
-    .flatMap((href) => href?.match(/CORE-\d+/g) ?? [])
-    .filter((key) => targets.includes(key))
-    .sort();
-  await attach("the text, the server's indexed references and the draft's pills", {
-    drafted,
-    indexed,
-    targets,
+  // The list is read again once the parser has loaded, which says where the text writes code.
+  await expect
+    .poll(async () => (await parserRequests(page)).length, { message: "the parser requests" })
+    .toBeGreaterThan(0);
+  const listed = await settledValue(
+    "the parties the box lists",
+    async () =>
+      (
+        await composer
+          .getByRole("list", { name: "Mention targets" })
+          .locator("li")
+          .allTextContents()
+      ).sort(),
+    { intervals: [1000] }
+  );
+  await attach("the text, the parties the box lists and the parties the server's comment names", {
+    listed,
+    named,
     text,
   });
-  expect(drafted, "the draft's pills against the server's references of the same text").toEqual(
-    indexed
-  );
+  expect(named, "the parties the server's comment names").not.toEqual([]);
+  expect(
+    listed,
+    "the parties the box lists against the parties the server's comment names"
+  ).toEqual(named);
 });
 
 /** The session step (8)'s decisions are written as: an agent's decision tied to a statement waits
@@ -1684,12 +1684,24 @@ test("a decision card's stored reading draws each sample as the server's reading
       const card = page.locator(`li[data-decision="${id}"]`);
       await card.scrollIntoViewIfNeeded();
       await expect(card, `${id}: the card drawn from the server's tree`).toBeVisible();
-      served.set(id, await renderedIn(card));
+      // The statement's words arrive in a read of their own, after the card is drawn.
+      const drawn = await settledValue(
+        `${id}: the card drawn from the server's tree`,
+        () => renderedIn(card),
+        { intervals: [1000] }
+      );
+      served.set(id, drawn);
     }
   });
 
   const soft = expect.configure({ soft: true });
-  const records = [];
+  const records: {
+    drawn: Shape[][];
+    name: string;
+    served: Shape[][];
+    text: string;
+    tree: unknown;
+  }[] = [];
   await withAlice(browser, async (page) => {
     const answers = await withoutTrees(page);
     await page.setViewportSize(WIDE);
@@ -1767,35 +1779,48 @@ test("an excerpt draws each sample as the server's reading of the same head", as
     )
     .toEqual([]);
 
-  /** Each excerpt the panel draws, by the message whose row links it. */
-  const excerptsOf = async (page: Page): Promise<Map<string, Shape[]>> => {
+  /** Each excerpt the panel draws, by the message whose row links it: the links of the excerpt's
+   *  own row outside the excerpt, and those of its source's label, which names the message where
+   *  the source holds one node (`groupBySource`). */
+  const excerptsOf = async (page: Page): Promise<Record<string, Shape[]>> => {
     const panel = page.getByRole("region", { name: "Referenced by" });
     const excerpts = panel.locator(".dispatch-markdown");
     await expect(excerpts, "the excerpts the panel draws").toHaveCount(ids.length);
     const shapes = await renderedIn(panel);
     const links = await excerpts.evaluateAll((elements) =>
-      elements.map((element) =>
-        [...(element.closest("section > ul > li")?.querySelectorAll("a[href]") ?? [])].map(
-          (link) => link.getAttribute("href") ?? ""
-        )
-      )
+      elements.map((element) => {
+        const row = element.closest("li");
+        const source = row?.parentElement?.closest("li");
+        return [
+          ...(row?.querySelectorAll("a[href]") ?? []),
+          ...(source?.querySelectorAll(":scope > div a[href]") ?? []),
+        ]
+          .filter((link) => link.closest(".dispatch-markdown") === null)
+          .map((link) => link.getAttribute("href") ?? "");
+      })
     );
-    return new Map(
-      ids.map((id) => [
-        id,
-        shapes[links.findIndex((hrefs) => hrefs.some((href) => href.includes(id)))] ?? [],
-      ])
-    );
+    const drawn: Record<string, Shape[]> = {};
+    for (const id of ids) {
+      drawn[id] = shapes[links.findIndex((hrefs) => hrefs.some((href) => href.includes(id)))] ?? [];
+    }
+    return drawn;
   };
-  let served = new Map<string, Shape[]>();
+  let served: Record<string, Shape[]> = {};
   await withAlice(browser, async (page) => {
     await page.setViewportSize(WIDE);
     await page.goto(`/issues/${issue.key}/artifacts/cited-md`);
-    served = await excerptsOf(page);
+    served = await settledValue(
+      "the excerpts drawn from the server's trees",
+      () => excerptsOf(page),
+      {
+        intervals: [1000],
+      }
+    );
   });
 
   const soft = expect.configure({ soft: true });
-  const records = [];
+  const records: { drawn: Shape[]; edge: unknown; name: string; served: Shape[]; text: string }[] =
+    [];
   await withAlice(browser, async (page) => {
     const answers = await withoutTrees(page);
     await page.setViewportSize(WIDE);
@@ -1804,11 +1829,11 @@ test("an excerpt draws each sample as the server's reading of the same head", as
       const { id, refused } = sent[index] ?? {};
       soft(refused, `${name}: the message is stored with no refusal`).toBeUndefined();
       if (id === undefined) continue;
-      const fromTree = served.get(id) ?? [];
+      const fromTree = served[id] ?? [];
       soft(fromTree, `${name}: the excerpt drawn from the server's tree`).not.toEqual([]);
       let drawn: Shape[] = [];
       await soft
-        .poll(async () => (drawn = (await excerptsOf(page)).get(id) ?? []), {
+        .poll(async () => (drawn = (await excerptsOf(page))[id] ?? []), {
           message: `${name}: the excerpt drawn from its head against the excerpt drawn from the server's tree`,
         })
         .toEqual(fromTree);
