@@ -462,6 +462,74 @@ func openStore(t testing.TB, databaseURL string) *store.Store {
 	return st
 }
 
+// SetupStages logs ordered fixture work as it happens. A start without a matching
+// done or failed line identifies interrupted work. Scopes and names must be fixed
+// literals, never SQL, bound values or other fixture data.
+type SetupStages struct {
+	t     testing.TB
+	scope string
+	seq   int
+}
+
+// NewSetupStages starts a sequence local to one fixture operation.
+func NewSetupStages(t testing.TB, scope string) *SetupStages {
+	return &SetupStages{t: t, scope: scope}
+}
+
+type setupExecer interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+// Exec logs a statement's elapsed time, command tag and affected row count.
+func (s *SetupStages) Exec(name string, q setupExecer, sql string, args ...any) error {
+	return s.execRows(name, -1, q, sql, args...)
+}
+
+// execRows reports input keys for derivation, which can leave anchors unchanged.
+// A negative rows value instead reports the command tag's affected row count.
+func (s *SetupStages) execRows(name string, rows int64, q setupExecer, sql string, args ...any) error {
+	return s.run(name, true, rows, func() (pgconn.CommandTag, error) {
+		return q.Exec(s.t.Context(), sql, args...)
+	})
+}
+
+// Run times work with no command tag. It logs no completion if run does not return.
+func (s *SetupStages) Run(name string, run func() error) error {
+	return s.run(name, false, 0, func() (pgconn.CommandTag, error) {
+		return pgconn.CommandTag{}, run()
+	})
+}
+
+func (s *SetupStages) run(name string, tagged bool, rows int64, run func() (pgconn.CommandTag, error)) error {
+	s.seq++
+	seq := s.seq
+	start := time.Now()
+	s.t.Logf("setup_stage event=start scope=%s seq=%d name=%s at=%s", s.scope, seq, name, start.UTC().Format(time.RFC3339Nano))
+	tag, err := run()
+	end := time.Now()
+	if err != nil {
+		sqlstate := "none"
+		var postgres *pgconn.PgError
+		if errors.As(err, &postgres) && postgres.Code != "" {
+			sqlstate = postgres.Code
+		}
+		s.t.Logf("setup_stage event=failed scope=%s seq=%d name=%s at=%s elapsed=%s sqlstate=%s",
+			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), sqlstate)
+		return err
+	}
+	if tagged {
+		if rows < 0 {
+			rows = tag.RowsAffected()
+		}
+		s.t.Logf("setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s rows=%d tag=%s",
+			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), rows, tag.String())
+	} else {
+		s.t.Logf("setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s",
+			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start))
+	}
+	return nil
+}
+
 // BulkFixture loads source rows on a disposable fixture database with no serving processes.
 // Only the four membership maintenance triggers are suspended; the transaction rolls their
 // state and the fixture back together on failure. load must insert every touched source key,
@@ -473,20 +541,21 @@ func openStore(t testing.TB, databaseURL string) *store.Store {
 func BulkFixture(t testing.TB, st *store.Store, load func(pgx.Tx) error) {
 	t.Helper()
 	ctx := t.Context()
+	stages := NewSetupStages(t, "bulk_fixture")
 	err := pgx.BeginTxFunc(ctx, st.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `alter table credential_requests disable trigger pending_membership_record;
+		if err := stages.Exec("disable_triggers", tx, `alter table credential_requests disable trigger pending_membership_record;
 			alter table requests disable trigger pending_membership_request;
 			alter table credential_request_events disable trigger pending_membership_event;
 			alter table credential_request_dismissals disable trigger pending_membership_dismissal`); err != nil {
 			return fmt.Errorf("disable fixture membership maintenance: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `create temporary table bulk_fixture_affected(record_id text primary key) on commit drop`); err != nil {
+		if err := stages.Exec("create_affected_keys", tx, `create temporary table bulk_fixture_affected(record_id text primary key) on commit drop`); err != nil {
 			return fmt.Errorf("create bulk fixture affected keys: %w", err)
 		}
-		if err := load(tx); err != nil {
+		if err := stages.Run("load", func() error { return load(tx) }); err != nil {
 			return fmt.Errorf("load bulk fixture: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `analyze credential_requests,requests,credential_request_events,credential_request_dismissals`); err != nil {
+		if err := stages.Exec("analyze_sources", tx, `analyze credential_requests,requests,credential_request_events,credential_request_dismissals`); err != nil {
 			return fmt.Errorf("analyze bulk fixture sources: %w", err)
 		}
 		pageSQL := `select record_id from bulk_fixture_affected order by record_id limit 50000`
@@ -503,7 +572,7 @@ func BulkFixture(t testing.TB, st *store.Store, load func(pgx.Tx) error) {
 			if len(ids) == 0 {
 				break
 			}
-			if _, err := tx.Exec(ctx, `insert into pending_memberships as anchor
+			if err := stages.execRows("derive_batch", int64(len(ids)), tx, `insert into pending_memberships as anchor
 				(record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision)
 				select d.record_id,coalesce(cr.approver,a.approver),coalesce(cr.created_at,a.created_at),
 					d.stored_pending,d.pending,d.expired,d.dismissed,true,1
@@ -524,10 +593,10 @@ func BulkFixture(t testing.TB, st *store.Store, load func(pgx.Tx) error) {
 			pageSQL = `select record_id from bulk_fixture_affected where record_id>$1 order by record_id limit 50000`
 			pageArgs = []any{ids[len(ids)-1]}
 		}
-		if _, err := tx.Exec(ctx, `analyze pending_memberships,pending_membership_entries`); err != nil {
+		if err := stages.Exec("analyze_membership", tx, `analyze pending_memberships,pending_membership_entries`); err != nil {
 			return fmt.Errorf("analyze bulk fixture membership: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `update pending_membership_generations set ready=false,completed_at=null,reconciled=false
+		if err := stages.Exec("restore_triggers", tx, `update pending_membership_generations set ready=false,completed_at=null,reconciled=false
 			where generation=pending_membership_version();
 			alter table credential_requests enable trigger pending_membership_record;
 			alter table requests enable trigger pending_membership_request;
@@ -540,7 +609,13 @@ func BulkFixture(t testing.TB, st *store.Store, load func(pgx.Tx) error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report, err := st.MigrateAll(ctx); err != nil || !report.Ready {
+	var report store.PendingMembershipReport
+	err = stages.Run("migrate_all", func() error {
+		var err error
+		report, err = st.MigrateAll(ctx)
+		return err
+	})
+	if err != nil || !report.Ready {
 		var readback strings.Builder
 		report.Write(&readback)
 		t.Fatalf("complete bulk fixture membership: %v\n%s", err, readback.String())

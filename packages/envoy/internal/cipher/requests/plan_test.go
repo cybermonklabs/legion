@@ -39,6 +39,7 @@ func hotReadFixtureOn(t *testing.T, st *store.Store) (*Machine, string, string) 
 	accountingDisableVacuum(t, st)
 	m, holder, key, login := newAppFixtureOn(t, st)
 	ctx := t.Context()
+	stages := storetest.NewSetupStages(t, "hot_read_fixture")
 	request, err := m.Create(ctx, holder, signRequest(t, m, key, "read the deployment key", "DEEL_API_KEY"), "")
 	if err != nil || request.RecordID == nil {
 		t.Fatalf("pending seed: %+v %v", request, err)
@@ -52,71 +53,92 @@ func hotReadFixtureOn(t *testing.T, st *store.Store) (*Machine, string, string) 
 		expired = append(expired, pendingIDs[i])
 	}
 	storetest.BulkFixture(t, m.Store, func(tx pgx.Tx) error {
-		for _, sql := range []string{
-			`create table hot_enrollments with (autovacuum_enabled=false) as select 1 i,id from enrollments
-		 union all select i,gen_random_uuid() id from generate_series(2,10000) i`,
-			`insert into enrollments (id,kind,runtime_id,operator,thumbprint,launcher_credential_id,lease_expires_at)
+		for _, statement := range []struct{ name, sql string }{
+			{"hot_enrollments", `create table hot_enrollments with (autovacuum_enabled=false) as select 1 i,id from enrollments
+		 union all select i,gen_random_uuid() id from generate_series(2,10000) i`},
+			{"enrollments", `insert into enrollments (id,kind,runtime_id,operator,thumbprint,launcher_credential_id,lease_expires_at)
 		 select h.id,'session','hot-history-'||h.i,e.operator,h.id::text,e.launcher_credential_id,now()+interval '1 day'
-		 from hot_enrollments h cross join (select * from enrollments limit 1) e where h.i>1`,
-			`create table hot_history with (autovacuum_enabled=false) as select g.i,gen_random_uuid() request_id,gen_random_uuid() grant_id,h.id enrollment_id
-		 from generate_series(1,1000000) g(i) join hot_enrollments h on h.i=1+((g.i-1)%10000)`,
-			`insert into credential_requests (id,body,kind,approver,enrollment_id,expires_at,created_at)
+		 from hot_enrollments h cross join (select * from enrollments limit 1) e where h.i>1`},
+			{"hot_history", `create table hot_history with (autovacuum_enabled=false) as select g.i,gen_random_uuid() request_id,gen_random_uuid() grant_id,h.id enrollment_id
+		 from generate_series(1,1000000) g(i) join hot_enrollments h on h.i=1+((g.i-1)%10000)`},
+			{"credential_requests", `insert into credential_requests (id,body,kind,approver,enrollment_id,expires_at,created_at)
 		 select replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'historical','agent_secret',
 		 case when i%10=0 then (select approver from credential_requests limit 1) else 'history@example.com' end,
-		 enrollment_id,now()-interval '1 day',now()-interval '2 days' from hot_history`,
-			`insert into requests (id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at)
+		 enrollment_id,now()-interval '1 day',now()-interval '2 days' from hot_history`},
+			{"requests", `insert into requests (id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at)
 		 select request_id,enrollment_id,replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'hot-history','granted','v1',case when i%4=0 then 43200 else 900 end,
-		 case when i%4=0 then (select applied_at from broker_schema_migrations where version=13)-interval '1 hour' else now()-interval '1 day' end from hot_history`,
-			`insert into request_secrets (request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from hot_history`,
-			`insert into grants (id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
+		 case when i%4=0 then (select applied_at from broker_schema_migrations where version=13)-interval '1 hour' else now()-interval '1 day' end from hot_history`},
+			{"request_secrets", `insert into request_secrets (request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from hot_history`},
+			{"grants", `insert into grants (id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
 		 select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',
-		 case when i%2=0 then now() end,case when i%2=0 then 'broker' end from hot_history`,
-			`insert into bulk_fixture_affected(record_id)
-		 select replace(request_id::text,'-','')||replace(grant_id::text,'-','') from hot_history on conflict do nothing`,
+		 case when i%2=0 then now() end,case when i%2=0 then 'broker' end from hot_history`},
+			{"bulk_fixture_affected", `insert into bulk_fixture_affected(record_id)
+		 select replace(request_id::text,'-','')||replace(grant_id::text,'-','') from hot_history on conflict do nothing`},
 		} {
-			if _, err := tx.Exec(ctx, sql); err != nil {
+			if err := stages.Exec(statement.name, tx, statement.sql); err != nil {
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `with changed as (
+		return stages.Exec("expired_update", tx, `with changed as (
 			update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[]) returning record_id
 		) insert into bulk_fixture_affected(record_id) select record_id from changed on conflict do nothing`, expired)
-		return err
 	})
-	initReuseSeedSequence(t, ctx, m.Store.Pool)
-	seedReuseGroup(t, ctx, m.Store.Pool, holder, time.Now(), reuseSeedGroup{copies: 1, states: []string{"granted"}, lifetimes: []string{"900"}, nameSets: []string{"LIVE_A,LIVE_B"}, grantKinds: []string{"live,live_session"}})
-	seedReuseGroup(t, ctx, m.Store.Pool, holder, time.Now(), reuseSeedGroup{copies: 10000, states: []string{"granted"}, lifetimes: []string{"900"}, nameSets: []string{"HISTORY_KEY"}, grantKinds: []string{"expired"}})
+	if err := stages.Run("initReuseSeedSequence", func() error {
+		initReuseSeedSequence(t, ctx, m.Store.Pool)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stages.Run("seedReuseGroup_live", func() error {
+		seedReuseGroup(t, ctx, m.Store.Pool, holder, time.Now(), reuseSeedGroup{copies: 1, states: []string{"granted"}, lifetimes: []string{"900"}, nameSets: []string{"LIVE_A,LIVE_B"}, grantKinds: []string{"live,live_session"}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stages.Run("seedReuseGroup_history", func() error {
+		seedReuseGroup(t, ctx, m.Store.Pool, holder, time.Now(), reuseSeedGroup{copies: 10000, states: []string{"granted"}, lifetimes: []string{"900"}, nameSets: []string{"HISTORY_KEY"}, grantKinds: []string{"expired"}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	var grants, enrollments int
-	if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from grants),(select count(*) from enrollments)`).Scan(&grants, &enrollments); err != nil {
+	if err := stages.Run("counts", func() error {
+		return m.Store.Pool.QueryRow(ctx, `select (select count(*) from grants),(select count(*) from enrollments)`).Scan(&grants, &enrollments)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if grants < 1000000 || enrollments != 10000 {
 		t.Fatalf("corpus grants=%d enrollments=%d", grants, enrollments)
 	}
 	population := map[string]int{}
-	rows, err := m.Store.Pool.Query(ctx, `select coalesce(s.state,'none'), count(*) from credential_requests cr
+	if err := stages.Run("population", func() error {
+		rows, err := m.Store.Pool.Query(ctx, `select coalesce(s.state,'none'), count(*) from credential_requests cr
 		left join requests req on req.record_id=cr.id
 		cross join lateral (select `+recordStateSQL+` as state offset 0) s
 		where cr.approver=$1 group by 1`, login)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var state string
-		var count int
-		if err := rows.Scan(&state, &count); err != nil {
-			t.Fatal(err)
+		if err != nil {
+			return err
 		}
-		population[state] = count
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		for rows.Next() {
+			var state string
+			var count int
+			if err := rows.Scan(&state, &count); err != nil {
+				t.Fatal(err)
+			}
+			population[state] = count
+		}
+		rows.Close()
+		return rows.Err()
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if len(expired) != 41 || population["pending"] != 210 || population["expired"] != 41 || population["none"] != 100000 || len(population) != 3 {
 		t.Fatalf("approver population = %v with %d chosen expired; want 210 pending, 41 expired and 100000 decided historical records", population, len(expired))
 	}
-	if _, err := m.Store.Pool.Exec(ctx, `analyze grants,requests,request_secrets,enrollments,credential_requests,credential_request_events,credential_request_dismissals`); err != nil {
+	if err := stages.Run("analyze", func() error {
+		_, err := m.Store.Pool.Exec(ctx, `analyze grants,requests,request_secrets,enrollments,credential_requests,credential_request_events,credential_request_dismissals`)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return m, holder, login

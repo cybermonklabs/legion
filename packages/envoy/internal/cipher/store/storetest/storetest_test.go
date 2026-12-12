@@ -1,18 +1,101 @@
 package storetest
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // containerModule is the import prefix every testcontainers package shares.
 const containerModule = "github.com/testcontainers/testcontainers-go"
+
+type setupStageRecorder struct {
+	testing.TB
+	lines []string
+}
+
+func (r *setupStageRecorder) Logf(format string, args ...any) {
+	r.lines = append(r.lines, fmt.Sprintf(format, args...))
+}
+
+type setupStageExec func(context.Context, string, ...any) (pgconn.CommandTag, error)
+
+func (exec setupStageExec) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return exec(ctx, sql, args...)
+}
+
+func TestSetupStagesLogsCompletionAndSafeFailure(t *testing.T) {
+	t.Parallel()
+	recorder := &setupStageRecorder{TB: t}
+	stages := NewSetupStages(recorder, "contract")
+	exec := setupStageExec(func(context.Context, string, ...any) (pgconn.CommandTag, error) {
+		if len(recorder.lines) != 1 || !strings.Contains(recorder.lines[0], "event=start scope=contract seq=1 name=insert") {
+			t.Fatalf("start was not logged before execution: %v", recorder.lines)
+		}
+		return pgconn.NewCommandTag("INSERT 0 37"), nil
+	})
+	if err := stages.Exec("insert", exec, "insert into fixture values ($1)", "value"); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.lines) != 2 || !strings.Contains(recorder.lines[1], "event=done scope=contract seq=1 name=insert") ||
+		!strings.HasSuffix(recorder.lines[1], " rows=37 tag=INSERT 0 37") {
+		t.Fatalf("completion lost command tag or rows: %v", recorder.lines)
+	}
+	const marker = "private-stage-marker"
+	original := fmt.Errorf("%s: %w", marker, &pgconn.PgError{Code: "23505", Message: marker, Detail: marker})
+	exec = func(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+		if !strings.Contains(sql, marker) || len(args) != 1 || args[0] != marker {
+			t.Fatal("failure control did not receive private SQL and argument markers")
+		}
+		return pgconn.CommandTag{}, original
+	}
+	if err := stages.Exec("failure", exec, "select '"+marker+"', $1", marker); err != original {
+		t.Fatalf("returned error %p, want unchanged error %p", err, original)
+	}
+	if len(recorder.lines) != 4 || !strings.Contains(recorder.lines[2], "event=start scope=contract seq=2 name=failure") ||
+		!strings.Contains(recorder.lines[3], "event=failed scope=contract seq=2 name=failure") ||
+		!strings.HasSuffix(recorder.lines[3], " sqlstate=23505") ||
+		strings.Contains(recorder.lines[3], " rows=") || strings.Contains(recorder.lines[3], " tag=") {
+		t.Fatalf("failure did not log only safe metadata: %v", recorder.lines)
+	}
+	plain := errors.New(marker)
+	if err := stages.Run("plain_failure", func() error { return plain }); err != plain ||
+		!strings.HasSuffix(recorder.lines[len(recorder.lines)-1], " sqlstate=none") {
+		t.Fatalf("non-Postgres failure changed: %v", recorder.lines)
+	}
+	if err := stages.Run("timed", func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range recorder.lines {
+		if strings.Contains(line, marker) {
+			t.Fatalf("private data escaped into setup log: %s", line)
+		}
+		for _, field := range strings.Fields(line) {
+			if at, ok := strings.CutPrefix(field, "at="); ok {
+				if _, err := time.Parse(time.RFC3339Nano, at); err != nil || !strings.HasSuffix(at, "Z") {
+					t.Fatalf("timestamp is not UTC RFC3339Nano: %s", line)
+				}
+			}
+			if elapsed, ok := strings.CutPrefix(field, "elapsed="); ok {
+				if _, err := time.ParseDuration(elapsed); err != nil {
+					t.Fatalf("elapsed is not a duration: %s", line)
+				}
+			}
+		}
+	}
+	if done := recorder.lines[len(recorder.lines)-1]; strings.Contains(done, " rows=") || strings.Contains(done, " tag=") {
+		t.Fatalf("time-only completion has command metadata: %s", done)
+	}
+}
 
 // storetest links no testcontainers package. Every Postgres-backed broker test binary links this
 // package, ciphertest's and cmd/cipher's among them, and testcontainers' internal/core init

@@ -120,6 +120,16 @@ Four callers share this change: `TestReuseReadsWithinTheWholeCallAllowance`, `Te
 The small logical-envelope control uses the same early-prevention recipe.
 No production or shared-template setting changes.
 
+## What the fixture's setup stages log
+
+`storetest.BulkFixture`, `hotReadFixtureOn`, `newAccountingFixture` and `accountingObstructions` log each ordered setup operation through one helper, `storetest.SetupStages`.
+A line starts `setup_stage event=start`, then `event=done` or `event=failed`, with the fixed `scope` and `name` of the stage, a sequence number local to its fixture operation and a UTC timestamp.
+A done line adds the elapsed time and, for a SQL statement, the command tag and its row count; derivation reports the number of keys it was given beside the tag.
+A failed line adds the elapsed time and the SQLSTATE only.
+No line holds SQL text, a bound value or an error message, since those can carry fixture rows.
+A stage with a start line and no done or failed line was interrupted, and a run that holds one is incomplete.
+The helper changes no statement, order, transaction, bound or assertion: the tenfold history load that was one multi-statement `Exec` is now one `Exec` for each statement in the same transaction and the same order, and only placeholder numbers changed.
+
 ## What the no-index collection observer records
 
 The main cases loop is one collection; each later measurement-control subtest is another.
