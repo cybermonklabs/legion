@@ -37,7 +37,7 @@
 # back — jj is unusable inside a pane until this is worked around. A caller puts this directory on
 # the daemon's own PATH behind the daemon's launcher directory, which must lead it (legion_path),
 # so the daemon and every pane it spawns use it:
-# `PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux)")"`. PATH reaches
+# `PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux):$PATH")"`. PATH reaches
 # every pane, which inherits the daemon's own environment less the names Legion owns
 # (PaneEnvironment, packages/daemon/internal/runtime/tmux/environment.go). gh still needs this
 # directory too: resolveTools runs in the daemon's own process, under the same relocated HOME, and

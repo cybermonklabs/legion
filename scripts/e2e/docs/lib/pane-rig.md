@@ -46,7 +46,9 @@ Each item below names a function, then what it does.
 
 - `pane_rig_prerequisites`
 
-  the tools (`go`, `python3`, `tmux`, `psql`, `curl`), `LEGION_E2E_PG_DSN`, which it holds to a loopback server ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)), the tmux the daemon runs its panes under, and the nats-server.
+  the tools (`go`, `python3`, `jq`, `tmux`, `psql`, `curl`), `LEGION_E2E_PG_DSN`, which it holds to a loopback server ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)), and the tmux the daemon runs its panes under.
+  `jq` is `scripts/daemon-contract.sh`'s, which the gate's plugin manifests take the daemon API contract from; the rig reads its own JSON with Python.
+  The nats-server is `pane_rig_services`' to find or build.
   Every input of the caller's that the run refuses, it refuses here
 
 - `pane_rig_build`
@@ -55,7 +57,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_services`
 
-  starts this run's nats-server on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
+  finds the host's nats-server or builds the pinned version with `go run`, starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
 
 - `pane_rig_daemon [PANE_USER]`
 
@@ -88,7 +90,7 @@ Each item below names a function, then what it does.
 - `pane_rig_teardown STATUS`
 
   what the `EXIT` trap runs, which never fails, since a teardown that did would hide the condition that failed:
-  the daemon by the pid the run started it with (SIGTERM, then SIGKILL 20 s later), the daemon's private tmux server and the outer one by their sockets, the port keeper, the nats-server by its process group, and the run's own database dropped.
+  the daemon by its recorded pid and start time (SIGTERM, then SIGKILL only if that same process still runs after the 20-second grace), the daemon's private tmux server and the outer one by their sockets, the port keeper, the nats-server by its process group, and the run's own database dropped.
   Nothing else on the box is signalled, and the work directory of a run that did not pass is kept and named
 
 - `pane_rig_hostile ISSUE`, `pane_rig_hostile_act WORD` and `pane_rig_hostile_said ISSUE NAME`
@@ -98,4 +100,5 @@ Each item below names a function, then what it does.
 
 - `pane_rig_listed`, `pane_rig_stop_daemon`, `pane_rig_start_daemon`, `pane_rig_launch_daemon` and `pane_rig_config_check`
 
-  every claim the daemon serves, bounded to a minute; the stop and start of the run's daemon over the same state directory, database and nats-server, and that start with no wait for the daemon to answer, for a caller that reads the boot while it runs; and `legion config check` as the daemon's user on the run's `legion.yaml`
+  every claim the daemon serves, bounded to a minute; the stop and start of the run's daemon over the same state directory, database and nats-server, and that start with no wait for the daemon to answer, for a caller that reads the boot while it runs; and `legion config check` as the daemon's user on the run's `legion.yaml`.
+  Each start records the daemon's start time with the pid tmux names for it, and the stop and the teardown send each signal through `freeze_if` held to that start and wait on `proc_start`, so a daemon that has ended, or a process that took its pid since, gets no signal

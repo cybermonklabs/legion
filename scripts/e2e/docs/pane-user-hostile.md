@@ -10,3 +10,11 @@
   with the stub's loop started again and forty clones of its own made below `repos/github.com`, a start of the daemon whose credential fix-up's helper the stub stops with SIGSTOP answers no `/healthz` while the helper stands stopped, serves no sooner than the fix-up's own deadline of two minutes and within that deadline, the end of the helper and 58 s for the rest of the boot, logs one warning naming the `configure-credential` op and that deadline, and leaves no process of the pane user's stopped;
   and a start whose boot probe's helper the stub kills logs one warning naming the op it killed and serves, a launch while the stub still kills is refused, its start failure naming the probe's reason, and the launch's next try, the stub's kills over, runs the probe again and starts its pane, the run's `launch_failure_limit` being 10 so that the kills fail no claim.
   Throwaway container only
+
+It mounts the checkout read-only: [`lib/pane-user-box.sh`](./lib/pane-user-box.md#libpane-user-boxsh) builds `legion` from a disposable checkout of the same HEAD and working files, so no mode, owner or git and jj file of the checkout changes.
+A provisioning that fails ends on `pane-user-hostile: FAIL …` after the last 80 lines of each of its logs, which the container's own output keeps.
+Each stop and start of the daemon holds its signals and its wait for the exit to the start time the daemon's pid had at its launch.
+
+```sh
+docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-hostile.sh
+```

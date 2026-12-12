@@ -259,6 +259,52 @@ process_environ() {
   { mapfile -d '' -t _environ <"/proc/$1/environ"; } 2>/dev/null && [ "${#_environ[@]}" -gt 0 ]
 }
 
+# env_of PID NAME prints every value PID's environment gives NAME, one a line, and env_has PID NAME
+# succeeds when the environment names NAME, an empty value (`NAME=`) included. Each reads the whole
+# NUL-delimited /proc/PID/environ in this shell (process_environ), with no pipe between the read
+# and the check: a `tr | grep -q` stops reading at its match, and pipefail then reads tr's SIGPIPE
+# as absent. Each fails with 1 when the environment holds no NAME, and with 2 when it cannot be
+# read or is empty (the process has gone), which is never the same as a clean one, so a check that
+# a variable is absent holds only on status 1. Each turns xtrace off for itself (`local -`), so a
+# run under `bash -x` writes none of the environment's values into its transcript.
+env_of() {
+  local - entry found=1
+  local -a entries=()
+  set +x
+  process_environ "$1" entries || return 2
+  for entry in "${entries[@]}"; do
+    case $entry in
+      "$2="*) printf '%s\n' "${entry#*=}"; found=0 ;;
+    esac
+  done
+  return "$found"
+}
+env_has() {
+  local - entry
+  local -a entries=()
+  set +x
+  process_environ "$1" entries || return 2
+  for entry in "${entries[@]}"; do
+    case $entry in "$2="*) return 0 ;; esac
+  done
+  return 1
+}
+
+# environ_laid_out PID succeeds once PID's environment holds a variable, and fails with 2 until
+# then. Linux names the program an exec starts (/proc/PID/exe) before it lays out that program's
+# arguments and environment, and /proc/PID/environ reads nothing until the environment's end is
+# set (fs/binfmt_elf.c, fs/proc/base.c), so a caller that found PID by the program it runs waits
+# on this before it reads PID's environment: in that window env_of and env_has answer 2 for a
+# process that will run with a full environment. It fails too for a process that has gone and for
+# one started with an empty environment, which no wait makes readable, and turns xtrace off for
+# itself as env_of does.
+environ_laid_out() {
+  local -
+  local -a entries=()
+  set +x
+  process_environ "$1" entries || return 2
+}
+
 # incarnation_pid INCARNATION prints the pid of the tmux runtime's incarnation `<pid>:<start ticks>`
 # (a claim's .locator.incarnation, packages/daemon/internal/runtime/tmux/tmux.go) while that pid is
 # still the process that started at those ticks (proc_start), and fails otherwise: a malformed
@@ -1161,8 +1207,8 @@ proc_describe() {
 
 # launched PID EXE… prints the one process below PID, in the process tree PID started, that runs
 # one of the EXEs by the kernel's record (/proc/<pid>/exe), whatever name it was called by: below a
-# pane, past the `sh -c` that runs its command as a child, the `legion worker-shim` and the `mise x`
-# that execs, down to the agent. The walk goes below no process that runs an EXE, so the agent's own
+# pane whose shell execs `legion worker-shim`, past that shim and any `mise x` that execs,
+# down to the agent. The walk goes below no process that runs an EXE, so the agent's own
 # children (its daemon broker, its tools, an Oh My Pi a Claude Code runs) are none of it, and it
 # passes every other process on the way, among them a helper a shim runs beside its agent
 # (agent-secrets' keygen and renew, internal/shim/agentsecrets.go), which a walk that took only
@@ -1277,8 +1323,8 @@ child_of() {
 
 # child_running PID EXE prints the one child of PID itself, not a process further down, that runs
 # EXE by the kernel's record (native_program), and fails naming PID's children and what each runs
-# when none or more than one does: a pane's `legion worker-shim` is its process's child that runs
-# the run's legion, and a Claude Code pane's `legion claude-bridge` is that shim's.
+# when none or more than one does: a Claude Code pane's `legion claude-bridge` is the child
+# of the `legion worker-shim` the pane's shell exec'd.
 child_running() {
   local want child seen
   local -a hits=() walked=()

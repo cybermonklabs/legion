@@ -99,6 +99,9 @@ The checks:
   The issue returns to testing at review round 0 on the completion's new Dispatch record and a new commit, which the implement App authored and committed, which is the tip of `legion/<issue>` on `sjawhar/legion-smoke`, and whose copy of the file ends with the correction's line.
 
 - `every-launch-endpoint-checked`: every pane the daemon launched, Oh My Pi or Claude Code, was checked by the watcher before it registered.
+  Agent discovery validates the claim's full incarnation (`pid:start ticks`), executable and `worker-shim` subcommand before following the pane's tree, then checks that incarnation again afterwards.
+  The pane's shell execs the worker-shim: the recorded pane process is the shim itself, with an optional Claude bridge below it, not a shell parent of the shim.
+  The bridge's executable and ordered arguments and the actual agent's executable are still checked; an Oh My Pi that Claude Code starts as a tool is not the pane's agent.
   The watcher reads an agent's environment once, NUL-delimited;
   an environment it cannot read is not checked, never clean, and is recorded with why in the evidence's `pane-endpoints-unchecked.txt`, which this check's failure names.
 

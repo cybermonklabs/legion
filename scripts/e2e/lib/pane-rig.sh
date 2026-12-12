@@ -25,7 +25,7 @@
 #   pane_rig_setup LABEL SLUG EVIDENCE   the work and evidence directories, the layout the daemon
 #                                        and its panes read, the transcript and the EXIT trap
 #                                        that prints the run's last line
-#   pane_rig_prerequisites               the tools, LEGION_E2E_PG_DSN, tmux and the nats-server
+#   pane_rig_prerequisites               the tools, LEGION_E2E_PG_DSN and tmux
 #   pane_rig_build                       `legion`, built from the checkout or named by the caller
 #   pane_rig_services                    the nats-server and the run's own database
 #   pane_rig_daemon [PANE_USER]          the stub, legion.yaml, the outer tmux server, `legion start`
@@ -48,7 +48,7 @@
 #                                        or below the shared clones, from then on
 #   pane_rig_hostile_said ISSUE NAME     a record that stub wrote of what it did, one JSON document
 #   pane_rig_listed                      every claim the daemon serves, or a failure within a minute
-#   pane_rig_stop_daemon                 the daemon's stop, SIGTERM by the pid the run started it with
+#   pane_rig_stop_daemon                 the daemon's stop, held to its recorded pid and start
 #   pane_rig_start_daemon                the daemon's start again, on the same legion.yaml and state
 #   pane_rig_launch_daemon               that start, with no wait for the daemon to answer
 #   pane_rig_config_check                `legion config check` in the daemon's own environment
@@ -63,9 +63,10 @@
 # pane_rig_print_logs, which prints the end of each of the run's logs when the run does not pass;
 # and pane_rig_keep_pgpassword_out, which gives the daemon no PGPASSWORD.
 #
-# Everything the run starts is its own, and is ended by the pid it was started with or the socket
-# it was made on (pane_rig_teardown): the daemon, its private tmux server, the outer tmux server,
-# the nats-server, the port keeper and the run's database. Nothing else on the box is signalled.
+# Everything the run starts is its own, and is ended by the pid and start it was started with, or
+# the socket it was made on (pane_rig_teardown): the daemon, its private tmux server, the outer
+# tmux server, the nats-server, the port keeper and the run's database. Nothing else on the box is
+# signalled.
 
 # What the EXIT trap reads after the run's last statement, so every value it names exists whatever
 # step the run stopped at.
@@ -81,6 +82,7 @@ timeout_hook=''
 # What the run starts, each ended by that exact pid or socket. The nats-server and the port keeper
 # are lib/rig.sh's own (natsd_pid and daemon_keeper_pid, set by start_process).
 daemon_pid=''
+daemon_start=''
 daemon_socket=''
 outer_socket=''
 database=''
@@ -276,17 +278,20 @@ pane_rig_cleanup() {
 # names it. It never fails: a teardown that did would hide the condition that failed.
 pane_rig_teardown() {
   local i
-  if [ -n "$daemon_pid" ]; then
-    # The daemon by the pid this run started it with, never through `legion stop`: that command
-    # finds a daemon through the legions registry under the daemon's own XDG state home, which is
-    # the daemon's and not this shell's. A SIGTERM is the stop a service manager sends, and the
-    # daemon ends its panes and its private tmux server on it.
-    kill -TERM "$daemon_pid" 2>/dev/null || true
+  if [ -n "$daemon_pid" ] && [ -n "$daemon_start" ] && [ "$daemon_start" != gone ]; then
+    # The daemon by the pid and start this run recorded at its launch, never through `legion
+    # stop`: that command finds a daemon through the legions registry under the daemon's own XDG
+    # state home, which is the daemon's and not this shell's. A SIGTERM is the stop a service
+    # manager sends, and the daemon ends its panes and its private tmux server on it. Each signal
+    # goes through freeze_if held to that start, so a process that took the pid since gets none,
+    # and the SIGKILL goes only to that process still running after the 20 s grace.
+    freeze_if "$daemon_pid" "$daemon_start" TERM || true
     for ((i = 0; i < 100; i++)); do
-      kill -0 "$daemon_pid" 2>/dev/null || break
+      pane_rig_exited "$daemon_pid" "$daemon_start" && break
       sleep 0.2
     done
-    kill -KILL "$daemon_pid" 2>/dev/null || true
+    pane_rig_exited "$daemon_pid" "$daemon_start" ||
+      freeze_if "$daemon_pid" "$daemon_start" KILL || true
   fi
   # Each tmux server by its own socket: the daemon's private one, which a daemon that died leaves
   # behind with its panes, and the outer one the daemon ran in.
@@ -317,12 +322,13 @@ pane_rig_teardown() {
 }
 
 # pane_rig_prerequisites reads what the run needs before it builds or starts anything: the tools,
-# the PostgreSQL server the caller named, the tmux the daemon runs its panes under, and the
-# nats-server. Every input of the caller's that the run refuses, it refuses here (exit 2).
+# jq among them for scripts/daemon-contract.sh, the PostgreSQL server the caller named and the tmux
+# the daemon runs its panes under; the nats-server is pane_rig_services' to find or build. Every
+# input of the caller's that the run refuses, it refuses here (exit 2).
 pane_rig_prerequisites() {
   local tool pg_host
   begin prerequisites
-  for tool in go python3 tmux psql curl; do
+  for tool in go python3 jq tmux psql curl; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
   [ -n "${LEGION_E2E_PG_DSN:+set}" ] ||
@@ -512,24 +518,28 @@ pane_rig_launch_daemon() {
     fail "the outer tmux server did not start the daemon's session"
   daemon_pid=$(TMUX_TMPDIR=$outer_tmpdir tmux -L "$outer_socket" display-message -p -t daemon '#{pane_pid}') ||
     fail "the outer tmux server names no process for the daemon's session"
+  record_start "$daemon_pid" || started_at[$daemon_pid]=gone
+  daemon_start=${started_at[$daemon_pid]}
   note "the daemon is pid $daemon_pid in the outer tmux server $outer_socket, so it holds a TMUX of its own"
 }
 
-# pane_rig_stop_daemon stops the daemon by the pid this run started it with, with the SIGTERM a
+# pane_rig_stop_daemon stops the daemon by its recorded pid and start, with the SIGTERM a
 # service manager stops one with, waits for it to exit, and ends the outer tmux server it ran in.
 # It ends nothing else: what the daemon's stop leaves of its panes and its private tmux server is
 # what the next pane_rig_start_daemon boots over.
 pane_rig_stop_daemon() {
-  kill -TERM "$daemon_pid" || fail "the daemon, pid $daemon_pid, could not be sent SIGTERM"
-  until_true 120 "the daemon, pid $daemon_pid, to exit on SIGTERM" pane_rig_exited "$daemon_pid"
+  freeze_if "$daemon_pid" "$daemon_start" TERM ||
+    fail "the daemon, pid $daemon_pid at start $daemon_start, could not be sent SIGTERM"
+  until_true 120 "the daemon, pid $daemon_pid, to exit on SIGTERM" pane_rig_exited "$daemon_pid" "$daemon_start"
   note "the daemon, pid $daemon_pid, exited on SIGTERM"
   daemon_pid=''
+  daemon_start=''
   TMUX_TMPDIR=$outer_tmpdir tmux -L "$outer_socket" kill-server >/dev/null 2>&1 || true
 }
 
-# pane_rig_exited PID succeeds once no process of this user's runs at PID. The daemon is this
-# user's own process, so a signal that cannot reach it says it is gone.
-pane_rig_exited() { ! kill -0 "$1" 2>/dev/null; }
+# pane_rig_exited PID START succeeds once the process recorded at PID with START has ended,
+# including when another process has taken its pid.
+pane_rig_exited() { [ "$(proc_start "$1")" != "$2" ]; }
 
 # pane_rig_config_check runs `legion config check` on this run's legion.yaml in the daemon's own
 # environment (pane_rig_daemon_environment, with the TMUX_TMPDIR held-port.py gives the daemon),

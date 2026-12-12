@@ -8,3 +8,10 @@
   each stub runs as the pane user with that user's `HOME`, `USER` and `LOGNAME`, every read of a key of the daemon's and of `/proc/<daemon pid>/environ` is refused Permission denied, every file its own launch gave it is read, its shim's hello reached the worker stream socket, `legion claims stop` of the first ends it through the daemon's shutdown frame and of the second through `kill-pane` after the stop grace, and once the tree is closed `ps -u <pane user>` lists nothing;
   last, the six Go rows that need a real second user and a real sudo, each of which must print `--- PASS`: `TestRealTmuxAPaneUnderThePaneUser`, `TestRealBootProbeThroughTheSudoRule`, `TestTheRealSwitchRoundTripsEachOpWithTheHost`, `TestTheRealSwitchEndsAHelperThatWillNotStop`, `TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails`, where the end of a helper that stopped fails too and the daemon still continues, kills and reaps the sudo it started for that helper, and `TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline`, where the helper waits for the lock of a shared clone that another process holds only until the act's deadline.
   Throwaway container only
+
+It mounts the checkout read-only: [`lib/pane-user-box.sh`](./lib/pane-user-box.md#libpane-user-boxsh) builds `legion` and runs the six Go rows from a disposable checkout of the same HEAD and working files, so no mode, owner or git and jj file of the checkout changes, and [`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh) still holds the binary to that source's revision and modified flag.
+Each Go row is held to its own top-level `--- PASS` line ([`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh)), so a row that skipped or matched no test fails.
+
+```sh
+docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-sudo.sh
+```

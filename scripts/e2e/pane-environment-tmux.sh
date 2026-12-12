@@ -26,7 +26,7 @@
 # stub Oh My Pi the shim launched under it. Each condition is printed as it was observed, and the
 # first one that does not hold ends the run non-zero, naming it.
 #
-# Run it from a checkout on a Linux host with go, python3, tmux, psql, curl, jj and git (the
+# Run it from a checkout on a Linux host with go, python3, jq, tmux, psql, curl, jj and git (the
 # daemon's boot refuses to start without jj and git), as
 #   LEGION_E2E_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database> \
 #     bash scripts/e2e/pane-environment-tmux.sh
@@ -55,8 +55,12 @@ value=''
 read_value() {
   local read=0 values
   values=$(env_of "$1" "$2") || read=$?
-  [ "$read" = 0 ] || fail "the environment of the $3 (pid $1) could not be read, so this proof read nothing of it"
-  [ -n "$values" ] || fail "the $3 holds no $2"
+  case $read in
+    0) ;;
+    1) fail "the $3 holds no $2" ;;
+    *) fail "the environment of the $3 (pid $1) could not be read, so this proof read nothing of it" ;;
+  esac
+  [ -n "$values" ] || fail "the $3 holds $2 with an empty value"
   value=${values%%$'\n'*}
 }
 
@@ -71,9 +75,6 @@ holds_no() {
     *) fail "the environment of the $3 (pid $1) could not be read, so this proof read nothing of it" ;;
   esac
 }
-
-# gone PID succeeds once there is no process at PID, which is the bounded wait a stop is read by.
-gone() { ! kill -0 "$1" 2>/dev/null; }
 
 # socket_of TMUX is the tmux server a TMUX value names: the socket's path, which is its first
 # field, named by the file it is.
@@ -144,6 +145,8 @@ until_true 120 "the daemon to record the pane the claim $token runs in" pane_rig
 pane_pid=$(pane_rig_pane_pid "$token") ||
   fail "the pane of the claim $token is no longer the process the daemon recorded"
 note "the pane of $token is pid $pane_pid, window $(pane_rig_at "$(pane_rig_claim "$token")" locator.tmux.pane)"
+pane_start=$(proc_start "$pane_pid")
+[ -n "$pane_start" ] || fail "the pane of the claim $token ended before its start could be read"
 until_true 120 "the pane's stub Oh My Pi to write its report" pane_rig_report "$token"
 report=$(pane_rig_report "$token") || fail "the pane's stub wrote no report"
 printf '%s\n' "$report" >"$evidence/answers/pane-report.json"
@@ -165,7 +168,7 @@ begin the-pane-is-ended
 # The one pane is the tree's root, which ends when its tree closes: a root claim is no claim to
 # stop, and this tree is backed by no workflow issue, so the operator's close is what ends it.
 pane_rig_close "$token"
-until_true 60 "the pane of the claim $token to be gone" gone "$pane_pid"
+until_true 60 "the pane of the claim $token to be gone" pane_rig_exited "$pane_pid" "$pane_start"
 observed "the close of the tree whose root is $token ended the pane's process $pane_pid"
 pass
 

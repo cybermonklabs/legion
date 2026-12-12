@@ -15,7 +15,9 @@
 #     as that user, installed as that user's own, as an operator installs a pane user's plugins;
 #   - the sudo rule, `<daemon user> ALL=(<pane user>) NOPASSWD:SETENV: <legion> worker-shim *`, in
 #     a file of /etc/sudoers.d that `visudo -c` accepts;
-#   - `legion` built where both users can run it, at the path that rule names;
+#   - `legion` built where both users can run it, at the path that rule names, from a disposable
+#     copy of the checkout made inside the container, which the run builds and tests in place of
+#     the checkout itself, so nothing of a host's bind-mounted checkout changes;
 #   - the daemon's keys as an operator writes them, each the daemon user's and 0600: the
 #     legion.yaml that holds `postgres_dsn`, the operator bearer's file, a NATS seed of the
 #     daemon's own, `~/.pgpass` and `~/.postgresql/postgresql.key`.
@@ -55,15 +57,22 @@ pane_home=''
 pgpass=''
 client_key=''
 nats_seed=''
+# The checkout the entry script ran from, which the run only reads: provisioning builds and tests
+# a disposable copy of it (pane_user_box_provision), and root names that copy from then on.
+pane_user_box_source=''
 
 # pane_user_box_provision SLUG EVIDENCE does everything a proof of this box needs root for but
 # becoming the daemon user: it runs apt, writes /etc/sudoers.d and makes accounts, so it refuses a
 # box that is not a container this run may spend. EVIDENCE is the directory the run keeps its
 # evidence in, a fresh one under /tmp named for SLUG when it is empty, and is `evidence` from here
-# on. It begins the provisioning check, and its caller ends it (pass), so a caller that needs more
-# of root makes that part of the same check.
+# on. It names the run's last line and turns on the printing of each log's end first, so a box that
+# fails to provision still ends on `<SLUG>: FAIL …` with the end of each log in the container's own
+# output. It begins the provisioning check, and its caller ends it (pass), so a caller that needs
+# more of root makes that part of the same check.
 pane_user_box_provision() {
-  local slug=$1 version password sql ancestor daemon_account_home
+  local slug=$1 version password sql ancestor daemon_account_home source_head file
+  pane_rig_label=$slug
+  pane_rig_print_logs=1
   begin provisioning
   [ "$(id -u)" = 0 ] ||
     refuse "this proof provisions a whole box — Unix accounts, a sudo rule, a PostgreSQL cluster — so it runs as root in a throwaway container and nowhere else"
@@ -71,12 +80,53 @@ pane_user_box_provision() {
   mkdir -p "$evidence/logs"
   note "the run's evidence is $evidence"
 
+  # The build and the Go rows run from a disposable checkout under /tmp, never from the checkout
+  # the script was run from, which may be the host's own bind-mounted one: no mode, owner, index
+  # or .git and .jj file of it is changed, and the documented `docker run` mounts it read-only.
+  # The copy is a git repository of its own at the source's HEAD (git's view of a jj working copy
+  # is its parent), holding every file the source tracks and every untracked file git does not
+  # ignore, as they stand now, and no file it deletes, so the Go toolchain stamps the build with
+  # the source's revision and whether it was modified (vcs.revision, vcs.modified), and
+  # lib/built-from.sh prints that revision and the working tree's diff. It copies none of the
+  # source's git configuration or hooks. git refuses a repository another user owns, which the
+  # source is when the host's user owns the mount and the copy is once given to the daemon user,
+  # so each is named safe for this throwaway box before git reads it.
+  pane_user_box_source=$root
+  git config --system --add safe.directory "$pane_user_box_source" ||
+    fail "the source checkout could not be named a safe directory for git"
+  source_head=$(GIT_OPTIONAL_LOCKS=0 git -C "$pane_user_box_source" rev-parse HEAD) ||
+    fail "the source checkout has no git HEAD to stamp the build with"
+  root=$(mktemp -d "/tmp/$slug-checkout.XXXXXXXX")
+  (
+    git init -q "$root" &&
+      git -C "$root" -c protocol.file.allow=always fetch -q --depth=1 --no-tags "$pane_user_box_source" "$source_head" &&
+      git -C "$root" update-ref --no-deref HEAD "$source_head" &&
+      git -C "$root" read-tree "$source_head"
+  ) >>"$evidence/logs/checkout.log" 2>&1 ||
+    fail "the disposable checkout could not read the source commit; see $evidence/logs/checkout.log"
+  GIT_OPTIONAL_LOCKS=0 git -C "$pane_user_box_source" ls-files -z --cached --others --exclude-standard --deduplicate \
+    >"$evidence/source-files" 2>>"$evidence/logs/checkout.log" ||
+    fail "the source working files could not be listed; see $evidence/logs/checkout.log"
+  # Deleted paths stay absent in the copy. NUL delimiters keep every existing path whole.
+  while IFS= read -r -d '' file; do
+    if [ -e "$pane_user_box_source/$file" ] || [ -L "$pane_user_box_source/$file" ]; then
+      printf '%s\0' "$file"
+    fi
+  done <"$evidence/source-files" >"$evidence/checkout-files"
+  tar -C "$pane_user_box_source" -cf - --null --verbatim-files-from -T "$evidence/checkout-files" \
+    2>>"$evidence/logs/checkout.log" | tar -C "$root" -xf - 2>>"$evidence/logs/checkout.log" ||
+    fail "the source working files could not be copied; see $evidence/logs/checkout.log"
+  rm -f "$evidence/source-files" "$evidence/checkout-files"
+  git config --system --add safe.directory "$root" ||
+    fail "the disposable checkout could not be named a safe directory for git"
+  note "the source is $pane_user_box_source at git HEAD $source_head; the build and tests use its working files in $root"
+
   export DEBIAN_FRONTEND=noninteractive
   apt-get update >>"$evidence/logs/apt.log" 2>&1 || fail "apt-get update failed; see $evidence/logs/apt.log"
   # tmux, which the daemon supervises its panes under; sudo, which a pane switches user through;
   # PostgreSQL, the daemon's store, with the client the run makes its own database with; python3,
   # which the rig's helpers run, with the YAML reader .github/scripts/ci-tools.sh reads its
-  # manifest with; jq, which scripts/daemon-contract.sh and the rig read JSON with; curl, which
+  # manifest with; jq, which scripts/daemon-contract.sh reads contract JSON with; curl, which
   # reads the daemon's health and fetches the tools a caller installs; procps, for the `ps` that
   # reads whether the pane user has a process left; and gh, the real one a boot resolves where its
   # configuration names a project (resolveTools, which refuses a gh that is a script):
@@ -123,6 +173,16 @@ EOF
     fail "the daemon user $daemon_user was not put in the pane user's group $pane_group"
   note "the daemon user is $(id "$daemon_user"), and the pane user $(id "$pane_account")"
 
+  # The daemon user owns the disposable checkout, so its run's git and go read and refresh it as
+  # its own, and every user reads it, the pane user's Go rows among them. Nothing of it is the
+  # source's: the source is only read. Each directory above it must let both users walk through.
+  chown -hR "$daemon_user" "$root" || fail "the disposable checkout could not be given to the daemon user"
+  for ancestor in $(pane_user_box_ancestors_of "$root"); do
+    sudo -n -u "$daemon_user" test -x "$ancestor" && sudo -n -u "$pane_account" test -x "$ancestor" ||
+      fail "$ancestor, above the disposable checkout, does not let the daemon user and the pane user walk through"
+  done
+  chmod -R a+rX "$root" || fail "the disposable checkout could not be made readable to the pane user"
+
   # The pane user's own Oh My Pi profile, where the boot gate reads the plugins as that user: an
   # operator installs a pane user's plugins as that user, so the profile is that user's to write,
   # as every pane's is (docs/deployment.md, "Running panes as their own user"). This run stands
@@ -162,7 +222,7 @@ EOF
   go -C "$root/packages/daemon" build -o "$legion_binary" ./cmd/legion >>"$evidence/logs/build.log" 2>&1 ||
     fail "packages/daemon/cmd/legion did not build; see $evidence/logs/build.log"
   chmod 0755 "$legion_binary"
-  note "legion is $legion_binary, built from this checkout"
+  note "legion is $legion_binary, built from the disposable checkout $root"
 
   # The rule as docs/deployment.md tells an operator to write it: this daemon user alone, as the
   # pane user alone, for this binary's worker-shim alone, with no password asked and with the
@@ -175,28 +235,24 @@ EOF
     fail "visudo -c refused the rule in $sudoers_file; see $evidence/logs/sudoers.log"
   note "the sudo rule is: $(cat "$sudoers_file")"
   note "visudo -c accepts it: $(tail -n 1 "$evidence/logs/sudoers.log")"
-
-  # The daemon user reads the checkout, to build from it and to run the Go rows, so the way down
-  # to it is opened and what it holds is made readable. Nothing of it is made writable.
-  for ancestor in $(pane_user_box_ancestors_of "$root"); do
-    chmod a+x "$ancestor" || fail "$ancestor could not be opened for the daemon user to walk through"
-  done
-  chmod -R a+rX "$root" || fail "the checkout could not be made readable to the daemon user"
-  # git refuses a repository another user owns ("dubious ownership") to every command the daemon
-  # user's run makes in it (lib/built-from.sh reads the head it builds from), so the checkout is
-  # named safe for every user of this throwaway box.
-  git config --system --add safe.directory "$root" || fail "the checkout could not be named a safe directory for git"
 }
 
 # pane_user_box_become_the_daemon_user SCRIPT NAME=VALUE… gives the evidence directory to the daemon
-# user, ends the provisioning check, and runs SCRIPT again as that user, with PATH, the names given
-# and LEGION_E2E_PG_DSN, which names the cluster's database of that user's own; every other name of
+# user, ends the provisioning check, and runs SCRIPT again as that user, from the disposable
+# checkout (SCRIPT's own path below it, and the directory the run starts in, which the daemon user
+# owns where the source mount may let it read nothing), with PATH, the names given and
+# LEGION_E2E_PG_DSN, which names the cluster's database of that user's own; every other name of
 # root's environment is left behind. It execs, so the process keeps no privilege of root's and the
 # run has one last line, which is that run's.
 pane_user_box_become_the_daemon_user() {
   local script=$1
   shift
+  case $script in
+    "$pane_user_box_source"/*) script=$root/${script#"$pane_user_box_source"/} ;;
+    *) fail "$script is not below the checkout $pane_user_box_source, so it has no copy in the disposable checkout $root" ;;
+  esac
   chown -R "$daemon_user" "$evidence" || fail "the evidence directory could not be given to the daemon user"
+  cd "$root" || fail "the disposable checkout $root could not be entered"
   pass
   exec sudo -n -u "$daemon_user" -H env \
     PATH="$PATH" \
@@ -282,24 +338,14 @@ pane_user_box_keys() {
 pane_user_box_nats_seed() {
   python3 -c '
 import base64
+import binascii
 import os
 import struct
-
-
-def crc16(data):
-    """The CRC-16 nkeys appends to a seed (CCITT, polynomial 0x1021, starting at zero)."""
-    crc = 0
-    for byte in data:
-        crc ^= byte << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
-    return crc
-
 
 # The two prefix bytes of a user seed: the seed prefix (18 << 3) carrying the top bits of the user
 # prefix (20 << 3), and what is left of that prefix in the next byte.
 raw = bytes([(18 << 3) | ((20 << 3) >> 5), ((20 << 3) & 31) << 3]) + os.urandom(32)
-print(base64.b32encode(raw + struct.pack("<H", crc16(raw))).decode().rstrip("="))'
+print(base64.b32encode(raw + struct.pack("<H", binascii.crc_hqx(raw, 0))).decode().rstrip("="))'
 }
 
 # pane_user_box_gone PID TICKS succeeds once no process runs at PID with the start TICKS, which is

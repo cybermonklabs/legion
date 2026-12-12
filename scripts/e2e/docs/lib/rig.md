@@ -125,7 +125,7 @@ Each item below names a function, then what it does.
   it refuses, naming both reasons, where no `NAME` on `PATH` is the program itself either.
   mise pins no `NAME` where `mise which NAME` fails saying `NAME is not a mise bin` and `mise ls --current --missing` names no pin mise has not installed, since mise says the same words for a pin it has not installed.
   Every other failure of `mise which NAME`, as under a config mise does not trust or cannot read, and a pin not installed each stop the run, naming `NAME` and mise's own words, with no link made, so a host whose mise pins `NAME` never takes another `NAME`; mise's stderr never reaches a link, whose target is what mise prints on stdout.
-  A tmux daemon's own PATH must lead with its launcher directory, `<state_dir>/bin` (`legion_path`, `tmux.CheckLauncherFirst`), so this directory goes behind that one and ahead of the machine's own:
+  A tmux daemon's own PATH must lead with its launcher directory, `<state_dir>/bin` (`legion_path`, `tmux.CheckLauncherFirst`), so this directory goes behind that one and ahead of the rest of the caller's PATH, which stays (`PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux):$PATH")"`):
   Stage 1 adds `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise;
   the Claude Code backend proof adds `real_bin_path "$work/realbin" gh jj tmux bun` behind its launcher directory
 
@@ -134,3 +134,4 @@ Each item below names a function, then what it does.
   prints the PATH a daemon whose `state_dir` is STATE_DIR starts under: its launcher directory, `STATE_DIR/bin`, and then PATH, the caller's own `$PATH` where it names none.
   A tmux daemon's boot and `legion config check` both refuse a PATH that does not lead with that directory (`tmux.CheckLauncherFirst`), since every pane's gh, git and jj are the wrappers the daemon writes there and an agent finds them on PATH, and a `runtime.tmux.pane_env` PATH is held to the same rule.
   It makes no directory: the daemon writes its own at its first boot.
+  The operator walkthrough recorder (`docs/site/media/walkthroughs/legion-operator/record-casts.sh`) starts its daemon under it, with its own tools behind the launcher directory, and names `LEGION_E2E_RUN` and the panes' XDG directories in its `runtime.tmux.pane_env`.

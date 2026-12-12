@@ -55,11 +55,13 @@
 # lock of a shared clone that another process holds only until the act's deadline.
 #
 # Run it as root in a throwaway Linux container with Go and this checkout, from the checkout's
-# root. It makes Unix accounts, writes /etc/sudoers.d and starts a PostgreSQL cluster, so it is
-# for a container that is thrown away after it, and for no shared box. The image is Debian 13's:
-# the round-trip row runs jj, which needs git 2.42 or later, and Debian 12 ships git 2.39.
+# root, mounted read-only: the run builds and tests a disposable copy of it inside the container
+# (lib/pane-user-box.sh), so nothing of the checkout itself changes. It makes Unix accounts, writes
+# /etc/sudoers.d and starts a PostgreSQL cluster, so it is for a container that is thrown away after
+# it, and for no shared box. The image is Debian 13's: the round-trip row runs jj, which needs git
+# 2.42 or later, and Debian 12 ships git 2.39.
 #
-#   docker run --rm -v "$PWD:/legion" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-sudo.sh
+#   docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-sudo.sh
 #
 # It takes no secret and names no cluster, namespace, bucket or other private infrastructure, and
 # it reaches Debian's package archive, the Go module proxy and the GitHub Container Registry copy
@@ -78,6 +80,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 # the daemon's keys, at pgpass, client_key and nats_seed (pane_user_box_keys).
 # shellcheck source-path=SCRIPTDIR source=lib/pane-user-box.sh
 . "$root/scripts/e2e/lib/pane-user-box.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
 
 # The tree, and the three issues of it: the root claim's, and one for each claim a stop is read on.
 tree=PANE-1
@@ -223,7 +227,7 @@ the_go_row() {
     LEGION_TEST_PG_DSN=$LEGION_E2E_PG_DSN \
     go -C "$root/packages/daemon" test -v -count=1 -run "^($name)\$" \
     -exec "$work/open-to-the-pane-user" "./$package/" >"$log" 2>&1 || status=$?
-  if [ "$status" != 0 ] || ! grep -q "^--- PASS: $name (" "$log"; then
+  if [ "$status" != 0 ] || ! go_tests_passed "$log" "$name" >/dev/null; then
     note "go test -v -count=1 -run '^($name)\$' ./$package/ exited $status, and a row that passes exits 0 with a --- PASS line of its own; see $log"
     go_rows_failed+=("$name")
     return 1

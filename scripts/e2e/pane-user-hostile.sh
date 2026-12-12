@@ -101,10 +101,11 @@
 # only with a workflow, so here it is the Go rows' (internal/daemon's backfill_paneuser_test.go).
 #
 # Run it as root in a throwaway Linux container with Go and this checkout, from the checkout's
-# root, as pane-user-sudo.sh runs. It makes Unix accounts, writes /etc/sudoers.d and starts a
+# root, mounted read-only, as pane-user-sudo.sh runs: the run builds a disposable copy of it inside
+# the container (lib/pane-user-box.sh). It makes Unix accounts, writes /etc/sudoers.d and starts a
 # PostgreSQL cluster, so it is for a container that is thrown away after it, and for no shared box.
 #
-#   docker run --rm -v "$PWD:/legion" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-hostile.sh
+#   docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-hostile.sh
 #
 # It takes no secret and names no cluster, namespace, bucket or other private infrastructure, and
 # it reaches Debian's package archive, the Go module proxy and the GitHub Container Registry copy

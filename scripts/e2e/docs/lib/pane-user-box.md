@@ -8,11 +8,16 @@ The throwaway container provisioning and the start of the daemon user's run shar
 
 - `pane_user_box_provision SLUG EVIDENCE`
 
-  installs tmux, sudo, PostgreSQL, Debian's gh and the pinned jj (`ci_tools_fetch jj`), starts a cluster whose `pg_hba` asks the daemon's role for a password, makes the daemon user, the pane user and its group, installs the two plugin manifests the boot gate reads into the pane user's own Oh My Pi profile and gives it to that user, writes the sudo rule under `/etc/sudoers.d` and checks it with `visudo -c`, and builds `legion` at the path that rule names
+  sets the proof label and enables bounded failure-log printing before provisioning starts, so apt, checkout or build failures remain readable after a `--rm` container exits.
+  It makes a disposable git checkout of the source HEAD and its current tracked and non-ignored untracked working files, retaining modifications and deletions but copying no host git/jj configuration, hooks or private metadata.
+  The original checkout can be mounted read-only; no original file mode, ownership or VCS state is changed.
+  Both the binary build and Go rows use that disposable checkout, and `built-from.sh` still checks its revision and modified stamp.
+  It installs tmux, sudo, PostgreSQL, Python, jq for `scripts/daemon-contract.sh`, Debian's gh and the pinned jj (`ci_tools_fetch jj`), starts a cluster whose `pg_hba` asks the daemon's role for a password, makes the daemon user, the pane user and its group, installs the two plugin manifests the boot gate reads into the pane user's own Oh My Pi profile and gives it to that user, writes the sudo rule under `/etc/sudoers.d` and checks it with `visudo -c`, and builds `legion` at the path that rule names.
+  The disposable checkout belongs to the daemon user and is made readable for the pane user; git's `safe.directory` is set before root builds in that other user's checkout
 
 - `pane_user_box_become_the_daemon_user SCRIPT NAME=VALUE…`
 
-  gives the evidence directory to the daemon user, ends the provisioning check, and `exec`s SCRIPT again as that user with `LEGION_E2E_PG_DSN` and the names given
+  gives the evidence directory to the daemon user, ends the provisioning check, and `exec`s the disposable checkout's copy of SCRIPT as that user with `LEGION_E2E_PG_DSN` and the names given
 
 - `pane_user_box_daemon LABEL SLUG EVIDENCE SETTING…`
 
@@ -21,3 +26,11 @@ The throwaway container provisioning and the start of the daemon user's run shar
 - `pane_user_box_nothing_left`, `pane_user_box_gone PID START` and `pane_user_box_ancestors_of DIR`
 
   whether `ps -u <pane user>` lists no process at all, whether one process identified by pid and start time is gone, and DIR's ancestors below `/`
+
+The disposable checkout and the default evidence directory are made under the container's own `/tmp`.
+Mount the source read-only and no host credential directory:
+
+```sh
+docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-sudo.sh
+docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-hostile.sh
+```
