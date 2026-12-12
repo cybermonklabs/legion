@@ -84,9 +84,12 @@ Version 23 reads the merge train's lines from the train issue's Dispatch comment
 The public run reads no Dispatch: a manifest may bind `reading.train_lines`, a file of this repository at the manifest's commit, with its `path`, `sha256` and `bytes`, which the private adapter wrote.
 It holds only lines of exactly `READY #<n> <sha> <time>`, `STACKED #<n> <sha> <time>`, `READY #<n> <time>`, `STACKED #<n> <time>` and `WITHDRAW #<n> <time>`.
 A READY or STACKED line without a SHA stands for a comment that names a pull request but no full head SHA, which version 23 counts as such.
-Version 23 also counts, on its report's line 10, every comment of the train issue that begins READY, STACKED or WITHDRAW and names no pull request, and no line form carries one: when the full read holds such a comment, `train-lines` writes no file, so the window publishes nothing, and its refusal names each such comment with its link.
-The provider refuses it unless every line has one of those forms and no line holds an issue key, a Dispatch link, a hostname or a session id.
-The provider seeds the copy's Dispatch cache with it at the path that the copy's `TRAIN_ISSUE` names.
+The private adapter mirrors none of version 23's train patterns: it reads each comment with the pinned version 23 copy's own `train_lines`, run in the pod with the pod's Python over one comment at a time from the copy's hash-checked bytes, so v23's Unicode classes, its `strip()` and its integer conversion decide what each comment is.
+It then writes the public line that stands for that result, with v23's pull request number in ASCII digits and v23's time.
+A train comment that no public line can stand for refuses the whole file, and the refusal names each such comment with its link, so the window publishes nothing.
+That is a comment that begins READY, STACKED or WITHDRAW and names no pull request, which v23 counts on its report's line 10 over every comment of the train issue; one whose pull request or time no public form can write, such as pull request 0 or a comment with no creation time; and one v23 cannot read at all.
+The public provider refuses a bound file unless every line has one of those forms and no line holds an issue key, a Dispatch link, a hostname or a session id.
+It seeds the copy's Dispatch cache with the file at the path that the copy's `TRAIN_ISSUE` names.
 
 In the issue pod:
 
@@ -99,10 +102,10 @@ In the issue pod:
 - `diagnose` replays that session with the embedded copy.
   Given `original` and `keys` as captures too, it also replays the Dispatch version and requires the same exit and the same report once the copy's markers and keys are mapped back; `reading.json` names the result as `differential`.
 
-- `train-lines --issue <key> --comments <file> --output <file> --left-out <file>` reduces the train's comments, as `dispatch api` gives them, to the public file, and records each comment it leaves out with its link and the reason; it writes nothing when a comment names no pull request, as above.
+- `train-lines --issue <key> --comments <file> --output <file>` reduces the train's comments, as `dispatch api` gives them, to the public file, as above, or writes nothing and names each comment that refuses it.
 
 - `reading-report --summary <reading.json> --keys <keys.json> --concurrent <file> --output <file>` maps the copy's markers and keys back and adds the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line, each of which must have merged into `main` in the window.
-  With `--left-out` it adds the train lines left out, and with `--post-issue <key>` it posts the report as a comment on the consumer's issue.
+  With `--post-issue <key>` it posts the report as a comment on the consumer's issue.
 
 Any other version is supported only once it is bound and qualified the same way.
 

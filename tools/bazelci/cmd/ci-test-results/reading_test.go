@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -36,8 +40,46 @@ func TestScanTrainLinesRefusesEachPlantedKind(t *testing.T) {
 	}
 }
 
-func TestReduceTrainCommentsKeepsOnlyTheLineForms(t *testing.T) {
+// needPython skips where the pod's Python is absent; the reducer runs only in the issue pod.
+func needPython(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skipf("the reducer runs version 23's own classification with python3: %v", err)
+	}
+}
+
+// v23TrainLines is the oracle: the pinned version 23 copy's own train_lines over a whole comment
+// list, served as its cached Dispatch read, so it makes no call. Its JSON answer holds lines,
+// no_pr, no_head and error.
+func v23TrainLines(t *testing.T, comments []byte) string {
+	t.Helper()
+	copied := filepath.Join(t.TempDir(), "ci-reading.py")
+	if err := os.WriteFile(copied, readingSources["ci-reading-v23"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const oracle = `import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("ci_reading_v23", sys.argv[1])
+v23 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(v23)
+class Cached:
+    def __init__(self, comments): self.comments = comments
+    def _file(self, key): return None
+    def _load(self, path): return self.comments
+    def stamp(self, *args): pass
+print(json.dumps(v23.train_lines(Cached(json.load(sys.stdin)))))
+`
+	cmd := exec.Command("python3", "-I", "-B", "-c", oracle, copied)
+	cmd.Stdin = bytes.NewReader(comments)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("version 23's train_lines: %v: %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestReduceTrainCommentsWritesWhatV23Reads(t *testing.T) {
 	t.Parallel()
+	needPython(t)
 	comments := []map[string]string{
 		{"id": "a", "body": "READY #7806 " + trainHead + " KEY-7\n\nThe tests pass.", "created_at": "2026-12-08T15:08:03.473616Z"},
 		{"id": "b", "body": "  STACKED 7807 " + trainHead + " on top of #7806", "created_at": "2026-12-08T15:09:00Z"},
@@ -52,16 +94,13 @@ func TestReduceTrainCommentsKeepsOnlyTheLineForms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	content, left, err := reduceTrainComments(raw, "KEY-1")
+	content, err := reduceTrainComments(context.Background(), raw, "KEY-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := "READY #7806 " + trainHead + " 2026-12-08T15:08:03Z\nSTACKED #7807 " + trainHead + " 2026-12-08T15:09:00Z\nWITHDRAW #7806 2026-12-08T16:00:00Z\nWITHDRAW #7807 2026-12-08T16:01:00Z\nREADY #7808 2026-12-08T16:02:00Z\nSTACKED #7810 2026-12-08T16:02:30Z\n"
 	if string(content) != want {
 		t.Errorf("reduced lines:\n%s\nwant:\n%s", content, want)
-	}
-	if len(left) != 0 {
-		t.Errorf("left out %v, want none", left)
 	}
 	cache, err := trainCache(content)
 	if err != nil {
@@ -74,23 +113,87 @@ func TestReduceTrainCommentsKeepsOnlyTheLineForms(t *testing.T) {
 	if err := json.Unmarshal(cache, &read); err != nil || len(read) != 6 || read[0].Body != "READY #7806 "+trainHead || read[0].CreatedAt != "2026-12-08T15:08:03Z" || read[4].Body != "READY #7808" {
 		t.Errorf("the cache version 23 reads is %s (%v)", cache, err)
 	}
+	if got, want := v23TrainLines(t, cache), v23TrainLines(t, raw); got != want {
+		t.Errorf("version 23 over the reduced file reads %s, over the comments %s", got, want)
+	}
 }
 
-func TestReduceTrainCommentsRefusesACommentNamingNoPullRequest(t *testing.T) {
+func TestReduceTrainCommentsMatchesV23OnTheReviewersCases(t *testing.T) {
 	t.Parallel()
-	// Version 23 counts such comments on its report's line 10 (its own self-test plants
-	// `WITHDRAWN as discussed`), and no public line carries one.
-	for _, body := range []string{"WITHDRAWN as discussed", "WITHDRAW the last one", "READY when CI is green"} {
+	needPython(t)
+	// The nine cases of the review at f17b6d96: an ASCII control, then Unicode separators,
+	// decimal digits and word boundaries, Python's wider strip() and an integer outside int64,
+	// where a Go mirror of v23's patterns read another result than v23.
+	for _, c := range []struct{ name, body string }{
+		{"ASCII_no_PR", "WITHDRAWN as discussed"},
+		{"NBSP_no_PR", "\u00a0WITHDRAWN as discussed"},
+		{"Unicode_separator", "READY\u00a0#12 " + trainHead},
+		{"Unicode_decimal_digits", "READY #\u0661\u0662 " + trainHead},
+		{"Unicode_SHA_boundary", "READY #12 " + trainHead + "é"},
+		{"Unicode_withdraw_number_boundary", "WITHDRAW 12é #13"},
+		{"Unicode_withdraw_word_boundary", "WITHDRAWé #13"},
+		{"Python_strip_control", "\u001cREADY #12 " + trainHead},
+		{"Unbounded_decimal", "READY #" + strings.Repeat("9", 30) + " missing-head"},
+	} {
 		raw, err := json.Marshal([]map[string]string{
-			{"id": "a", "body": "READY #7806 " + trainHead, "created_at": "2026-12-08T15:08:03Z"},
-			{"id": "w", "body": body, "created_at": "2026-12-08T16:03:00Z"},
+			{"id": "baseline", "body": "READY #1 " + trainHead, "created_at": "2026-12-08T15:08:03Z"},
+			{"id": "candidate", "body": c.body, "created_at": "2026-12-08T15:09:03Z"},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		content, _, err := reduceTrainComments(raw, "KEY-1")
-		if err == nil || content != nil || !strings.Contains(err.Error(), "dispatch://KEY-1/comment/w") {
-			t.Errorf("%q: file %q, %v, want no file and a refusal naming dispatch://KEY-1/comment/w", body, content, err)
+		want := v23TrainLines(t, raw)
+		var counts struct {
+			NoPR int `json:"no_pr"`
+		}
+		if err := json.Unmarshal([]byte(want), &counts); err != nil {
+			t.Fatal(err)
+		}
+		content, err := reduceTrainComments(context.Background(), raw, "KEY-1")
+		if counts.NoPR > 0 {
+			if err == nil || content != nil || !strings.Contains(err.Error(), "dispatch://KEY-1/comment/candidate") {
+				t.Errorf("%s: version 23 reads %s; file %q, %v, want no file and a refusal naming the candidate's link", c.name, want, content, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: version 23 reads %s; the reducer refuses: %v", c.name, want, err)
+			continue
+		}
+		cache, err := trainCache(content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := v23TrainLines(t, cache); got != want {
+			t.Errorf("%s: version 23 over the reduced file %q reads %s, over the comments %s", c.name, content, got, want)
+		}
+	}
+}
+
+func TestReduceTrainCommentsRefusesWhatNoPublicLineCarries(t *testing.T) {
+	t.Parallel()
+	needPython(t)
+	for _, c := range []struct {
+		name      string
+		body      any
+		createdAt string
+		want      string
+	}{
+		{"pull request 0", "READY #0 " + trainHead, "2026-12-08T15:09:03Z", `version 23 reads it as line "READY #0 `},
+		{"no creation time", "READY #12 " + trainHead, "", `version 23 reads it as line "READY #12 ` + trainHead + `"`},
+		{"a time v23 cannot parse", "READY #12 " + trainHead, "Monday", "version 23 cannot read it: ValueError"},
+		{"a body that is no text", 7, "2026-12-08T15:09:03Z", "version 23 cannot read it: AttributeError"},
+	} {
+		raw, err := json.Marshal([]any{
+			map[string]any{"id": "baseline", "body": "READY #1 " + trainHead, "created_at": "2026-12-08T15:08:03Z"},
+			map[string]any{"id": "candidate", "body": c.body, "created_at": c.createdAt},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := reduceTrainComments(context.Background(), raw, "KEY-1")
+		if err == nil || content != nil || !strings.Contains(err.Error(), "dispatch://KEY-1/comment/candidate ("+c.want) {
+			t.Errorf("%s: file %q, %v, want no file and a refusal naming the candidate's link and %q", c.name, content, err, c.want)
 		}
 	}
 }
@@ -216,17 +319,17 @@ func TestReadingReportChecksEachConcurrentChange(t *testing.T) {
 	summary := readingSummary{Profile: pin.Profile, Reader: pin, State: "complete", WindowStart: "2026-12-01T00:00:00Z", WindowEnd: "2026-12-08T00:00:00Z",
 		Report: []string{"# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z"},
 		Merges: []windowMerge{{Number: 12, MergedAt: "2026-12-02T00:00:00Z"}}}
-	lines, err := readingReport(summary, []byte("#12 KEY-7\n"), nil, nil)
+	lines, err := readingReport(summary, []byte("#12 KEY-7\n"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(lines, "- #12 dispatch://KEY-7, merged 2026-12-02T00:00:00Z") {
 		t.Errorf("report %q names no concurrent change", lines)
 	}
-	if _, err := readingReport(summary, []byte("#13 KEY-8\n"), nil, nil); err == nil {
+	if _, err := readingReport(summary, []byte("#13 KEY-8\n"), nil); err == nil {
 		t.Error("a change that did not merge in the window is accepted")
 	}
-	if _, err := readingReport(summary, []byte("12 KEY-7\n"), nil, nil); err == nil {
+	if _, err := readingReport(summary, []byte("12 KEY-7\n"), nil); err == nil {
 		t.Error("a line without #<pull request> <issue key> is accepted")
 	}
 }

@@ -98,7 +98,7 @@ func command(ctx context.Context, args []string) (int, error) {
 		}
 		return record(args[1], args[2:]), nil
 	case "train-lines":
-		return trainLinesCommand(args[1:])
+		return trainLinesCommand(ctx, args[1:])
 	case "reading-report":
 		return readingReportCommand(ctx, args[1:])
 	case "proof", "diagnose", "record":

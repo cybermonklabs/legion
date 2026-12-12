@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,83 +18,118 @@ import (
 
 // The private adapter runs in the issue pod, never in Actions. train-lines reduces the train's
 // Dispatch comments to the public file a version 23 reading reads; reading-report turns a public
-// reading summary into the full report, its ACME keys mapped back to the deployment's keys, with
-// the consumer's concurrent CI changes and the train lines left out of the public file, and posts
-// it to the consumer's issue when asked.
+// reading summary into the full report, its markers and ACME keys mapped back, with the
+// consumer's concurrent CI changes, and posts it to the consumer's issue when asked.
 
-// The train's line forms, as ci-reading.py version 23 reads a comment's first line.
-var (
-	trainEntryLine    = regexp.MustCompile(`^(READY|STACKED)\s+#?(\d+)\s+([0-9a-f]{40})\b`)
-	trainWithdrawLine = regexp.MustCompile(`^WITHDRAWN?\b:?\s*(?:(\d+)\b|[^#\n]*?#(\d+))`)
-	trainWord         = regexp.MustCompile(`^\s*(READY|STACKED|WITHDRAW)`)
-	trainNoHead       = regexp.MustCompile(`^\s*(READY|STACKED)\s+#?(\d+)`)
-	commentTime       = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}`)
-)
+//go:embed train-classify.py
+var trainClassify []byte
 
-// leftOutLine is a train comment the public file leaves out, recorded privately with its link.
-type leftOutLine struct {
-	Comment string `json:"comment"`
-	Reason  string `json:"reason"`
+// trainResult is what the pinned version 23 copy's own train_lines reads in one comment, as
+// train-classify.py reports it.
+type trainResult struct {
+	ID     string  `json:"id"`
+	Result string  `json:"result"`
+	Kind   string  `json:"kind"`
+	PR     string  `json:"pr"`
+	Head   *string `json:"head"`
+	Time   *string `json:"time"`
+	Error  string  `json:"error"`
 }
 
-// reduceTrainComments writes each train line of the comments of the train issue in the only
-// public forms, in the comments' order, and names each comment that begins as a train line but
-// does not reduce. A comment that begins READY, STACKED or WITHDRAW and names no pull request
-// refuses the whole file: version 23 counts such comments on its report's line 10 over every
-// comment of the issue, and no public line form carries one, so the reduced reading would print a
-// different number from the full read.
-func reduceTrainComments(raw []byte, issue string) ([]byte, []leftOutLine, error) {
-	var comments []struct {
-		ID        string `json:"id"`
-		Body      string `json:"body"`
-		CreatedAt string `json:"created_at"`
+// classifyTrainComments reads each comment with the pinned version 23 copy's own classification:
+// train-classify.py imports the copy, checked against its pin first, and runs its train_lines over
+// one comment at a time with the pod's Python, so v23's own patterns, stripping and integer
+// conversion decide, and none of them is mirrored here.
+func classifyTrainComments(ctx context.Context, raw []byte) ([]trainResult, error) {
+	pin, source := readingPins["ci-reading-v23"], readingSources["ci-reading-v23"]
+	if digest := fmt.Sprintf("%x", sha256.Sum256(source)); digest != pin.SHA256 {
+		return nil, fmt.Errorf("the embedded version 23 copy has sha256 %s, not its pin %s", digest, pin.SHA256)
 	}
-	if err := json.Unmarshal(raw, &comments); err != nil {
-		return nil, nil, fmt.Errorf("the comments are no JSON list: %w", err)
+	dir, err := os.MkdirTemp("", "train-classify-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	copied, driver := filepath.Join(dir, pin.Filename), filepath.Join(dir, "train-classify.py")
+	if err := errors.Join(os.WriteFile(copied, source, 0o600), os.WriteFile(driver, trainClassify, 0o600)); err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", driver, copied)
+	cmd.Stdin = bytes.NewReader(raw)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("version 23's train classification: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	var results []trainResult
+	if err := decodeStrict(out, &results); err != nil {
+		return nil, fmt.Errorf("version 23's train classification: %w", err)
+	}
+	return results, nil
+}
+
+// publicLine is the one public line that stands for what version 23 read in a comment: its entry
+// or withdraw line, or the SHA-less form of a pull request with no full head SHA, which v23 counts
+// as such. reason names why no public line can stand for a train comment; neither is set for a
+// comment that is no train comment.
+func (r trainResult) publicLine() (line, reason string) {
+	switch r.Result {
+	case "none":
+		return "", ""
+	case "no_pr":
+		return "", "it begins READY, STACKED or WITHDRAW and names no pull request, which version 23 counts on its report's line 10"
+	case "error":
+		return "", "version 23 cannot read it: " + r.Error
+	case "line", "no_head":
+		line = r.Kind + " #" + r.PR
+		if r.Head != nil {
+			line += " " + *r.Head
+		}
+		if r.Time != nil {
+			line += " " + *r.Time
+		}
+		entry := r.Result == "line" && r.Kind != "WITHDRAW"
+		if entry == (r.Head != nil) && trainLine.MatchString(line) {
+			return line, ""
+		}
+		return "", fmt.Sprintf("version 23 reads it as %s %q, which no public line form carries", r.Result, line)
+	}
+	return "", fmt.Sprintf("train-classify.py gave the result %q", r.Result)
+}
+
+// reduceTrainComments writes, in the comments' order, the public line that stands for each train
+// comment as version 23 reads it. A train comment no public line can stand for refuses the whole
+// file, named with its link: a comment that begins READY, STACKED or WITHDRAW and names no pull
+// request (v23 counts those on its report's line 10 over every comment of the issue), one whose
+// pull request or time no public form can write, and one v23 cannot read. So the reduced reading
+// prints every number the full read prints.
+func reduceTrainComments(ctx context.Context, raw []byte, issue string) ([]byte, error) {
+	results, err := classifyTrainComments(ctx, raw)
+	if err != nil {
+		return nil, err
 	}
 	var out strings.Builder
-	var left []leftOutLine
-	var noPR []string
-	for _, c := range comments {
-		link := "dispatch://" + issue + "/comment/" + c.ID
-		first, _, _ := strings.Cut(c.Body, "\n")
-		first = strings.TrimSpace(first)
-		kind, number, head := "", "", ""
-		if m := trainEntryLine.FindStringSubmatch(first); m != nil {
-			kind, number, head = m[1], m[2], " "+m[3]
-		} else if m := trainWithdrawLine.FindStringSubmatch(first); m != nil {
-			kind, number = "WITHDRAW", m[1]+m[2]
-		} else if m := trainNoHead.FindStringSubmatch(c.Body); m != nil {
-			// A pull request with no full head SHA keeps its line, without a SHA: version 23 counts it
-			// as one that names a pull request but no full head.
-			kind, number = m[1], m[2]
-		} else if trainWord.MatchString(c.Body) {
-			noPR = append(noPR, link)
-			continue
-		} else {
-			continue
-		}
-		n, err := strconv.ParseInt(number, 10, 64)
-		switch {
-		case err != nil || n < 1:
-			left = append(left, leftOutLine{link, "its pull request number is not a positive number"})
-		case !commentTime.MatchString(c.CreatedAt):
-			left = append(left, leftOutLine{link, "it has no creation time"})
-		default:
-			fmt.Fprintf(&out, "%s #%d%s %sZ\n", kind, n, head, c.CreatedAt[:19])
+	var refused []string
+	for _, r := range results {
+		line, reason := r.publicLine()
+		if reason != "" {
+			refused = append(refused, fmt.Sprintf("dispatch://%s/comment/%s (%s)", issue, r.ID, reason))
+		} else if line != "" {
+			out.WriteString(line + "\n")
 		}
 	}
-	if len(noPR) > 0 {
-		return nil, left, fmt.Errorf("no reduced file: %d train comments begin READY, STACKED or WITHDRAW and name no pull request, which version 23 counts on its report's line 10 and no public line carries: %s", len(noPR), strings.Join(noPR, ", "))
+	if len(refused) > 0 {
+		return nil, fmt.Errorf("no reduced file: %d train comments have no public line for what version 23 reads in them: %s", len(refused), strings.Join(refused, "; "))
 	}
 	content := []byte(out.String())
 	if len(content) == 0 {
-		return nil, left, fmt.Errorf("the comments hold no train line")
+		return nil, fmt.Errorf("the comments hold no train line")
 	}
 	if err := scanTrainLines(content); err != nil {
-		return nil, left, err
+		return nil, err
 	}
-	return content, left, nil
+	return content, nil
 }
 
 // writeNew writes a file that must not exist yet.
@@ -104,37 +142,29 @@ func writeNew(name string, data []byte) error {
 	return errors.Join(err, f.Close())
 }
 
-func trainLinesCommand(args []string) (int, error) {
+func trainLinesCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("train-lines", flag.ContinueOnError)
-	issue := flags.String("issue", "", "the train's issue key, which names each left-out comment's link")
+	issue := flags.String("issue", "", "the train's issue key, which names each refused comment's link")
 	comments := flags.String("comments", "", "the train issue's comments, as `dispatch api --path /api/v1/issues/<issue>/comments` answers")
 	output := flags.String("output", "", "new public file of reduced train lines")
-	leftOut := flags.String("left-out", "", "new private JSON file naming each comment left out, with its link")
 	if err := flags.Parse(args); err != nil {
 		return 2, err
 	}
-	if flags.NArg() != 0 || *issue == "" || *comments == "" || *output == "" || *leftOut == "" {
-		return 2, fmt.Errorf("train-lines needs --issue, --comments, --output and --left-out")
+	if flags.NArg() != 0 || *issue == "" || *comments == "" || *output == "" {
+		return 2, fmt.Errorf("train-lines needs --issue, --comments and --output")
 	}
 	raw, err := os.ReadFile(*comments)
 	if err != nil {
 		return 1, err
 	}
-	content, left, err := reduceTrainComments(raw, *issue)
+	content, err := reduceTrainComments(ctx, raw, *issue)
 	if err != nil {
 		return 1, err
 	}
-	if left == nil {
-		left = []leftOutLine{}
-	}
-	record, err := json.MarshalIndent(left, "", "  ")
-	if err != nil {
+	if err := writeNew(*output, content); err != nil {
 		return 1, err
 	}
-	if err := errors.Join(writeNew(*output, content), writeNew(*leftOut, append(record, '\n'))); err != nil {
-		return 1, err
-	}
-	fmt.Printf("%d train lines written, %d comments left out\n", strings.Count(string(content), "\n"), len(left))
+	fmt.Printf("%d train lines written\n", strings.Count(string(content), "\n"))
 	return 0, nil
 }
 
@@ -142,9 +172,9 @@ func trainLinesCommand(args []string) (int, error) {
 var concurrentChange = regexp.MustCompile(`^#([1-9][0-9]*) ([A-Z][A-Z0-9]*-[1-9][0-9]*)$`)
 
 // readingReport is the full private report of a public reading summary: the copy's printed lines
-// with its ACME keys mapped back, then the consumer's concurrent CI changes, each checked to have
-// merged into main inside the window, and the train lines left out of the public file.
-func readingReport(summary readingSummary, concurrent []byte, leftOut []leftOutLine, back map[string]string) ([]string, error) {
+// with its markers and ACME keys mapped back, then the consumer's concurrent CI changes, each
+// checked to have merged into main inside the window.
+func readingReport(summary readingSummary, concurrent []byte, back map[string]string) ([]string, error) {
 	pin, ok := readingPins[summary.Profile]
 	if !ok || pin != summary.Reader {
 		return nil, fmt.Errorf("the summary's reader is not one this provider pins")
@@ -189,24 +219,14 @@ func readingReport(summary readingSummary, concurrent []byte, leftOut []leftOutL
 	if named == 0 {
 		lines = append(lines, "- none named")
 	}
-	if summary.TrainLines != nil {
-		lines = append(lines, "", "## Train lines left out of the public reading", "")
-		if len(leftOut) == 0 {
-			lines = append(lines, "- none")
-		}
-		for _, l := range leftOut {
-			lines = append(lines, "- "+l.Comment+": "+l.Reason)
-		}
-	}
 	return lines, nil
 }
 
 func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("reading-report", flag.ContinueOnError)
 	summaryPath := flags.String("summary", "", "the public reading.json of the reading")
-	keysPath := flags.String("keys", "", "the keys.json a recording of the reader wrote: each ACME key and the key it stands for")
+	keysPath := flags.String("keys", "", "the keys.json a recording of the reader wrote: each citation marker and ACME key, and what it stands for")
 	concurrentPath := flags.String("concurrent", "", "the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line")
-	leftOutPath := flags.String("left-out", "", "train-lines' private record of the comments left out (version 23 with train lines)")
 	output := flags.String("output", "", "new file for the full private report")
 	post := flags.String("post-issue", "", "the consumer's issue key: post the report there as a comment")
 	if err := flags.Parse(args); err != nil {
@@ -231,22 +251,7 @@ func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	var left []leftOutLine
-	switch {
-	case summary.TrainLines != nil && *leftOutPath == "":
-		return 2, fmt.Errorf("a reading with train lines needs --left-out")
-	case summary.TrainLines == nil && *leftOutPath != "":
-		return 2, fmt.Errorf("the reading read no train lines, so --left-out does not apply")
-	case *leftOutPath != "":
-		b, err := os.ReadFile(*leftOutPath)
-		if err != nil {
-			return 1, err
-		}
-		if err := decodeStrict(b, &left); err != nil {
-			return 1, fmt.Errorf("left-out: %w", err)
-		}
-	}
-	lines, err := readingReport(summary, concurrent, left, back)
+	lines, err := readingReport(summary, concurrent, back)
 	if err != nil {
 		return 1, err
 	}

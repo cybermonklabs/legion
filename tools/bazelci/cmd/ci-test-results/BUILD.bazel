@@ -19,6 +19,7 @@ go_library(
         "pinned/go_legs_groups.py",
         "pinned/kept-v9.py",
         "reading-clock.py",
+        "train-classify.py",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/ci-test-results",
     visibility = ["//visibility:private"],
