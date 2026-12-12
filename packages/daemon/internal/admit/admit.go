@@ -331,11 +331,12 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // later event can move the parent back before an owed pass would run. And any fact whose pass the
 // rule owes for a record it wrote runs it in its own transaction instead where an issue it wrote or
 // mirrored ends a recorded run's wait, which one keyed read finds after the fact's handlers
-// (passForEndedWait): the close of the last unfinished issue the run's blocked-by links name, or of
-// the last open child its parent waits on, so the run takes its row back in the transaction that
-// ended its wait. Every committed pass, timed, synchronous or listing, pays the owed count it read
-// when it began (beginPass, passed), so a pass owed before it began is not owed after it. Any other
-// fact that wrote nothing runs none and owes none.
+// (passForEndedWait): the close of the last unfinished issue the run's blocked-by links name, the
+// close of the last open child its parent waits on, or the answer of a root's wait on a person, so
+// the run takes its row back in the transaction that ended its wait. Every committed pass, timed,
+// synchronous or listing, pays the owed count it read when it began (beginPass, passed), so a pass
+// owed before it began is not owed after it. Any other fact that wrote nothing runs none and owes
+// none.
 //
 // The block rule, which endPass and queueAdmissionBlock refer to. A fact judges the admission
 // block where it took a pass's read or a judgement of the line (last, which every pass that runs
@@ -808,15 +809,19 @@ func (a *Admission) oweWritten(ctx context.Context) {
 // (oweWritten, factRun.wrote), once every handler of the fact has written: where one of the issues
 // the fact wrote or mirrored (record.IssuesWritten, record.IssuesMirrored) ends a recorded run's
 // wait (record.Store.WaitsEndedBy), the fact runs the pass in its own transaction and owes none.
-// The wait's end is the close of the last unfinished issue the run's blocked-by links name, or of
-// the last open child its parent waits on, and nothing else in that fact names the run: the pass
-// is what gives the run its row back (restoreContinuations), takes a parent back from
-// awaiting_children (childrenWaits) and releases the closed issue's own row (releaseSlots), so the
-// run continues in the transaction that ended its wait rather than one rest later. A close that
-// leaves another link or child open ends no wait, and the fact owes its pass. The lookup is one
-// keyed read and no read of the project's live records, and a fact that wrote or mirrored no issue
-// makes none. Every other fact owes its pass as before. It reports the slots its pass released, and
-// whether it ran one.
+// The wait's end is the close of the last unfinished issue the run's blocked-by links name, the
+// close of the last open child its parent waits on, or the answer of a root's wait on a person:
+// a person's answer of the ask it waits on, their approval of the design its gate waits on, or
+// another act that answers that wait, which the fact writes on the root's own record
+// (record.Issue.Answered). Nothing else in that fact gives the run its row back: the pass is what
+// resumes the answered root on its permit (promoteHolds, the line's record.LineAnswered entry),
+// gives a run its row back (restoreContinuations), takes a parent back from awaiting_children
+// (childrenWaits) and releases the closed issue's own row (releaseSlots), so the run continues in
+// the transaction that ended its wait rather than one rest later. A close that leaves another link
+// or child open ends no wait, nor does an act that leaves the root's wait unanswered, and the fact
+// owes its pass. The lookup is one keyed read and no read of the project's live records, and a
+// fact that wrote or mirrored no issue makes none. Every other fact owes its pass as before. It
+// reports the slots its pass released, and whether it ran one.
 func (a *Admission) passForEndedWait(ctx context.Context, tx pgx.Tx) ([]string, bool, error) {
 	keys := slices.Concat(record.IssuesWritten(ctx), record.IssuesMirrored(ctx))
 	if len(keys) == 0 {

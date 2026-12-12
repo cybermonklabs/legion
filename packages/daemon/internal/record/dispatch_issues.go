@@ -231,7 +231,7 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 // pass rule runs the fact's pass in its own transaction where this finds a run, so the run takes
 // its row back in the transaction that ended its wait (admit's Admission.Apply). A run is an issue
 // of project with permission for its current generation (Continues) and still in the workflow: a
-// phase short of done and a status OutOfWorkflowStatuses does not hold. It finds two kinds:
+// phase short of done and a status OutOfWorkflowStatuses does not hold. It finds three kinds:
 //
 //   - a run whose row went back for a wait (Issue.ReleasedForWaitAt) and whose blocked-by links,
 //     as its row of the copy holds them, are all done now, one of them a key of keys: a link is a
@@ -242,13 +242,18 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 //     child of it is open now, that key among them: its children are the rows of the copy that
 //     name it as parent and the records of its tree that do, and a child is open unless the copy
 //     shows it done or iceboxed, or its record has merged its work (verifying) or left the
-//     workflow (ChildOpen, closedByRecord). A key whose close leaves a sibling open ends no wait.
+//     workflow (ChildOpen, closedByRecord). A key whose close leaves a sibling open ends no wait;
+//   - a key of keys that waits on a person (awaiting_person) with its wait answered, as
+//     Issue.Answered reads it: a person's answer of the ask it waits on, their approval of the
+//     design document its gate waits on, or any other act that answers the wait, which the fact
+//     that applies the act writes on the root's own record (workflow's answerWait), so the root is
+//     a key of that fact's.
 //
-// It is one statement and reads no live records of the project (LiveIssues). The keys' own rows
-// and their parents' records are read by primary key, and a waiting parent's children by the
-// copy's parent column and its tree; the project's records are read, for the runs that wait on a
-// link, only where the copy shows a key of keys done, so a fact that closes nothing and names no
-// waiting parent costs the read of its own keys' rows. No keys read nothing.
+// It is one statement and reads no live records of the project (LiveIssues). The keys' own rows of
+// the copy, their own records and their parents' records are read by primary key, and a waiting
+// parent's children by the copy's parent column and its tree; the project's records are read, for
+// the runs that wait on a link, only where the copy shows a key of keys done, so a fact that closes
+// nothing and names no waiting parent costs the read of its own keys' rows. No keys read nothing.
 func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]string, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -282,6 +287,10 @@ func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, 
 		select waiting.key from waiting
 		where waiting.key in (select parent from children where key = any($2))
 			and not exists (select 1 from still_open where still_open.parent = waiting.key)
+		union
+		select answered.key from issues answered
+		where answered.key = any($2) and answered.project = $1 and answered.run_permit_generation = answered.generation
+			and answered.phase = 'awaiting_person' and answered.awaiting_answered_at is not null and answered.status <> all($3)
 		order by 1`, project, keys, OutOfWorkflowStatuses, string(HoldForChildren))
 	if err != nil {
 		return nil, fmt.Errorf("read the runs of %s whose wait %v ended: %w", project, keys, err)

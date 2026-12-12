@@ -610,14 +610,16 @@ func TestAReadingTheCopyTakesKeepsItsIssueAmongTheMirrored(t *testing.T) {
 
 // WaitsEndedBy finds, in one statement, the runs whose wait the issues a fact wrote or mirrored can
 // have ended: a run with permission for its generation whose row went back for a wait on blocked-by
-// links the copy now shows all done, and a parent that waits on its children — in
-// awaiting_children, or held before its retro for them — none of whose children is open now, by the
-// child's row of the copy or by its record, one of them a key. Beside each stands one it leaves
-// out, which differs in one term: a link still unfinished, no permission, a row never given back, a
-// child still open, a sibling still open by its row of the copy or by its record alone, a parent
-// that waits on nothing. A sibling that closed before the key holds nothing. A run of another
-// project is found only for that project. Keys that closed nothing find nothing, and no keys read
-// nothing.
+// links the copy now shows all done, a parent that waits on its children — in awaiting_children,
+// or held before its retro for them — none of whose children is open now, by the child's row of
+// the copy or by its record, one of them a key, and a key that waits on a person whose wait is
+// answered, by a person's answer of its ask or their approval of the design its gate waits on.
+// Beside each stands one it leaves out, which differs in one term: a link still unfinished, no
+// permission, a row never given back, a child still open, a sibling still open by its row of the
+// copy or by its record alone, a parent that waits on nothing, a person wait nobody has answered,
+// and an answered wait with no permission. A sibling that closed before the key holds nothing. A
+// run of another project is found only for that project. Keys that closed nothing find nothing,
+// and no keys read nothing.
 func TestWaitsEndedByFindsTheRunsWhoseWaitAKeyEnded(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
@@ -636,6 +638,11 @@ func TestWaitsEndedByFindsTheRunsWhoseWaitAKeyEnded(t *testing.T) {
 		shownSibling, shownClosed, shownOpen    = "LEGION-730", "LEGION-731", "LEGION-732"
 		recordSibling, recordClosed, recordOpen = "LEGION-733", "LEGION-734", "LEGION-735"
 		bothClosed, lastClosed, firstClosed     = "LEGION-736", "LEGION-737", "LEGION-738"
+		// Each of these roots waits on a person: answered by a person's answer of its ask, answered
+		// by their approval of the design its gate waits on, answered by nobody yet, and answered
+		// with no permission for its generation.
+		answered, approved              = "LEGION-740", "LEGION-741"
+		unanswered, answeredUnpermitted = "LEGION-742", "LEGION-743"
 	)
 	runOf := func(key string, stands phase.Phase) Issue {
 		issue := issueFixture(key)
@@ -672,6 +679,12 @@ func TestWaitsEndedByFindsTheRunsWhoseWaitAKeyEnded(t *testing.T) {
 	waitsOnChildren := func(key string) Issue {
 		issue := runOf(key, phase.AwaitingChildren)
 		issue.ChildrenWait = &ChildrenWait{Start: phase.Implementing, Task: "continue", Reason: "a child of it is open", Since: at}
+		return issue
+	}
+	answeredAt := at.Add(time.Minute)
+	waitsOnPerson := func(key string, waiting Awaiting) Issue {
+		issue := runOf(key, phase.AwaitingPerson)
+		issue.Awaiting = &waiting
 		return issue
 	}
 	inTx(t, st, func(tx pgx.Tx) {
@@ -717,13 +730,21 @@ func TestWaitsEndedByFindsTheRunsWhoseWaitAKeyEnded(t *testing.T) {
 		put(tx, waitsOnChildren(bothClosed), true, false)
 		mirror(tx, lastClosed, "done", bothClosed)
 		mirror(tx, firstClosed, "done", bothClosed)
+
+		put(tx, waitsOnPerson(answered, Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5, At: at}, AnsweredAt: &answeredAt,
+			AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q"}), true, false)
+		put(tx, waitsOnPerson(approved, Awaiting{GateVersion: 4, Artifact: "artifact-741", Since: EventMark{Seq: 10, At: at},
+			AnsweredAt: &answeredAt, AnsweredBy: AnsweredByApproval, AnsweredDetail: "version 4"}), true, false)
+		put(tx, waitsOnPerson(unanswered, Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5, At: at}}), true, false)
+		put(tx, waitsOnPerson(answeredUnpermitted, Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5, At: at}, AnsweredAt: &answeredAt,
+			AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q"}), false, false)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		counting := &queryCountingTx{Tx: tx}
 		got, err := records.WaitsEndedBy(t.Context(), counting, "LEGION", []string{prerequisite, closedChild, mergedChild, busyChild, openChild,
-			unfinished, shownClosed, recordClosed, lastClosed})
+			unfinished, shownClosed, recordClosed, lastClosed, answered, approved, unanswered, answeredUnpermitted})
 		must(t, err)
-		if want := []string{released, awaiting, held, bothClosed}; !slices.Equal(got, want) || counting.statements != 1 {
+		if want := []string{released, awaiting, held, bothClosed, answered, approved}; !slices.Equal(got, want) || counting.statements != 1 {
 			t.Fatalf("the runs whose wait the keys ended = %v in %d statements, want %v in one", got, counting.statements, want)
 		}
 		for _, tc := range []struct {
@@ -737,6 +758,10 @@ func TestWaitsEndedByFindsTheRunsWhoseWaitAKeyEnded(t *testing.T) {
 			{"LEGION", []string{shownClosed}, nil},
 			{"LEGION", []string{recordClosed}, nil},
 			{"LEGION", []string{lastClosed}, []string{bothClosed}},
+			{"LEGION", []string{answered}, []string{answered}},
+			{"LEGION", []string{approved}, []string{approved}},
+			{"LEGION", []string{unanswered, answeredUnpermitted}, nil},
+			{"OTHR", []string{answered, approved}, nil},
 		} {
 			got, err := records.WaitsEndedBy(t.Context(), tx, tc.project, tc.keys)
 			must(t, err)

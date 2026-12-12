@@ -243,7 +243,11 @@ const inventoryRoot = "LEGION-101"
 // the row names. A prerequisite's close gives the row back to the run its blocked-by link released,
 // and a child's completion returns its parent from awaiting_children. The same close with no run
 // waiting on it owes its pass, as the other kinds that owe theirs, and so does the completion of
-// one of two children its parent waits on, which leaves the other open and ends no wait.
+// one of two children its parent waits on, which leaves the other open and ends no wait. A
+// person's answer of the question a root waits on, and their approval of the design document its
+// gate waits on, have rows of their own as well, applied through the workflow engine as the
+// daemon's handler order has it: each answers the root's wait on the root's own record, so it runs
+// the pass in its own transaction, and the root that pass resumes takes its row back.
 func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	t.Parallel()
 	// handedChild is the child the hand-over's row hands over, which the hand-over makes the root
@@ -263,6 +267,9 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		// mirrored applies the fact through the mirror of Dispatch's issues first, so the fact
 		// writes the row of the issue it observes.
 		mirrored bool
+		// engine applies the fact through the workflow engine after the mirror, as the daemon's
+		// handler order has it, so the fact writes what its own handler writes.
+		engine bool
 		// arrange seeds the row's records and owes the pass the row's fact pays or adds to
 		// (oweOnePass), and answers the fact to apply.
 		arrange func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact
@@ -423,6 +430,37 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			seedMirror(t, pool, prerequisite, "in_progress")
 			return waiting(closes(prerequisite, ""))(t, pool, a)
 		}}
+	// asker is the root the person's answer resumes, which waits on its question ask-q.
+	const asker = "LEGION-108"
+	rows["DispatchAskClosed that answers the question a root waits on"] = row{rule: runsItsPass, kind: "DispatchAskClosed", root: asker,
+		mirrored: true, engine: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			seedSlotted(t, pool, asker, "U")
+			seedArchitectClaim(t, pool, asker, true)
+			seedHandBack(t, pool, asker, "ask-q", 5)
+			tick(t, pool, a, "the-person-wait-begins")
+			if got := issue(t, pool, asker); !got.AwaitingPerson() || !record.Continues(got) || holdsSlot(t, pool, asker) {
+				t.Fatalf("%s = phase %s, permit %+v, holding a row %t; want a permitted run waiting on a person with no row",
+					asker, got.Phase, got.RunPermit, holdsSlot(t, pool, asker))
+			}
+			oweOnePass(t, pool, a)
+			return intake.DispatchAskClosed{Key: asker, Ask: "ask-q", Kind: "question", State: "answered", Actor: alice, Mark: seqMark(6)}
+		}}
+	rows["DispatchArtifact that approves the design a root waits on"] = row{rule: runsItsPass, kind: "DispatchArtifact", root: "LEGION-100",
+		mirrored: true, engine: true, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
+			t.Helper()
+			// The wait begins at the tick's pass, which owes nothing, so the push below owes the one
+			// pass the approval's own pass pays.
+			awaitingRoot(t, pool, record.Awaiting{GateVersion: 4, Since: handBack})
+			tick(t, pool, a, "the-design-wait-begins")
+			if got := issue(t, pool, "LEGION-100"); !got.AwaitingPerson() || !record.Continues(got) || holdsSlot(t, pool, "LEGION-100") {
+				t.Fatalf("LEGION-100 = phase %s, permit %+v, holding a row %t; want a permitted run waiting on its design with no row",
+					got.Phase, got.RunPermit, holdsSlot(t, pool, "LEGION-100"))
+			}
+			oweOnePass(t, pool, a)
+			return intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4,
+				Mark: seqMark(11), Actor: alice}
+		}}
 	kinds := intakeFactKinds(t)
 	covered := map[string]bool{}
 	for name, tc := range rows {
@@ -451,6 +489,9 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			reads.live = 0
 
 			handlers := []intake.Handler{rewriteIssue{rewritten}, admission}
+			if tc.engine {
+				handlers = slices.Insert(handlers, 1, intake.Handler(admission.engine))
+			}
 			if tc.mirrored {
 				handlers = slices.Insert(handlers, 0, intake.Handler(blockers.NewMirror(record.NewStore(), testProject)))
 			}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -26,6 +27,21 @@ func countReads(a *Admission) *passReads {
 	reads := &passReads{Store: a.store}
 	a.store = reads
 	return reads
+}
+
+// returnedInFact fails unless key's row and the processed mark of the Dispatch fact id were written
+// by one transaction: the run took its row back in the pass of the fact that ended its wait, not in
+// a later pass.
+func returnedInFact(t *testing.T, pool *pgxpool.Pool, key, id string) {
+	t.Helper()
+	var slotTx, factTx string
+	if err := pool.QueryRow(t.Context(), `select s.xmin::text, p.xmin::text from slots s cross join processed_events p
+		where s.issue = $1 and p.source = 'dispatch' and p.event_id = $2`, key, id).Scan(&slotTx, &factTx); err != nil {
+		t.Fatalf("read the transactions of %s's row and of the fact %s: %v", key, id, err)
+	}
+	if slotTx != factTx {
+		t.Fatalf("%s returned in transaction %s, not its wait-ending fact's %s", key, slotTx, factTx)
+	}
 }
 
 // A wait gives back capacity, not permission. Each return commits its next start without a
@@ -302,6 +318,109 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		}
 		if afterRank := readRank(); !reflect.DeepEqual(afterRank.Decision, beforeRank.Decision) {
 			t.Fatalf("the prerequisite close changed the accepted rank decision: got %+v, want %+v", afterRank.Decision, beforeRank.Decision)
+		}
+	})
+	t.Run("a person's answer returns its run above a full ceiling", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := awaitingRig(t, pool, 1)
+		tick(t, pool, admission, "person-waits")
+		permit := issue(t, pool, "LEGION-208").RunPermit
+		if permit == nil || holdsSlot(t, pool, "LEGION-208") {
+			t.Fatalf("waiting root has permit %+v and holds a row %t, want permission without capacity", permit, holdsSlot(t, pool, "LEGION-208"))
+		}
+		assertRowHolders(t, pool, "LEGION-300")
+		held := slots(t, pool)[0]
+		// The answer's own pass reads the project once: its first read, then the root it resumed on
+		// its permit read again by key (refreshWritten). main's pass over the same answer reads it
+		// once, its first read, and resumes the root, on the row it kept through the wait, in a
+		// later rank answer's pass, which reads it once as well.
+		reads := countReads(admission)
+		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "person-answers", intake.DispatchAskClosed{Key: "LEGION-208",
+			Ask: "ask-q", Kind: "question", State: "answered", Actor: alice, Mark: seqMark(6)},
+			Handlers(record.NewStore(), testProject, admission.engine, admission)...)
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("apply the answer = %+v, %v", result.Refusal, err)
+		}
+		answerReads := reads.live
+		// A pass the answer owed runs now, as the daemon's timer runs it; the root's row must still
+		// be the one the answer's own transaction wrote.
+		settleOwedPasses(t, pool, admission)
+		returnedInFact(t, pool, "LEGION-208", "person-answers")
+		if answerReads != 1 {
+			t.Fatalf("the person's answer read the project %d times, want 1 (main's pass for the same steps: 1)", answerReads)
+		}
+		assertRowHolders(t, pool, "LEGION-208", "LEGION-300")
+		if got := issue(t, pool, "LEGION-208"); got.Awaiting != nil || got.Phase != phase.Admitted || got.RunPermit == nil || *got.RunPermit != *permit {
+			t.Fatalf("answered root = phase %s, wait %+v, permit %+v; want its original run resumed", got.Phase, got.Awaiting, got.RunPermit)
+		}
+		if !slices.ContainsFunc(slots(t, pool), func(s record.Slot) bool {
+			return s.Issue == held.Issue && s.Index == held.Index && s.AdmittedAt.Equal(held.AdmittedAt)
+		}) {
+			t.Fatal("the person's answer displaced the other run")
+		}
+		if starts := startsOf(t, pool, "LEGION-208"); len(starts) != 1 || starts[0].role != claim.RoleArchitect || !starts[0].claimable {
+			t.Fatalf("the architect's resume starts = %+v, want one claimable in the answer's commit", starts)
+		}
+		for _, request := range superviseRequests(t, pool, "LEGION-300") {
+			if request.Op != "start" {
+				t.Fatalf("the person's answer queued %+v for the unchanged other run", request)
+			}
+		}
+	})
+	t.Run("a design approval returns its run above a full ceiling", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		handBackOnAClosedGate(t, pool, admission)
+		permit := issue(t, pool, "LEGION-100").RunPermit
+		if permit == nil || holdsSlot(t, pool, "LEGION-100") {
+			t.Fatalf("waiting root has permit %+v and holds a row %t, want permission without capacity", permit, holdsSlot(t, pool, "LEGION-100"))
+		}
+		assertRowHolders(t, pool, "LEGION-755")
+		held := slots(t, pool)[0]
+		// The approval's own pass reads the project once: its first read, then the root read again
+		// by key after its resume and again after the start of its own first phase, which the
+		// approval's open gate lets the same pass run (refreshWritten). main's pass over the same
+		// approval reads it once, its first read, and resumes the root, on the row it kept through
+		// the wait, in a later rank answer's pass, which reads it twice: its first read and the
+		// re-read after the resume, for the first phase.
+		reads := countReads(admission)
+		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "design-approved", intake.DispatchArtifact{Key: "LEGION-100",
+			ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11), Actor: alice},
+			Handlers(record.NewStore(), testProject, admission.engine, admission)...)
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("apply the approval = %+v, %v", result.Refusal, err)
+		}
+		approvalReads := reads.live
+		// A pass the approval owed runs now, as the daemon's timer runs it; the root's row must
+		// still be the one the approval's own transaction wrote.
+		settleOwedPasses(t, pool, admission)
+		returnedInFact(t, pool, "LEGION-100", "design-approved")
+		if approvalReads != 1 {
+			t.Fatalf("the design approval read the project %d times, want 1 (main's pass for the same steps: 1)", approvalReads)
+		}
+		assertRowHolders(t, pool, "LEGION-100", "LEGION-755")
+		if got := issue(t, pool, "LEGION-100"); got.Awaiting != nil || got.Phase != phase.Planning || got.RunPermit == nil || *got.RunPermit != *permit {
+			t.Fatalf("approved root = phase %s, wait %+v, permit %+v; want its original run resumed into its first phase", got.Phase, got.Awaiting, got.RunPermit)
+		}
+		if !slices.ContainsFunc(slots(t, pool), func(s record.Slot) bool {
+			return s.Issue == held.Issue && s.Index == held.Index && s.AdmittedAt.Equal(held.AdmittedAt)
+		}) {
+			t.Fatal("the design approval displaced the other run")
+		}
+		if starts := startsOf(t, pool, "LEGION-100"); len(starts) != 2 || starts[0].role != claim.RoleArchitect || !starts[0].claimable {
+			t.Fatalf("the resumed root's starts = %+v, want its architect's resume claimable in the approval's commit, ahead of its planner's", starts)
+		}
+		// The outbox runs the architect's resume and the root's branch row, which the planner's start
+		// waits behind in its lane; what is left is the row this commit gave back.
+		if !runQueuedArchitectStarts(t, pool, "LEGION-100") {
+			t.Fatal("the architect's resume was not queued in the approval's commit")
+		}
+		runBranchRows(t, pool, "LEGION-100")
+		onItsSlot(t, pool, "LEGION-100", claim.RolePlanner, "the approval's commit releases the planner's start on the row it gave back")
+		for _, request := range superviseRequests(t, pool, "LEGION-755") {
+			if request.Op != "start" {
+				t.Fatalf("the design approval queued %+v for the unchanged other run", request)
+			}
 		}
 	})
 }
