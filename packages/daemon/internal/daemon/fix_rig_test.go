@@ -1,6 +1,8 @@
 // The rig the whole-daemon tests of a fix beside a review stand on (fixRig): the real Dispatch
-// this checkout builds, with its events on the test's NATS server and its GitHub App reading the
-// check runs of the fake GitHub of githubtest.Checks; the whole daemon over the fake runtime,
+// this checkout builds, with its events on the test's NATS server, each head's CI read from the
+// listener's record in the CI bucket, which the rig makes before Dispatch starts and writes as the
+// listener does (githubtest.MakeCIBucket, githubtest.WriteCIRecord), and its GitHub App reading
+// the check runs of the fake GitHub of githubtest.Checks; the whole daemon over the fake runtime,
 // reading GitHub from a stand-in of its own (fixRigGitHub, fix_rig_github_test.go) that serves
 // each issue's pull request in step with the events the rig sends; and GitHub's events and the
 // listener's settlements published on the notification stream, the path they take into the
@@ -88,18 +90,22 @@ type fixRigIssue struct {
 	verification string
 }
 
-// newFixRig takes the run's NATS server, starts the fake GitHub of check runs and the scratch
-// Dispatch on it with its App and its delivery settings, files each of issues with its spec and
-// its Verification document, seeds each in the daemon's store at admitted with its architect's
-// launch begun (seedAdmitted), boots the daemon on a database of its own, registers each
-// architect, and starts the watcher. fixesCI selects the first boot's first-plan marking; each
-// restart reads the rig's current option without rewriting runs. Steps act on the first issue.
+// newFixRig takes the run's NATS server, makes the listener's CI bucket on it, starts the fake
+// GitHub of check runs and the scratch Dispatch on it with its App and its delivery settings, files
+// each of issues with its spec and its Verification document, seeds each in the daemon's store at
+// admitted with its architect's launch begun (seedAdmitted), boots the daemon on a database of its
+// own, registers each architect, and starts the watcher. fixesCI selects the first boot's
+// first-plan marking; each restart reads the rig's current option without rewriting runs. Steps
+// act on the first issue.
 func newFixRig(t *testing.T, fixesCI *bool, issues ...fixRigIssue) *fixRig {
 	t.Helper()
 	ctx := context.Background()
 	// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
-	// reconciles ENVOY_NOTIFICATIONS on it on its first connection, which the daemon consumes.
+	// reconciles ENVOY_NOTIFICATIONS on it on its first connection, which the daemon consumes. The
+	// CI bucket is made before Dispatch starts, as the listener makes it at its own start: Dispatch
+	// binds it and never makes it.
 	natsURL := testnats.URL(t)
+	githubtest.MakeCIBucket(t, natsURL)
 	checks := githubtest.ServeChecks(t)
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: checks.URL, env: []string{
 		"DISPATCH_APP_CLIENT_ID=" + checks.App.ClientID, "DISPATCH_APP_PEM_B64=" + checks.App.Key,
@@ -400,20 +406,26 @@ func unitRun(id int64, status, conclusion string) githubtest.CheckRun {
 	return run
 }
 
-// setRun sets run on head on the fake GitHub of check runs, from its next read on.
+// setRun sets run on head on the fake GitHub of check runs, from its next read on, and writes the
+// listener's record of it at head (githubtest.WriteCIRecord), which Dispatch's settle reads; a run
+// that has not concluded is the run in progress there.
 func (r *fixRig) setRun(head string, run githubtest.CheckRun) {
 	r.t.Helper()
 	r.checks.SetCheckRun(liveRepo, head, run)
-	r.fact("check-run-set", "the fake GitHub's run %s (%d) at %s is %s %s", run.Name, run.ID, head, run.Status, run.Conclusion)
+	githubtest.WriteCIRecord(r.t, r.natsURL, githubtest.ChecksSettlement{Repo: liveRepo, Number: r.number, SHA: head, Runs: []githubtest.CheckRun{run}})
+	r.fact("check-run-set", "the fake GitHub's run %s (%d) at %s is %s %s, and so is the listener's record of #%d there", run.Name, run.ID, head,
+		run.Status, run.Conclusion, r.number)
 }
 
-// settle publishes the listener's settlement of the walk's pull request at head with run, and
-// answers its sequence on the notification stream.
+// settle writes the listener's record of the walk's pull request at head with run and publishes
+// the listener's settlement of it, so the record and the settlement say the same, and answers the
+// settlement's sequence on the notification stream.
 func (r *fixRig) settle(head string, run githubtest.CheckRun) uint64 {
 	r.t.Helper()
-	seq := githubtest.PublishChecksSettlement(r.t, r.natsURL, githubtest.ChecksSettlement{Repo: liveRepo, Number: r.number, SHA: head,
-		Runs: []githubtest.CheckRun{run}})
-	r.fact("sent", "the listener's settlement of #%d at %s, %s %s %s, sequence %d of the notification stream", r.number, head, run.Name,
+	settled := githubtest.ChecksSettlement{Repo: liveRepo, Number: r.number, SHA: head, Runs: []githubtest.CheckRun{run}}
+	githubtest.WriteCIRecord(r.t, r.natsURL, settled)
+	seq := githubtest.PublishChecksSettlement(r.t, r.natsURL, settled)
+	r.fact("sent", "the listener's record and settlement of #%d at %s, %s %s %s, sequence %d of the notification stream", r.number, head, run.Name,
 		run.Status, run.Conclusion, seq)
 	return seq
 }

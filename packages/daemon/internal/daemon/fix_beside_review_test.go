@@ -501,7 +501,12 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 	one, two, three, four, five := r.walking(0), r.walking(1), r.walking(2), r.walking(3), r.walking(4)
 	entries := map[*fixEnd]int64{}
 
-	t.Run("the unmarked control starts with fixes off", func(t *testing.T) {
+	// Each check runs on the test's own goroutine, in its order, between the facts that name it
+	// (fixRig.walk), and in no subtest: the rig fails the test it was made with, and its watcher
+	// logs through that test from a goroutine of its own, so a check in a subtest would fail its
+	// parent from the subtest's goroutine. A check that fails ends the test, so no check runs after
+	// one it stands on failed.
+	r.walk("the unmarked control starts with fixes off", func() {
 		two.planAndGate(phase.Implementing, "implementer", "tester", "reviewer")
 		two.implementsAtX()
 		two.testerRecordsK1()
@@ -514,7 +519,7 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 	r.fixesCI = new(true)
 	r.restart()
 
-	t.Run("the setup of the merge forward", func(t *testing.T) {
+	r.walk("the setup of the merge forward", func() {
 		// The implementer's and the tester's topics of issue 4 refuse every publish until the fix
 		// takes the ask, so its ask and the tester's hold stay queued.
 		four.refuseRoles(true, claim.RoleImplementer, claim.RoleTester)
@@ -522,23 +527,14 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		five.conflictsInTesting()
 	})
 
-	t.Run("plan-and-check and review-beside-ci", func(t *testing.T) {
+	r.walk("plan-and-check and review-beside-ci", func() {
 		for _, e := range []*fixEnd{one, three} {
 			entries[e] = e.reviewBesideCI()
 		}
 	})
 
-	// walked is the last check of issue 1's walk that ran to its end: each later check stands on
-	// it, and fails at once, naming it, where it did not end.
-	walked := ""
-	standsOn := func(t *testing.T, check string) {
-		t.Helper()
-		if walked != check {
-			t.Fatalf("issue 1's walk did not reach the end of %s (its last check to end: %q), so this check cannot run", check, walked)
-		}
-	}
 	var fixTask shimwire.Prompt
-	t.Run("fix-starts", func(t *testing.T) {
+	r.walk("fix-starts", func() {
 		e := one
 		er := e.at()
 		er.await("Dispatch's check_states_owed holds no row of "+e.key, func() bool { return er.owed() == "none" })
@@ -582,7 +578,7 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		e.assertFixAdopted(t)
 		e.assertFixStartedTold(t, claim.RoleReviewer)
 
-		t.Run("control-no-settlement", func(t *testing.T) {
+		r.walk("control-no-settlement", func() {
 			all := r.checks.Reads()
 			concluded := func(read githubtest.CheckRunsRead) bool {
 				for _, served := range read.Runs {
@@ -608,12 +604,10 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 				t.Fatalf("no read of X after the settlement's publish served unit concluded failure; the reads: %+v", all)
 			}
 		})
-		walked = "fix-starts"
 	})
 
 	y := scratchCIHead(one.key, "y")
-	t.Run("fix-pushes", func(t *testing.T) {
-		standsOn(t, "fix-starts")
+	r.walk("fix-pushes", func() {
 		e := one
 		er := e.at()
 		e.works(claim.RoleImplementer, fixTask)
@@ -626,11 +620,9 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		if decision := e.decision(); decision.State != "approved" || decision.Head != e.x || decision.Refused != "" {
 			t.Fatalf("the reviewer's decision after its approval of X while the head is Y = %+v, want approved at %s, not refused", decision, e.x)
 		}
-		walked = "fix-pushes"
 	})
 
-	t.Run("way-two", func(t *testing.T) {
-		standsOn(t, "fix-pushes")
+	r.walk("way-two", func() {
 		e := one
 		er := e.at()
 		if fixes := e.fixes(); len(fixes) != 1 || fixes[0].way != 2 || fixes[0].endHead != y {
@@ -653,11 +645,9 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		assertRecord(t, e.key, records, 1, 2, e.x, y, scratchCICheck)
 		assertRecord(t, e.key, records, 3, 1, e.x, e.x, "")
 		er.fact("way-two", "%s's records after the review of X: %+v", e.key, records)
-		walked = "way-two"
 	})
 
-	t.Run("end-waits", func(t *testing.T) {
-		standsOn(t, "way-two")
+	r.walk("end-waits", func() {
 		e := one
 		er := e.at()
 		tester := e.worker(claim.RoleTester)
@@ -702,7 +692,7 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		t.Fatalf("the plans of %s = %+v, want %s finished", er.cfg.Project, plans, e.key)
 	})
 
-	t.Run("control-no-fix-flag", func(t *testing.T) {
+	r.walk("control-no-fix-flag", func() {
 		e := two
 		e.unitFails()
 		if fixes := e.fixes(); len(fixes) != 0 {
@@ -722,7 +712,7 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		}
 	})
 
-	t.Run("control-other-footer", func(t *testing.T) {
+	r.walk("control-other-footer", func() {
 		e := three
 		er := e.at()
 		run := e.unitFails()
@@ -739,7 +729,7 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		}
 	})
 
-	t.Run("fix-owns-owed-merge", func(t *testing.T) {
+	r.walk("fix-owns-owed-merge", func() {
 		e := four
 		er := e.at()
 		if asked := e.awaitAsk(); asked.Fix != nil || asked.Landed != "" {
@@ -816,7 +806,7 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		}
 	})
 
-	t.Run("control: an ordinary merge forward refuses the tester's completion at X", func(t *testing.T) {
+	r.walk("control: an ordinary merge forward refuses the tester's completion at X", func() {
 		e := five
 		if asked := e.awaitAsk(); asked.Fix != nil {
 			t.Fatalf("%s's merge forward = %+v, want an ask no fix took", e.key, asked)

@@ -27,11 +27,11 @@ import (
 )
 
 // The end of a task that a CI job's check decides, on the whole daemon: the real Dispatch this
-// checkout builds, reading its check runs from the fake GitHub and publishing each check state the
-// listener's settlement moves (scratch_dispatch_ci_test.go's fixture, which the fix rig stands
-// on), the daemon over the fake runtime, and GitHub's events on the notification stream. Each
-// issue's Verification document holds k1, which its tester records, and k-ci, which the CI job
-// unit proves.
+// checkout builds, reading each head's CI from the listener's record the rig writes and publishing
+// each check state the listener's settlement moves (scratch_dispatch_ci_test.go's fixture, which
+// the fix rig stands on), the daemon over the fake runtime, and GitHub's events on the
+// notification stream. Each issue's Verification document holds k1, which its tester records, and
+// k-ci, which the CI job unit proves.
 
 // fixEndIssues are the issues of TestVFixEnd, tasks A to G in order, each on a pull request of its
 // own; no two titles share a word that counts (walkTitles says why).
@@ -164,8 +164,9 @@ func (e *fixEnd) assertStoppedOnce(t *testing.T, names ...string) {
 }
 
 // opensAtX is the pull request opening at X with unit running there, as CI starts on the push that
-// opens it: the fake sets the run first, the stand-in opens the pull request, and the opened event
-// is sent; it returns once the daemon records the pull request at X.
+// opens it: the fake and the listener's record set the run first (setRun), so Dispatch's first
+// settle at X reads it in progress, the stand-in opens the pull request, and the opened event is
+// sent; it returns once the daemon records the pull request at X.
 func (e *fixEnd) opensAtX() {
 	r := e.at()
 	r.t.Helper()
@@ -694,7 +695,12 @@ func TestVFixEnd(t *testing.T) {
 	r.logOutbox()
 	a, b, c, d, e, f, g := r.walking(0), r.walking(1), r.walking(2), r.walking(3), r.walking(4), r.walking(5), r.walking(6)
 
-	t.Run("A is not done while its job runs, and its fix ends at its one notice", func(t *testing.T) {
+	// Each check runs on the test's own goroutine, in its order, between the facts that name it
+	// (fixRig.walk), and in no subtest: the rig fails the test it was made with, and its watcher
+	// logs through that test from a goroutine of its own, so a check in a subtest would fail its
+	// parent from the subtest's goroutine. A check that fails ends the test, and the checks after
+	// it do not run.
+	r.walk("A is not done while its job runs, and its fix ends at its one notice", func() {
 		stands := a.walkToTheEndWhileTheJobRuns()
 		if stands.Phase != phase.Held || stands.HoldReason != string(record.HoldForCI) {
 			t.Fatalf("%s stands in %s held for %q while unit runs at X, want held for %q", a.key, stands.Phase, stands.HoldReason, record.HoldForCI)
@@ -733,7 +739,7 @@ func TestVFixEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("B is done only after its job passed, and its fix counts no return", func(t *testing.T) {
+	r.walk("B is done only after its job passed, and its fix counts no return", func() {
 		if stands := b.walkToTheEndWhileTheJobRuns(); stands.Phase != phase.Held {
 			t.Fatalf("%s stands in %s while unit runs at X, want held", b.key, stands.Phase)
 		}
@@ -769,7 +775,7 @@ func TestVFixEnd(t *testing.T) {
 		b.retroAndMerge(b.x)
 	})
 
-	t.Run("C, a tester alone, starts no fix, stops with one notice, and a later plan starts it again", func(t *testing.T) {
+	r.walk("C, a tester alone, starts no fix, stops with one notice, and a later plan starts it again", func() {
 		artifact := c.testerAloneToItsEnd(false, false)
 		if stands := c.awaitEndOrHold(); stands.Phase != phase.Held || stands.HoldReason != string(record.HoldForCI) {
 			t.Fatalf("%s stands in %s held for %q while unit runs at X, want held for %q", c.key, stands.Phase, stands.HoldReason, record.HoldForCI)
@@ -790,7 +796,7 @@ func TestVFixEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("D's job fails while its retro runs: no fix starts, and the failure is the merger's", func(t *testing.T) {
+	r.walk("D's job fails while its retro runs: no fix starts, and the failure is the merger's", func() {
 		d.planAndGate(phase.Implementing, "implementer", "tester")
 		d.implementsAtX()
 		d.testerRecordsK1()
@@ -813,7 +819,7 @@ func TestVFixEnd(t *testing.T) {
 		d.retroAndMerge(d.x)
 	})
 
-	t.Run("E's job fails while its merge runs: no fix, no stop, and the merger's return stops E", func(t *testing.T) {
+	r.walk("E's job fails while its merge runs: no fix, no stop, and the merger's return stops E", func() {
 		e.testerAloneToItsEnd(true, true)
 		er := e.at()
 		er.waitPhase(phase.Retro)
@@ -849,7 +855,7 @@ func TestVFixEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("F's fix task reaches the implementer while the reviewer's turn is open", func(t *testing.T) {
+	r.walk("F's fix task reaches the implementer while the reviewer's turn is open", func() {
 		f.planAndGate(phase.Implementing, "implementer", "tester", "reviewer")
 		f.implementsAtX()
 		f.testerRecordsK1()
@@ -886,7 +892,7 @@ func TestVFixEnd(t *testing.T) {
 		})
 	})
 
-	t.Run("G's fix task, pending across a restart, adopts from the fix's commit", func(t *testing.T) {
+	r.walk("G's fix task, pending across a restart, adopts from the fix's commit", func() {
 		g.planAndGate(phase.Implementing, "implementer", "tester", "reviewer")
 		g.implementsAtX()
 		g.testerRecordsK1()
@@ -923,7 +929,7 @@ func TestVFixEnd(t *testing.T) {
 		g.assertFixAdopted(t)
 	})
 
-	t.Run("each record names its commits, each fix's record its check, and the project's read the fixes", func(t *testing.T) {
+	r.walk("each record names its commits, each fix's record its check, and the project's read the fixes", func() {
 		// A step that starts before the pull request opens names no start commit; a step still
 		// running names no end commit; a fix's run is its step's second attempt.
 		for _, tc := range []struct {

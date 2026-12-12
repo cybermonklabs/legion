@@ -14,8 +14,8 @@ import (
 
 // publishedFixture is packages/contracts/fixtures/checks-settlement/published.json, which Envoy's
 // internal/cistore test reads too: there Envoy's own code makes each value, and here the fake's
-// hand copies of that code make the same, so a change of either that the other does not take
-// fails one of the two tests.
+// hand copies of that code make the same, the listener's record of each settled head included, so
+// a change of either that the other does not take fails one of the two tests.
 type publishedFixture struct {
 	Settlements []struct {
 		Owner      string `json:"owner"`
@@ -25,11 +25,12 @@ type publishedFixture struct {
 		Generation uint64 `json:"generation"`
 		Superseded bool   `json:"superseded"`
 		CheckRuns  []struct {
-			Name       string `json:"name"`
-			ID         int64  `json:"id"`
-			Status     string `json:"status"`
-			Conclusion string `json:"conclusion"`
-			URL        string `json:"url"`
+			Name        string `json:"name"`
+			ID          int64  `json:"id"`
+			Status      string `json:"status"`
+			Conclusion  string `json:"conclusion"`
+			CompletedAt string `json:"completed_at"`
+			URL         string `json:"url"`
 		} `json:"check_runs"`
 		Statuses []struct {
 			Context   string `json:"context"`
@@ -39,6 +40,13 @@ type publishedFixture struct {
 		Topic     string          `json:"topic"`
 		DedupeKey string          `json:"dedupe_key"`
 		Payload   json.RawMessage `json:"payload"`
+		// Record is the listener's record of the head in its CI bucket: the listener's clock at
+		// each write, in Unix milliseconds, and the record's key and value.
+		Record struct {
+			WrittenAt int64           `json:"written_at"`
+			Key       string          `json:"key"`
+			Value     json.RawMessage `json:"value"`
+		} `json:"record"`
 	} `json:"settlements"`
 	SubjectSegments []struct {
 		Value   string `json:"value"`
@@ -68,19 +76,32 @@ func readPublishedFixture(t *testing.T) publishedFixture {
 }
 
 // The fake publishes each settlement of the shared fixture as Envoy's listener does, on the
-// fixture's subject, with its dedupe key and its payload; it writes each name as the subject
-// segment the fixture names; and it names the durable Dispatch's delivery intake reads, as the
-// fixture names it.
+// fixture's subject, with its dedupe key and its payload, and writes the listener's record of the
+// head under the fixture's key with the fixture's value, byte for byte (ciRecordOf); it writes each
+// name as the subject segment the fixture names; and it names the durable Dispatch's delivery
+// intake reads, as the fixture names it.
 func TestTheFakesCopiesOfEnvoyMakeTheSharedFixturesValues(t *testing.T) {
 	t.Parallel()
 	fixture := readPublishedFixture(t)
 	for _, want := range fixture.Settlements {
 		t.Run(fmt.Sprintf("the settlement of %s/%s#%d at %.7s, generation %d", want.Owner, want.Repo, want.Number, want.SHA, want.Generation), func(t *testing.T) {
 			t.Parallel()
+			if want.Record.Key == "" || len(want.Record.Value) == 0 || want.Record.WrittenAt == 0 {
+				t.Fatalf("UNKNOWN: the fixture holds no record of the head beside its settlement (key %q, written at %d), so the record's copy was checked against nothing",
+					want.Record.Key, want.Record.WrittenAt)
+			}
 			s := ChecksSettlement{Repo: want.Owner + "/" + want.Repo, Number: want.Number, SHA: want.SHA, Generation: want.Generation,
 				Superseded: want.Superseded}
 			for _, run := range want.CheckRuns {
-				s.Runs = append(s.Runs, CheckRun{ID: run.ID, Name: run.Name, Status: run.Status, Conclusion: run.Conclusion, HTMLURL: run.URL})
+				checkRun := CheckRun{ID: run.ID, Name: run.Name, Status: run.Status, Conclusion: run.Conclusion, HTMLURL: run.URL}
+				if run.CompletedAt != "" {
+					completed, err := time.Parse(time.RFC3339, run.CompletedAt)
+					if err != nil {
+						t.Fatalf("the fixture's run %s completed at %q, which is no RFC 3339 time: %v", run.Name, run.CompletedAt, err)
+					}
+					checkRun.CompletedAt = completed
+				}
+				s.Runs = append(s.Runs, checkRun)
 			}
 			for _, status := range want.Statuses {
 				created, err := time.Parse(time.RFC3339, status.CreatedAt)
@@ -105,6 +126,20 @@ func TestTheFakesCopiesOfEnvoyMakeTheSharedFixturesValues(t *testing.T) {
 			}
 			if got, wanted := publishedCanonical(t, payload), publishedCanonical(t, want.Payload); got != wanted {
 				t.Errorf("the payload is\n%s\nwant the listener's\n%s", got, wanted)
+			}
+			key, value, err := ciRecordOf(s, time.UnixMilli(want.Record.WrittenAt))
+			if err != nil {
+				t.Fatalf("make the record: %v", err)
+			}
+			if key != want.Record.Key {
+				t.Errorf("the record's key is %q, want the listener's %q", key, want.Record.Key)
+			}
+			var wanted bytes.Buffer
+			if err := json.Compact(&wanted, want.Record.Value); err != nil {
+				t.Fatalf("compact the fixture's record %s: %v", want.Record.Value, err)
+			}
+			if !bytes.Equal(value, wanted.Bytes()) {
+				t.Errorf("the record's value is\n%s\nwant the listener's, byte for byte\n%s", value, wanted.Bytes())
 			}
 		})
 	}

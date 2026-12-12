@@ -244,7 +244,7 @@ func (p *fixRigStandInPull) answer() map[string]any {
 	return map[string]any{
 		"number": p.number, "state": state, "title": p.title, "body": "",
 		"html_url":   fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, p.number),
-		"base":       map[string]string{"ref": "main", "sha": fixRigBase},
+		"base":       map[string]any{"ref": "main", "sha": fixRigBase, "repo": map[string]string{"full_name": liveRepo}},
 		"head":       map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]string{"full_name": liveRepo}},
 		"updated_at": p.updated.UTC().Format(time.RFC3339), "mergeable": mergeable, "mergeable_state": mergeState,
 		"merged": p.merged, "merge_commit_sha": p.mergeSHA,

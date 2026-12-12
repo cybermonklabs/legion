@@ -672,3 +672,162 @@ func subjectSegment(value string) string {
 }
 
 var subjectSegmentReplacer = strings.NewReplacer(".", "_", " ", "_", "\t", "_", "\r", "_", "\n", "_", "*", "_", ">", "_")
+
+// CIStateBucket is the bucket the listener keeps its CI record of each pull request head in
+// (Envoy's bus.CIStateBucket), and the one place Dispatch's check states settler reads a head's CI
+// from.
+const CIStateBucket = "envoy_ci_state"
+
+// ciRecordLifetime is how long the listener's bucket keeps a record after its last write: the
+// bucket's age limit, as the listener makes it (cistore.Open's default).
+const ciRecordLifetime = 7 * 24 * time.Hour
+
+// MakeCIBucket makes CIStateBucket on the NATS server at natsURL as the listener makes it
+// (cistore.Open: one copy, file storage, each record kept ciRecordLifetime after its last write).
+// A test makes it before Dispatch starts on that server, as the listener's start does in
+// production: Dispatch binds the bucket and never makes it, and with no bucket each of its reads of
+// a head's CI fails.
+func MakeCIBucket(t *testing.T, natsURL string) {
+	t.Helper()
+	js, err := jetstream.New(testnats.Connect(t, natsURL))
+	if err != nil {
+		t.Fatalf("open JetStream on %s: %v", natsURL, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: CIStateBucket, TTL: ciRecordLifetime, Storage: jetstream.FileStorage,
+		Replicas: 1}); err != nil {
+		t.Fatalf("make the CI record's bucket %s on %s: %v", CIStateBucket, natsURL, err)
+	}
+}
+
+// WriteCIRecord writes the listener's record of the head of s into CIStateBucket on the NATS
+// server at natsURL, which MakeCIBucket made: each run of s and each of its commit statuses, as the
+// listener's record holds them once it has taken each, written now (ciRecordOf). It replaces what
+// the record of that head held before. Dispatch's check states settler reads each check's run
+// there, and a run that has not concluded is the run in progress there. Dispatch's watch of the
+// bucket marks the head's issues owed at a write the listener would not settle, such as a run in
+// progress, and leaves a write the listener would settle to the settlement
+// (PublishChecksSettlement), as in production. The shared fixture
+// packages/contracts/fixtures/checks-settlement/published.json holds what the listener writes, and
+// this package's test holds the copy to it.
+func WriteCIRecord(t *testing.T, natsURL string, s ChecksSettlement) {
+	t.Helper()
+	key, value, err := ciRecordOf(s, time.Now())
+	if err != nil {
+		t.Fatalf("make the CI record of %s#%d at %s: %v", s.Repo, s.Number, s.SHA, err)
+	}
+	js, err := jetstream.New(testnats.Connect(t, natsURL))
+	if err != nil {
+		t.Fatalf("open JetStream on %s: %v", natsURL, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	kv, err := js.KeyValue(ctx, CIStateBucket)
+	if err != nil {
+		t.Fatalf("open the CI record's bucket %s on %s: %v", CIStateBucket, natsURL, err)
+	}
+	if _, err := kv.Put(ctx, key, value); err != nil {
+		t.Fatalf("write the CI record of %s#%d at %s under %s: %v", s.Repo, s.Number, s.SHA, key, err)
+	}
+}
+
+// ciRecordOf is the key and the value of the listener's record of the head of s, written at at, as
+// the listener writes them (cistore.Key, and cistore.State as its encodeRecord writes it): each run
+// as the listener's webhook route records it (Store.Record), under its name, with GitHub's id,
+// page, status and conclusion, observed at GitHub's completed_at, and with no observation time
+// while it runs, since the fake's run carries no start time; each commit status as a read records
+// it, with no page and no description; the last event, the webhook mark's time and each status's
+// observation at at; the record at the settlement's generation, having settled once before where s
+// is superseded; and the schema the listener stamps. A name is its own key, as the listener keys a
+// name short enough to keep whole (contracts.CheckNameKey).
+func ciRecordOf(s ChecksSettlement, at time.Time) (string, []byte, error) {
+	owner, name, ok := strings.Cut(s.Repo, "/")
+	if !ok {
+		return "", nil, fmt.Errorf("a repository is owner/name, not %q", s.Repo)
+	}
+	stamp := at.UnixMilli()
+	record := ciRecord{Owner: owner, Repo: name, Number: strconv.Itoa(s.Number), SHA: s.SHA, LastEventAt: stamp,
+		Generation: max(s.Generation, 1), Webhook: true, WebhookAt: stamp, Schema: ciRecordSchema}
+	if s.Superseded {
+		record.EmittedCount = 1
+	}
+	for _, run := range s.Runs {
+		if record.Checks == nil {
+			record.Checks = map[string]ciRecordCheck{}
+		}
+		check := ciRecordCheck{Name: run.Name, CheckRunID: run.ID, URL: run.HTMLURL, Status: run.Status, Conclusion: run.Conclusion}
+		if !run.CompletedAt.IsZero() {
+			check.ObservedAt = run.CompletedAt.UTC().Format(time.RFC3339)
+		}
+		record.Checks[run.Name] = check
+	}
+	for _, status := range s.Statuses {
+		if record.Statuses == nil {
+			record.Statuses = map[string]ciRecordStatus{}
+		}
+		record.Statuses[status.Context] = ciRecordStatus{Context: status.Context, State: status.State,
+			CreatedAt: status.CreatedAt.UTC().Format(time.RFC3339), ObservedAt: stamp}
+	}
+	value, err := json.Marshal(record)
+	if err != nil {
+		return "", nil, err
+	}
+	return ciRecordKey(owner, name, record.Number, s.SHA), value, nil
+}
+
+// ciRecord is cistore.State's JSON as the listener writes a record its webhook route made, member
+// for member and in its order, without each member the listener leaves out of such a record: no
+// claim, no settled snapshot, no overflow and no verification. Suites is always nil, which the
+// listener writes as null: a record here holds no check suite.
+type ciRecord struct {
+	Owner          string                    `json:"owner"`
+	Repo           string                    `json:"repo"`
+	Number         string                    `json:"number"`
+	SHA            string                    `json:"sha"`
+	Checks         map[string]ciRecordCheck  `json:"checks"`
+	Suites         map[string]struct{}       `json:"suites"`
+	Statuses       map[string]ciRecordStatus `json:"statuses,omitempty"`
+	LastEventAt    int64                     `json:"last_event_at"`
+	Generation     uint64                    `json:"generation"`
+	EmittedCount   uint64                    `json:"emitted_count"`
+	SettledEmitted bool                      `json:"settled_emitted"`
+	Webhook        bool                      `json:"webhook,omitempty"`
+	WebhookAt      int64                     `json:"webhook_at,omitempty"`
+	Schema         int                       `json:"schema,omitempty"`
+}
+
+// ciRecordCheck is cistore.Check's JSON, member for member and in its order, without the App and
+// the merge window's mark, which the listener leaves out of a check that has neither.
+type ciRecordCheck struct {
+	Name       string `json:"name,omitempty"`
+	CheckRunID int64  `json:"check_run_id,omitempty"`
+	URL        string `json:"url"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	ObservedAt string `json:"observed_at"`
+}
+
+// ciRecordStatus is cistore.Status's JSON, member for member and in its order.
+type ciRecordStatus struct {
+	Context     string `json:"context"`
+	State       string `json:"state"`
+	CreatedAt   string `json:"created_at"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+	ObservedAt  int64  `json:"observed_at"`
+}
+
+// ciRecordSchema is the schema the listener stamps on each record it writes (cistore's
+// recordSchema).
+const ciRecordSchema = 1
+
+// ciRecordKey is the key of a head's record (cistore.Key): the owner, the repository, "pr" and the
+// number, and the commit, joined by dots, each with a dot written "=" and a wildcard, a space or a
+// slash written "_".
+func ciRecordKey(owner, repo, number, sha string) string {
+	return ciRecordKeyCleaner.Replace(owner) + "." + ciRecordKeyCleaner.Replace(repo) + ".pr" + ciRecordKeyCleaner.Replace(number) + "." +
+		ciRecordKeyCleaner.Replace(sha)
+}
+
+var ciRecordKeyCleaner = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_", "/", "_")

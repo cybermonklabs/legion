@@ -32,20 +32,26 @@ import (
 )
 
 // The fixture every whole-daemon test of a check a CI job proves runs on: the real Dispatch this
-// checkout builds, its GitHub App reading the check runs of a fake GitHub (githubtest.Checks), its
-// events on the test's NATS server, and the whole daemon consuming them from there, its record
-// holding the rig's one issue. A CI state reaches the daemon by the trigger production uses: the
-// listener's settlement of a pull request's checks (githubtest.PublishChecksSettlement), which
-// Dispatch's delivery intake takes and which marks the check states of the issue at that pull
-// request's open head owed, and Dispatch's settle, which reads the check runs at the head from
-// GitHub and publishes each state that moved as a check.state_changed event. No table stores a
-// CI run, so nothing else tells Dispatch that a run concluded.
+// checkout builds, the listener's CI bucket envoy_ci_state, which the rig makes before Dispatch
+// starts and writes each head's record into as the listener does (githubtest.MakeCIBucket,
+// githubtest.WriteCIRecord), Dispatch's GitHub App reading the check runs of a fake GitHub
+// (githubtest.Checks) for its read of the issue's results, its events on the test's NATS server,
+// and the whole daemon consuming them from there, its record holding the rig's one issue. A CI
+// state reaches the daemon by the trigger production uses: the listener's settlement of a pull
+// request's checks (githubtest.PublishChecksSettlement), which Dispatch's delivery intake takes and
+// which marks the check states of the issue at that pull request's open head owed, and Dispatch's
+// settle, which reads the listener's record of the head, never GitHub, and publishes each state
+// that moved as a check.state_changed event. No table stores a CI run, so the record is where
+// Dispatch learns that a run concluded, and the settlement is what makes it read the record once
+// the run has concluded.
 //
-// The order each user keeps: write the delivery settings (writeDeliverySettings); write the head
+// The order each user keeps: write the delivery settings (writeDeliverySettings); start the job's
+// run at the head (startRun), which writes the listener's record of it in progress; write the head
 // (stageHead); wait for the daemon to hold the check's first state there, which the head's own
-// settle publishes and which is not a failure (awaitFirstState), the proof that the event path
-// works end to end; then set the fake's run at the head; then publish the settlement, or publish
-// none for a control.
+// settle publishes from that record, not_completed (awaitFirstState), the proof that the event path
+// works end to end; then conclude the run on the fake GitHub and in the record (failRun); then
+// publish the settlement, or publish none for a control. A rig that writes no record
+// (newScratchCIRig) keeps the same order and writes nothing into the bucket.
 
 // scratchCIRepo is the repository of the rig's pull request: acme/widgets, the one the daemon's
 // GitHub stand-in answers for (blockersGitHub).
@@ -70,21 +76,26 @@ const scratchCIVerification = `:::check{#k-ci negative_control="A unit job that 
 // asks for it: the write of the head, the set of the fake's run, the publish of the settlement.
 const scratchCIWithin = 10 * time.Second
 
-// The cases of a check a CI job proves that say no run concluded there (Dispatch's results_ci.go):
-// no run of the job at the head, and a run that has not concluded.
+// The cases of a check a CI job proves that the rig reads (Dispatch's results_ci.go and
+// check_states_ci.go): no run of the job at the head, a run that has not concluded, a run that
+// failed, and a read of the head's CI that failed, which is the settler's case at a head the
+// listener's CI bucket holds no record of.
 const (
 	scratchCIAbsent       = "absent"
 	scratchCINotCompleted = "not_completed"
 	scratchCIFailure      = "failure"
+	scratchCIReadFailed   = "read_failed"
 )
 
-// scratchCIRig is one run of the fixture: the NATS server, the fake GitHub, the scratch Dispatch,
-// the daemon booted over both with its configuration and a pool of its database, Dispatch's own
-// database, and the issue, filed in Dispatch and recorded by the daemon.
+// scratchCIRig is one run of the fixture: the NATS server, the fake GitHub, whether the rig writes
+// the listener's record of each run it sets (records), the scratch Dispatch, the daemon booted over
+// both with its configuration and a pool of its database, Dispatch's own database, and the issue,
+// filed in Dispatch and recorded by the daemon.
 type scratchCIRig struct {
 	t          *testing.T
 	natsURL    string
 	github     *githubtest.Checks
+	records    bool
 	dispatch   *scratchDispatch
 	dispatchDB *pgxpool.Pool
 	cfg        config.Config
@@ -94,22 +105,22 @@ type scratchCIRig struct {
 	d          *daemon
 }
 
-// newScratchCIRig takes the NATS server, starts the fake GitHub and the scratch Dispatch on it,
-// files the issue in Dispatch with the rig's Verification document, records it in the daemon's
-// store, and boots the daemon. withApp gives Dispatch its App on the fake GitHub: without it,
-// Dispatch reads GitHub for nothing, and its delivery settings cannot be written.
-func newScratchCIRig(t *testing.T, withApp bool) *scratchCIRig {
+// newScratchCIRig takes the NATS server, makes the listener's CI bucket on it, starts the fake
+// GitHub and the scratch Dispatch on it, with its App on the fake GitHub, files the issue in
+// Dispatch with the rig's Verification document, records it in the daemon's store, and boots the
+// daemon. records says whether the rig writes the listener's record of each run it sets and of
+// each settlement it publishes (writeRecord): without it, the bucket holds no record of the rig's
+// head, as Dispatch finds a head whose CI no listener recorded.
+func newScratchCIRig(t *testing.T, records bool) *scratchCIRig {
 	t.Helper()
 	// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
 	// reconciles ENVOY_NOTIFICATIONS on it on its first connection, which the daemon then
-	// consumes from.
-	r := &scratchCIRig{t: t, natsURL: testnats.URL(t), github: githubtest.ServeChecks(t), logs: &syncBuffer{}}
-	options := scratchDispatchOptions{natsURL: r.natsURL}
-	if withApp {
-		options.github = r.github.URL
-		options.env = []string{"DISPATCH_APP_CLIENT_ID=" + r.github.App.ClientID, "DISPATCH_APP_PEM_B64=" + r.github.App.Key}
-	}
-	r.dispatch = startScratchDispatchOn(t, options)
+	// consumes from. The CI bucket is made before Dispatch starts, as the listener makes it at its
+	// own start: Dispatch binds it and never makes it.
+	r := &scratchCIRig{t: t, natsURL: testnats.URL(t), github: githubtest.ServeChecks(t), records: records, logs: &syncBuffer{}}
+	githubtest.MakeCIBucket(t, r.natsURL)
+	r.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, github: r.github.URL,
+		env: []string{"DISPATCH_APP_CLIENT_ID=" + r.github.App.ClientID, "DISPATCH_APP_PEM_B64=" + r.github.App.Key}})
 	var err error
 	if r.dispatchDB, err = pgxpool.New(context.Background(), r.dispatch.database); err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
@@ -273,12 +284,18 @@ func (r *scratchCIRig) heldState(head string) (scratchCIState, bool) {
 }
 
 // awaitFirstState waits, for scratchCIWithin from written, for the daemon to hold the rig's check's
-// first state at head, which the head's own settle publishes, and requires it to say that no run
-// concluded there, absent or not_completed: the proof that a state Dispatch publishes reaches the
-// daemon, made before anything the test sets could be what moved it. A read that finds no row by
-// the bound is UNKNOWN, with what it read.
+// first state at head, which the head's own settle publishes from the listener's record of the
+// head, and requires it to be the state that record gives: not_completed, the run startRun set in
+// progress there, where the rig writes records, and read_failed, the settler's answer at a head the
+// CI bucket holds no record of, where it writes none. It is the proof that a state Dispatch
+// publishes reaches the daemon, made before the run concluded, so nothing the test concludes could
+// be what moved it. A read that finds no row by the bound is UNKNOWN, with what it read.
 func (r *scratchCIRig) awaitFirstState(head string, written time.Time) scratchCIState {
 	r.t.Helper()
+	want := scratchCINotCompleted
+	if !r.records {
+		want = scratchCIReadFailed
+	}
 	var held scratchCIState
 	var ok bool
 	testwait.Holds(testwait.Bounded(r.t, time.Until(written.Add(scratchCIWithin)), time.Second), 100*time.Millisecond, func() bool {
@@ -289,16 +306,42 @@ func (r *scratchCIRig) awaitFirstState(head string, written time.Time) scratchCI
 	case !ok:
 		r.t.Fatalf("UNKNOWN: the daemon holds no state of %s at %s of %s within %s of the head's write, so the event path from Dispatch's settle to the daemon could not be read; %s",
 			scratchCICheck, head, r.issue, scratchCIWithin, r.readout())
-	case held.CICase != scratchCIAbsent && held.CICase != scratchCINotCompleted:
-		r.t.Fatalf("the daemon's first state of %s at %s is %s, want ci_case %s or %s: the head's own settle, before any run was set; %s",
-			scratchCICheck, head, held, scratchCIAbsent, scratchCINotCompleted, r.readout())
+	case held.CICase != want:
+		r.t.Fatalf("the daemon's first state of %s at %s is %s, want ci_case %s: the state the listener's record of the head gives while its run is in progress, or its absence where the rig wrote none (records %t); %s",
+			scratchCICheck, head, held, want, r.records, r.readout())
 	}
 	r.t.Logf("the daemon holds %s at %s %s after the head's write: %s", scratchCICheck, head, time.Since(written).Round(time.Millisecond), held)
 	return held
 }
 
+// writeRecord writes the listener's record of the rig's pull request at head, holding statuses and
+// runs (githubtest.WriteCIRecord), where the rig writes records, and writes nothing where it
+// writes none.
+func (r *scratchCIRig) writeRecord(head string, statuses []githubtest.CommitStatus, runs ...githubtest.CheckRun) {
+	r.t.Helper()
+	if !r.records {
+		r.t.Logf("wrote no listener's record of %s#%d at %s: the rig writes none", scratchCIRepo, scratchCIPull, head)
+		return
+	}
+	githubtest.WriteCIRecord(r.t, r.natsURL, githubtest.ChecksSettlement{Repo: scratchCIRepo, Number: scratchCIPull, SHA: head, Runs: runs,
+		Statuses: statuses})
+	r.t.Logf("wrote the listener's record of %s#%d at %s, with %d run(s) and %d commit status(es)", scratchCIRepo, scratchCIPull, head, len(runs),
+		len(statuses))
+}
+
+// startRun sets the run id of the job unit at head in progress, on the fake GitHub and in the
+// listener's record (writeRecord), as CI starts on the push of a head, before the head is written.
+func (r *scratchCIRig) startRun(head string, id int64) {
+	r.t.Helper()
+	run := unitRun(id, "in_progress", "")
+	r.github.SetCheckRun(scratchCIRepo, head, run)
+	r.writeRecord(head, nil, run)
+	r.t.Logf("set the run %s (%d) at %s in progress", run.Name, run.ID, head)
+}
+
 // failRun sets the run of the job unit at head concluded failure, with its page, on the fake
-// GitHub, and answers the run and the moment before it was set.
+// GitHub and in the listener's record (writeRecord), and answers the run and the moment before it
+// was set.
 func (r *scratchCIRig) failRun(head string, id int64) (githubtest.CheckRun, time.Time) {
 	r.t.Helper()
 	run := githubtest.CheckRun{
@@ -308,15 +351,18 @@ func (r *scratchCIRig) failRun(head string, id int64) (githubtest.CheckRun, time
 	}
 	set := time.Now()
 	r.github.SetCheckRun(scratchCIRepo, head, run)
+	r.writeRecord(head, nil, run)
 	r.t.Logf("set the run %s (%d) at %s concluded %s, its page %s", run.Name, run.ID, head, run.Conclusion, run.HTMLURL)
 	return run, set
 }
 
-// publishSettlement publishes the listener's settlement of the rig's pull request at head, with
-// statuses and runs, and answers the moment before the publish and the settlement's sequence on
-// the notification stream.
+// publishSettlement writes the listener's record of the rig's pull request at head, with statuses
+// and runs (writeRecord), and publishes the listener's settlement of it, so the record and the
+// settlement say the same; it answers the moment before the publish and the settlement's sequence
+// on the notification stream.
 func (r *scratchCIRig) publishSettlement(head string, statuses []githubtest.CommitStatus, runs ...githubtest.CheckRun) (time.Time, uint64) {
 	r.t.Helper()
+	r.writeRecord(head, statuses, runs...)
 	published := time.Now()
 	seq := githubtest.PublishChecksSettlement(r.t, r.natsURL, githubtest.ChecksSettlement{Repo: scratchCIRepo, Number: scratchCIPull, SHA: head,
 		Runs: runs, Statuses: statuses})
@@ -484,22 +530,26 @@ func scratchCILast(lines []string, n int) []string {
 }
 
 // TestTheScratchDispatchPublishesACIStateFromTheSettlement is the fixture's own proof: with
-// Dispatch's delivery settings and the head written and the daemon holding the check's first
-// state there, a run of the check's job concluded failure at the head and the listener's
-// settlement of the pull request reach the daemon as the check's state failure at the head within
+// Dispatch's delivery settings written, the job's run in progress at the head in the listener's
+// record, the head written and the daemon holding the check's first state there, not_completed
+// from that record, a run of the check's job concluded failure at the head, on the fake GitHub and
+// in the record, and the listener's settlement of the pull request reach the daemon as the check's
+// state failure at the head, the record's conclusion rather than read_failed, within
 // scratchCIWithin of the publish, and Dispatch's read of the issue's results names the run's page.
 // The results are read after the daemon holds the failure, so no read of them is what moved it.
 //
 // Two controls, each kept. The same order with no settlement, where no failure arrives within
 // scratchCIWithin of the run's set, so the settlement is what carried it, while the results read
-// names the page, so Dispatch could read the run. A Dispatch with the settings left out, no App
-// and so no delivery settings, where the daemon holds no first state at the head that says no run
-// concluded there, but the state of a check whose runs GitHub could not be read, so the App is
-// what the fixture's first state needs.
+// names the page, so Dispatch could read the run. And the same order with the CI bucket made and
+// no listener's record of the head ever written: the daemon's first state at the head is
+// read_failed, the settler's answer at a head the bucket holds no record of; Dispatch's delivery
+// intake takes the settlement; and the failure the fake GitHub holds never arrives within
+// scratchCIWithin of the publish, while the results read, which reads GitHub, names the run's page.
+// That control fails exactly when Dispatch reports a CI state it holds no record for.
 //
 // The third case is no control but the road's own reading: a Dispatch with its App and no
 // delivery settings, where the first state and the settlement's failure both arrive all the same.
-// The settle reads the head's runs whatever the settings hold, and Dispatch's delivery intake
+// The settle reads the head's record whatever the settings hold, and Dispatch's delivery intake
 // binds its durable once the settings cache's first read has answered, whatever it found, and
 // hands a CI settlement to its handler with no settings saved, since neither the head row nor the
 // check states' owed mark reads a setting (Envoy's delivery.Intake.Run and route). So the
@@ -511,6 +561,7 @@ func TestTheScratchDispatchPublishesACIStateFromTheSettlement(t *testing.T) {
 		r := newScratchCIRig(t, true)
 		r.writeDeliverySettings()
 		head := scratchCIHead(r.issue, "x")
+		r.startRun(head, 7001)
 		r.awaitFirstState(head, r.stageHead(head))
 		run, _ := r.failRun(head, 7001)
 		published, _ := r.publishSettlement(head, nil, run)
@@ -520,7 +571,7 @@ func TestTheScratchDispatchPublishesACIStateFromTheSettlement(t *testing.T) {
 		case !found:
 			t.Fatalf("UNKNOWN: the daemon holds no state of %s at %s; %s", scratchCICheck, head, r.readout())
 		case !failed:
-			t.Fatalf("the daemon holds %s at %s %s, not ci_case %s, %s after the settlement's publish; %s",
+			t.Fatalf("the daemon holds %s at %s %s, not ci_case %s, the record's conclusion, %s after the settlement's publish; %s",
 				scratchCICheck, head, held, scratchCIFailure, scratchCIWithin, r.readout())
 		}
 		if named, body := r.resultsName(run.HTMLURL); !named {
@@ -534,6 +585,7 @@ func TestTheScratchDispatchPublishesACIStateFromTheSettlement(t *testing.T) {
 		r := newScratchCIRig(t, true)
 		r.writeDeliverySettings()
 		head := scratchCIHead(r.issue, "x")
+		r.startRun(head, 7001)
 		r.awaitFirstState(head, r.stageHead(head))
 		run, set := r.failRun(head, 7001)
 		held, found, failed := r.failureWithin(head, set)
@@ -554,33 +606,42 @@ func TestTheScratchDispatchPublishesACIStateFromTheSettlement(t *testing.T) {
 			scratchCICheck, head, held, scratchCIWithin, run.HTMLURL)
 	})
 
-	t.Run("control: with no App and so no settings no first state arrives", func(t *testing.T) {
+	t.Run("control: with no listener's record of the head no state of its run arrives", func(t *testing.T) {
 		r := newScratchCIRig(t, false)
+		r.writeDeliverySettings()
 		head := scratchCIHead(r.issue, "x")
-		written := r.stageHead(head)
-		var seen []string
-		var held scratchCIState
-		var found bool
-		testwait.Holds(testwait.Bounded(t, time.Until(written.Add(scratchCIWithin)), time.Second), 100*time.Millisecond, func() bool {
-			if held, found = r.heldState(head); found && !slices.Contains(seen, held.String()) {
-				seen = append(seen, held.String())
-			}
-			return found && (held.CICase == scratchCIAbsent || held.CICase == scratchCINotCompleted)
-		})
+		r.startRun(head, 7001)
+		first := r.awaitFirstState(head, r.stageHead(head))
+		run, _ := r.failRun(head, 7001)
+		published, seq := r.publishSettlement(head, nil, run)
+		// The control could pass blind if the settlement never reached Dispatch: its delivery
+		// intake acknowledges it once it has marked the head's check states owed.
+		if acked, floor := r.deliveryAcked(seq, published); !acked {
+			t.Fatalf("UNKNOWN: Dispatch's delivery intake did not acknowledge the settlement at sequence %d within %s of its publish (its durable's ack floor is at %s), so whether a settlement with no record behind it moves the state could not be read; %s",
+				seq, scratchCIWithin, floor, r.readout())
+		}
+		held, found, failed := r.failureWithin(head, published)
 		switch {
 		case !found:
-			t.Fatalf("UNKNOWN: the daemon holds no state of %s at %s of %s within %s of the head's write, so whether the App is what the first state needs could not be read; %s",
-				scratchCICheck, head, r.issue, scratchCIWithin, r.readout())
-		case held.CICase == scratchCIAbsent || held.CICase == scratchCINotCompleted:
-			t.Fatalf("with no App the daemon holds %s at %s %s: the first state the fixture waits for came without it; %s",
-				scratchCICheck, head, held, r.readout())
+			t.Fatalf("UNKNOWN: the daemon holds no state of %s at %s; %s", scratchCICheck, head, r.readout())
+		case failed:
+			t.Fatalf("with no listener's record of %s the daemon holds %s there %s within %s of the settlement's publish: Dispatch reported a CI state it holds no record for; %s",
+				head, scratchCICheck, held, scratchCIWithin, r.readout())
 		}
-		t.Logf("with no App the daemon holds %s at %s only as %v within %s of the head's write", scratchCICheck, head, seen, scratchCIWithin)
+		// It could pass blind too if Dispatch could not read the run at all: its own read of the
+		// results reads GitHub at the head, and names the page.
+		if named, body := r.resultsName(run.HTMLURL); !named {
+			t.Fatalf("UNKNOWN: Dispatch's read of %s's results does not name the run's page %s, so the failure GitHub holds was out of its reach: %s",
+				r.issue, run.HTMLURL, body)
+		}
+		t.Logf("with no listener's record the daemon held %s at %s first as %s, and holds it %s within %s of the settlement's publish, while Dispatch's read of the results names %s",
+			scratchCICheck, head, first, held, scratchCIWithin, run.HTMLURL)
 	})
 
 	t.Run("with no delivery settings the settlement carries the failure all the same", func(t *testing.T) {
 		r := newScratchCIRig(t, true)
 		head := scratchCIHead(r.issue, "x")
+		r.startRun(head, 7001)
 		first := r.awaitFirstState(head, r.stageHead(head))
 		run, _ := r.failRun(head, 7001)
 		published, _ := r.publishSettlement(head, nil, run)
@@ -603,21 +664,23 @@ func TestTheScratchDispatchPublishesACIStateFromTheSettlement(t *testing.T) {
 }
 
 // TestTheScratchDispatchTakesASettlementThatNamesACommitStatus drives a settlement that names a
-// commit status through the fixture. With the delivery settings and the head written and the
-// daemon holding the check's first state there, the listener's settlement of the pull request at
-// the head names the failed run of the check's job and one commit status. The notification stream
-// holds it with that status as the listener names one (cistore.Summary's statuses: its context,
-// its state and GitHub's created_at); Dispatch's delivery intake acknowledges it within
-// scratchCIWithin of its publish; and the daemon holds the check's state failure at the head
-// within scratchCIWithin of the publish. Dispatch reads no commit status for a check a CI job
-// proves (its results read lists the head's check runs alone), so the state is the run's, and the
-// status is the settlement's for its other readers, the daemon's intake among them. The same
-// order with no settlement, the control, is TestTheScratchDispatchPublishesACIStateFromTheSettlement's.
+// commit status through the fixture. With the delivery settings written, the job's run in progress
+// in the listener's record, the head written and the daemon holding the check's first state there,
+// the listener's record and its settlement of the pull request at the head name the failed run of
+// the check's job and one commit status. The notification stream holds the settlement with that
+// status as the listener names one (cistore.Summary's statuses: its context, its state and
+// GitHub's created_at); Dispatch's delivery intake acknowledges it within scratchCIWithin of its
+// publish; and the daemon holds the check's state failure at the head within scratchCIWithin of the
+// publish. Dispatch reads no commit status for a check a CI job proves (its settle reads the run of
+// the check's job in the record alone), so the state is the run's, and the status is the
+// settlement's for its other readers, the daemon's intake among them. The same order with no
+// settlement, the control, is TestTheScratchDispatchPublishesACIStateFromTheSettlement's.
 func TestTheScratchDispatchTakesASettlementThatNamesACommitStatus(t *testing.T) {
 	t.Parallel()
 	r := newScratchCIRig(t, true)
 	r.writeDeliverySettings()
 	head := scratchCIHead(r.issue, "x")
+	r.startRun(head, 7001)
 	r.awaitFirstState(head, r.stageHead(head))
 	run, _ := r.failRun(head, 7001)
 	status := githubtest.CommitStatus{Context: "deploy/preview", State: "failure", CreatedAt: time.Now().UTC().Truncate(time.Second)}
