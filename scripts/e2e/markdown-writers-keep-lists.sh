@@ -176,22 +176,31 @@ export GOTMPDIR=$TMPDIR
 
 # Explicit cache locations are caller-owned. Every unspecified cache belongs to
 # this run, so a standalone invocation writes no large cache to the user's home.
-cache_directory() {
-  local name=$1 value
-  value=${!name:-$2}
-  [[ "$value" == /* ]] || value=$PWD/$value
-  mkdir -p -- "$value"
-  printf -v "$name" '%s' "$value"
-  export "${name?}"
-}
-cache_directory BUN_INSTALL_CACHE_DIR "$work/cache/bun"
-cache_directory GOCACHE "$work/cache/go-build"
-cache_directory GOMODCACHE "$work/cache/go-mod"
+# Each cache is set by its literal name, so the start-settings scan
+# (scripts/e2e/lib/start-settings.test.ts) can read every setting.
+BUN_INSTALL_CACHE_DIR=${BUN_INSTALL_CACHE_DIR:-$work/cache/bun}
+[[ "$BUN_INSTALL_CACHE_DIR" == /* ]] || BUN_INSTALL_CACHE_DIR=$PWD/$BUN_INSTALL_CACHE_DIR
+mkdir -p -- "$BUN_INSTALL_CACHE_DIR"
+export BUN_INSTALL_CACHE_DIR
+GOCACHE=${GOCACHE:-$work/cache/go-build}
+[[ "$GOCACHE" == /* ]] || GOCACHE=$PWD/$GOCACHE
+mkdir -p -- "$GOCACHE"
+export GOCACHE
+GOMODCACHE=${GOMODCACHE:-$work/cache/go-mod}
+[[ "$GOMODCACHE" == /* ]] || GOMODCACHE=$PWD/$GOMODCACHE
+mkdir -p -- "$GOMODCACHE"
+export GOMODCACHE
 # Go makes downloaded modules read-only unless asked otherwise, and a non-root
 # cleanup could not remove a driver-owned cache. Keep any caller GOFLAGS.
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw"
-cache_directory XDG_CACHE_HOME "$work/cache/xdg"
-cache_directory npm_config_cache "$work/cache/npm"
+XDG_CACHE_HOME=${XDG_CACHE_HOME:-$work/cache/xdg}
+[[ "$XDG_CACHE_HOME" == /* ]] || XDG_CACHE_HOME=$PWD/$XDG_CACHE_HOME
+mkdir -p -- "$XDG_CACHE_HOME"
+export XDG_CACHE_HOME
+npm_config_cache=${npm_config_cache:-$work/cache/npm}
+[[ "$npm_config_cache" == /* ]] || npm_config_cache=$PWD/$npm_config_cache
+mkdir -p -- "$npm_config_cache"
+export npm_config_cache
 if [ "$install_browsers" -eq 1 ]; then
   PLAYWRIGHT_BROWSERS_PATH=$work/browsers
 fi

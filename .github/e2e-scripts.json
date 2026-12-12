@@ -627,6 +627,10 @@
       "needs": "git with origin/main, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS; it runs in a build Job, never on a hosted runner"
     },
     {
+      "script": "markdown-writers-keep-lists.sh",
+      "needs": "a non-root user with a passwd entry and a writable absolute TMPDIR, with Bun, bunx, Node, Go, Python 3, OpenSSL, psql and the browsers' runtime libraries already installed, and exactly one PostgreSQL provider for the Dispatch browser harness: DISPATCH_E2E_PG_BIN, a PostgreSQL directory holding executable initdb and pg_ctl whose server has the vector extension, or DISPATCH_E2E_PG_IMAGE with a local Linux Docker engine that shares the host filesystem. It refuses an inherited DATABASE_URL or a supplied server, so e2e.yaml's proof job, which sets DATABASE_URL to its pgvector service, cannot run it. The repository's browser image (.github/docker/browser.Dockerfile), run as its non-root pwuser with the repository's Go and Bun on PATH, supplies the browsers, their libraries and PostgreSQL 18 with its extensions (scripts/e2e/docs/markdown-writers-keep-lists.md)"
+    },
+    {
       "script": "dispatch-two-builds.sh",
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and which commit is `the build before the change` is a caller's choice no job can make. The property the script proves is covered in CI by the Go tests that write an older build's row by raw SQL and assert the drain re-indexes it (`store/refs_grammar_migrations_test.go` and `docs/refs_grammar_drain_test.go`); the script is the live proof of the same thing through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
     },
