@@ -2467,8 +2467,12 @@ func TestRunRefusesToBootWithoutTheNotificationStream(t *testing.T) {
 	}
 }
 
-// Intake ending while the daemon runs (here its durable consumer is deleted) stops the daemon with
-// that error, instead of the daemon serving on with nothing reading Dispatch or GitHub.
+// Intake ending while the daemon runs stops the daemon with that error, instead of the daemon
+// serving on with nothing reading Dispatch or GitHub. A lost durable alone no longer ends intake:
+// intake makes it again in place. What ends it here is the gap it then finds and cannot repair:
+// the stream dropped messages the Dispatch durable had not reached, and the durable knows no
+// Dispatch event to re-read the global log from (intake's cursorlessGapError), so only the
+// listing and catch-up of the daemon's next boot can cover them.
 func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
@@ -2483,7 +2487,8 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
 		})
 	}()
-	stream, err := workflowJetStream(t, natsURL).Stream(context.Background(), "ENVOY_NOTIFICATIONS")
+	js := workflowJetStream(t, natsURL)
+	stream, err := js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
 		t.Fatalf("open the notification stream: %v", err)
 	}
@@ -2496,13 +2501,24 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 		info, err := durable.Info(context.Background())
 		return err == nil && info.NumWaiting > 0
 	})
+	var last uint64
+	for n := range 3 {
+		ack, err := js.Publish(context.Background(), fmt.Sprintf("notifications.unrelated.%d", n), []byte(`{}`))
+		if err != nil {
+			t.Fatalf("publish an unrelated message: %v", err)
+		}
+		last = ack.Sequence
+	}
+	if err := stream.Purge(context.Background(), jetstream.WithPurgeSequence(last+1)); err != nil {
+		t.Fatalf("purge the stream: %v", err)
+	}
 	if err := stream.DeleteConsumer(context.Background(), consumer); err != nil {
 		t.Fatalf("delete %s: %v", consumer, err)
 	}
 	select {
 	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), consumer) {
-			t.Fatalf("run = %v, want the daemon stopped by its intake naming %s", err, consumer)
+		if err == nil || !strings.Contains(err.Error(), consumer) || !strings.Contains(err.Error(), "no Dispatch event cursor") {
+			t.Fatalf("run = %v, want the daemon stopped by its intake naming %s and its gap with no Dispatch event cursor", err, consumer)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("the daemon kept running after its intake ended")

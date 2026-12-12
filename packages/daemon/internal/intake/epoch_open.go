@@ -124,8 +124,7 @@ func dispatchEnvelopeEventID(data []byte) (int64, bool) {
 }
 
 // newestDispatchID is the Dispatch event id of the newest Dispatch message the stream holds (0 for
-// none, or a read that fails): the cursor a consumer's first epoch starts at, below which no repair
-// of its chain reads the global log (record.IntakeEpoch.FloorDispatchID).
+// none, or a read that fails): the cursor a consumer's first epoch starts at.
 func (c *Consumers) newestDispatchID(ctx context.Context, stream jetstream.Stream) int64 {
 	reading, cancel := context.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
@@ -140,7 +139,7 @@ func (c *Consumers) newestDispatchID(ctx context.Context, stream jetstream.Strea
 // createConsumer creates d's durable again, after the epoch that measures where it starts. The
 // epoch is measured against the latest epoch whose durable JetStream created (an epoch whose create
 // failed is abandoned, and measured again here): with none, the consumer's first epoch starts at
-// the next message, with the newest Dispatch message's id as its cursor and floor. Otherwise it
+// the next message, with the newest Dispatch message's id as its cursor. Otherwise it
 // starts after the latest epoch's checkpoint, recording a gap where the stream no longer holds that
 // start (measureEpoch). A gap closes the durable's gate before the durable exists, so no fetch runs
 // ahead of its repair.
@@ -191,7 +190,7 @@ func (c *Consumers) createConsumer(ctx context.Context, d *durable, fresh jetstr
 // measureEpoch is the epoch d's durable is created at, read against the stream as it is now.
 //
 // With no previous epoch it is the consumer's first: it starts at the next message, its checkpoint
-// the stream's last message, its cursor and floor the newest Dispatch message's id.
+// the stream's last message, its cursor the newest Dispatch message's id.
 //
 // Otherwise it starts after the previous epoch's checkpoint and keeps its cursor. A stream made
 // again since (a different creation time) or reset below the checkpoint is a restored stream: the
@@ -210,7 +209,6 @@ func (c *Consumers) measureEpoch(ctx context.Context, d *durable, fresh jetstrea
 		}
 		if d.kind == dispatchDurable {
 			epoch.CheckpointDispatchID = c.newestDispatchID(ctx, fresh)
-			epoch.FloorDispatchID = epoch.CheckpointDispatchID
 		}
 		return epoch
 	}

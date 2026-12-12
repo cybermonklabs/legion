@@ -2,175 +2,15 @@ package intake
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// dispatchHistory is a fake Dispatch's event log: each event it makes is stamped with the time it
-// is made, as Dispatch stamps an event when it writes it, stored in the feed the read-back reads,
-// and served by id from the global log the repair reads (ConsumerSpec.ReadDispatchLog).
-type dispatchHistory struct {
-	t    *testing.T
-	feed *dispatchFeed
-
-	mu     sync.Mutex
-	events map[int64]json.RawMessage
-	afters []int64
-}
-
-// nowStamp is the time now as Dispatch writes an event's created_at: a repair applies no event
-// created before its consumer's chain began (record.IntakeEpoch.ChainStartedAt), so a test event
-// a repair must apply is stamped when the test makes it, as Dispatch stamps one when it writes it.
-func nowStamp() string {
-	return time.Now().UTC().Format(time.RFC3339Nano)
-}
-
-func newDispatchHistory(t *testing.T) *dispatchHistory {
-	t.Helper()
-	return &dispatchHistory{t: t, feed: capturedFeed(t), events: map[int64]json.RawMessage{}}
-}
-
-// make writes issue event id of key, whose seq is id, and answers its envelope.
-func (h *dispatchHistory) make(id int64, key string) []byte {
-	h.t.Helper()
-	h.feed.renumbered(h.t, capturedIssueUpdatedEnvelope(h.t), id)
-	raw, found, err := h.feed.read(context.Background(), "CAPTURE-3", id)
-	if err != nil || !found {
-		h.t.Fatalf("read the made event %d: found=%t err=%v", id, found, err)
-	}
-	raw = editedJSON(h.t, raw, func(fields map[string]any) {
-		fields["seq"] = id
-		fields["issue_key"] = key
-		fields["created_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-		if payload, ok := fields["payload"].(map[string]any); ok {
-			payload["key"] = key
-		}
-	})
-	h.feed.store(key, id, raw)
-	h.mu.Lock()
-	h.events[id] = raw
-	h.mu.Unlock()
-	return envelopeJSON(h.t, fmt.Sprintf("dispatch-%d", id), "dispatch", string(raw))
-}
-
-// publish makes event id of key and publishes it on key's subject.
-func (h *dispatchHistory) publish(js jetstream.JetStream, id int64, key string) *jetstream.PubAck {
-	h.t.Helper()
-	return publish(h.t, js, "notifications.dispatch.issue."+key+".issue.updated", h.make(id, key))
-}
-
-// log is the global log: the events after after, in id order, at most limit.
-func (h *dispatchHistory) log(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.afters = append(h.afters, after)
-	ids := make([]int64, 0, len(h.events))
-	for id := range h.events {
-		if id > after {
-			ids = append(ids, id)
-		}
-	}
-	slices.Sort(ids)
-	page := []json.RawMessage{}
-	for _, id := range ids {
-		if len(page) == limit {
-			break
-		}
-		page = append(page, h.events[id])
-	}
-	return page, nil
-}
-
-// reads is the after of every log read made so far.
-func (h *dispatchHistory) reads() []int64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.afters)
-}
-
-// seqWrites records each applied Dispatch issue as its seq, and each foreign issue as foreign-<seq>.
-func seqWrites() Handler {
-	return handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
-		var mark string
-		switch fact := fact.(type) {
-		case DispatchIssue:
-			mark = strconv.FormatInt(fact.Seq, 10)
-		case ForeignIssue:
-			mark = fmt.Sprintf("foreign-%d", fact.Seq)
-		default:
-			return Result{}, nil
-		}
-		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, mark)
-		return Result{}, err
-	})
-}
-
-// sortedWrites is writeHandlers in numeric order.
-func sortedWrites(t *testing.T, pool interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}) []string {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `select handler from intake_test_writes`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	slices.SortFunc(got, func(a, b string) int {
-		x, errA := strconv.Atoi(a)
-		y, errB := strconv.Atoi(b)
-		if errA != nil || errB != nil {
-			return strings.Compare(a, b)
-		}
-		return x - y
-	})
-	return got
-}
-
-func numbers(from, to int) []string {
-	var out []string
-	for n := from; n <= to; n++ {
-		out = append(out, strconv.Itoa(n))
-	}
-	return out
-}
-
-// openGaps counts consumer's unresolved coverage gaps.
-func openGaps(t *testing.T, pool interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, consumer string) int {
-	t.Helper()
-	var open int
-	if err := pool.QueryRow(context.Background(), `select count(*) from intake_epochs
-		where consumer = $1 and gap_reason is not null and gap_resolved_at is null`, consumer).Scan(&open); err != nil {
-		t.Fatal(err)
-	}
-	return open
-}
-
-// windowSpec is consumerSpec with a short checkpoint period and nak delay, reading Dispatch from h.
-func windowSpec(h *dispatchHistory) ConsumerSpec {
-	spec := consumerSpec(&lockedBuffer{})
-	spec.ReadDispatchEvent = h.feed.read
-	spec.CheckpointEvery = 100 * time.Millisecond
-	spec.NakDelay = 100 * time.Millisecond
-	spec.AckWait = time.Minute
-	return spec
-}
 
 // Dispatch's outbox publishes the events of different issues out of id order: event 5 (CAPTURE-4)
 // reaches the stream before event 4 (CAPTURE-3). Retention takes event 5 alone, so the first
@@ -178,41 +18,19 @@ func windowSpec(h *dispatchHistory) ConsumerSpec {
 // reads past that first retained id, and every event applies once.
 func TestARepairReadsALostEventWhoseIDIsAboveTheFirstRetainedOne(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	js, stream := testJetStream(t)
-	h := newDispatchHistory(t)
-	spec := windowSpec(h)
-	name := dispatchConsumerName(spec.Project)
-	stop := startConsume(t, js, spec, pool, seqWrites())
-	for id := int64(1); id <= 3; id++ {
-		h.publish(js, id, "CAPTURE-3")
-	}
-	waitDelivered(t, stream, name)
-	testwait.Eventually(t, "the checkpoint at event 3", func() bool { return storedStreamSeq(t, pool, name) == 3 })
-	stop()
-	if err := stream.DeleteConsumer(ctx, name); err != nil {
-		t.Fatal(err)
-	}
-	four := h.make(4, "CAPTURE-3")
-	five := h.publish(js, 5, "CAPTURE-4")
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", four)
-	for id := int64(6); id <= 9; id++ {
-		h.publish(js, id, "CAPTURE-3")
-	}
-	if err := stream.Purge(ctx, jetstream.WithPurgeSequence(five.Sequence+1)); err != nil {
-		t.Fatal(err)
-	}
-	spec.ReadDispatchLog = h.log
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer runConsumers(t, consumers, seqWrites())()
-	testwait.Eventually(t, "the gap resolved", func() bool { return openGaps(t, pool, name) == 0 })
-	waitDelivered(t, stream, name)
-	if got := sortedWrites(t, pool); !slices.Equal(got, numbers(1, 9)) {
+	r := newLossRig(t)
+	r.checkpoint(t, r.name, seqWrites(), func() uint64 { return r.publishEvents(t, "CAPTURE-3", 1, 3).Sequence })
+	r.lose(t, r.name, func() uint64 {
+		four := r.h.make(4, "CAPTURE-3")
+		five := r.h.publish(r.js, 5, "CAPTURE-4")
+		publish(t, r.js, issueSubject("CAPTURE-3"), four)
+		r.publishEvents(t, "CAPTURE-3", 6, 9)
+		return five.Sequence + 1
+	})
+	defer runConsumers(t, r.open(t), seqWrites())()
+	testwait.Eventually(t, "the gap resolved", func() bool { return openGaps(t, r.pool, r.name) == 0 })
+	waitDelivered(t, r.stream, r.name)
+	if got := sortedWrites(t, r.pool); !slices.Equal(got, numbers(1, 9)) {
 		t.Fatalf("applied %v, want each of events 1 to 9 once: event 5, lost with an id above the first retained event's, must be re-read", got)
 	}
 }
@@ -222,87 +40,104 @@ func TestARepairReadsALostEventWhoseIDIsAboveTheFirstRetainedOne(t *testing.T) {
 // event 3. The repair reads below the checkpoint's id, and every event applies once.
 func TestARepairReadsALostEventWhoseIDIsBelowTheCheckpoints(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	js, stream := testJetStream(t)
-	h := newDispatchHistory(t)
-	spec := windowSpec(h)
-	name := dispatchConsumerName(spec.Project)
-	stop := startConsume(t, js, spec, pool, seqWrites())
-	h.publish(js, 1, "CAPTURE-3")
-	h.publish(js, 2, "CAPTURE-3")
-	threeEnvelope := h.make(3, "CAPTURE-4")
-	h.publish(js, 4, "CAPTURE-3")
-	waitDelivered(t, stream, name)
-	testwait.Eventually(t, "the checkpoint at event 4, the third message", func() bool {
-		var id *int64
-		err := pool.QueryRow(ctx, `select checkpoint_dispatch_id from intake_epochs where consumer = $1 order by epoch desc limit 1`, name).Scan(&id)
-		return err == nil && id != nil && *id == 4 && storedStreamSeq(t, pool, name) == 3
+	r := newLossRig(t)
+	var threeEnvelope []byte
+	r.checkpoint(t, r.name, seqWrites(), func() uint64 {
+		r.publishEvents(t, "CAPTURE-3", 1, 2)
+		threeEnvelope = r.h.make(3, "CAPTURE-4")
+		return r.h.publish(r.js, 4, "CAPTURE-3").Sequence
 	})
-	stop()
-	if err := stream.DeleteConsumer(ctx, name); err != nil {
-		t.Fatal(err)
-	}
-	three := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.updated", threeEnvelope)
-	for id := int64(5); id <= 9; id++ {
-		h.publish(js, id, "CAPTURE-3")
-	}
-	if err := stream.Purge(ctx, jetstream.WithPurgeSequence(three.Sequence+1)); err != nil {
-		t.Fatal(err)
-	}
-	spec.ReadDispatchLog = h.log
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer runConsumers(t, consumers, seqWrites())()
-	testwait.Eventually(t, "the gap resolved", func() bool { return openGaps(t, pool, name) == 0 })
-	waitDelivered(t, stream, name)
-	if got := sortedWrites(t, pool); !slices.Equal(got, numbers(1, 9)) {
+	testwait.Eventually(t, "the checkpoint's Dispatch id is event 4's", func() bool {
+		var id *int64
+		err := r.pool.QueryRow(t.Context(), `select checkpoint_dispatch_id from intake_epochs where consumer = $1 order by epoch desc limit 1`, r.name).Scan(&id)
+		return err == nil && id != nil && *id == 4
+	})
+	r.lose(t, r.name, func() uint64 {
+		three := publish(t, r.js, issueSubject("CAPTURE-4"), threeEnvelope)
+		r.publishEvents(t, "CAPTURE-3", 5, 9)
+		return three.Sequence + 1
+	})
+	defer runConsumers(t, r.open(t), seqWrites())()
+	testwait.Eventually(t, "the gap resolved", func() bool { return openGaps(t, r.pool, r.name) == 0 })
+	waitDelivered(t, r.stream, r.name)
+	if got := sortedWrites(t, r.pool); !slices.Equal(got, numbers(1, 9)) {
 		t.Fatalf("applied %v, want each of events 1 to 9 once: event 3, lost with an id below the checkpoint's, must be re-read", got)
 	}
 }
 
 // A consumer created for the first time starts at the next message, and loses its durable before
-// it acknowledges anything. The repair of the range it lost reads from the cursor the new consumer
-// was given, not from the log's first event: events 1 and 2, published before the consumer
-// existed, are history and never apply.
+// it acknowledges anything. Events 1 and 2, published before the consumer existed and created
+// two hours before it, are history: the repair of the range it lost applies none of them.
 func TestANewConsumerLostBeforeItsFirstAckReplaysNoHistory(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	js, stream := testJetStream(t)
-	h := newDispatchHistory(t)
-	spec := windowSpec(h)
-	name := dispatchConsumerName(spec.Project)
-	h.publish(js, 1, "CAPTURE-3")
-	h.publish(js, 2, "CAPTURE-3")
-	startConsume(t, js, spec, pool, seqWrites())()
-	if err := stream.DeleteConsumer(ctx, name); err != nil {
-		t.Fatal(err)
+	r := newLossRig(t)
+	old := time.Now().Add(-2 * time.Hour)
+	for id := int64(1); id <= 2; id++ {
+		publish(t, r.js, issueSubject("CAPTURE-3"), r.h.put(id, "CAPTURE-3", r.h.issueEvent(id, "CAPTURE-3", old)))
 	}
-	var last *jetstream.PubAck
-	for id := int64(3); id <= 9; id++ {
-		last = h.publish(js, id, "CAPTURE-3")
+	startConsume(t, r.js, r.spec, r.pool, seqWrites())()
+	r.lose(t, r.name, func() uint64 { return r.publishEvents(t, "CAPTURE-3", 3, 9).Sequence })
+	defer runConsumers(t, r.open(t), seqWrites())()
+	testwait.Eventually(t, "the gap resolved", func() bool { return openGaps(t, r.pool, r.name) == 0 })
+	waitDelivered(t, r.stream, r.name)
+	if got := sortedWrites(t, r.pool); !slices.Equal(got, numbers(3, 9)) {
+		t.Fatalf("applied %v, want events 3 to 9 once: events 1 and 2 were published before the consumer existed, two hours before it", got)
 	}
-	if err := stream.Purge(ctx, jetstream.WithPurgeSequence(last.Sequence)); err != nil {
-		t.Fatal(err)
-	}
-	spec.ReadDispatchLog = h.log
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer runConsumers(t, consumers, seqWrites())()
-	testwait.Eventually(t, "the gap resolved", func() bool { return openGaps(t, pool, name) == 0 })
-	waitDelivered(t, stream, name)
-	if got := sortedWrites(t, pool); !slices.Equal(got, numbers(3, 9)) {
-		t.Fatalf("applied %v, want events 3 to 9 once: events 1 and 2 were published before the consumer existed", got)
-	}
-	if reads := h.reads(); slices.Contains(reads, 0) {
-		t.Fatalf("the repair read the global log from event 0: %v", reads)
+}
+
+// Dispatch's outbox can publish an event minutes after it created it, so a consumer created in
+// between is given it on the stream. A consumer that loses its durable before it acknowledges the
+// event leaves it to the repair, which applies it: its low bound is a reorder window below the
+// chain start. Event 1, created two hours before the consumer, is history and never applies.
+//
+// Above the cursor: event 2 has an id above the consumer's first cursor (event 1's). Below the
+// cursor: event 3, of another issue, reached the stream before the consumer existed, so the cursor
+// is event 3's and event 2 lies below it; the repair reads below the cursor too, and so it applies
+// event 3, created within the window, as well. The live path never gave the consumer event 3; the
+// boot's listing covered its issue, and applying it again reads that issue back.
+func TestARepairAppliesAnEventCreatedBeforeItsConsumerAndPublishedAfter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// beforeTheCursor is whether event 3 is published before the consumer exists.
+		beforeTheCursor bool
+		want            []string
+	}{
+		{"above-the-cursor", false, numbers(2, 6)},
+		{"below-the-cursor", true, numbers(2, 6)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLossRig(t)
+			now := time.Now()
+			publish(t, r.js, issueSubject("CAPTURE-3"), r.h.put(1, "CAPTURE-3", r.h.issueEvent(1, "CAPTURE-3", now.Add(-2*time.Hour))))
+			two := r.h.put(2, "CAPTURE-3", r.h.issueEvent(2, "CAPTURE-3", now.Add(-2*time.Minute)))
+			if tc.beforeTheCursor {
+				publish(t, r.js, issueSubject("CAPTURE-4"), r.h.put(3, "CAPTURE-4", r.h.issueEvent(3, "CAPTURE-4", now.Add(-time.Minute))))
+			}
+			r.open(t)
+			var chainStart time.Time
+			if err := r.pool.QueryRow(t.Context(), `select chain_started_at from intake_epochs where consumer = $1`, r.name).Scan(&chainStart); err != nil {
+				t.Fatal(err)
+			}
+			if !chainStart.After(now.Add(-2 * time.Minute)) {
+				t.Fatalf("the chain started at %s, want after event 2's creation at %s", chainStart, now.Add(-2*time.Minute))
+			}
+			r.lose(t, r.name, func() uint64 {
+				publish(t, r.js, issueSubject("CAPTURE-3"), two)
+				if !tc.beforeTheCursor {
+					r.h.publish(r.js, 3, "CAPTURE-4")
+				}
+				r.publishEvents(t, "CAPTURE-3", 4, 4)
+				return r.publishEvents(t, "CAPTURE-3", 5, 6).Sequence - 1
+			})
+			defer runConsumers(t, r.open(t), seqWrites())()
+			testwait.Eventually(t, "the gap resolved", func() bool { return openGaps(t, r.pool, r.name) == 0 })
+			waitDelivered(t, r.stream, r.name)
+			if got := sortedWrites(t, r.pool); !slices.Equal(got, tc.want) {
+				t.Fatalf("applied %v, want %v: event 2, created before the consumer and published after it, was lost to the gap and must be repaired; event 1 is history", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -312,42 +147,23 @@ func TestANewConsumerLostBeforeItsFirstAckReplaysNoHistory(t *testing.T) {
 // listing and catch-up, which the daemon's restart runs and which resolves the gap.
 func TestADispatchGapWithNoCursorStopsIntakeForTheBootCatchUp(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	js, stream := testJetStream(t)
-	h := newDispatchHistory(t)
-	spec := windowSpec(h)
-	name := dispatchConsumerName(spec.Project)
-	startConsume(t, js, spec, pool, seqWrites())()
-	if err := stream.DeleteConsumer(ctx, name); err != nil {
-		t.Fatal(err)
-	}
-	var last *jetstream.PubAck
-	for id := int64(1); id <= 9; id++ {
-		last = h.publish(js, id, "CAPTURE-3")
-	}
-	if err := stream.Purge(ctx, jetstream.WithPurgeSequence(last.Sequence)); err != nil {
-		t.Fatal(err)
-	}
-	spec.ReadDispatchLog = h.log
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := newLossRig(t)
+	startConsume(t, r.js, r.spec, r.pool, seqWrites())()
+	r.lose(t, r.name, func() uint64 { return r.publishEvents(t, "CAPTURE-3", 1, 9).Sequence })
+	consumers := r.open(t)
 	runCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- consumers.Run(runCtx, seqWrites()) }()
-	err = testwait.ReceiveWithin(t, 30*time.Second, "Run's error for a Dispatch gap with no cursor",
+	err := testwait.ReceiveWithin(t, 30*time.Second, "Run's error for a Dispatch gap with no cursor",
 		"intake must stop for the boot's listing and catch-up instead of reading the global log from its start", done)
 	if err == nil || !strings.Contains(err.Error(), "listing and catch-up") {
 		t.Fatalf("Run = %v, want an error naming the boot's listing and catch-up", err)
 	}
-	if reads := h.reads(); len(reads) != 0 {
+	if reads := r.h.reads(); len(reads) != 0 {
 		t.Fatalf("the repair read the global log after %v, want no read", reads)
 	}
-	if got := sortedWrites(t, pool); len(got) != 0 {
+	if got := sortedWrites(t, r.pool); len(got) != 0 {
 		t.Fatalf("applied %v, want nothing before the boot's catch-up", got)
 	}
 }
@@ -357,104 +173,75 @@ func TestADispatchGapWithNoCursorStopsIntakeForTheBootCatchUp(t *testing.T) {
 // apply, and so does the event after the undecodable one.
 func TestAnUndecodableMessageAtTheGapsEdgeDoesNotHoldDispatchIntake(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	js, stream := testJetStream(t)
-	h := newDispatchHistory(t)
-	spec := windowSpec(h)
-	name := dispatchConsumerName(spec.Project)
-	stop := startConsume(t, js, spec, pool, seqWrites())
-	for id := int64(1); id <= 3; id++ {
-		h.publish(js, id, "CAPTURE-3")
-	}
-	waitDelivered(t, stream, name)
-	testwait.Eventually(t, "the checkpoint at event 3", func() bool { return storedStreamSeq(t, pool, name) == 3 })
-	stop()
-	if err := stream.DeleteConsumer(ctx, name); err != nil {
-		t.Fatal(err)
-	}
-	for id := int64(4); id <= 8; id++ {
-		h.publish(js, id, "CAPTURE-3")
-	}
-	poison := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{`))
-	h.publish(js, 9, "CAPTURE-3")
-	if err := stream.Purge(ctx, jetstream.WithPurgeSequence(poison.Sequence)); err != nil {
-		t.Fatal(err)
-	}
-	spec.ReadDispatchLog = h.log
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer runConsumers(t, consumers, seqWrites())()
+	r := newLossRig(t)
+	r.checkpoint(t, r.name, seqWrites(), func() uint64 { return r.publishEvents(t, "CAPTURE-3", 1, 3).Sequence })
+	r.lose(t, r.name, func() uint64 {
+		r.publishEvents(t, "CAPTURE-3", 4, 8)
+		poison := publish(t, r.js, issueSubject("CAPTURE-3"), []byte(`{`))
+		r.h.publish(r.js, 9, "CAPTURE-3")
+		return poison.Sequence
+	})
+	defer runConsumers(t, r.open(t), seqWrites())()
 	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, 5*time.Second), 50*time.Millisecond,
 		"the gap resolved and event 9 applied", func() bool {
-			return openGaps(t, pool, name) == 0 && slices.Contains(sortedWrites(t, pool), "9")
+			return openGaps(t, r.pool, r.name) == 0 && slices.Contains(sortedWrites(t, r.pool), "9")
 		})
-	waitDelivered(t, stream, name)
-	if got := sortedWrites(t, pool); !slices.Equal(got, numbers(1, 9)) {
+	waitDelivered(t, r.stream, r.name)
+	if got := sortedWrites(t, r.pool); !slices.Equal(got, numbers(1, 9)) {
 		t.Fatalf("applied %v, want each of events 1 to 9 once", got)
 	}
 }
 
-// A Dispatch repair whose log read keeps failing is given up at the same bound a failed message is:
-// the gap resolves with a record of what was given up, and the fetch opens again.
-func TestADispatchRepairThatKeepsFailingGivesUpWithARecord(t *testing.T) {
+// A Dispatch repair whose log read keeps failing keeps its gap, past the bound a failed message is
+// given up at: the events the gap lost cannot apply before the ones after them until Dispatch
+// answers, so the fetch waits at the gate, and each try waits the delay a failed message waits,
+// doubling to NakDelayCap. Once Dispatch answers, the lost events apply, then the rest, and the gap
+// resolves with nothing given up.
+func TestADispatchRepairKeepsItsGapThroughADispatchOutage(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	js, stream := testJetStream(t)
-	h := newDispatchHistory(t)
-	spec := windowSpec(h)
-	spec.GiveUpDeliveries, spec.GiveUpAfter = 2, time.Nanosecond
-	name := dispatchConsumerName(spec.Project)
-	stop := startConsume(t, js, spec, pool, seqWrites())
-	for id := int64(1); id <= 3; id++ {
-		h.publish(js, id, "CAPTURE-3")
+	r := newLossRig(t)
+	r.spec.NakDelay, r.spec.NakDelayCap = 50*time.Millisecond, 200*time.Millisecond
+	r.spec.GiveUpDeliveries, r.spec.GiveUpAfter = 2, time.Nanosecond
+	r.checkpoint(t, r.name, seqWrites(), func() uint64 { return r.publishEvents(t, "CAPTURE-3", 1, 3).Sequence })
+	r.lose(t, r.name, func() uint64 {
+		r.publishEvents(t, "CAPTURE-3", 4, 8)
+		return r.publishEvents(t, "CAPTURE-3", 9, 9).Sequence
+	})
+	var down atomic.Bool
+	down.Store(true)
+	gate := r.h.gate(func(int) error {
+		if down.Load() {
+			return errors.New("Dispatch's log answered 503")
+		}
+		return nil
+	}, 0)
+	r.spec.ReadDispatchLog = gate.read
+	defer runConsumers(t, r.open(t), seqWrites())()
+	// Three times the give-up bound's count.
+	const outage = 6
+	testwait.Eventually(t, "the repair failed past its give-up bound, or its gap closed", func() bool {
+		return len(gate.times()) >= outage || openGaps(t, r.pool, r.name) == 0
+	})
+	if open := openGaps(t, r.pool, r.name); open != 1 {
+		note, givenUp := latestGap(t, r.pool, r.name)
+		t.Fatalf("the gap closed during the outage (given up %t, note %q): its lost events are lost with no record", givenUp, note)
 	}
-	waitDelivered(t, stream, name)
-	testwait.Eventually(t, "the checkpoint at event 3", func() bool { return storedStreamSeq(t, pool, name) == 3 })
-	stop()
-	if err := stream.DeleteConsumer(ctx, name); err != nil {
-		t.Fatal(err)
+	if got := sortedWrites(t, r.pool); !slices.Equal(got, numbers(1, 3)) {
+		t.Fatalf("applied %v during the outage, want events 1 to 3: event 9 waits for the events the gap lost", got)
 	}
-	var last *jetstream.PubAck
-	for id := int64(4); id <= 8; id++ {
-		last = h.publish(js, id, "CAPTURE-3")
+	times := gate.times()
+	for i := 1; i < outage; i++ {
+		if want, waited := nakDelay(uint64(i), r.spec), times[i].Sub(times[i-1]); waited < want {
+			t.Fatalf("try %d came %v after the one before, want at least %v, the delay of failure %d capped at %v", i+1, waited, want, i, r.spec.NakDelayCap)
+		}
 	}
-	h.publish(js, 9, "CAPTURE-3")
-	if err := stream.Purge(ctx, jetstream.WithPurgeSequence(last.Sequence+1)); err != nil {
-		t.Fatal(err)
+	down.Store(false)
+	testwait.Eventually(t, "the gap resolved once Dispatch answered", func() bool { return openGaps(t, r.pool, r.name) == 0 })
+	waitDelivered(t, r.stream, r.name)
+	if got := writeHandlers(t, r.pool); !slices.Equal(got, numbers(1, 9)) {
+		t.Fatalf("applied %v, want events 1 to 9 once, in order", got)
 	}
-	var reads sync.Mutex
-	attempts := 0
-	spec.ReadDispatchLog = func(context.Context, int64, int) ([]json.RawMessage, error) {
-		reads.Lock()
-		defer reads.Unlock()
-		attempts++
-		return nil, errors.New("Dispatch's log answered 503")
-	}
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer runConsumers(t, consumers, seqWrites())()
-	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, 5*time.Second), 50*time.Millisecond,
-		"the gap given up and event 9 applied", func() bool {
-			return openGaps(t, pool, name) == 0 && slices.Contains(sortedWrites(t, pool), "9")
-		})
-	var note string
-	if err := pool.QueryRow(ctx, `select coalesce(gap_note, '') from intake_epochs where consumer = $1 order by epoch desc limit 1`, name).Scan(&note); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(note, "gave up") || !strings.Contains(note, "503") {
-		t.Fatalf("the given-up gap's note = %q, want it to say the repair gave up and why", note)
-	}
-	reads.Lock()
-	defer reads.Unlock()
-	if attempts != spec.GiveUpDeliveries {
-		t.Fatalf("the repair read the log %d times, want the give-up bound, %d", attempts, spec.GiveUpDeliveries)
+	if note, givenUp := latestGap(t, r.pool, r.name); givenUp || !strings.Contains(note, "0 given up") {
+		t.Fatalf("the gap closed with note %q, given up %t; want nothing given up", note, givenUp)
 	}
 }

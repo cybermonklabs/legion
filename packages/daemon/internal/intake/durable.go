@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -100,6 +101,26 @@ func (c *Consumers) latestEpoch(ctx context.Context, name string) (epoch record.
 func (c *Consumers) unresolvedGaps(ctx context.Context, name string) (gaps []record.IntakeEpoch, err error) {
 	err = readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
 		gaps, err = record.UnresolvedIntakeGaps(ctx, tx, []string{name})
+		return err
+	})
+	return
+}
+
+// shownGaps reads what Lag shows of name's coverage: its oldest unresolved gap, and its gap that
+// closed as given up at since or later (ConsumerLag.GivenUpGap), each nil for none.
+func (c *Consumers) shownGaps(ctx context.Context, name string, since time.Time) (open, givenUp *record.IntakeGap, err error) {
+	err = readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
+		gaps, err := record.UnresolvedIntakeGaps(ctx, tx, []string{name})
+		if err != nil {
+			return err
+		}
+		if len(gaps) != 0 {
+			open = gaps[0].Gap
+		}
+		epoch, found, err := record.LatestGivenUpIntakeGap(ctx, tx, name, since)
+		if found {
+			givenUp = epoch.Gap
+		}
 		return err
 	})
 	return

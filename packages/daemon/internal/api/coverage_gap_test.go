@@ -3,13 +3,19 @@ package api
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// withCoverageGap is state with one consumer's open coverage gap and another's gap given up.
 func withCoverageGap(state State) State {
-	state.Consumers = []ConsumerLagView{{Name: "dispatch", CoverageGap: &ConsumerCoverageGap{From: 4, To: 8, Reason: "retention"}}}
+	state.Consumers = []ConsumerLagView{
+		{Name: "dispatch", CoverageGap: &ConsumerCoverageGap{From: 4, To: 8, Reason: "retention"}},
+		{Name: "github", GivenUpGap: &ConsumerGivenUpGap{From: 2, To: 3, Reason: "retention",
+			ResolvedAt: time.Date(2026, 12, 12, 13, 0, 0, 0, time.UTC), Note: "gave up after 21 attempts; the 2 stream messages of the gap were not read again"}},
+	}
 	return state
 }
 
@@ -23,17 +29,24 @@ func init() {
 
 func TestCoverageGapIsShownAndRemovedForOlderClients(t *testing.T) {
 	t.Parallel()
-	gap := &record.IntakeGap{From: 4, To: 8, Reason: record.IntakeGapRetention}
-	state := State{Consumers: ConsumerLagViewsOf([]intake.ConsumerLag{{Name: "dispatch", Gap: gap}, {Name: "github"}})}
-	if got := state.Consumers[0].CoverageGap; got == nil || got.From != 4 || got.To != 8 || got.Reason != "retention" {
-		t.Fatalf("coverage gap = %+v, want retention 4–8", got)
+	open := &record.IntakeGap{From: 4, To: 8, Reason: record.IntakeGapRetention}
+	resolved := time.Date(2026, 12, 12, 13, 0, 0, 0, time.UTC)
+	givenUp := &record.IntakeGap{From: 2, To: 3, Reason: record.IntakeGapStreamRestored, ResolvedAt: resolved, Note: "1 given up", GivenUp: true}
+	state := State{Consumers: ConsumerLagViewsOf([]intake.ConsumerLag{{Name: "dispatch", Gap: open}, {Name: "github", GivenUpGap: givenUp}, {Name: "wake"}})}
+	if got := state.Consumers[0].CoverageGap; got == nil || got.From != 4 || got.To != 8 || got.Reason != "retention" || state.Consumers[0].GivenUpGap != nil {
+		t.Fatalf("dispatch's gaps = %+v and %+v, want retention 4–8 open and none given up", got, state.Consumers[0].GivenUpGap)
+	}
+	if got := state.Consumers[1].GivenUpGap; got == nil || got.From != 2 || got.To != 3 || got.Reason != "stream restored" ||
+		!got.ResolvedAt.Equal(resolved) || got.Note != "1 given up" || state.Consumers[1].CoverageGap != nil {
+		t.Fatalf("github's gaps = %+v and %+v, want none open and stream restored 2–3 given up at %s with its note", state.Consumers[1].CoverageGap, got, resolved)
 	}
 	older, changed := withoutIntakeCoverageGaps(state)
-	if !changed || older.Consumers[0].CoverageGap != nil || state.Consumers[0].CoverageGap == nil {
-		t.Fatalf("older shape = %+v, changed=%t; want the gap removed without mutating the original", older.Consumers, changed)
+	if !changed || older.Consumers[0].CoverageGap != nil || older.Consumers[1].GivenUpGap != nil ||
+		state.Consumers[0].CoverageGap == nil || state.Consumers[1].GivenUpGap == nil {
+		t.Fatalf("older shape = %+v, changed=%t; want both gaps removed without mutating the original", older.Consumers, changed)
 	}
 	if _, changed := withoutIntakeCoverageGaps(older); changed {
-		t.Fatal("stripping an already-absent gap reported a change")
+		t.Fatal("stripping already-absent gaps reported a change")
 	}
 }
 
@@ -57,16 +70,18 @@ func TestCoverageGapRespectsTheCallerContract(t *testing.T) {
 			if err := json.Unmarshal(stateStating(t, handler, "192.0.2.1:4100", tc.contract), &served); err != nil {
 				t.Fatal(err)
 			}
-			if len(served.Consumers) != 1 {
-				t.Fatalf("consumers = %+v, want one", served.Consumers)
+			if len(served.Consumers) != 2 {
+				t.Fatalf("consumers = %+v, want two", served.Consumers)
 			}
-			_, got := served.Consumers[0]["coverageGap"]
-			if got != tc.want {
+			if _, got := served.Consumers[0]["coverageGap"]; got != tc.want {
 				t.Fatalf("coverageGap present = %t, want %t", got, tc.want)
+			}
+			if _, got := served.Consumers[1]["givenUpGap"]; got != tc.want {
+				t.Fatalf("givenUpGap present = %t, want %t", got, tc.want)
 			}
 		})
 	}
-	if state.Consumers[0].CoverageGap == nil {
+	if state.Consumers[0].CoverageGap == nil || state.Consumers[1].GivenUpGap == nil {
 		t.Fatal("serving an older client mutated the original state")
 	}
 }

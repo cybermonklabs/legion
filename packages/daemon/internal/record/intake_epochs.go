@@ -10,13 +10,16 @@ import (
 )
 
 // IntakeGap is a range no longer available to the durable's new incarnation. Note records how the
-// gap closed: what its repair found, or why it gave up.
+// gap closed: what its repair found, or why it gave up. GivenUp says the gap closed without its
+// lost messages read again: a GitHub repair given up at its bound, a Dispatch repair that gave up
+// an event (each with its own failure record), or a listener-wake range, which cannot be re-read.
 type IntakeGap struct {
 	From, To   uint64
 	Reason     IntakeGapReason
 	ResolvedAt time.Time
 	Filters    []string
 	Note       string
+	GivenUp    bool
 }
 
 type IntakeGapReason string
@@ -28,10 +31,9 @@ const (
 
 // IntakeEpoch is one incarnation of a durable and its completed checkpoint. CheckpointDispatchID is
 // the Dispatch event id of the checkpoint's message, the cursor a repair reads the global log from
-// (0 for none known). FloorDispatchID and ChainStartedAt are the cursor and the time the consumer's
-// first epoch began at, which every later epoch keeps: a repair never reads the log below the one
-// nor applies an event created before the other (0 and zero for a consumer that ran before epochs
-// were kept).
+// (0 for none known). ChainStartedAt is the time the consumer's first epoch began at, which every
+// later epoch keeps: a repair applies no event created long before it (intake's reorder window),
+// zero for a consumer that ran before epochs were kept.
 type IntakeEpoch struct {
 	Consumer                string
 	Epoch                   int64
@@ -41,26 +43,26 @@ type IntakeEpoch struct {
 	StartSeq, CheckpointSeq uint64
 	CheckpointTime          time.Time
 	CheckpointDispatchID    int64
-	FloorDispatchID         int64
 	ChainStartedAt          time.Time
 	OpenedAt                time.Time
 	Gap                     *IntakeGap
 }
 
 const intakeEpochColumns = `consumer, epoch, stream_created, filter_generation, filters, start_seq,
-	checkpoint_seq, checkpoint_time, checkpoint_dispatch_id, floor_dispatch_id, chain_started_at, opened_at,
-	gap_from, gap_to, gap_reason, gap_resolved_at, gap_filters, gap_note`
+	checkpoint_seq, checkpoint_time, checkpoint_dispatch_id, chain_started_at, opened_at,
+	gap_from, gap_to, gap_reason, gap_resolved_at, gap_filters, gap_note, gap_given_up`
 
 func scanIntakeEpoch(row pg.Row) (IntakeEpoch, error) {
 	var epoch IntakeEpoch
 	var created, chain, opened, resolved *time.Time
 	var start, checkpoint int64
-	var dispatchID, floor, from, to *int64
+	var dispatchID, from, to *int64
 	var reason, note *string
 	var filters []string
+	var givenUp bool
 	err := row.Scan(&epoch.Consumer, &epoch.Epoch, &created, &epoch.FilterGeneration, &epoch.Filters,
-		&start, &checkpoint, &epoch.CheckpointTime, &dispatchID, &floor, &chain, &opened,
-		&from, &to, &reason, &resolved, &filters, &note)
+		&start, &checkpoint, &epoch.CheckpointTime, &dispatchID, &chain, &opened,
+		&from, &to, &reason, &resolved, &filters, &note, &givenUp)
 	if err != nil {
 		return IntakeEpoch{}, err
 	}
@@ -69,11 +71,9 @@ func scanIntakeEpoch(row pg.Row) (IntakeEpoch, error) {
 	if dispatchID != nil {
 		epoch.CheckpointDispatchID = *dispatchID
 	}
-	if floor != nil {
-		epoch.FloorDispatchID = *floor
-	}
 	if reason != nil {
-		epoch.Gap = &IntakeGap{From: uint64(*from), To: uint64(*to), Reason: IntakeGapReason(*reason), ResolvedAt: utcOrZero(resolved), Filters: filters}
+		epoch.Gap = &IntakeGap{From: uint64(*from), To: uint64(*to), Reason: IntakeGapReason(*reason), ResolvedAt: utcOrZero(resolved),
+			Filters: filters, GivenUp: givenUp}
 		if note != nil {
 			epoch.Gap.Note = *note
 		}
@@ -109,8 +109,8 @@ const abandonedEpochNote = "abandoned: the durable was never created, and the ne
 // StartIntakeEpoch inserts an epoch before the durable is created, numbered after every epoch of
 // the consumer. An earlier epoch whose durable was never created is abandoned: its gap is closed
 // with abandonedEpochNote, since the new epoch, measured against the stream as it is now, records
-// the whole range again. The new epoch keeps the latest epoch's floor and chain start; a
-// consumer's first epoch takes the ones given, its chain start being now when none is.
+// the whole range again. The new epoch keeps the latest epoch's chain start; a consumer's first
+// epoch takes the one given, or now when none is.
 func StartIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (IntakeEpoch, error) {
 	if _, err := tx.Exec(ctx, pg.Write(`update intake_epochs set gap_resolved_at = coalesce(gap_resolved_at, now()),
 		gap_note = coalesce(gap_note, $2) where consumer = $1 and opened_at is null and gap_reason is not null`,
@@ -123,7 +123,7 @@ func StartIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (IntakeE
 	}
 	epoch.Epoch = latest.Epoch + 1
 	if found {
-		epoch.FloorDispatchID, epoch.ChainStartedAt = latest.FloorDispatchID, latest.ChainStartedAt
+		epoch.ChainStartedAt = latest.ChainStartedAt
 	}
 	if epoch.FilterGeneration == 0 {
 		epoch.FilterGeneration = 1
@@ -136,12 +136,12 @@ func StartIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (IntakeE
 	}
 	_, err = tx.Exec(ctx, pg.Write(`insert into intake_epochs
 		(consumer, epoch, stream_created, filter_generation, filters, start_seq, checkpoint_seq,
-		 checkpoint_time, checkpoint_dispatch_id, floor_dispatch_id, chain_started_at, gap_from, gap_to, gap_reason, gap_filters)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9, 0), nullif($10, 0),
-			case when $11 then $12::timestamptz else coalesce($12::timestamptz, now()) end, $13, $14, $15, $16)`,
+		 checkpoint_time, checkpoint_dispatch_id, chain_started_at, gap_from, gap_to, gap_reason, gap_filters)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9, 0),
+			case when $10 then $11::timestamptz else coalesce($11::timestamptz, now()) end, $12, $13, $14, $15)`,
 		epoch.Consumer, epoch.Epoch, timeOrNull(epoch.StreamCreated), epoch.FilterGeneration, epoch.Filters,
 		int64(epoch.StartSeq), int64(epoch.CheckpointSeq), epoch.CheckpointTime, epoch.CheckpointDispatchID,
-		epoch.FloorDispatchID, found, timeOrNull(epoch.ChainStartedAt), gapFrom, gapTo, gapReason, gapFilters))
+		found, timeOrNull(epoch.ChainStartedAt), gapFrom, gapTo, gapReason, gapFilters))
 	if err != nil {
 		return IntakeEpoch{}, fmt.Errorf("start intake epoch for %s: %w", epoch.Consumer, err)
 	}
@@ -153,7 +153,7 @@ func StartIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (IntakeE
 }
 
 // AdoptIntakeEpoch inserts the epoch of a durable that exists with no epoch recorded, opened, with
-// no floor and no chain start: the durable ran before this record of it.
+// no chain start: the durable ran before this record of it.
 func AdoptIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (IntakeEpoch, error) {
 	if _, err := tx.Exec(ctx, pg.Write(`insert into intake_epochs
 		(consumer, epoch, stream_created, filter_generation, filters, start_seq, checkpoint_seq, checkpoint_time,
@@ -198,11 +198,25 @@ func PutIntakeCheckpoint(ctx context.Context, tx pg.Tx, consumer string, epoch i
 	return err
 }
 
-// ResolveIntakeGap records that the gap closed, and how (note).
-func ResolveIntakeGap(ctx context.Context, tx pg.Tx, consumer string, epoch int64, note string) error {
+// ResolveIntakeGap records that the gap closed, how (note), and whether it gave its lost messages
+// up (IntakeGap.GivenUp).
+func ResolveIntakeGap(ctx context.Context, tx pg.Tx, consumer string, epoch int64, note string, givenUp bool) error {
 	_, err := tx.Exec(ctx, pg.Write(`update intake_epochs set gap_resolved_at = coalesce(gap_resolved_at, now()),
-		gap_note = coalesce(gap_note, nullif($3, '')) where consumer = $1 and epoch = $2 and gap_reason is not null`, consumer, epoch, note))
+		gap_note = coalesce(gap_note, nullif($3, '')), gap_given_up = gap_given_up or $4
+		where consumer = $1 and epoch = $2 and gap_reason is not null`, consumer, epoch, note, givenUp))
 	return err
+}
+
+// LatestGivenUpIntakeGap reads the consumer's gap given up most recently, if it was resolved at
+// since or later.
+func LatestGivenUpIntakeGap(ctx context.Context, tx pg.Tx, consumer string, since time.Time) (IntakeEpoch, bool, error) {
+	epoch, err := scanIntakeEpoch(tx.QueryRow(ctx, pg.Read(`select `+intakeEpochColumns+` from intake_epochs
+		where consumer = $1 and gap_given_up and gap_resolved_at >= $2 order by gap_resolved_at desc, epoch desc limit 1`,
+		consumer, since)))
+	if errors.Is(err, pg.ErrNoRows) {
+		return IntakeEpoch{}, false, nil
+	}
+	return epoch, err == nil, err
 }
 
 // UnresolvedIntakeGaps returns each unresolved gap of the selected consumers in epoch order.

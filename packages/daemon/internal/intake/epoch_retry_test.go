@@ -6,7 +6,6 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -17,48 +16,28 @@ import (
 func TestAFailedCreateIsCheckedAgainstTheStreamBeforeItsRetry(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	js := testnats.JetStream(t)
-	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}, MaxConsumers: 3})
-	h := newDispatchHistory(t)
-	spec := windowSpec(h)
-	spec.ReadDispatchLog = h.log
-	name := dispatchConsumerName(spec.Project)
-	stop := startConsume(t, js, spec, pool, seqWrites())
-	for id := int64(1); id <= 3; id++ {
-		h.publish(js, id, "CAPTURE-3")
-	}
-	waitDelivered(t, stream, name)
-	testwait.Eventually(t, "the checkpoint at event 3", func() bool { return storedStreamSeq(t, pool, name) == 3 })
-	stop()
-	if err := stream.DeleteConsumer(ctx, name); err != nil {
+	r := newLossRigOn(t, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}, MaxConsumers: 3})
+	r.checkpoint(t, r.name, seqWrites(), func() uint64 { return r.publishEvents(t, "CAPTURE-3", 1, 3).Sequence })
+	if err := r.stream.DeleteConsumer(ctx, r.name); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "squatter", AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
+	if _, err := r.stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "squatter", AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenConsumers(ctx, js, pool, spec); err == nil {
+	if _, err := OpenConsumers(ctx, r.js, r.pool, r.spec); err == nil {
 		t.Fatal("OpenConsumers created the Dispatch durable with the stream's consumer limit full")
 	}
-	if err := stream.DeleteConsumer(ctx, "squatter"); err != nil {
+	if err := r.stream.DeleteConsumer(ctx, "squatter"); err != nil {
 		t.Fatal(err)
 	}
-	var last *jetstream.PubAck
-	for id := int64(4); id <= 9; id++ {
-		last = h.publish(js, id, "CAPTURE-3")
-	}
-	if err := stream.Purge(ctx, jetstream.WithPurgeSequence(last.Sequence)); err != nil {
+	last := r.publishEvents(t, "CAPTURE-3", 4, 9)
+	if err := r.stream.Purge(ctx, jetstream.WithPurgeSequence(last.Sequence)); err != nil {
 		t.Fatal(err)
 	}
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer runConsumers(t, consumers, seqWrites())()
-	testwait.Eventually(t, "the gap resolved", func() bool { return openGaps(t, pool, name) == 0 })
-	waitDelivered(t, stream, name)
-	if got := sortedWrites(t, pool); !slices.Equal(got, numbers(1, 9)) {
+	defer runConsumers(t, r.open(t), seqWrites())()
+	testwait.Eventually(t, "the gap resolved", func() bool { return openGaps(t, r.pool, r.name) == 0 })
+	waitDelivered(t, r.stream, r.name)
+	if got := sortedWrites(t, r.pool); !slices.Equal(got, numbers(1, 9)) {
 		t.Fatalf("applied %v, want each of events 1 to 9 once: the retry must record the range retention took after the failed create", got)
 	}
 }

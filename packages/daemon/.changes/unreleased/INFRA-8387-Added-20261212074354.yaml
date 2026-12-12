@@ -2,9 +2,10 @@ kind: Added
 body: |-
   Intake stores a completed-prefix checkpoint for each durable consumer, recreates a missing
   consumer from that checkpoint, and records and repairs coverage lost to stream retention. A
-  Dispatch repair re-reads Dispatch's global log across its out-of-order publishing; a repair that
-  keeps failing backs off and is given up with a record. The daemon state reports unresolved
-  coverage gaps.
+  Dispatch repair re-reads Dispatch's global log across its out-of-order publishing, and keeps its
+  gap while Dispatch cannot be read, backing off to 5 minutes; an event that keeps failing is given
+  up alone with a record. A GitHub repair that keeps failing is given up at the bound. The daemon
+  state reports unresolved coverage gaps, and a gap closed as given up for a day after.
 time: 2026-12-12T07:43:54Z
 custom:
     Issue: INFRA-8387

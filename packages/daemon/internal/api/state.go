@@ -172,8 +172,10 @@ const ClaimsToRefreshField = "claimsToRefresh"
 // name; how many messages wait for it (Waiting); the stream time of the oldest and its age in whole
 // seconds at the read, both null when nothing waits or when that message could not be read; when
 // the daemon last handled one of its messages, null before the first; whether it is stalled,
-// messages waiting and none handled for 60 seconds; and Unavailable, what NATS did not answer or
-// refused, absent when every read answered.
+// messages waiting and none handled for 60 seconds; CoverageGap, its oldest unresolved coverage
+// gap; GivenUpGap, its gap that closed as given up most recently, for a day after it closed
+// (intake.ConsumerLag.GivenUpGap); and Unavailable, what NATS did not answer or refused, absent
+// when every read answered.
 type ConsumerLagView struct {
 	Name             string               `json:"name"`
 	Waiting          uint64               `json:"waiting"`
@@ -183,6 +185,7 @@ type ConsumerLagView struct {
 	Stalled          bool                 `json:"stalled"`
 	Unavailable      string               `json:"unavailable,omitempty"`
 	CoverageGap      *ConsumerCoverageGap `json:"coverageGap,omitempty"`
+	GivenUpGap       *ConsumerGivenUpGap  `json:"givenUpGap,omitempty"`
 }
 
 // ConsumerCoverageGap is an unresolved range of stream messages.
@@ -190,6 +193,16 @@ type ConsumerCoverageGap struct {
 	From   uint64 `json:"from"`
 	To     uint64 `json:"to"`
 	Reason string `json:"reason"`
+}
+
+// ConsumerGivenUpGap is a range of stream messages whose coverage gap closed as given up: when it
+// closed, and its note, which says how many of the lost messages were not applied.
+type ConsumerGivenUpGap struct {
+	From       uint64    `json:"from"`
+	To         uint64    `json:"to"`
+	Reason     string    `json:"reason"`
+	ResolvedAt time.Time `json:"resolvedAt"`
+	Note       string    `json:"note"`
 }
 
 // ConsumerLagViewsOf is lags as the state shows them, consumer for consumer; no lags is an empty
@@ -200,6 +213,9 @@ func ConsumerLagViewsOf(lags []intake.ConsumerLag) []ConsumerLagView {
 		view := ConsumerLagView{Name: lag.Name, Waiting: lag.Waiting, Stalled: lag.Stalled, Unavailable: lag.Unavailable}
 		if lag.Gap != nil {
 			view.CoverageGap = &ConsumerCoverageGap{From: lag.Gap.From, To: lag.Gap.To, Reason: string(lag.Gap.Reason)}
+		}
+		if gap := lag.GivenUpGap; gap != nil {
+			view.GivenUpGap = &ConsumerGivenUpGap{From: gap.From, To: gap.To, Reason: string(gap.Reason), ResolvedAt: gap.ResolvedAt, Note: gap.Note}
 		}
 		if !lag.OldestAt.IsZero() {
 			oldestAt, age := lag.OldestAt, int64(lag.OldestAge/time.Second)

@@ -6,7 +6,13 @@
         "consumers.*.coverageGap",
         "consumers.*.coverageGap.from",
         "consumers.*.coverageGap.reason",
-        "consumers.*.coverageGap.to"
+        "consumers.*.coverageGap.to",
+        "consumers.*.givenUpGap",
+        "consumers.*.givenUpGap.from",
+        "consumers.*.givenUpGap.note",
+        "consumers.*.givenUpGap.reason",
+        "consumers.*.givenUpGap.resolvedAt",
+        "consumers.*.givenUpGap.to"
       ]
     }
   ],

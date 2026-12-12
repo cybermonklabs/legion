@@ -675,6 +675,9 @@ const (
 	// before Lag calls it stalled: a healthy consumer handles a message in well under a second, and
 	// a stalled one holds every event behind the message it is stuck on.
 	consumerStallAfter = 60 * time.Second
+	// givenUpGapShown is how long Lag shows a consumer's coverage gap after it closed as given up
+	// (GivenUpGap): a day, so the operator who reads the state once a day sees every such gap.
+	givenUpGapShown = 24 * time.Hour
 )
 
 // ConsumerLag is one durable consumer's lag as Lag reads it.
@@ -688,7 +691,10 @@ const (
 // consumer — acknowledged it, or terminated it once a give-up record of it committed, with
 // JetStream taking either — and is zero before the first; a nak is not handled. Stalled is true
 // when messages wait and none was handled
-// for consumerStallAfter, counted from the consumer's open while none has been.
+// for consumerStallAfter, counted from the consumer's open while none has been. Gap is the
+// consumer's oldest unresolved coverage gap. GivenUpGap is its gap that closed as given up most
+// recently (record.IntakeGap.GivenUp), for givenUpGapShown after it closed: its note says how many
+// of the lost messages were not applied.
 //
 // Unavailable names what NATS did not answer or refused: `read the consumer's info: <error>` when
 // CONSUMER.INFO failed, and then Waiting is 0 and Stalled false, since neither is known; `read the
@@ -702,6 +708,7 @@ type ConsumerLag struct {
 	LastHandledAt time.Time
 	Stalled       bool
 	Gap           *record.IntakeGap
+	GivenUpGap    *record.IntakeGap
 	Unavailable   string
 }
 
@@ -757,14 +764,12 @@ func (c *Consumers) lagOf(ctx context.Context, d *durable) ConsumerLag {
 	ctx = pg.Worker(ctx, pg.ClassFacts)
 	handled := d.progress.lastHandled()
 	lag := ConsumerLag{Name: d.name, LastHandledAt: handled}
-	gaps, err := c.unresolvedGaps(ctx, d.name)
+	gap, givenUp, err := c.shownGaps(ctx, d.name, c.spec.Now().Add(-givenUpGapShown))
 	if err != nil {
 		lag.Unavailable = "read the consumer's coverage gap: " + err.Error()
 		return lag
 	}
-	if len(gaps) != 0 {
-		lag.Gap = gaps[0].Gap
-	}
+	lag.Gap, lag.GivenUpGap = gap, givenUp
 	consumer, err := c.stream.Consumer(ctx, d.name)
 	if err != nil {
 		lag.Unavailable = "read the consumer's info: " + err.Error()
@@ -873,7 +878,10 @@ func (c *Consumers) consumerGone(ctx context.Context, d *durable) bool {
 
 // consumeConsumer fetches d's messages while its gate is open, and makes its durable again when
 // JetStream lost it (remakeConsumer). A closed gate parks the fetch until the repair opens it,
-// with the line fetchParkedLine.
+// with the line fetchParkedLine. The fetch starts, and registers its stop, under mu: a gap closed
+// or a durable made again in between (SetRankProjects, SetRepositories) would find no fetch to
+// stop, and the handle, which JetStream pulls by name, would fetch from the new durable past its
+// gap.
 func (c *Consumers) consumeConsumer(ctx context.Context, d *durable, handlers []Handler) error {
 	lag := &lagWatch{consumer: d.name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
@@ -891,7 +899,6 @@ func (c *Consumers) consumeConsumer(ctx context.Context, d *durable, handlers []
 			}
 		}
 		consumer, generation := d.consumer, d.gate.generation
-		c.mu.Unlock()
 		failures := make(chan error, 1)
 		consuming, err := consumer.Consume(func(message jetstream.Msg) {
 			metadata, err := message.Metadata()
@@ -911,6 +918,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, d *durable, handlers []
 				}
 			}))
 		if err != nil {
+			c.mu.Unlock()
 			if errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrConsumerDeleted) {
 				if err := c.remakeConsumer(ctx, d); err != nil {
 					return err
@@ -919,13 +927,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, d *durable, handlers []
 			}
 			return err
 		}
-		c.mu.Lock()
-		// A gap closed while the fetch started has stopped nothing: stop it here.
-		if d.gate.generation != generation || d.consumer != consumer {
-			consuming.Stop()
-		} else {
-			d.gate.stop = consuming.Stop
-		}
+		d.gate.stop = consuming.Stop
 		c.mu.Unlock()
 		remake := false
 		for !remake {

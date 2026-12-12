@@ -2411,18 +2411,19 @@ func withoutDispatchCredential(state State) (State, bool) {
 	return state, moved
 }
 
-// withoutIntakeCoverageGaps removes coverage gaps for a caller predating that field.
+// withoutIntakeCoverageGaps removes the consumers' coverage gaps, open and given up, for a caller
+// predating those fields.
 func withoutIntakeCoverageGaps(state State) (State, bool) {
 	var copied bool
 	for i, consumer := range state.Consumers {
-		if consumer.CoverageGap == nil {
+		if consumer.CoverageGap == nil && consumer.GivenUpGap == nil {
 			continue
 		}
 		if !copied {
 			state.Consumers = slices.Clone(state.Consumers)
 			copied = true
 		}
-		state.Consumers[i].CoverageGap = nil
+		state.Consumers[i].CoverageGap, state.Consumers[i].GivenUpGap = nil, nil
 	}
 	return state, copied
 }

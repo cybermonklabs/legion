@@ -3082,14 +3082,16 @@ tells nothing: that completion decides the issue.
   `replay` in place of `delivery_seq`). Intake was handed a fact it had already applied, so it ran
   no handler and wrote no record: it acknowledged the message or, on a replay, closed the give-up
   as `already applied`. `delivered`, `subject` and `replay` say where the second reading of the
-  fact came from, and there are six. A line with `replay=<record id>` is a replay of a message the
+  fact came from, and there are seven. A line with `replay=<record id>` is a replay of a message the
   intake gave up ([A message the intake gave up](#a-message-the-intake-gave-up)), and its
   `delivered` is the count the record kept. A `delivered` above 1 on a line with no `replay` is a
   JetStream redelivery of the same message. A `delivered` of 1 is a second reading of one fact, in
-  one of four ways: the listener publishes a review or comment that mentions the trigger on each of its mention
-  topics beside its own, one fact under one dedupe key; a durable consumer created again at the
-  last message it applied is delivered that message once more (the `intake: a missing durable
-  consumer is created at the last message it applied` entry below); the listener publishes a
+  one of five ways: the listener publishes a review or comment that mentions the trigger on each of its mention
+  topics beside its own, one fact under one dedupe key; a durable consumer created again at its
+  checkpoint is delivered once more what it applied after that checkpoint (the `intake: a durable
+  consumer is created at its checkpoint` entry below); a coverage repair applied an event the
+  stream still holds, which the new durable then delivers (the `intake: a consumer lost a stream
+  range; repair is pending` entry below); the listener publishes a
   GitHub delivery again, which the fact's dedupe key drops, where the stream's own duplicate
   window did not refuse it first, so either the redelivery was asked for more than 72 hours
   after the delivery it repeats or the envelope carried no message id; and where
@@ -3105,9 +3107,9 @@ tells nothing: that completion decides the issue.
   the lock. The lines whose `delivered` is above 1 and that carry no `replay` are the rate at which
   JetStream delivers again a fact this consumer had already applied. The daemon writes a line only
   for a copy it finds already applied, so that rate counts no redelivery of an event that carries
-  no fact, and none of an event not yet applied. A recreated consumer's delivery of its last
-  applied message reads 1 and stands outside the rate, although JetStream did hand the fact over
-  twice.
+  no fact, and none of an event not yet applied. A recreated consumer's delivery of what it
+  applied after its checkpoint, and the delivery of an event a repair applied, read 1 and stand
+  outside the rate, although JetStream did hand the fact over twice.
 - **`webhook App missing on <repo>: <reason>`** in `legion state` (its entry in
   `repositories.withoutWebhookApp` in `--json`). Dispatch's GitHub App, the Envoy App whose
   webhook carries GitHub's events, is not known to be installed on a repository a live record
@@ -3128,22 +3130,77 @@ tells nothing: that completion decides the issue.
   The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and failed outbox attempts stay queued on the existing retry backoff.
   Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.
   Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
-- **`intake: a missing durable consumer is created at the last message it applied`** (an info line
-  with `consumer` and `start`). One of the daemon's durable consumers was gone when the daemon
-  opened it, at boot or when the project's repositories changed (deleted by hand, or its stream
-  recreated), and the daemon created it again starting at the stream time of the last message it
-  applied, so the messages published while it was missing are delivered; the one at `start`,
-  applied already, is dropped as a duplicate. Nothing to do. A consumer the daemon has no applied
-  message recorded for starts at the next message instead, with no line.
-- **`intake: a missing durable consumer's last applied message is older than the stream's first
-  message; …`** (a warning with `consumer`, `start` and `stream_first`). The stream keeps 72 hours
-  of messages, and the last message the consumer applied is older than the oldest it still holds.
-  Only an applied event, or one the daemon gave up, moves that position, not one the daemon
-  acknowledged without acting on, so on a quiet project the consumer may have handled every event
-  between `start` and `stream_first` before it went missing. Any it had not reached may have been
-  missed: the daemon applied none of them, and nothing replays them, so an issue one of them would
-  have moved waits for its next event, or for the daemon's own read of its pull request at that
-  issue's next handoff.
+- **`intake: a durable consumer is created at its checkpoint`** (an info line with `consumer`,
+  `epoch` and `start`). One of the daemon's durable consumers was gone when the daemon opened it:
+  at boot, when the project's repositories or rank projects changed, or when its fetch found it
+  gone (deleted by hand, or its stream recreated). The daemon created it again at `start`, the
+  stream sequence after the last checkpoint of what the consumer acknowledged (written every 5
+  seconds), and recorded a new epoch of it in `intake_epochs`. What it applied after that
+  checkpoint is delivered again and dropped as already applied. Nothing to do, unless the next
+  entry follows. A consumer created for the first time starts at the next message, and its line
+  says so too.
+- **`intake: a consumer lost a stream range; repair is pending`** (a warning with `consumer`,
+  `epoch`, `from`, `to` and `reason`). The durable was created again, and the stream no longer
+  holds stream sequences `from` to `to` after its checkpoint: `retention`, the stream's 72 hours
+  deleted them, or `stream restored`, the stream was made again or reset below the checkpoint
+  (its range then names only the old checkpoint's next sequence). `legion state` shows the gap as
+  `coverage lost: stream <from>–<to> (<reason>), re-read pending` until it is repaired. The repair
+  depends on the consumer:
+  - **Dispatch.** Its fetch stops, with `intake: the durable consumer's fetch waits for its
+    coverage repair` (an info line with `consumer`), and the repair reads Dispatch's global log
+    from below the checkpoint's Dispatch event to an hour after the first message the stream
+    still holds, skipping events created more than an hour before the later of the checkpoint's
+    message and the consumer's first epoch, the ones the lost filters did not hear, and the ones
+    already applied. So it may apply an event created within the hour before the consumer
+    existed, which the boot's listing had covered; applying it reads the issue back. Each event
+    applies through the live path's preparations; one that keeps failing is given up alone, as a
+    record `legion intake replay` takes. The fetch starts again when the gap resolves. An event
+    Dispatch held back more than an hour is beyond the repair. A consumer whose epoch knows no
+    Dispatch event (one carried from the release before epochs were kept, or the first epoch of
+    one created on a stream with no Dispatch message) cannot be repaired from the log: intake
+    stops with `workflow intake
+    stopped: the Dispatch consumer <name> lost stream range <from>-<to> (<reason>) with no
+    Dispatch event cursor: …`, and the daemon's restart lists every issue and runs its catch-up,
+    then writes `intake: the boot's listing and catch-up covered a Dispatch gap with no cursor;
+    its lost events were not read again` (a warning with `consumer`, `epoch`, `from`, `to` and
+    `reason`).
+  - **GitHub.** Its fetch goes on, and the repair runs the daemon's start read, which reads the
+    present of every pull request the workflow follows. A pull request GitHub answers 404 or 410
+    for counts as covered, named in the gap's note.
+  - **Listener wake.** Its reports cannot be read again: the gap resolves at once as given up,
+    with `intake: listener wake reports in a lost stream range cannot be re-read` (a warning with
+    `consumer`, `from` and `to`).
+
+  With `intake: lost filters were not recorded; repair uses the new filters` (a warning with
+  `consumer`), the gap's epoch was recorded before filters were, and the repair routes the lost
+  events by the consumer's current filters.
+- **`intake: coverage repair failed; the gap remains open and the repair is tried again`** (a
+  warning with `consumer`, `epoch`, `attempt`, `retry_in` and `error`). A repair's read failed:
+  Dispatch's global log, the GitHub start read, NATS or the database. It is tried again after
+  `retry_in`, which doubles from the nak delay to 5 minutes. A Dispatch gap is never given up for
+  this: while Dispatch's log cannot be read, its fetch waits, and the lines repeat until Dispatch
+  answers. Check that the daemon reaches Dispatch's `GET /api/v1/events/log`.
+- **`intake: coverage repair gave up; the gap is closed with what it lost`** (an error line with
+  `consumer`, `epoch`, `from`, `to`, `reason`, `attempts` and `error`). A GitHub repair kept
+  failing for 21 tries and an hour, the bound a failed message is given up at, so its gap closed
+  without the read: a pull request it would have read waits for its next event, or for the
+  daemon's own read of it at its issue's next handoff or the next boot. The bound counts in
+  memory, so a daemon restarted more often than every hour tries again instead.
+- **`intake: a coverage gap is resolved`** (an info line, or a warning with `given_up=true`, with
+  `consumer`, `epoch`, `given_up` and `note`). The note says what the repair did: for Dispatch,
+  the range of the global log it read and how many events applied, applied already and were
+  given up; for GitHub, what the start read covered or why it gave up; for the listener wake,
+  how many stream messages cannot be read again. A gap closed as given up (a GitHub give-up, a
+  Dispatch event given up, or a listener-wake range) is shown by `legion state` for a day after
+  it closed, as `coverage given up at <time>: stream <from>–<to> (<reason>): <note>`
+  (`consumers[].givenUpGap` in `--json`); a Dispatch event it gave up is also an open give-up
+  ([A message the intake gave up](#a-message-the-intake-gave-up)).
+- **`intake: a consumer checkpoint could not be recorded`**, **`intake: unresolved coverage gaps
+  could not be read`** and **`intake: the gap could not be resolved`** (warnings with `consumer`
+  and `error`). A database write or read of `intake_epochs` failed. Each is tried again: the
+  checkpoint at its next period, the other two after the nak delay. While a checkpoint cannot be
+  written, a durable created again starts further back and delivers more duplicates; while a
+  gap cannot be read or resolved, the Dispatch fetch keeps waiting.
 - **`agent-secrets: the token login failed; retrying`** (an error line with the cause, the class
   it was sorted into and the retry schedule that class takes).
   With `runtime.kubernetes.agent_secrets` set, the daemon logs in to the

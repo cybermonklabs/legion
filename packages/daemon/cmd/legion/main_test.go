@@ -3889,9 +3889,10 @@ func recordsOn(repos ...string) string {
 
 // An operator reading plain `legion state` is told, one line per durable consumer, how many
 // messages wait for it and how old the oldest is; when it is stalled, how long it has handled none
-// and since when — its last handled message, or the daemon's start before the first; and what NATS
-// did not answer, alone on the line when the consumer's info could not be read. With no consumers
-// the one line says so.
+// and since when — its last handled message, or the daemon's start before the first; what NATS
+// did not answer, alone on the line when the consumer's info could not be read; and its open
+// coverage gap and its gap given up in the last day, with the note. With no consumers the one line
+// says so.
 func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	t.Parallel()
 	startedAt := time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)
@@ -3908,6 +3909,15 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 			want: []string{
 				"consumer legion-go-LEGION-dispatch: 0 waiting; coverage lost: stream 4–8 (retention), re-read pending",
 				"consumer legion-go-LEGION-github: unavailable: NATS unavailable; coverage lost: stream 10–12 (stream restored), re-read pending",
+			},
+		},
+		{
+			name: "coverage given up",
+			consumers: `[{"name":"legion-go-LEGION-github","waiting":0,"givenUpGap":{"from":2,"to":3,"reason":"retention","resolvedAt":"2026-10-28T09:05:00Z",` +
+				`"note":"gave up after 21 attempts since 2026-10-28T08:00:00Z: GitHub answered 502; the 2 stream messages of the gap were not read again"}}]`,
+			want: []string{
+				"consumer legion-go-LEGION-github: 0 waiting; coverage given up at 2026-10-28T09:05:00Z: stream 2–3 (retention): " +
+					"gave up after 21 attempts since 2026-10-28T08:00:00Z: GitHub answered 502; the 2 stream messages of the gap were not read again",
 			},
 		},
 		{

@@ -20,10 +20,16 @@ module: packages/daemon
   while its missing events are repaired; a coverage fence does not pass an unresolved gap. The
   repair reads Dispatch's global log from below its checkpoint's event id to past the first message
   the stream still holds, by creation time (`dispatchReorderWindow`), since Dispatch publishes the
-  events of different issues out of id order; `processed_events` drops what applied already.
+  events of different issues out of id order; `processed_events` drops what applied already. Its
+  low bound is the window below the consumer's chain start too, not the chain start: an event
+  created before the consumer and published after it is the consumer's to apply.
   GitHub gaps use the daemon's start read, counting a pull request GitHub answers 404 or 410 for as
-  covered. A repair that keeps failing backs off and is given up with a note on its gap. A Dispatch
-  gap with no event cursor stops intake; the restart's boot listing and catch-up cover it.
+  covered. Never give a Dispatch gap up on a read failure: its events would be lost with no
+  record; back off and keep the gate shut, and give up only a failing event, with its own record.
+  A GitHub repair that keeps failing is given up, and the state shows the given-up gap for a day.
+  A Dispatch gap with no event cursor stops intake; the restart's boot listing and catch-up cover it.
+- Start a durable's fetch and register its stop under the mutex that closes its gate: a gap closed
+  between them finds nothing to stop, and the old handle pulls the durable made again by name.
 - Key a GitHub webhook fact by the envelope's `dedupe_key` (`github.<X-GitHub-Delivery>`). Not by
   `event_id`, which the listener mints per request, so a redelivery would be a new fact; and not by
   `dedupe_key` plus topic, because the listener copies one comment that mentions the trigger onto

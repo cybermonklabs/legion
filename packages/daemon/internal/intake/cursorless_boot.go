@@ -32,7 +32,7 @@ func (c *Consumers) ResolveCursorlessDispatchGapsAfterBoot(ctx context.Context) 
 			if !cursorlessDispatchGap(epoch) {
 				continue
 			}
-			if err := record.ResolveIntakeGap(ctx, tx, d.name, epoch.Epoch, cursorlessGapNote); err != nil {
+			if err := record.ResolveIntakeGap(ctx, tx, d.name, epoch.Epoch, cursorlessGapNote, false); err != nil {
 				return err
 			}
 			resolved = append(resolved, epoch)

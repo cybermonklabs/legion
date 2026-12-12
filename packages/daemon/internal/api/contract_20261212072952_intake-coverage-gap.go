@@ -1,6 +1,8 @@
 package api
 
-// intakeCoverageGapContract adds unresolved consumer coverage gaps to the daemon state.
+// intakeCoverageGapContract adds the consumers' coverage gaps to the daemon state: each consumer's
+// oldest unresolved gap (`coverageGap`) and its gap that closed as given up most recently, for a
+// day after it closed (`givenUpGap`).
 const intakeCoverageGapContract = 20261212072952
 
 func init() {
