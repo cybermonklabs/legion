@@ -8,12 +8,14 @@
       "targets": {
         "//packages/daemon/internal/workflow:workflow_test": [
           "TestAnArchitectsDoneStandsAHeldMergedChildInVerifying",
+          "TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying",
           "TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingClosesOnItsChecks",
           "TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPass",
           "TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVerifyingThere",
           "TestAMergeAloneLeavesAChildHeldWithItsTaskStoppedWhereItStands",
           "TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen",
           "TestAWorkersDoneLeavesAHeldMergedChildHeld",
+          "TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld",
           "TestAnArchitectsDoneOnAMergedChildIsSetBack",
           "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge",
           "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge/b_stopped_at_its_review",

@@ -1010,22 +1010,26 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 			return false, err
 		}
 	}
-	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status; the daemon re-asserts its own", "issue", issue.Key,
-		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
+	// The owning architect's done on a child whose work merged is set back like any other session's
+	// write, and the child's close is judged, since its checks decide it (D16, door 7). That set-back
+	// is architectsDoneSetBack's to queue, once it knows what the done moved, and so is the log of
+	// the status it re-asserts: the line below, written before the move is judged, names none there.
+	byChecks := false
+	if agent && fact.Status == record.DoneStatus {
+		if byChecks, err = e.closesByChecks(ctx, tx, issue); err != nil {
+			return false, err
+		}
+	}
+	logged := []any{"issue", issue.Key, "session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status}
+	if !byChecks {
+		logged = append(logged, "status", issue.Status)
+	}
+	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status; the daemon re-asserts its own", logged...)
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
 	}
-	// The owning architect's done on a child whose work merged is set back like any other session's
-	// write, and the child's close is judged, since its checks decide it (D16, door 7). That set-back
-	// is architectsDoneSetBack's to queue, once it knows what the done moved.
-	if agent && fact.Status == record.DoneStatus {
-		byChecks, err := e.closesByChecks(ctx, tx, issue)
-		if err != nil {
-			return false, err
-		}
-		if byChecks {
-			return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact)
-		}
+	if byChecks {
+		return true, e.architectsDoneSetBack(ctx, tx, issue.Key, fact)
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 		return false, err

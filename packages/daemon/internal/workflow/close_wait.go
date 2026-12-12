@@ -1611,8 +1611,10 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // verifying alone. Its owning architect's done says that its work is done (architectOwns), so the
 // child first stands in verifying at its merge (stoppedMergeVerifies), where its checks decide its
 // close as for any merged child; where that move cannot be made, the notice says why the child
-// stays held instead. Any other writer's done, and the done on a child held from merging, whose
-// merge moves it (closeMerged), is only set back.
+// stays held instead. Any other writer's done on such a child is only set back, and its notice says
+// that the child stays held and that only the done of the architect that owns it stands it in
+// verifying, since nothing reads the checks of a held child and it has no close-wait.md. The done
+// on a child held from merging, whose merge moves it (closeMerged), is only set back.
 //
 // The set-back is the daemon's status re-asserted over the done (record.ReassertStatusWrite), at
 // the status the child holds once its move is judged: the move's own where the move was made, and
@@ -1623,7 +1625,9 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // the move queues, since the done it then reads again is out of the workflow (statusStillWanted);
 // the re-assert's own rule writes over that done (setBackOwed). A moved child takes no set-back at
 // the status of its hold: the outbox would land that todo before the move's testing, and its echo
-// would read as the child set back to todo, which runs it again (ReenterChild).
+// would read as the child set back to todo, which runs it again (ReenterChild). The status it
+// re-asserts is logged here: sessionStatusWrite's own line, written before the move is judged,
+// names none on this path.
 func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -1637,36 +1641,37 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 	if held {
 		told, set = writer, fmt.Sprintf("The daemon set your done on %s back.", issue.Key)
 	}
-	stays, moved := "", false
-	if held && record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
+	var moved *record.Issue
+	var stays string
+	stopped := record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue)
+	if held && stopped {
 		owns, err := e.architectOwns(ctx, tx, *issue, writer)
 		if err != nil {
 			return err
 		}
 		if owns {
-			if stays, err = e.stoppedMergeVerifies(ctx, tx, *issue); err != nil {
+			if moved, stays, err = e.stoppedMergeVerifies(ctx, tx, *issue); err != nil {
 				return err
 			}
-			moved = stays == ""
 		}
 	}
 	setBack := issue.Status
-	if moved {
-		now, err := e.store.Issue(ctx, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		if now == nil {
-			return fmt.Errorf("%s left the record in its own move into verifying", issue.Key)
-		}
-		setBack = now.Status
+	if moved != nil {
+		setBack = moved.Status
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(setBack, fact.Status, fact.Seq)); err != nil {
 		return err
 	}
+	e.logOnCommit(ctx, "workflow: the daemon re-asserts its status over a session's done on a merged child", "issue", issue.Key,
+		"session", fact.ActorSession, "status", setBack)
 	closes := " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
-	if stays != "" {
+	switch {
+	case stays != "":
 		closes = fmt.Sprintf(" Its pull request merged, but it stays held with its task stopped: %s. Write done on it again once that has changed, or a person closes it.", stays)
+	case stopped && moved == nil:
+		// No move was tried, since the writer holds no architect claim of the tree or does not own
+		// the child: a tried move either moved it or answered why it stays held.
+		closes = " Its pull request merged, but it stays held with its task stopped. Only the done of the architect that owns it stands it in verifying, where its checks close it, or a person closes it."
 	}
 	if err := e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: set + closes}); err != nil {
 		return err
@@ -1688,28 +1693,27 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 // (closeMerged). The move's status write, testing, observes the done Dispatch shows, so it is the
 // done's set-back (architectsDoneSetBack).
 //
-// A child whose next change is open (record.OnNextChange) stays held: the merge of its generation
-// carried none of that change, whose reasons the take would mark merged (changeMerged).
+// A child on a next change (record.OnNextChange) moves the same way: the clear that started the
+// change deleted every pull request row that was not open (record.Store.ClearChangeGeneration), so
+// a merged row of that task is the change's own merge, and the take ends the change at it, marking
+// merged the reasons it carries (changeMerged), as a next change's merge in merging does.
 //
-// It answers "" once the child stands in verifying, and otherwise why it stays held: its next
-// change is open, the record holds no merged pull request of that task, another task of its plan
-// is not done, this process's boot has still to take the links of the running issues
+// It answers the child's record as the move left it once the child stands in verifying, and
+// otherwise why it stays held: the record holds no merged pull request of that task, another task
+// of its plan is not done, this process's boot has still to take the links of the running issues
 // (awaitsBoot), or a pull request of its set holds its close (takeMerge tells the architect of
 // each). All but the last write nothing.
-func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
-	if record.OnNextChange(issue) {
-		return "its next change is open, and no merge of that change is recorded", nil
-	}
+func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Issue, string, error) {
 	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	if !record.IssueMerged(pr) {
-		return "the record holds no merged pull request of the task of its plan that merges", nil
+		return nil, "the record holds no merged pull request of the task of its plan that merges", nil
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, issue, *pr)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	if s.plan != nil {
 		var open []string
@@ -1719,40 +1723,40 @@ func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue reco
 			}
 		}
 		if len(open) > 0 {
-			return fmt.Sprintf("its plan holds tasks that are not done: %s", strings.Join(open, ", ")), nil
+			return nil, fmt.Sprintf("its plan holds tasks that are not done: %s", strings.Join(open, ", ")), nil
 		}
 	}
 	merge, ok := s.walk.PlaceOf(phase.Merging)
 	if !ok {
-		return "", fmt.Errorf("stand %s in verifying at the merge of %s: its task %s walks no merge", issue.Key, prName(pr.Repo, pr.Number), s.walk.Task)
+		return nil, "", fmt.Errorf("stand %s in verifying at the merge of %s: its task %s walks no merge", issue.Key, prName(pr.Repo, pr.Number), s.walk.Task)
 	}
 	waits, err := e.awaitsBoot(ctx, tx)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	if waits {
-		return "this daemon's boot has still to take the links of the running issues", nil
+		return nil, "this daemon's boot has still to take the links of the running issues", nil
 	}
 	// The copy shows the status Dispatch shows, the done its architect wrote, where the record keeps
 	// its own (keepStatus), so the status write of the move observes that done and lands over it.
 	s.walk.Place, s.issue.Status = merge, issue.DispatchStatus
 	holds, err := e.takeMerge(ctx, tx, s, pr, nil)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	if len(holds) > 0 {
-		return "pull requests of its set hold its close", nil
+		return nil, "pull requests of its set hold its close", nil
 	}
 	moved, err := e.store.Issue(ctx, tx, issue.Key)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	if moved == nil || moved.Phase != phase.Verifying {
-		return "", fmt.Errorf("stand %s in verifying at the merge of %s: the take of the merge left it elsewhere", issue.Key, prName(pr.Repo, pr.Number))
+		return nil, "", fmt.Errorf("stand %s in verifying at the merge of %s: the take of the merge left it elsewhere", issue.Key, prName(pr.Repo, pr.Number))
 	}
 	e.logOnCommit(ctx, "workflow: the owning architect's done stands a merged child held with its task stopped in verifying", "issue", issue.Key,
 		"tree", issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "heldFrom", issue.Hold.From)
-	return "", nil
+	return moved, "", nil
 }
 
 // verificationChanged is a version or an approval of an issue's document (intake.DispatchArtifact)
