@@ -187,20 +187,21 @@ test("a gcloud that cannot start leaves every route not read, and the script exi
 
 test("each percentile is the value at rank ceil(p × n) of the n values in ascending order", () => {
   // The press record and p90_rank in packages/dispatch/e2e/acceptance/lib.sh read a percentile by
-  // nearest rank. At these sizes index round(p × (n − 1)) is one rank low: the 90th of 26 and of
-  // 29 values, and the 99th of 70.
+  // nearest rank. At these sizes index round(p × (n − 1)) picks another value: one rank low for the
+  // 90th of 26, 28 and 29 values and the 99th of 70, and one rank high for the 50th of 28.
   const values = (index: number, n: number) => {
     const lines = [];
     for (let i = n; i >= 1; i--)
       lines.push(entry(index, { elapsed_ms: i, db_ms: i, db_wait_ms: 0, db_calls: 1 }));
     return lines;
   };
-  const r = run({ 0: values(0, 26), 1: values(1, 29), 2: values(2, 70) });
+  const r = run({ 0: values(0, 26), 1: values(1, 29), 2: values(2, 70), 3: values(3, 28) });
   expect(r.err).toBe("");
-  expect(r.out.slice(1, 4)).toEqual([
+  expect(r.out.slice(1, 5)).toEqual([
     printf(routeFormat, ...fields(0), 26, 13, 24, 26, 24, 0, 1, 0),
     printf(routeFormat, ...fields(1), 29, 15, 27, 29, 27, 0, 1, 0),
     printf(routeFormat, ...fields(2), 70, 35, 63, 70, 63, 0, 1, 0),
+    printf(routeFormat, ...fields(3), 28, 14, 26, 28, 26, 0, 1, 0),
   ]);
   expect(r.code).toBe(0);
 });
