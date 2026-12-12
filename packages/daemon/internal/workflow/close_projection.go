@@ -374,7 +374,8 @@ func (p *closeProjection) sourceLinks(ctx context.Context, tx pgx.Tx, prepared p
 	}
 	// Only a new close leaves and judges ancestors, including those under the observed parent.
 	// An already-closed member only records its reading and queues ancestor reads.
-	// takeLinks covers the taker and displaced holders when its link diff changes ownership.
+	// takeLinks covers the taker only while it can still move, and each displaced holder of a
+	// moved link, when its link diff changes ownership.
 	if prepared.before.Phase != phase.Done {
 		if err := p.affect(ctx, tx, *issue); err != nil {
 			return false, err
@@ -736,14 +737,18 @@ func (p *closeProjection) withdraw(ctx context.Context, tx pgx.Tx, fact intake.D
 // takeLinks projects takeLinks: the change of issue's links (linkChangeOf), the rows the removed
 // and moved links leave the set with (removedLinkRow), each displaced holder's merge judged again,
 // each added link whose pull request another issue holds refused (addedLinkOwner), and then the
-// taker's merge judged again.
+// taker's merge judged again. A taker at phase done moves on no change of its links: the handler
+// only deletes a row, refuses a link or queues a read for it (linkRemoved, linkAdded), and
+// judgeMergeWait judges no wait of a done issue, so only a taker that can still move is covered.
 func (p *closeProjection) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, links []intake.PullRequestLink) error {
 	change, err := p.engine.linkChangeOf(ctx, tx, issue, links)
 	if err != nil || !change.changes() {
 		return err
 	}
-	if err := p.affect(ctx, tx, issue); err != nil {
-		return err
+	if issue.Phase != phase.Done {
+		if err := p.affect(ctx, tx, issue); err != nil {
+			return err
+		}
 	}
 	for _, link := range change.added {
 		p.links[projectionPR(link.Repo, link.Number)] = &link

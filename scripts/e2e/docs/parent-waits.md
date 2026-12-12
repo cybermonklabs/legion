@@ -326,7 +326,7 @@ The script prints `parent waits e2e: PASS` only after all twenty-four fresh-brok
 
 ## Negative controls
 
-Twenty-one negative controls cover these rules.
+Twenty-two negative controls cover these rules.
 Each changes the daemon alone and keeps every test unchanged.
 Each must exit nonzero at the assertion named below, after the setup milestones named with it; a nonzero exit at compilation, in setup, in a wait or at an earlier assertion is not the catch, and neither is a pass.
 CI runs the script unchanged and runs none of these controls.
@@ -370,7 +370,7 @@ Ten run the whole script, and the run named is the first to fail:
 - Admission has no event fence for re-admission: `&& !stored.Outdates(record.EventSeq, summary.Seq)` is removed from `applyListed`'s re-admission condition (`internal/admit/admit.go`).
   The `equal-sequence-todo` run fails at its child-state assertion starting `equal-sequence todo listing re-admitted the committed close of own-tree child`, which precedes `parentKeeps`, so its failure proves no parent task or slot loss.
 
-Eleven run one test alone, on a fresh broker:
+Twelve run one test alone, on a fresh broker:
 
 - The read gate: `listedWrite` (`internal/daemon/listed_writes.go`) loses `inWorkflow := record.InWorkflow(recorded)`, `if !inWorkflow && listed.Status == recorded.Status {` becomes `if listed.Status == recorded.Status {`, and `if !inWorkflow && (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) {` becomes `if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {`, so a status-equal listing gets no source.
   Run `TestAHeldBootListingReleasedAfterACloseSourceOutageEndsTheWaitLive`.
@@ -401,6 +401,10 @@ Eleven run one test alone, on a fresh broker:
 - The certified interval with no status change: in `provenSource` (`internal/workflow/stale_todo.go`), `return source.NoStatusChange` becomes `return false`, so a source whose complete read after the record holds no status change proves nothing again.
   Run `TestAHeldBootListingOfAnEditOnlyReadingOfAClosedChildKeepsTheParentsWork` (`internal/daemon/held_listing_no_status_change_test.go`, below), not a run of `parent-waits.sh`, with the native PostgreSQL and NATS server its unchanged run uses (`LEGION_TEST_PG_DSN`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`).
   It must pass its premises, the Dispatch consumer behind the stream's end and the parent's confirmed work, then fail at its parent assertion, starting `the held boot listing's edit-only reading of its closed child interrupted the parent's work`.
+
+- A closed taker of a link covers its ancestors: in `closeProjection.takeLinks` (`internal/workflow/close_projection.go`), the `issue.Phase != phase.Done` condition around the taker's `p.affect` is removed, so the taker's `p.affect` runs again for a done taker, and the source of a closed child's link edit covers the child's ancestors, for which a boot listing prepares nothing.
+  Run `TestAHeldBootListingOfALinkEditOnAClosedChildKeepsTheParentsWork` (`internal/daemon/held_listing_no_status_change_test.go`, below) as the certified-interval control above is run.
+  It must pass its premises, the Dispatch consumer behind the stream's end and the parent's confirmed work, then fail at its parent assertion, starting `the held boot listing's link edit of its closed child interrupted the parent's work`.
 
 - The four todo controls under "Mirror-only readings of a closed member" below.
 
@@ -433,6 +437,11 @@ The closed child's record observed `testing` at 2, and the listing shows `testin
 The listing's read of the child's event log after its record finds no status change, so the workflow records the reading with the close kept before admission's pass.
 The parent must keep its phase, phase entry, slot and confirmed task, with no retirement of that task queued.
 The child must keep its close with Dispatch's `testing` at 3.
+
+`TestAHeldBootListingOfALinkEditOnAClosedChildKeepsTheParentsWork`, in the same file, holds that a closed child's edit of its links alone moves nothing above it.
+Its person's edit at 3 changes only the child's links, to a pull request no other issue holds, and the parent's work and the child's close are kept as in the test above.
+`TestAHeldBootListingOfALinkTheClosedChildTakesFromAVerifyingHolderHoldsTheParent` holds the hold that remains: the link names a pull request that another member of the tree holds while it stands in verifying.
+Taking the link moves it from that holder, whose effects the boot listing has not prepared, so the reading is not recorded, the mirror's reading at 3 holds the parent open, and admission's pass moves the parent to `awaiting_children`.
 
 ## Mirror-only readings of a closed member
 

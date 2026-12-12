@@ -244,6 +244,15 @@ const (
 	mirrorFirst
 )
 
+// foreignReading says whether reading, a reading of issue, resolves the issue to another
+// repository than the record's, compared under configured renames (sameRepository): the one rule
+// by which a source's proof refuses a reading as foreign (proveSource, sourceForeign) and a kept
+// reading is refused where it would be recorded (recordClosedSource). A reading that resolves no
+// repository is no foreign one.
+func (e *Engine) foreignReading(issue record.Issue, reading intake.DispatchIssue) bool {
+	return reading.ResolvedRepo != "" && !e.sameRepository(issue.Repo, reading.ResolvedRepo)
+}
+
 // proveSource proves source, the source of a reading of issue at V, against issue as the caller
 // read it: a source of no newer reading of issue proves nothing of it (sourceOtherReading); in
 // order's order, a reading of another repository is foreign and a source that proves no newest
@@ -261,7 +270,7 @@ func (e *Engine) proveSource(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	unproven := !provenSource(source)
 	if order == proofFirst {
 		switch {
-		case reading.ResolvedRepo != "" && !e.sameRepository(issue.Repo, reading.ResolvedRepo):
+		case e.foreignReading(issue, reading):
 			return sourceForeign, record.DispatchIssueRow{}, nil
 		case unproven:
 			return sourceUnproven, record.DispatchIssueRow{}, nil
@@ -347,17 +356,16 @@ func provenSource(source intake.ReadingSource) bool {
 
 // consumedReading says whether source, a proven source of a reading of issue (provenSource), shows
 // no status action the record has not taken, read in the transaction that decides: its change is
-// consumed (consumedSource), or it certifies no status change in (LinksAfter, V] with LinksAfter at
-// or below the record's applied sequence, while issue stands at phase done with the status done.
-// Every event after the record's sequence up to the reading is then a comment, a message or an
-// edit, so the record keeps the decision it already made. No endpoint, actor or empty read stands
-// in for the certification. The LinksAfter fence repeats proveSource's, so a caller that reads
-// this without that proof keeps it.
+// consumed (consumedSource), or it certifies no status change in (LinksAfter, V], with LinksAfter
+// at or below the record's applied sequence, as proveSource has already required of every proven
+// source, while issue stands at phase done with the status done. Every event after the record's
+// sequence up to the reading is then a comment, a message or an edit, so the record keeps the
+// decision it already made. No endpoint, actor or empty read stands in for the certification.
 func consumedReading(issue record.Issue, source intake.ReadingSource) bool {
 	if source.Change != nil {
 		return consumedSource(issue, *source.Change)
 	}
-	return source.NoStatusChange && source.LinksAfter <= issue.LastDispatchSeq && issue.Phase == phase.Done && issue.Status == record.DoneStatus
+	return source.NoStatusChange && issue.Phase == phase.Done && issue.Status == record.DoneStatus
 }
 
 // markedTodoWitness is the identity that proves change, a status change of issue's event log past

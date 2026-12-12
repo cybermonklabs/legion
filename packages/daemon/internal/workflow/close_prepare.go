@@ -409,7 +409,7 @@ func (e *Engine) recordClosedSource(ctx context.Context, tx pgx.Tx, issue record
 			identityMatches = identityMatches || scope == current
 		}
 	}
-	if known && !identityMatches || source.Reading.ResolvedRepo != "" && !e.sameRepository(issue.Repo, source.Reading.ResolvedRepo) {
+	if known && !identityMatches || e.foreignReading(issue, source.Reading) {
 		e.warnOnCommit(ctx, unpreparedCloseLine, "issue", issue.Key, "reason", "the source's member identity changed")
 		return false, nil
 	}
