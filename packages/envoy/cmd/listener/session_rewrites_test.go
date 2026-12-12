@@ -4,7 +4,8 @@ package main
 // a session another listener may answer (sessionRewrites): the rows of a filter write whose fence
 // ends unconfirmed on one listener while another answers the session, and the rules of the
 // rewrites themselves on a fake clock. The rows of a consumer another listener deletes and creates
-// again are in consumer_repair_rewrite_test.go, on the helpers of this file.
+// again are in consumer_repair_rewrite_test.go, on the helpers of session_rewrites_rig_test.go and
+// session_rewrites_observers_test.go.
 //
 // A rewrite changes no byte of the entry and moves its revision alone, so the answering listener's
 // next compare-and-swap at the revision it keeps is lost and it registers the session in full. Each
