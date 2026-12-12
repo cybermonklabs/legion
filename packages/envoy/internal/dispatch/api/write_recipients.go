@@ -444,6 +444,8 @@ var writeRecipientPartiesQuery = `select 'person', recipient_person.id from unne
 	select 'role', listed.id from unnest($2::text[]) as listed(id)
 	where public.dispatch_role_visible(listed.id)`
 
+// Recorded sources are read whole on the system store, as routing is. maskWriteRecipients then
+// judges every returned session, role and person on the request store before the answer is sent.
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
 	id, _ := payload["id"].(string)
@@ -459,7 +461,7 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 			}
 			filter, args = " and target = $2 and attempt = $3", []any{commentID, target, int(attempt)}
 		}
-		rows, err := s.deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
+		rows, err := s.deps.System.Pool.Query(ctx, `select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
 		if err != nil {
 			return err
 		}
@@ -493,7 +495,7 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 			}
 			filter, args = " and d.attempt = $2", []any{messageID, int(attempt)}
 		}
-		rows, err := s.deps.Store.Pool.Query(ctx, `select coalesce(m.target, ''), d.session_id, d.state, d.attempt, d.delivery from messages m join message_deliveries d on d.message_id = m.id where m.id = $1`+filter+` order by d.attempt`, args...)
+		rows, err := s.deps.System.Pool.Query(ctx, `select coalesce(m.target, ''), d.session_id, d.state, d.attempt, d.delivery from messages m join message_deliveries d on d.message_id = m.id where m.id = $1`+filter+` order by d.attempt`, args...)
 		if err != nil {
 			return err
 		}
@@ -533,7 +535,7 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 		return nil
 	}
 	var person *string
-	err := s.deps.Store.Pool.QueryRow(ctx, writeRecipientAskedOfQuery, askID, "").Scan(&person)
+	err := s.deps.System.Pool.QueryRow(ctx, writeRecipientAskedOfQuery, askID, "").Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -673,6 +675,8 @@ const recoveredPostEventQuery = `
 	where e.issue_key is not distinct from $2 and e.artifact_id is not distinct from $3::uuid
 	  and e.type = $4`
 
+// The system store retains the complete Inbox and direct-thread audience; maskWriteRecipients
+// applies the viewer's person rule on the request store after these people have been collected.
 func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event, payload map[string]any, add func(model.WriteRecipient)) error {
 	id, _ := payload["id"].(string)
 	if id == "" {
@@ -705,7 +709,7 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		}
 		// The Inbox retains a thread until dismissal. Its latest reply can change before this
 		// snapshot, so matching only this event's timestamp would lose a receiving person.
-		rows, err := s.deps.Store.Pool.Query(ctx, prefix+`
+		rows, err := s.deps.System.Pool.Query(ctx, prefix+`
 			select login from user_threads
 			where thread_id = `+threadID+` and replied_at is not null
 			  and login <> $2 and dismissed_at is null
@@ -730,7 +734,7 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 	}
 	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
 		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(myAgentRootFilter("root"))
-		rows, err := s.deps.Store.Pool.Query(ctx, messageThreadCTE+`
+		rows, err := s.deps.System.Pool.Query(ctx, messageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
 			where `+rootFilter+` and root.target = 'session:' || $2
 		`, id, event.Actor.ID)

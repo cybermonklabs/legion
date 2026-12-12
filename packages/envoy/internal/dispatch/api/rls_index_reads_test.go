@@ -962,8 +962,7 @@ var indexDisposition = map[string]indexUse{
 			explain: groupCStatement(askDocumentArtifactsQuery, []string{groupCAsk})},
 		{at: "refs/target_prefixes.go itemShortIDCandidates", form: indexFormLeakproof, keptBy: "asks_pkey", explain: groupCShortID("ask", groupCAsk, "p.low")},
 		{at: "refs/prefix.go itemPrefixCandidates", form: indexFormLeakproof, keptBy: "asks_pkey", explain: groupCPrefix("ask", groupCAsk, "item.id >= ")},
-		{at: "api/write_recipients.go var writeRecipientAskedOfQuery (addRecordedWriteRecipients)", form: indexFormLeakproof, keptBy: "asks_pkey",
-			explain: groupDStatement(writeRecipientAskedOfQuery, groupCAsk, "")},
+		{at: "api/write_recipients.go var writeRecipientAskedOfQuery (addRecordedWriteRecipients)", form: indexFormSystem},
 		// In a search that names no project and no date, the meaning ask arm reads its asks whole in
 		// its item map (searchAsOfPostWindows), and the page reads each ask hit by its key
 		// (searchAsOfShown, searchAsOfTexts). text_posts reads each matched ask by asks_pkey too,

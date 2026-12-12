@@ -12,11 +12,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -432,5 +437,160 @@ func TestWriteRecipientSessionSightFailureNamesNoSession(t *testing.T) {
 	}
 	if !slices.Equal(answer.EventIDs, []int64{1}) {
 		t.Fatalf("masking changed the write's event identities: %+v", answer)
+	}
+}
+
+// Row 5 (direct-thread root author): the real POST /api/v1/messages/{id}/reply uses keyedRereads
+// (rereadMessageReply), so once the viewer loses the thread's private source_project the HTTP
+// replay answers 404 before building an audience. This test proves both: the HTTP replay returns
+// 404 without naming the root author, and replayedWriteRecipients on the real message.answered
+// event under the post-loss full-member viewer still names alice (whom PersonClause passes via
+// its open arm) with known: true, failing on the missing person under the request-pool control.
+func TestWriteRecipientsDirectThreadRootAuthorReplay(t *testing.T) {
+	t.Parallel()
+	const (
+		rowName      = "direct_thread_root_author_still_visible_to_full_member"
+		project      = "DMPRIV"
+		rootAuthor   = "alice"
+		viewerPerson = "bob"
+	)
+	listenerURL, _ := newRewriteListener(t, "btw", "steer")
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listenerURL})
+	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, system *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: system}, ids)
+	}
+	ctx := t.Context()
+	seedPeople(t, rig.database, rootAuthor, viewerPerson)
+	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]any{
+		"key": project, "name": "Direct source", "default_assignee": rootAuthor,
+	}, rootAuthor); created.Code != http.StatusCreated {
+		t.Fatalf("row %s, recipient %s: create project %s: %d %s", rowName, rootAuthor, project, created.Code, created.Body)
+	}
+	if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
+		_, _, err := access.FillSessionProjects(ctx, tx)
+		return err
+	}); err != nil {
+		t.Fatalf("row %s, recipient %s: fill session projects: %v", rowName, rootAuthor, err)
+	}
+	if err := access.TieSession(ctx, rig.database.Pool, askWriter, viewerPerson); err != nil {
+		t.Fatalf("row %s, recipient %s: tie %s to %s: %v", rowName, rootAuthor, askWriter, viewerPerson, err)
+	}
+	placeSessions(t, rig.database, project, askWriter)
+	if err := access.RecordTokenProjects(ctx, rig.database.Pool, askWriter, []string{project}, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("row %s, recipient %s: record %s's token projects: %v", rowName, rootAuthor, askWriter, err)
+	}
+	accessPath := "/api/v1/projects/" + project + "/access/people/" + viewerPerson
+	if listed := dispatchRequest(t, rig.handler, http.MethodPut, accessPath, nil, rootAuthor); listed.Code != http.StatusOK {
+		t.Fatalf("row %s, recipient %s: list %s on %s: %d %s", rowName, rootAuthor, viewerPerson, project, listed.Code, listed.Body)
+	}
+	if err := access.WriteWithBucket(ctx, rig.database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		_, _, err := access.SetVisibility(ctx, tx, bucket, rig.deps.Events, project, model.ProjectPrivate, model.Actor{Kind: "user", ID: rootAuthor})
+		return err
+	}); err != nil {
+		t.Fatalf("row %s, recipient %s: make %s private: %v", rowName, rootAuthor, project, err)
+	}
+	caller := newBrokerCaller(t)
+	const token = "direct-root-author-writer"
+	introspection := liveNamedToken(caller.jkt)
+	introspection.Session, introspection.Person, introspection.Projects = askWriter, viewerPerson, []string{project}
+	rig.broker.Says(token, introspection)
+
+	direct := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/"+askWriter+"/messages", map[string]any{
+		"body": "Direct question about the private project.", "delivery": "btw",
+	}, rootAuthor)
+	if direct.Code != http.StatusCreated {
+		t.Fatalf("row %s, recipient %s: send direct root message: %d %s", rowName, rootAuthor, direct.Code, direct.Body)
+	}
+	root := decodeBody[model.Message](t, direct)
+	if _, err := rig.database.Pool.Exec(ctx, `update messages set source_project = $2 where id = $1::uuid`, root.ID, project); err != nil {
+		t.Fatalf("row %s, recipient %s: bind direct root %s to source_project %s: %v", rowName, rootAuthor, root.ID, project, err)
+	}
+
+	replyPath := "/api/v1/messages/" + root.ID + "/reply"
+	replyBody := map[string]any{"attempt": 1, "body": "Answering the private direct thread."}
+	const key = "direct-root-author-reply"
+	sendReply := func() *httptest.ResponseRecorder {
+		t.Helper()
+		request := caller.presenting(t, http.MethodPost, replyPath, token, replyBody)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set("Prefer", recipientPreference)
+		return rig.serve(request)
+	}
+	firstResponse := sendReply()
+	if firstResponse.Code != http.StatusCreated {
+		t.Fatalf("row %s, recipient %s: baseline reply = %d %s, want 201", rowName, rootAuthor, firstResponse.Code, firstResponse.Body)
+	}
+	var baselineReply struct {
+		ID         string                 `json:"id"`
+		Recipients *model.WriteRecipients `json:"write_recipients"`
+	}
+	if err := json.Unmarshal(firstResponse.Body.Bytes(), &baselineReply); err != nil || baselineReply.Recipients == nil || baselineReply.ID == "" {
+		t.Fatalf("row %s, recipient %s: want reply id and write_recipients, got %s (%v)", rowName, rootAuthor, firstResponse.Body, err)
+	}
+	baseline := *baselineReply.Recipients
+	if !baseline.Known {
+		t.Fatalf("row %s, recipient %s: baseline known = false, want true: %#v", rowName, rootAuthor, baseline)
+	}
+	if len(baseline.Items) != 1 || baseline.Items[0].Kind != "person" || baseline.Items[0].ID != rootAuthor {
+		t.Fatalf("row %s, recipient %s: baseline must name only the direct root author: %#v", rowName, rootAuthor, baseline)
+	}
+	selected, err := outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, baseline.EventIDs)
+	if err != nil || len(selected) != 1 || selected[0].Event.Type != "message.answered" || selected[0].Event.IssueKey != nil {
+		t.Fatalf("row %s, recipient %s: want one issue-less message.answered event, got %#v (%v)", rowName, rootAuthor, selected, err)
+	}
+	if len(selected[0].Items) != 0 || len(selected[0].Subjects) != 0 {
+		t.Fatalf("row %s, recipient %s: want no independent selector destination, got %#v", rowName, rootAuthor, selected[0])
+	}
+
+	if removed := dispatchRequest(t, rig.handler, http.MethodDelete, accessPath, nil, rootAuthor); removed.Code != http.StatusOK {
+		t.Fatalf("row %s, recipient %s: remove %s from %s: %d %s", rowName, rootAuthor, viewerPerson, project, removed.Code, removed.Body)
+	}
+
+	httpReplay := sendReply()
+	if httpReplay.Code != http.StatusNotFound {
+		t.Fatalf("row %s, recipient %s: HTTP replay after project loss = %d %s, want 404", rowName, rootAuthor, httpReplay.Code, httpReplay.Body)
+	}
+	if strings.Contains(httpReplay.Body.String(), rootAuthor) {
+		t.Errorf("row %s, recipient %s: HTTP 404 replay body named root author: %s", rowName, rootAuthor, httpReplay.Body)
+	}
+
+	postLossViewer, err := access.ResolveCaller(ctx, rig.database.Pool, model.Actor{
+		Kind: "session", ID: askWriter, Owner: new(viewerPerson), Proven: true,
+		Credential: &model.Credential{Session: askWriter, Projects: []string{project}},
+	})
+	if err != nil {
+		t.Fatalf("row %s, recipient %s: resolve post-loss viewer for %s/%s: %v", rowName, rootAuthor, askWriter, viewerPerson, err)
+	}
+	if !postLossViewer.AnyPrivate || !postLossViewer.Open || slices.Contains(postLossViewer.Sees, project) {
+		t.Fatalf("row %s, recipient %s: want an open full-member viewer without %s while %s is private, got %#v", rowName, rootAuthor, project, project, postLossViewer)
+	}
+	var personVisible bool
+	if err := rig.database.Pool.QueryRow(ctx, "select "+access.PersonClause("$1::text", "$2"), rootAuthor, access.VisibilityArgument(postLossViewer)).Scan(&personVisible); err != nil {
+		t.Fatalf("row %s, recipient %s: judge %s with PersonClause: %v", rowName, rootAuthor, rootAuthor, err)
+	}
+	if !personVisible {
+		t.Fatalf("row %s, recipient %s: PersonClause hid %s from full-member viewer %#v, want visible", rowName, rootAuthor, rootAuthor, postLossViewer)
+	}
+	postLossCtx := store.WithViewer(ctx, postLossViewer)
+	var visibleRows int
+	if err := rig.served.deps.Store.Pool.QueryRow(postLossCtx, `select count(*) from messages where id in ($1::uuid, $2::uuid)`, root.ID, baselineReply.ID).Scan(&visibleRows); err != nil {
+		t.Fatalf("row %s, recipient %s: check request-pool visibility of direct thread: %v", rowName, rootAuthor, err)
+	}
+	if visibleRows != 0 {
+		t.Fatalf("row %s, recipient %s: request pool still sees %d rows of the private-source direct thread after losing %s, want 0", rowName, rootAuthor, visibleRows, project)
+	}
+
+	replayed := rig.served.replayedWriteRecipients(postLossCtx, &baseline)
+	if !slices.Equal(baseline.EventIDs, replayed.EventIDs) {
+		t.Fatalf("row %s, recipient %s: want event ids %v, got %v", rowName, rootAuthor, baseline.EventIDs, replayed.EventIDs)
+	}
+	if !replayed.Known {
+		t.Errorf("row %s, recipient %s: replayed known = false, want true: %#v", rowName, rootAuthor, replayed)
+	}
+	named := slices.ContainsFunc(replayed.Items, func(item model.WriteRecipient) bool {
+		return item.Kind == "person" && item.ID == rootAuthor
+	})
+	if !named {
+		t.Errorf("row %s, recipient %s: replayed items omit root author %s, want it named: %#v", rowName, rootAuthor, rootAuthor, replayed)
 	}
 }

@@ -848,3 +848,211 @@ func TestWriteRecipientsKeepAnExpiredListenerListUnread(t *testing.T) {
 		})
 	}
 }
+
+// Each source supplies its recipient without a route or listener subscription. The session rows
+// lose their recipient when the viewer loses RECIP. The person rows keep alice: the viewer is a
+// full member, so PersonClause's open arm passes her even without a shared project.
+func TestWriteRecipientsReplayReadsCompleteRecordedSources(t *testing.T) {
+	t.Parallel()
+	const viewer = "recorded-viewer@example.com"
+	for _, row := range []struct {
+		name, event, kind, recipient string
+	}{
+		{"comment_attempt_session_hidden_after_project_loss", "comment.delivery", "session", "recipient"},
+		{"message_attempt_session_hidden_after_project_loss", "message.delivery", "session", "recipient"},
+		{"asked_of_person_still_visible_to_full_member", "ask.edited", "person", "alice"},
+		{"inbox_person_still_visible_to_full_member", "ask.answered", "person", "alice"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newRecipientFixture(t)
+			ctx := t.Context()
+			if err := pgx.BeginFunc(ctx, f.db.Pool, func(tx pgx.Tx) error {
+				_, _, err := access.FillSessionProjects(ctx, tx)
+				return err
+			}); err != nil {
+				t.Fatalf("row %s, recipient %s: fill session projects: %v", row.name, row.recipient, err)
+			}
+			if _, err := f.db.Pool.Exec(ctx, `
+				insert into people (email, member_kind, signed_in_at) values ($1, 'full', now());
+			`, viewer); err != nil {
+				t.Fatalf("row %s, recipient %s: register the full-member viewer: %v", row.name, row.recipient, err)
+			}
+			if _, err := f.db.Pool.Exec(ctx, `update issues set route = null where key = $1`, f.issue); err != nil {
+				t.Fatalf("row %s, recipient %s: remove the independent route: %v", row.name, row.recipient, err)
+			}
+			if _, err := f.db.Pool.Exec(ctx, `
+				insert into session_projects (session_id, project_key) values ('recipient', 'RECIP') on conflict do nothing
+			`); err != nil {
+				t.Fatalf("row %s, recipient %s: record recipient's act in RECIP: %v", row.name, row.recipient, err)
+			}
+			if err := access.RecordTokenProjects(ctx, f.db.Pool, "recipient", []string{"RECIP"}, time.Now().Add(time.Hour)); err != nil {
+				t.Fatalf("row %s, recipient %s: record the delivery session's private-project list: %v", row.name, row.recipient, err)
+			}
+			accessPath := "/api/v1/projects/RECIP/access/people/" + viewer
+			listed := f.request(t, http.MethodPut, accessPath, nil, false, "", false)
+			if listed.Code != http.StatusOK {
+				t.Fatalf("row %s, recipient %s: list the viewer on RECIP: %d %s", row.name, row.recipient, listed.Code, listed.Body)
+			}
+			if err := access.WriteWithBucket(ctx, f.db.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+				_, _, err := access.SetVisibility(ctx, tx, bucket, f.broker, "RECIP", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			}); err != nil {
+				t.Fatalf("row %s, recipient %s: make RECIP private: %v", row.name, row.recipient, err)
+			}
+			recipientSeen := func(want bool) {
+				t.Helper()
+				sight, err := access.ResolveCaller(ctx, f.db.Pool, model.Actor{Kind: "user", ID: viewer, Credential: &model.Credential{}})
+				if err != nil {
+					t.Fatalf("row %s, recipient %s: resolve the viewer: %v", row.name, row.recipient, err)
+				}
+				if !sight.AnyPrivate || !sight.Open {
+					t.Fatalf("row %s, recipient %s: want an open full-member viewer while RECIP is private, got %#v", row.name, row.recipient, sight)
+				}
+				clause := access.PersonClause("$1::text", "$2")
+				if row.kind == "session" {
+					// This is the session rule hiddenDeliverySessionsOfAnswer uses.
+					clause = access.SessionClause("$1::text", "$2")
+				}
+				var seen bool
+				if err := f.db.Pool.QueryRow(ctx, "select "+clause, row.recipient, access.VisibilityArgument(sight)).Scan(&seen); err != nil {
+					t.Fatalf("row %s, recipient %s: judge the recipient with the mask's rule: %v", row.name, row.recipient, err)
+				}
+				if seen != want {
+					t.Fatalf("row %s, recipient %s: the mask's visibility rule passes it = %v, want %v", row.name, row.recipient, seen, want)
+				}
+			}
+			recipientSeen(true)
+			method := http.MethodPost
+			path := "/api/v1/comments/" + f.mentioned + "/deliveries"
+			body := map[string]any{"delivery": "steer"}
+			itemID := f.mentioned
+			switch row.event {
+			case "message.delivery":
+				created := f.write(t, "/api/v1/issues/"+f.issue+"/messages", map[string]any{
+					"body": "A recorded targeted message.", "target": "session:recipient", "delivery": "btw",
+				}, false)
+				itemID = created["id"].(string)
+				path = "/api/v1/messages/" + itemID + "/deliveries"
+			case "ask.edited":
+				method, path = http.MethodPatch, "/api/v1/asks/"+f.ask
+				body = map[string]any{"question": "Which recorded person receives this edit?"}
+				itemID = f.ask
+			case "ask.answered":
+				path = "/api/v1/asks/" + f.ask + "/answer"
+				body = map[string]any{"text": "The recorded Inbox person receives this answer.", "expected_edited_at": nil}
+				itemID = f.ask
+			}
+			key := uuid.NewString()
+			submit := func() *httptest.ResponseRecorder {
+				return f.request(t, method, path, body, false, key, true, viewer)
+			}
+			readAudience := func(response *httptest.ResponseRecorder) model.WriteRecipients {
+				t.Helper()
+				var answer struct {
+					Recipients *model.WriteRecipients `json:"write_recipients"`
+				}
+				if response.Code < 200 || response.Code >= 300 || json.Unmarshal(response.Body.Bytes(), &answer) != nil || answer.Recipients == nil {
+					t.Fatalf("row %s, recipient %s: want a successful answer with write_recipients, got %d %s", row.name, row.recipient, response.Code, response.Body)
+				}
+				return *answer.Recipients
+			}
+			namesRecipient := func(items []model.WriteRecipient) bool {
+				return slices.ContainsFunc(items, func(item model.WriteRecipient) bool {
+					if item.ID == row.recipient || (item.SessionID != nil && *item.SessionID == row.recipient) {
+						return true
+					}
+					return slices.ContainsFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool {
+						return attempt.Target == "session:"+row.recipient || attempt.Target == "role:"+row.recipient ||
+							(attempt.SessionID != nil && *attempt.SessionID == row.recipient)
+					})
+				})
+			}
+			withoutAudience := func(raw []byte) []byte {
+				t.Helper()
+				decoder := json.NewDecoder(bytes.NewReader(raw))
+				if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+					t.Fatalf("row %s, recipient %s: want a kept JSON object, got %s", row.name, row.recipient, raw)
+				}
+				for decoder.More() {
+					member, err := decoder.Token()
+					var value json.RawMessage
+					if err != nil || decoder.Decode(&value) != nil {
+						t.Fatalf("row %s, recipient %s: want decodable kept members, got %s", row.name, row.recipient, raw)
+					}
+					if member == "write_recipients" {
+						end := int(decoder.InputOffset())
+						return slices.Concat(raw[:end-len(value)], []byte("null"), raw[end:])
+					}
+				}
+				t.Fatalf("row %s, recipient %s: want a kept write_recipients member, got %s", row.name, row.recipient, raw)
+				return nil
+			}
+			firstResponse := submit()
+			first := readAudience(firstResponse)
+			if !first.Known {
+				t.Fatalf("row %s, recipient %s: baseline known = false, want true: %#v", row.name, row.recipient, first)
+			}
+			if len(first.Items) != 1 || first.Items[0].Kind != row.kind || first.Items[0].ID != row.recipient {
+				t.Fatalf("row %s, recipient %s: baseline must name only this %s from its recorded source: %#v", row.name, row.recipient, row.kind, first)
+			}
+			if row.kind == "session" && (first.Items[0].State != "attempted" || len(first.Items[0].Attempts) != 1 ||
+				first.Items[0].Attempts[0].ItemID != itemID || first.Items[0].Attempts[0].Target != "session:"+row.recipient) {
+				t.Fatalf("row %s, recipient %s: baseline must name its recorded attempt on %s: %#v", row.name, row.recipient, itemID, first)
+			}
+			selected, err := outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: f.db}, first.EventIDs)
+			if err != nil || len(selected) != 1 || selected[0].Event.Type != row.event {
+				t.Fatalf("row %s, recipient %s: want just its %s event, got %#v (%v)", row.name, row.recipient, row.event, selected, err)
+			}
+			if namesRecipient(selected[0].Items) {
+				t.Fatalf("row %s, recipient %s: want no independent selector recipient, got %#v", row.name, row.recipient, selected[0].Items)
+			}
+			f.mu.Lock()
+			interests := len(f.interests)
+			f.mu.Unlock()
+			if interests != 0 {
+				t.Fatalf("row %s, recipient %s: want no independent listener subscription, got %d", row.name, row.recipient, interests)
+			}
+			var stored []byte
+			if err := f.db.Pool.QueryRow(ctx, `select response from request_keys where login = $1 and idempotency_key = $2`, viewer, key).Scan(&stored); err != nil {
+				t.Fatalf("row %s, recipient %s: read the kept answer: %v", row.name, row.recipient, err)
+			}
+			if !bytes.Equal(stored, firstResponse.Body.Bytes()) {
+				t.Fatalf("row %s, recipient %s: want the populated baseline kept byte for byte", row.name, row.recipient)
+			}
+			removed := f.request(t, http.MethodDelete, accessPath, nil, false, "", false)
+			if removed.Code != http.StatusOK {
+				t.Fatalf("row %s, recipient %s: remove the viewer from RECIP: %d %s", row.name, row.recipient, removed.Code, removed.Body)
+			}
+			hidden := f.request(t, http.MethodGet, "/api/v1/issues/"+f.issue, nil, false, "", false, viewer)
+			if hidden.Code != http.StatusNotFound {
+				t.Fatalf("row %s, recipient %s: want the viewer's private issue hidden after removal, got %d %s", row.name, row.recipient, hidden.Code, hidden.Body)
+			}
+			wantVisible := row.kind == "person"
+			recipientSeen(wantVisible)
+			replayResponse := submit()
+			replay := readAudience(replayResponse)
+			if replayResponse.Code != firstResponse.Code || replayResponse.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+				t.Fatalf("row %s, recipient %s: want the kept %d answer replayed, got %d %s", row.name, row.recipient, firstResponse.Code, replayResponse.Code, replayResponse.Body)
+			}
+			if !bytes.Equal(withoutAudience(firstResponse.Body.Bytes()), withoutAudience(replayResponse.Body.Bytes())) {
+				t.Fatalf("row %s, recipient %s: want every kept byte outside write_recipients unchanged:\nfirst %s\nreplay %s", row.name, row.recipient, firstResponse.Body, replayResponse.Body)
+			}
+			if !slices.Equal(first.EventIDs, replay.EventIDs) {
+				t.Fatalf("row %s, recipient %s: want the same recorded event ids, got %v then %v", row.name, row.recipient, first.EventIDs, replay.EventIDs)
+			}
+			if replay.Known != wantVisible {
+				t.Errorf("row %s, recipient %s: replay known = %v, want %v after project loss: %#v", row.name, row.recipient, replay.Known, wantVisible, replay)
+			}
+			if namesRecipient(replay.Items) != wantVisible {
+				t.Errorf("row %s, recipient %s: replay names it = %v, want %v in every item, attempt and holder: %#v", row.name, row.recipient, namesRecipient(replay.Items), wantVisible, replay)
+			}
+			var kept []byte
+			if err := f.db.Pool.QueryRow(ctx, `select response from request_keys where login = $1 and idempotency_key = $2`, viewer, key).Scan(&kept); err != nil {
+				t.Fatalf("row %s, recipient %s: read the key after replay: %v", row.name, row.recipient, err)
+			}
+			if !bytes.Equal(stored, kept) {
+				t.Errorf("row %s, recipient %s: want the key's stored answer unchanged by replay", row.name, row.recipient)
+			}
+		})
+	}
+}
