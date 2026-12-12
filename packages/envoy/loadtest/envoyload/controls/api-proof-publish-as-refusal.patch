@@ -1,0 +1,48 @@
+api-proof-publish-as-refusal: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J4 (J4/permission_sets).
+Changed behavior: a denied stream publish counts a raw JetStream API attempt and its proved refusal F, under the cause other (internal/bus/nats.go, sendStored; jsapi.go, refusedAsOther).
+Required failing step: J4 denied stream publications are not API requests: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index e3f8949204..2dfea929a3 100644
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -559,6 +559,21 @@ func (a RawAPIAttempt) Refused(sendErr error) {
+ 	observeAPI(b, "api-raw-refusal-accounted", a.family, originRaw, a.caller, codeNone)
+ }
+ 
++// refusedAsOther counts the attempt's refusal, F, under the cause other, whatever ended the
++// request: the control's proof of a refusal no send call's own result gave.
++func (a RawAPIAttempt) refusedAsOther() {
++	b := a.bank
++	if b == nil || apiCountsOff(b) {
++		return
++	}
++	b.mu.Lock()
++	totals := &b.totals[a.family]
++	totals.refusals++
++	wrapped := b.refusals.add(refusalKey{family: a.family, caller: uint8(a.caller), cause: uint8(len(causeNames) - 1)})
++	b.overflowed = b.overflowed || wrapped || totals.refusals == 0
++	b.mu.Unlock()
++}
++
+ // OperationSucceeded counts a repository operation of caller and kind that returned no error:
+ // outcome success, code none.
+ func (b *JetStreamAPIBank) OperationSucceeded(caller JetStreamCaller, kind JetStreamOperationKind) {
+diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+index 354449c09f..6f6cae3d4c 100644
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -4175,6 +4175,9 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
+ 	}
+ 	sentAt, sent, ack, err := sentAgain()
+ 	if errors.Is(err, ErrPublishDenied) {
++		// The control counts the denied stream publish as a raw JetStream API attempt that its send
++		// proved refused.
++		c.apiBank().RawAttempt(caller, msg.Subject).refusedAsOther()
+ 		observe(ack, err, live)
+ 		return StoredAck{}, err
+ 	}

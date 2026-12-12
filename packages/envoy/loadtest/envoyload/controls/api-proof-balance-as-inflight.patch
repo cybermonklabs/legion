@@ -1,0 +1,36 @@
+api-proof-balance-as-inflight: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J6 (J6/unclear_ends).
+Changed behavior: the bank serves each family's unresolved balance B again as envoy_api_requests_in_flight, a gauge of requests in flight (internal/bus/jsapi.go, Register).
+Required failing step: J6 no requests-in-flight series
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -702,6 +702,9 @@
+ 		"The UTC wall-clock time, in Unix seconds, of the counter bank's cut this scrape's JetStream API series were copied at")
+ 	valid := metrics.NewSnapshotGauge(JetStreamAPICutValidMetric,
+ 		"1 for a coherent cut of the counter bank; 0 for a cut with R + F > A for a family, an overflowed counter or an invalid timestamp, which a reading takes as no cut")
++	// The control serves each family's unresolved balance B again, as a gauge of requests in flight.
++	inFlight := metrics.NewSnapshotGauge("envoy_api_requests_in_flight",
++		"JetStream API requests of each family in flight: B of the counter bank's cut", family)
+ 
+ 	r.NewSnapshotCollector(func(s *metrics.SnapshotSamples) {
+ 		c := b.cut()
+@@ -720,6 +723,7 @@
+ 		for f, t := range c.totals {
+ 			if v, ok := t.balance(); ok {
+ 				s.Uint(balance, v, jetStreamAPIFamilies[f])
++				s.Uint(inFlight, v, jetStreamAPIFamilies[f])
+ 			} else {
+ 				s.Float(balance, float64(t.attempts)-float64(t.answers)-float64(t.refusals), jetStreamAPIFamilies[f])
+ 			}
+@@ -730,5 +734,5 @@
+ 			cutValid = 1
+ 		}
+ 		s.Uint(valid, cutValid)
+-	}, attempts, answers, refusals, operations, balance, timestamp, valid)
++	}, attempts, answers, refusals, operations, balance, timestamp, valid, inFlight)
+ }

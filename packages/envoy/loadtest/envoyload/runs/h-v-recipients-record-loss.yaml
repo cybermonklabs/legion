@@ -1,0 +1,72 @@
+# h-v-recipients' C3 row at the head, the record-only loss (census_case: record_only_loss), on the
+# harness's own cluster: both listeners built with envoy_observation_test and the counters
+# observer. After the profile's producers stop, every listener holds at census-before-fetch after
+# a committed batch; three messages are published and the middle one purged, the holds end within
+# the census pin's TTL, and U settles above 0. The case saves the metrics and the census consumer's
+# floor, stops both listeners with SIGTERM, deletes the census bucket alone, removes a retained
+# message already below the floor, and starts machine-0-b and machine-1-b with a fresh marker
+# message: one summed reset, U = 0, and the removal below the floor counts nothing. Three more
+# messages above the new floor, the middle one purged under holds, then give U = 1 with every
+# retained new identity counted once. COUNTERS.md, "The reader cases".
+checks: [h-v-recipients]
+variant: census_record_loss
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+      - instance_id: machine-0-b
+        address: 127.0.0.1:18082
+        inbox_prefix: _INBOX.machine-0-b
+        nats_user: listener-machine-0-b
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+      - instance_id: machine-1-b
+        address: 127.0.0.1:18083
+        inbox_prefix: _INBOX.machine-1-b
+        nats_user: listener-machine-1-b
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+settle:
+  bound: 2m
+knobs:
+  census_case: record_only_loss
+expect_fail: []

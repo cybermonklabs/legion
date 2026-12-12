@@ -1,0 +1,22 @@
+api-proof-wrong-raw-caller: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J1 (J1/coded_answers).
+Changed behavior: the bank counts each raw answer under the caller other, not the caller of its attempt (internal/bus/jsapi.go, RawAPIAttempt.Answered).
+Required failing step: J1 native coded answers and direct-header fixtures: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -536,7 +536,9 @@
+ 	if a.bank == nil {
+ 		return
+ 	}
+-	a.bank.countAnswer(a.family, originRaw, a.caller, answerCode(a.family, payload, header))
++	// The control counts each raw answer under the caller other, not the caller of the attempt it
++	// answers.
++	a.bank.countAnswer(a.family, originRaw, CallerOther, answerCode(a.family, payload, header))
+ }
+ 
+ // Refused counts the request's proved no-publish refusal, F, where sendErr, the boundary's send

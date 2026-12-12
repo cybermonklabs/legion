@@ -1,0 +1,121 @@
+# h-v-probe at the head with the counters observer: the provisional one-times profile with the
+# listener's normal build and the probe's observation build (envoy_observation_test), whose clock
+# probe_clock.go paces at the wall clock's speed through the probe's control, on the control address
+# the driver gives that build (ENVOY_PROBE_CONTROL_ADDR). The driver starts the probe's first
+# generation, probe-a, beside the listeners, pointed at machine-0's listener, and the run's probe
+# control kills a generation and starts the next for the stops that restart the probe. The probe's
+# build sets only its production interval and receipt bound. The evaluator scrapes the probe every
+# 10 seconds, the listener and Dispatch every 60 seconds, and evaluates the rules every 30 seconds.
+# After 5 minutes of normal delivery each later phase runs one stop, as probe_stops names it: P5
+# ends probe-a at once and starts probe-b at the moment probe-b's target's lastScrape gives, whose
+# messages answered at 58 seconds fall just after a scrape and between two, then ends probe-b and
+# starts probe-c at the moment its own target's lastScrape gives, whose message answered at 58
+# seconds falls just before a scrape, and fires no alert; P1 releases the role for 3 minutes; P2
+# holds the receipts of both paths for 3 minutes; P3 pauses the sends for 3 minutes while the
+# pacer keeps running; P4 stops the pacer, kills the probe just after a send, and after 3 minutes
+# starts the probe's fourth generation, probe-d, with its sends paused, seeds its clock and
+# resumes its sends after the first successful clock read. Each stop of P1 to P4 fires its alert,
+# and no alert fires while delivery and the probe run. The probe's build directory is
+# cmd/envoy-probe; the program is named probe, as the evaluator's scrape target is. COUNTERS.md,
+# "The probe and its stops (H11)".
+checks: [h-v-probe]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+  - program: probe
+    commit: head
+    tags: [envoy_observation_test]
+    settings:
+      ENVOY_PROBE_INTERVAL: 15s
+      ENVOY_PROBE_RECEIPT_BOUND: 60s
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+  - program: probe
+    generations:
+      - instance_id: probe-a
+        address: 127.0.0.1:18095
+        inbox_prefix: _INBOX.probe-a
+        nats_user: probe-a
+      - instance_id: probe-b
+        address: 127.0.0.1:18097
+        inbox_prefix: _INBOX.probe-b
+        nats_user: probe-b
+      - instance_id: probe-c
+        address: 127.0.0.1:18098
+        inbox_prefix: _INBOX.probe-c
+        nats_user: probe-c
+      - instance_id: probe-d
+        address: 127.0.0.1:18099
+        inbox_prefix: _INBOX.probe-d
+        nats_user: probe-d
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: normal
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+  - name: late-receipt
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: role-path
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: both-paths
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: sends
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: process-end
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 7m
+settle:
+  bound: 2m
+knobs:
+  probe_stops:
+    late-receipt: P5
+    role-path: P1
+    both-paths: P2
+    sends: P3
+    process-end: P4
+expect_fail: []

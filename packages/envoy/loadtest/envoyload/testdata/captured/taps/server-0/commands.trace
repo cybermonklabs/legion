@@ -1,0 +1,70 @@
++ 2026-12-09T23:45:34.846114205Z set -eo pipefail
++ 2026-12-09T23:45:34.846788937Z observer_pids=()
++ 2026-12-09T23:45:34.847729238Z observer_pids+=("$!")
++ 2026-12-09T23:45:34.847743880Z python3 /work/capture/taps/server-0/spike/observe.py 14220 capture-observer '_INBOX.capture.>' 240
++ 2026-12-09T23:45:34.848775597Z observer_pids+=("$!")
++ 2026-12-09T23:45:34.848822938Z python3 /work/capture/taps/server-0/spike/observe.py 14220 capture-observer '$JS.API.>' 240
++ 2026-12-09T23:45:34.849847305Z observer_pids+=("$!")
++ 2026-12-09T23:45:34.850033905Z python3 /work/capture/taps/server-0/spike/observe.py 14220 capture-observer '$JS.ACK.>' 240
++ 2026-12-09T23:45:34.850879613Z observer_pids+=("$!")
++ 2026-12-09T23:45:34.851106263Z python3 /work/capture/taps/server-0/spike/observe.py 14220 capture-observer 'notifications.capture.>,capture.stream' 240
++ 2026-12-09T23:45:34.851825612Z python3 /work/capture/taps/server-0/spike/observe.py 14220 capture-observer '$JS.EVENT.ADVISORY.CONSUMER.>' 240
++ 2026-12-09T23:45:34.851869538Z observer_pids+=("$!")
++ 2026-12-09T23:45:34.853072292Z ready=0
+++ 2026-12-09T23:45:34.854140705Z seq 1 30
++ 2026-12-09T23:45:34.856589078Z for _ in $(seq 1 30)
++ 2026-12-09T23:45:34.857407415Z curl -sS --fail -m 3 'http://127.0.0.1:18220/connz?subs=1'
++ 2026-12-09T23:45:34.867594666Z jq -e '[.connections[]? | select(.name == "capture-observer") | .subscriptions_list[]?] as $s
+      | all("_INBOX.capture.>", "$JS.API.>", "$JS.ACK.>", "notifications.capture.>", "capture.stream", "$JS.EVENT.ADVISORY.CONSUMER.>"; . as $x | any($s[]; . == $x))' /work/capture/taps/server-0/observer-readiness.json
++ 2026-12-09T23:45:34.870483269Z sleep 1
++ 2026-12-09T23:45:35.872252284Z for _ in $(seq 1 30)
++ 2026-12-09T23:45:35.872985464Z curl -sS --fail -m 3 'http://127.0.0.1:18220/connz?subs=1'
++ 2026-12-09T23:45:35.882007737Z jq -e '[.connections[]? | select(.name == "capture-observer") | .subscriptions_list[]?] as $s
+      | all("_INBOX.capture.>", "$JS.API.>", "$JS.ACK.>", "notifications.capture.>", "capture.stream", "$JS.EVENT.ADVISORY.CONSUMER.>"; . as $x | any($s[]; . == $x))' /work/capture/taps/server-0/observer-readiness.json
++ 2026-12-09T23:45:35.884660947Z ready=1
++ 2026-12-09T23:45:35.885435188Z break
++ 2026-12-09T23:45:35.886160366Z '[' 1 = 1 ']'
++ 2026-12-09T23:45:35.886801378Z sleep 1
++ 2026-12-09T23:45:36.888786927Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'
++ 2026-12-09T23:45:36.888903572Z sleep 0.5
++ 2026-12-09T23:45:37.390843177Z curl -sS 'http://127.0.0.1:18220/connz?subs=1'
++ 2026-12-09T23:45:37.408640644Z wait 3897
++ 2026-12-09T23:45:38.912564917Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'
++ 2026-12-09T23:45:40.934116116Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.STREAM.INFO.CAPTURE_MISSING'
++ 2026-12-09T23:45:42.955380406Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-denied '$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'
++ 2026-12-09T23:45:44.977134990Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.STREAM.CREATE.CAPTURE_PUBLISH' '{"name":"CAPTURE_PUBLISH","subjects":["capture.stream"],"max_msgs":1,"discard":"new","storage":"memory","num_replicas":3}'
++ 2026-12-09T23:45:47.066463667Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.STREAM.PURGE.CAPTURE_PUBLISH'
++ 2026-12-09T23:45:49.088220595Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted capture.stream
++ 2026-12-09T23:45:51.109303833Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted capture.stream
++ 2026-12-09T23:45:53.139103535Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.STREAM.CREATE.CAPTURE_DIRECT' '{"name":"CAPTURE_DIRECT","subjects":["capture.direct"],"allow_direct":true,"storage":"memory","num_replicas":3}'
++ 2026-12-09T23:45:57.167422228Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted capture.direct '{"error":{"code":503,"err_code":10039,"description":"stored user data"}}'
++ 2026-12-09T23:45:59.189128831Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.DIRECT.GET.CAPTURE_DIRECT' '{"seq":1}'
++ 2026-12-09T23:46:01.209387813Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.DIRECT.GET.CAPTURE_DIRECT' '{"seq":999999}'
++ 2026-12-09T23:46:03.231094507Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS' '{"offset":0}'
++ 2026-12-09T23:46:05.252240179Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-denied capture.stream
++ 2026-12-09T23:46:07.273227764Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.CAPTURE_MISSING'
++ 2026-12-09T23:46:09.295044282Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-denied '$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.CAPTURE_MISSING'
++ 2026-12-09T23:46:11.317376274Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted notifications.capture.one '{"capture":1}'
++ 2026-12-09T23:46:13.339597489Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.capture_pull' '{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"capture_pull","ack_policy":"explicit","deliver_policy":"all"}}'
++ 2026-12-09T23:46:15.431710563Z python3 /work/capture/taps/server-0/spike/pull-ack.py 14220 capture-accepted capture_pull +ACK
++ 2026-12-09T23:46:17.453960352Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.capture_term' '{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"capture_term","ack_policy":"explicit","deliver_policy":"all"}}'
++ 2026-12-09T23:46:19.540543521Z python3 /work/capture/taps/server-0/spike/pull-ack.py 14220 capture-accepted capture_term +TERM
++ 2026-12-09T23:46:21.563835603Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.capture_maxdeliver' '{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"capture_maxdeliver","ack_policy":"explicit","deliver_policy":"all","max_deliver":1,"ack_wait":1000000000}}'
++ 2026-12-09T23:46:23.650155988Z python3 /work/capture/taps/server-0/spike/pull-ack.py 14220 capture-accepted capture_maxdeliver none
++ 2026-12-09T23:46:25.671859196Z sleep 2
++ 2026-12-09T23:46:27.673883646Z python3 /work/capture/taps/server-0/spike/pull-ack.py 14220 capture-accepted capture_maxdeliver none
++ 2026-12-09T23:46:32.018158451Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted notifications.capture.dup '{"capture":2}' 'Nats-Msg-Id: capture-dup-14220'
++ 2026-12-09T23:46:34.039847558Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted notifications.capture.dup '{"capture":2}' 'Nats-Msg-Id: capture-dup-14220'
++ 2026-12-09T23:46:36.062574312Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.capture_pull'
++ 2026-12-09T23:46:38.085655797Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.capture_term'
++ 2026-12-09T23:46:40.108484123Z python3 /work/capture/taps/server-0/spike/raw-request.py 14220 capture-accepted '$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.capture_maxdeliver'
++ 2026-12-09T23:46:42.131031288Z for observer in "${observer_pids[@]}"
++ 2026-12-09T23:46:42.131889245Z wait 3738
++ 2026-12-09T23:49:34.972023195Z for observer in "${observer_pids[@]}"
++ 2026-12-09T23:49:34.972841533Z wait 3741
++ 2026-12-09T23:49:34.973492760Z for observer in "${observer_pids[@]}"
++ 2026-12-09T23:49:34.974191137Z wait 3744
++ 2026-12-09T23:49:34.974962134Z for observer in "${observer_pids[@]}"
++ 2026-12-09T23:49:34.975641563Z wait 3747
++ 2026-12-09T23:49:34.976238378Z for observer in "${observer_pids[@]}"
++ 2026-12-09T23:49:34.976813531Z wait 3750

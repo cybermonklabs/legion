@@ -1,0 +1,25 @@
+api-proof-join-lifetimes: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J9 (J9/cuts_and_lifetimes).
+Changed behavior: the native interval reader joins two cuts whatever lifetime each holds (internal/listenertest/jsapi.go, APIInterval).
+Required failing step: J9 restart: equal-sample lifetimes not joined
+The cross-restart window itself still fails as a counter decrease; the equal-sample supplement isolates the lifetime check.
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/listenertest/jsapi.go b/packages/envoy/internal/listenertest/jsapi.go
+--- a/packages/envoy/internal/listenertest/jsapi.go
++++ b/packages/envoy/internal/listenertest/jsapi.go
+@@ -206,8 +206,10 @@
+ 	if err := closing.validate(); err != nil {
+ 		return nil, err
+ 	}
+-	if opening.Lifetime != closing.Lifetime || opening.Start != closing.Start || closing.At <= opening.At {
+-		return nil, fmt.Errorf("different lifetimes or nonincreasing cut timestamps")
++	// The control joins two cuts whatever lifetime each holds: it checks only that their
++	// timestamps increase.
++	if closing.At <= opening.At {
++		return nil, fmt.Errorf("nonincreasing cut timestamps")
+ 	}
+ 	for key, value := range opening.Events {
+ 		if closing.Events[key] < value {

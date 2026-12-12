@@ -105,7 +105,88 @@ Every loopback and unspecified address, every other address, and every port, sta
 `scrub-manifest.json` records the file's SHA-256 after the substitution, and `TestNoCapturedSocketTableNamesAPrivateAddress` reads the table with the harness's own reader and refuses a private address in it.
 No other fixture is changed after the scrub.
 
+## Side B's raw captures (`taps/`)
+
+Side B's taps read these raw captures of the same clean capture run, not copies of side A's fixtures.
+They were scrubbed with the same command and rules; none of them held a private value.
+
+| Path | Capture command in `spike.sh` |
+| --- | --- |
+| `taps/server-<n>/commands.sh`, `commands.trace`, `commands.stdout` | each server's raw socket script, its `set -x` trace with a UTC time on each command, and its output: every command below, as it ran |
+| `taps/server-<n>/*.wire` | `spike/raw-request.py`, `spike/observe.py` and `spike/pull-ack.py` against server `<n>` as the users `capture-accepted`, `capture-denied` and `capture-observer`: the API success, JSON error, permission denial, direct get and consumer calls; the publish setup, purge, success, JSON error, denial and the two `HPUB`s with one `Nats-Msg-Id`; the accepted and denied NEXT; the inbox, API, ack, stream-subject and advisory copies; the pulls answered `+ACK`, `+TERM` and none past `max_deliver` |
+| `taps/server-<n>/connz-all.json`, `connz-all-final.json`, `connz-subs.json`, `observer-readiness.json` | `curl -sS http://127.0.0.1:<monitor>/connz?...` during and after the commands, and the observers' readiness before the first command |
+| `taps/logs/server-<n>.log` | `nats-server -c "$RUN/nats-<n>.conf" -l "$RUN/server-<n>.log"`: each server's own log, with the `Publish Violation` line of each denied publish and API request (nine over the three servers) |
+
+## Side B's transport-error captures (`transport-errors/`)
+
+Each file is one real request's returned error, captured in the package's test process against an in-process `nats-server` of the version `go.mod` pins (v2.15.1), each row on a server of its own.
+
+| Path | Capture command |
+| --- | --- |
+| `transport-errors/timeout.json` | `cd packages/envoy && go test -count=1 -run '^TestCaptureTransportErrorObservations$' ./loadtest/envoyload/ -capture`: a subscriber takes the request and never answers, and the request returns `nats.ErrTimeout` at its deadline |
+| `transport-errors/no_responders.json` | the same command: a request on a server with no JetStream and no responder, answered with the server's 503 no-responders status, returns `nats.ErrNoResponders` |
+| `transport-errors/other.json` | the same command: the subscriber's connection holds the request, then the requester's connection closes while it waits, and the request returns `nats.ErrConnectionClosed` |
+
+## Side B's baseline capture (`baseline-6cece6d2/`)
+
+The `baseline` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-baseline.yaml` in a builds Job through side A's external-test executor, against listener and Dispatch builds of commit `6cece6d2631cdcae657df24b08c873a9acc6e08d`, which the render resolved for `commit: baseline` as `git merge-base origin/main <harness commit>` (`../../README.md`, "Builds").
+
+- Job: `envoy-harness-capture-baseline-261212-070055-192a-rwt8x` (UID `e692a756-33c5-497b-bd13-27dae743a3d7`), run `capture-baseline-261212-070055-192a`
+- Pod: `envoy-harness-capture-baseline-261212-070055-192a-rwt8x-dvbjq` (UID `d89efe74-1b9a-48e2-b931-e946e9f4fd03`) on cluster `theorem-us-central1`, node pool `nap-c4d-highcpu` (the node's name in the pod's Cloud Logging entries; the node was gone before its machine type was read)
+- Worker image: `worker-infra@sha256:46d485faf9aea294e64b007255f7c93d2f3844d90fa492f0497f37166a48d081`; harness commit `5ef72c4db263f120eefa30569bc88cd626bea718`
+- Timing (UTC): created `2026-12-12T07:00:55Z`, attempt `2026-12-12T07:05:24.689884417Z` to `2026-12-12T07:07:10.597923311Z`, manager Job condition `Complete=True` (`CompletionsReached`); the run's record reads `complete` with no error
+- Storage: `artifacts/baseline.tgz` (`112,670` bytes, generation `1797059228576904`, SHA-256 `210b1753d96a448749dd73e44ff254d9e5d7bfaa77bf7cd803876b2f79366607`), read back by the issue pod
+- Scrubbed with `go run ./loadtest envoy-capture scrub -in <the unpacked baseline/> -out <dir> -rules <private rules file>`, the scrub of `capture_scrub.go` at `a2b24afe8c7c5cbb1f2d4ef7ba60fbeeae0ce135`, whose rule also removes the value of every upper-case setting whose name ends in `_TOKEN`, `_SECRET`, `_PASSWORD` or `_KEY`: `210` credentials removed and no other replacement; each file's path, bytes and SHA-256 are in `scrub-manifest.json` under `baseline-6cece6d2/`
+
+The run file marks both builds `before_counters: true`, so the capture records the probe and each route those builds do not serve as absent, and holds the cluster, its users and the role sends of the listener and Dispatch before the two changes.
+
+## Side B's head capture (`head-cc8799f4/`)
+
+The `head` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-head.yaml` through side A's external-test executor, against the listener, the probe and Dispatch built from the harness commit `cc8799f4f42dbe5807c923c186f34c4c2949458b`, the listener and the probe in their observation build.
+
+- Job: `envoy-harness-capture-head-261212-082549-302e-k225f` (UID `38639242-eec9-4216-9aad-131b5b041cc4`), run `capture-head-261212-082549-302e`
+- Pod: `envoy-harness-capture-head-261212-082549-302e-k225f-4dx22` (UID `30f6ff02-8fed-4091-baa7-6f82119ce097`) on cluster `theorem-us-central1`, node pool `nap-c4d-highcpu` (the node's name in the pod's Cloud Logging entries)
+- Worker image: `worker-infra@sha256:46d485faf9aea294e64b007255f7c93d2f3844d90fa492f0497f37166a48d081`
+- Timing (UTC): created `2026-12-12T08:25:49Z`, attempt `2026-12-12T08:30:26.05808937Z` to `2026-12-12T08:39:39.026768686Z`, manager Job condition `Complete=True`; the run's record reads `complete` with no error
+- Storage: `artifacts/head.tgz` (`1,904,002` bytes, generation `1797064774920322`, SHA-256 `3ac6950e417a2bce894138fe3b4051a3b2d9488ef1efa9d563bedb4c7f1a4df3`), read back by the issue pod
+- Scrubbed with the command below and the private rules file, at `a2b24afe8c7c5cbb1f2d4ef7ba60fbeeae0ce135`: `2611` credentials removed and no other replacement
+
+The capture holds every relay record kind, bind branch, `read_at_source` value, `move_kind` and listed cause, but two kinds of cause.
+The first is `other` of `relay_start`, `run_replaced` and `relay_end`: it is the fallback of `listedCause` in `cmd/listener/relay_log.go`, which no input reaches.
+The second is `forget` with cause `other`.
+A run names that cause when it ends for one of three reasons, and each reason needs a fault the observation build does not have:
+
+- the stream's identity was not read, which needs a fault in the stream read;
+
+- a frame could not be published, which needs a fault in the publish;
+
+- a message too large to relay could not be acknowledged, which needs a fault in the size check and in the acknowledgement.
+
+A silent session gives `pause`, the cause of step `04-receipt-pause`.
+The comparison applies one rule to a `forget` of every cause, so `forget` with cause `other` stays uncaptured, and a unit row checks it on the captured `forget` of that step with only its cause changed.
+
+## Side B's contract capture (`contract-2999a369/`)
+
+The `contract` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-contract.yaml` through side A's external-test executor at the harness commit `2999a36956be97c70950027fa4d2560259b30ea6`: the inherited J1 to J10 test with its API proof sink, the producer's capture helpers and `TestCaptureConsumerContractShapes`, each against the Job's own Postgres and NATS.
+
+- Job: `envoy-harness-capture-contract-261212-080754-fd61-dzqhf` (UID `3d16a900-6c79-4dc8-8e60-78cf4aefb6fe`), run `capture-contract-261212-080754-fd61`
+- Pod: `envoy-harness-capture-contract-261212-080754-fd61-dzqhf-jgzd4` (UID `9a929b64-dcae-41a0-a0f2-f91faa7ed1e9`) on cluster `theorem-us-central1`, node pool `nap-c3d-highcpu` (the node's name in the pod's Cloud Logging entries)
+- Worker image: `worker-infra@sha256:46d485faf9aea294e64b007255f7c93d2f3844d90fa492f0497f37166a48d081`
+- Timing (UTC): created `2026-12-12T08:07:54Z`, attempt `2026-12-12T08:12:20.115178072Z` to `2026-12-12T08:19:16.418221549Z`, manager Job condition `Complete=True`; the run's record reads `complete` with no error
+- Storage: `artifacts/contract.tgz` (`6,763,615` bytes, generation `1797063554020316`, SHA-256 `29212bc1330408c56a32df9c7aa3fdb5d566c7178a9ff0d231f8186d45cb1085`), read back by the issue pod
+- Scrubbed with the command below and the private rules file, at `a2b24afe8c7c5cbb1f2d4ef7ba60fbeeae0ce135`: `78` credentials removed and no other replacement
+- Not committed: the 876 `/metrics` answers of the API proof export under `metrics/` (34 MiB), which stay in `artifacts/contract.tgz`; `api-proof.jsonl.gz` names each by its path and SHA-256
+- Committed of those: `metrics/000871.prom.gz` and `metrics/000872.prom.gz` (24,166 bytes together), the J9 restart's old cut and closing cut, which side B's J9 completeness copies read in `TestAPIProofRequiresEveryNativeCaseAndArtifact`
+- Changed after the scrub: `census-new-incarnation-absent.prom.gz` holds the bytes of `census-record-loss/2-new-incarnation-before-its-first-fetch.prom.gz` of the same capture, the record-only loss's scrape before its first fetch, which serves no U, baseline sequence or baseline time; the capture test at that commit wrote the full erasure's scrape under that name, and `capture_contract_test.go` now copies the record-only loss's
+
+## Large files of side B's captures
+
+A file of side B's captures larger than 64 KiB is stored losslessly gzipped (`gzip -n -9`) as `<name>.gz`, so the captures stay small and every committed file stays under jj's 1 MiB snapshot limit.
+Its entry in `scrub-manifest.json` gives the gzip's bytes and SHA-256, and `gzip_of` gives the bytes and SHA-256 of the scrubbed file it holds.
+
 ## Scrubbed command
+
+Side B's three captures were scrubbed with the scrub of `capture_scrub.go` at `a2b24afe8c7c5cbb1f2d4ef7ba60fbeeae0ce135`, whose rule also removes the value of every upper-case setting whose name ends in `_TOKEN`, `_SECRET`, `_PASSWORD` or `_KEY`.
 
 ```sh
 go run ./loadtest envoy-capture scrub -in <raw-side-a-dir> -out loadtest/envoyload/testdata/captured -rules <private-rules-file>

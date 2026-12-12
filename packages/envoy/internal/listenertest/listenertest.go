@@ -185,20 +185,20 @@ func Start(t testing.TB, options Options) *Listener {
 	return listener
 }
 
-// controlListeningLine is the message of the observation build's log line naming its control
+// ControlListeningLine is the message of the observation build's log line naming its control
 // server's bound address in its addr field (cmd/listener's observationListeningLine).
-const controlListeningLine = "observation control listening"
+const ControlListeningLine = "observation control listening"
 
 // controlAddr waits for process to log the control server's address and returns it.
 func controlAddr(t testing.TB, process *cmdtest.Process) string {
 	t.Helper()
-	process.WaitForOutput(t, `"msg":"`+controlListeningLine+`"`)
-	for line := range strings.Lines(process.Output.Lines(controlListeningLine)) {
+	process.WaitForOutput(t, `"msg":"`+ControlListeningLine+`"`)
+	for line := range strings.Lines(process.Output.Lines(ControlListeningLine)) {
 		var record struct {
 			Msg  string `json:"msg"`
 			Addr string `json:"addr"`
 		}
-		if json.Unmarshal([]byte(line), &record) == nil && record.Msg == controlListeningLine && record.Addr != "" {
+		if json.Unmarshal([]byte(line), &record) == nil && record.Msg == ControlListeningLine && record.Addr != "" {
 			return record.Addr
 		}
 	}

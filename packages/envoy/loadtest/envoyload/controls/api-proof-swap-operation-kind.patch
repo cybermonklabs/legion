@@ -1,0 +1,23 @@
+api-proof-swap-operation-kind: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J1 (J1/coded_answers).
+Changed behavior: the bank counts each api operation outcome under the kind publish and each publish under api (internal/bus/jsapi.go, countOperation).
+Required failing step: J1 native coded answers and direct-header fixtures: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index e3f8949204..af5e8057b3 100644
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -615,6 +615,10 @@ func (b *JetStreamAPIBank) countOperation(caller JetStreamCaller, kind JetStream
+ 		return
+ 	}
+ 	key := operationKey{caller: uint8(caller.raw()), kind: kind.kind(), outcome: outcome, code: code}
++	// The control counts an api operation's outcome under publish, and a publish's under api.
++	if key.kind <= uint8(OperationPublish) {
++		key.kind ^= 1
++	}
+ 	observeAPIOperationBeforeAccounting(b)
+ 	if !apiCountsOff(b) {
+ 		b.mu.Lock()

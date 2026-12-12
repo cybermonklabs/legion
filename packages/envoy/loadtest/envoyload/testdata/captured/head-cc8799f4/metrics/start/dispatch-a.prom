@@ -1,0 +1,186 @@
+# HELP envoy_dispatch_csp_reports_total CSP violation reports Dispatch took at POST /api/csp-reports, by the directive each names and the format it came in
+# TYPE envoy_dispatch_csp_reports_total counter
+# HELP envoy_dispatch_csp_reports_refused_total Requests to POST /api/csp-reports Dispatch took no report of, by the reason it refused each
+# TYPE envoy_dispatch_csp_reports_refused_total counter
+# HELP envoy_dispatch_outbox_publish_failures_total Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)
+# TYPE envoy_dispatch_outbox_publish_failures_total counter
+# HELP envoy_dispatch_outbox_role_forwards_held_total Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)
+# TYPE envoy_dispatch_outbox_role_forwards_held_total counter
+# HELP envoy_dispatch_document_replacements_unguarded_total Whole-document uploads that replaced an existing document naming no token for the version they replace, taken unchecked
+# TYPE envoy_dispatch_document_replacements_unguarded_total counter
+# HELP envoy_dispatch_file_replacements_unguarded_total File and picture uploads that replaced an existing file or picture naming no token for the version they replace, taken unchecked
+# TYPE envoy_dispatch_file_replacements_unguarded_total counter
+# HELP envoy_dispatch_result_roles_named_total Result writes whose body named a role, by whether the named role is the role Dispatch stored: yes, or no (another role, or no role, stored). A later release of dispatch://INFRA-3994 refuses a named role once this stays at 0.
+# TYPE envoy_dispatch_result_roles_named_total counter
+# HELP envoy_dispatch_search_record_failures_total Search records that could not be stored; each search still answered as it would have
+# TYPE envoy_dispatch_search_record_failures_total counter
+# HELP envoy_dispatch_delivery_accept_seconds Seconds from a Dispatch delivery attempt's creation to acceptance.
+# TYPE envoy_dispatch_delivery_accept_seconds histogram
+# HELP envoy_dispatch_agent_frame_relay_seconds Seconds from a session publishing live output to Dispatch relaying it over a live socket.
+# TYPE envoy_dispatch_agent_frame_relay_seconds histogram
+# HELP envoy_dispatch_question_blocks_cache_entries Number of cached (document, version) entries in the question-blocks cache
+# TYPE envoy_dispatch_question_blocks_cache_entries gauge
+envoy_dispatch_question_blocks_cache_entries 0
+# HELP envoy_dispatch_question_blocks_cache_bytes Estimated bytes held in the question-blocks cache
+# TYPE envoy_dispatch_question_blocks_cache_bytes gauge
+envoy_dispatch_question_blocks_cache_bytes 0
+# HELP envoy_dispatch_outbox_fallback_copies_held Fallback copies of comment mentions that wait behind an earlier event of their owner the outbox still owes a send their session may take
+# TYPE envoy_dispatch_outbox_fallback_copies_held gauge
+envoy_dispatch_outbox_fallback_copies_held 0
+# HELP envoy_dispatch_outbox_fallback_copy_held_oldest_seconds How long the oldest fallback copy of a comment mention has waited behind an earlier event of its owner, in whole seconds
+# TYPE envoy_dispatch_outbox_fallback_copy_held_oldest_seconds gauge
+envoy_dispatch_outbox_fallback_copy_held_oldest_seconds 0
+# HELP envoy_dispatch_mention_sends_held Comment mention sends that wait behind an earlier event of their owner the outbox still owes a send their session may take
+# TYPE envoy_dispatch_mention_sends_held gauge
+envoy_dispatch_mention_sends_held 0
+# HELP envoy_dispatch_mention_send_held_oldest_seconds How long the oldest comment mention send has waited behind an earlier event of its owner, in whole seconds
+# TYPE envoy_dispatch_mention_send_held_oldest_seconds gauge
+envoy_dispatch_mention_send_held_oldest_seconds 0
+# HELP envoy_service_durable_acknowledgements_total Answers a program sent a service durable of its own that settle a message there, when it sent them, by the durable's value: acked for an acknowledgement, terminal for a message a term or the durable's delivery limit ended
+# TYPE envoy_service_durable_acknowledgements_total counter
+envoy_service_durable_acknowledgements_total{durable="delivery-events",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="delivery-events",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="delivery-events",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="delivery-jobs",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="delivery-jobs",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="delivery-jobs",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-dispatch",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-dispatch",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-dispatch",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-github",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-github",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-github",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-wake",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-wake",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-wake",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-state-events",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-state-events",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-state-events",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="listener",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="listener",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="listener",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="ossv-find-builder",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="ossv-find-builder",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="ossv-find-builder",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="other",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="other",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="other",outcome="terminal"} 0
+# HELP envoy_dispatch_intake_give_ups_total Envelopes an intake of Dispatch acknowledged because the write it owed could not be made in the deliveries the intake allows (headWriteMaxDeliveries), by the durable's value; each is counted acked too
+# TYPE envoy_dispatch_intake_give_ups_total counter
+envoy_dispatch_intake_give_ups_total{durable="delivery-events"} 0
+envoy_dispatch_intake_give_ups_total{durable="delivery-jobs"} 0
+envoy_dispatch_intake_give_ups_total{durable="legion-go-dispatch"} 0
+envoy_dispatch_intake_give_ups_total{durable="legion-go-github"} 0
+envoy_dispatch_intake_give_ups_total{durable="legion-go-wake"} 0
+envoy_dispatch_intake_give_ups_total{durable="legion-state-events"} 0
+envoy_dispatch_intake_give_ups_total{durable="listener"} 0
+envoy_dispatch_intake_give_ups_total{durable="ossv-find-builder"} 0
+envoy_dispatch_intake_give_ups_total{durable="other"} 0
+# HELP envoy_logical_publishes_total Logical producer publications, once per handling or committed outbox event
+# TYPE envoy_logical_publishes_total counter
+envoy_logical_publishes_total{producer="dispatch_outbox",transport="core"} 0
+envoy_logical_publishes_total{producer="dispatch_outbox",transport="jetstream"} 0
+envoy_logical_publishes_total{producer="dispatch_outbox",transport="other"} 0
+envoy_logical_publishes_total{producer="listener_publish",transport="core"} 0
+envoy_logical_publishes_total{producer="listener_publish",transport="jetstream"} 0
+envoy_logical_publishes_total{producer="listener_publish",transport="other"} 0
+envoy_logical_publishes_total{producer="listener_send",transport="core"} 0
+envoy_logical_publishes_total{producer="listener_send",transport="jetstream"} 0
+envoy_logical_publishes_total{producer="listener_send",transport="other"} 0
+envoy_logical_publishes_total{producer="other",transport="core"} 0
+envoy_logical_publishes_total{producer="other",transport="jetstream"} 0
+envoy_logical_publishes_total{producer="other",transport="other"} 0
+envoy_logical_publishes_total{producer="webhook",transport="core"} 0
+envoy_logical_publishes_total{producer="webhook",transport="jetstream"} 0
+envoy_logical_publishes_total{producer="webhook",transport="other"} 0
+# HELP envoy_logical_publish_records_total Native stored records made by logical publications, including partial success
+# TYPE envoy_logical_publish_records_total counter
+envoy_logical_publish_records_total{producer="dispatch_outbox"} 0
+envoy_logical_publish_records_total{producer="listener_publish"} 0
+envoy_logical_publish_records_total{producer="listener_send"} 0
+envoy_logical_publish_records_total{producer="other"} 0
+envoy_logical_publish_records_total{producer="webhook"} 0
+# HELP envoy_logical_publish_retries_total Native sends proven to have stored no new record; unknown sends count neither
+# TYPE envoy_logical_publish_retries_total counter
+envoy_logical_publish_retries_total{producer="dispatch_outbox"} 0
+envoy_logical_publish_retries_total{producer="listener_publish"} 0
+envoy_logical_publish_retries_total{producer="listener_send"} 0
+envoy_logical_publish_retries_total{producer="other"} 0
+envoy_logical_publish_retries_total{producer="webhook"} 0
+# HELP envoy_jetstream_api_lifetime_id The id of this process's lifetime as four unsigned 32-bit parts, part 0 its first 8 hexadecimal digits; made when the process starts, so a restart under the same name is a new id
+# TYPE envoy_jetstream_api_lifetime_id gauge
+envoy_jetstream_api_lifetime_id{part="0"} 1918713553
+envoy_jetstream_api_lifetime_id{part="1"} 3593902515
+envoy_jetstream_api_lifetime_id{part="2"} 3607819531
+envoy_jetstream_api_lifetime_id{part="3"} 560733216
+# HELP envoy_jetstream_api_lifetime_start_seconds The UTC time this process's lifetime started, in Unix seconds
+# TYPE envoy_jetstream_api_lifetime_start_seconds gauge
+envoy_jetstream_api_lifetime_start_seconds 1.797064331249598e+09
+# HELP envoy_jetstream_api_attempts_total JetStream API request attempts, A of the counter bank: each SDK trace's RequestSent (origin sdk, caller none) and each raw sender's send (origin raw, its fixed caller), each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_api_attempts_total counter
+envoy_jetstream_api_attempts_total{family="CONSUMER.CREATE",origin="sdk",caller="none"} 1
+envoy_jetstream_api_attempts_total{family="CONSUMER.INFO",origin="sdk",caller="none"} 3
+envoy_jetstream_api_attempts_total{family="STREAM.INFO",origin="raw",caller="stream_state"} 1
+envoy_jetstream_api_attempts_total{family="STREAM.INFO",origin="sdk",caller="none"} 3
+envoy_jetstream_api_attempts_total{family="STREAM.MSG.GET",origin="raw",caller="stored_read"} 1
+# HELP envoy_jetstream_api_answers_total Answers to counted JetStream API attempts, R of the counter bank summed over code: an answer's JSON error err_code, none with no error, a DIRECT.GET answer's Status header alone, each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_api_answers_total counter
+envoy_jetstream_api_answers_total{family="CONSUMER.CREATE",origin="sdk",caller="none",code="none"} 1
+envoy_jetstream_api_answers_total{family="CONSUMER.INFO",origin="sdk",caller="none",code="10014"} 3
+envoy_jetstream_api_answers_total{family="STREAM.INFO",origin="raw",caller="stream_state",code="none"} 1
+envoy_jetstream_api_answers_total{family="STREAM.INFO",origin="sdk",caller="none",code="none"} 3
+envoy_jetstream_api_answers_total{family="STREAM.MSG.GET",origin="raw",caller="stored_read",code="10037"} 1
+# HELP envoy_jetstream_api_raw_refusals_total Proved no-publish refusals of counted raw JetStream API attempts, F of the counter bank, by the send call's own result, each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_api_raw_refusals_total counter
+# HELP envoy_jetstream_operation_outcomes_total Final returned outcomes of this repository's inventoried JetStream operations, once each, apart from every request count; code describes the returned value; each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_operation_outcomes_total counter
+envoy_jetstream_operation_outcomes_total{caller="durable",kind="api",outcome="coded_error",code="10014"} 2
+envoy_jetstream_operation_outcomes_total{caller="durable",kind="api",outcome="success",code="none"} 2
+envoy_jetstream_operation_outcomes_total{caller="stored_read",kind="api",outcome="coded_error",code="10037"} 1
+envoy_jetstream_operation_outcomes_total{caller="stream_state",kind="api",outcome="success",code="none"} 1
+envoy_jetstream_operation_outcomes_total{caller="stream_subjects",kind="api",outcome="success",code="none"} 3
+# HELP envoy_jetstream_api_unresolved_balance B = A - R - F of each family at the counter bank's cut: unresolved observation evidence, never requests in flight
+# TYPE envoy_jetstream_api_unresolved_balance gauge
+envoy_jetstream_api_unresolved_balance{family="ACCOUNT.PURGE"} 0
+envoy_jetstream_api_unresolved_balance{family="ACCOUNT.STREAM.CANCEL_MOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="ACCOUNT.STREAM.MOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.CREATE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.DELETE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.DURABLE.CREATE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.INFO"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.LEADER.STEPDOWN"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.LIST"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.NAMES"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.PAUSE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.PEER.EVACUATE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.PEER.REMOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.RESET"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.UNPIN"} 0
+envoy_jetstream_api_unresolved_balance{family="DIRECT.GET"} 0
+envoy_jetstream_api_unresolved_balance{family="INFO"} 0
+envoy_jetstream_api_unresolved_balance{family="META.LEADER.STEPDOWN"} 0
+envoy_jetstream_api_unresolved_balance{family="META.RESCUE"} 0
+envoy_jetstream_api_unresolved_balance{family="SERVER.EVACUATE"} 0
+envoy_jetstream_api_unresolved_balance{family="SERVER.REMOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.CANCEL_MOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.CREATE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.DELETE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.INFO"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.LEADER.STEPDOWN"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.LIST"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.MSG.DELETE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.MSG.GET"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.NAMES"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.PEER.EVACUATE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.PEER.REMOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.PURGE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.RESTORE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.SNAPSHOT"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.UPDATE"} 0
+envoy_jetstream_api_unresolved_balance{family="other"} 0
+# HELP envoy_jetstream_api_cut_timestamp_seconds The UTC wall-clock time, in Unix seconds, of the counter bank's cut this scrape's JetStream API series were copied at
+# TYPE envoy_jetstream_api_cut_timestamp_seconds gauge
+envoy_jetstream_api_cut_timestamp_seconds 1.7970643345408986e+09
+# HELP envoy_jetstream_api_cut_valid 1 for a coherent cut of the counter bank; 0 for a cut with R + F > A for a family, an overflowed counter or an invalid timestamp, which a reading takes as no cut
+# TYPE envoy_jetstream_api_cut_valid gauge
+envoy_jetstream_api_cut_valid 1

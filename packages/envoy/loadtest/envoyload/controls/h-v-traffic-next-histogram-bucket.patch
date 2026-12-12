@@ -1,0 +1,21 @@
+h-v-traffic control (runs/controls/traffic-values-next-histogram-bucket.yaml): the webhook routes observe each delivery's body in the next bucket of envoy_webhook_body_bytes (one byte past its own bucket's bound), so the run must fail traffic.series.
+diff --git a/packages/envoy/internal/webhook/series.go b/packages/envoy/internal/webhook/series.go
+index 92d4b70..92d593b 100644
+--- a/packages/envoy/internal/webhook/series.go
++++ b/packages/envoy/internal/webhook/series.go
+@@ -142,7 +142,14 @@ func (s *Series) delivery(route, event, action, hook, result string, size int) {
+ 		return
+ 	}
+ 	s.deliveries.Inc(route, event, hook, action, result)
+-	s.bodyBytes.Observe(float64(size), route)
++	observed := float64(size)
++	for _, bound := range bodyBytesBuckets {
++		if observed <= bound {
++			observed = bound + 1
++			break
++		}
++	}
++	s.bodyBytes.Observe(observed, route)
+ }
+ 
+ // refusal counts one delivery route refused before its signature verified, for reason.

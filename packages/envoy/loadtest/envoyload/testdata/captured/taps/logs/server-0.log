@@ -1,0 +1,100 @@
+[29] 2026/12/09 23:45:16.249904 [INF] Starting nats-server
+[29] 2026/12/09 23:45:16.250196 [INF]   Version:  2.15.3
+[29] 2026/12/09 23:45:16.250198 [INF]   Git:      [2a9066e]
+[29] 2026/12/09 23:45:16.250200 [INF]   Cluster:  envoy-spike
+[29] 2026/12/09 23:45:16.250200 [INF]   Name:     nats-0
+[29] 2026/12/09 23:45:16.250202 [INF]   Node:     S1Nunr6R
+[29] 2026/12/09 23:45:16.250202 [INF]   ID:       NCV4W2574E2SRYQXNNOHHYID7OFYPI4NYZSK7BRG2ABGH5WROEQHHQUL
+[29] 2026/12/09 23:45:16.250205 [WRN] Plaintext passwords detected, use nkeys or bcrypt
+[29] 2026/12/09 23:45:16.252036 [INF] profiling port: 19220
+[29] 2026/12/09 23:45:16.252159 [INF] Using configuration file: /work/cluster/nats-0.conf (sha256:0c09c01a46e11fcaf5e416740b829a8e24cd4892bcc3b50102f5bf7703576e6b)
+[29] 2026/12/09 23:45:16.252371 [INF] Starting http monitor on 127.0.0.1:18220
+[29] 2026/12/09 23:45:16.252444 [INF] Starting JetStream
+[29] 2026/12/09 23:45:16.252491 [INF]     _ ___ _____ ___ _____ ___ ___   _   __  __
+[29] 2026/12/09 23:45:16.252492 [INF]  _ | | __|_   _/ __|_   _| _ \ __| /_\ |  \/  |
+[29] 2026/12/09 23:45:16.252492 [INF] | || | _|  | | \__ \ | | |   / _| / _ \| |\/| |
+[29] 2026/12/09 23:45:16.252493 [INF]  \__/|___| |_| |___/ |_| |_|_\___/_/ \_\_|  |_|
+[29] 2026/12/09 23:45:16.252493 [INF] 
+[29] 2026/12/09 23:45:16.252494 [INF]          https://docs.nats.io/jetstream
+[29] 2026/12/09 23:45:16.252495 [INF] 
+[29] 2026/12/09 23:45:16.252496 [INF] ---------------- JETSTREAM ----------------
+[29] 2026/12/09 23:45:16.252497 [INF]   Strict:          true
+[29] 2026/12/09 23:45:16.252501 [INF]   Max Memory:      256.00 MB
+[29] 2026/12/09 23:45:16.252502 [INF]   Max Storage:     2.00 GB
+[29] 2026/12/09 23:45:16.252502 [INF]   Store Directory: "/work/cluster/store-0/jetstream"
+[29] 2026/12/09 23:45:16.252503 [INF]   API Level:       5
+[29] 2026/12/09 23:45:16.252505 [INF] -------------------------------------------
+[29] 2026/12/09 23:45:16.252665 [INF] Starting JetStream cluster
+[29] 2026/12/09 23:45:16.252667 [INF] Creating JetStream metadata controller
+[29] 2026/12/09 23:45:16.253568 [INF] JetStream cluster bootstrapping
+[29] 2026/12/09 23:45:16.259629 [INF] Took 7.182995ms to start JetStream
+[29] 2026/12/09 23:45:16.259653 [INF] Listening for client connections on 127.0.0.1:14220
+[29] 2026/12/09 23:45:16.259656 [INF] Server is ready
+[29] 2026/12/09 23:45:16.259679 [INF] Cluster name is envoy-spike
+[29] 2026/12/09 23:45:16.259685 [INF] Listening for route connections on 127.0.0.1:16220
+[29] 2026/12/09 23:45:16.259879 [ERR] Error trying to connect to route (attempt 1): dial tcp 127.0.0.1:16222: connect: connection refused
+[29] 2026/12/09 23:45:16.259901 [ERR] Error trying to connect to route (attempt 1): dial tcp 127.0.0.1:16222: connect: connection refused
+[29] 2026/12/09 23:45:16.259907 [ERR] Error trying to connect to route (attempt 1): dial tcp 127.0.0.1:16221: connect: connection refused
+[29] 2026/12/09 23:45:16.259932 [ERR] Error trying to connect to route (attempt 1): dial tcp 127.0.0.1:16221: connect: connection refused
+[29] 2026/12/09 23:45:16.259934 [INF] 127.0.0.1:16220 - rid:11 - Route connection created (127.0.0.1:16220)
+[29] 2026/12/09 23:45:16.259960 [INF] 127.0.0.1:16220 - rid:12 - Route connection created (127.0.0.1:16220)
+[29] 2026/12/09 23:45:16.260088 [INF] 127.0.0.1:44526 - rid:13 - Route connection created
+[29] 2026/12/09 23:45:16.260100 [INF] 127.0.0.1:44528 - rid:14 - Route connection created
+[29] 2026/12/09 23:45:16.260171 [INF] 127.0.0.1:16220 - rid:11 - Router connection closed: Duplicate Route - Host: 127.0.0.1:16220
+[29] 2026/12/09 23:45:16.260194 [INF] 127.0.0.1:44526 - rid:13 - Router connection closed: Client Closed
+[29] 2026/12/09 23:45:16.260212 [INF] 127.0.0.1:16220 - rid:12 - Router connection closed: Duplicate Route - Host: 127.0.0.1:16220
+[29] 2026/12/09 23:45:16.260230 [INF] 127.0.0.1:44528 - rid:14 - Router connection closed: Client Closed
+[29] 2026/12/09 23:45:16.360576 [WRN] Waiting for routing to be established...
+[29] 2026/12/09 23:45:16.437067 [INF] 127.0.0.1:44538 - rid:15 - Route connection created
+[29] 2026/12/09 23:45:16.437121 [INF] 127.0.0.1:44536 - rid:16 - Route connection created
+[29] 2026/12/09 23:45:16.437735 [INF] 127.0.0.1:44550 - rid:17 - Route connection created
+[29] 2026/12/09 23:45:16.437940 [INF] 127.0.0.1:44558 - rid:18 - Route connection created
+[29] 2026/12/09 23:45:16.461342 [WRN] JetStream has not established contact with a meta leader
+[29] 2026/12/09 23:45:16.555023 [INF] 127.0.0.1:44562 - rid:19 - Route connection created
+[29] 2026/12/09 23:45:16.555102 [INF] 127.0.0.1:44578 - rid:20 - Route connection created
+[29] 2026/12/09 23:45:16.555793 [INF] 127.0.0.1:44580 - rid:21 - Route connection created
+[29] 2026/12/09 23:45:16.556036 [INF] 127.0.0.1:44592 - rid:22 - Route connection created
+[29] 2026/12/09 23:45:16.660679 [INF] JetStream cluster new metadata leader: nats-1/envoy-spike
+[29] 2026/12/09 23:45:17.260428 [INF] 127.0.0.1:16221 - rid:23 - Route connection created (127.0.0.1:16221)
+[29] 2026/12/09 23:45:17.260457 [INF] 127.0.0.1:16222 - rid:24 - Route connection created (127.0.0.1:16222)
+[29] 2026/12/09 23:45:17.260480 [INF] 127.0.0.1:16221 - rid:25 - Route connection created (127.0.0.1:16221)
+[29] 2026/12/09 23:45:17.260513 [INF] 127.0.0.1:16222 - rid:26 - Route connection created (127.0.0.1:16222)
+[29] 2026/12/09 23:45:17.260552 [INF] 127.0.0.1:16221 - rid:23 - Router connection closed: Duplicate Route - Remote: nats-1, Host: 127.0.0.1:16221
+[29] 2026/12/09 23:45:17.260599 [INF] 127.0.0.1:16222 - rid:26 - Router connection closed: Duplicate Route - Remote: nats-2, Host: 127.0.0.1:16222
+[29] 2026/12/09 23:45:17.260604 [INF] 127.0.0.1:16221 - rid:25 - Router connection closed: Duplicate Route - Remote: nats-1, Host: 127.0.0.1:16221
+[29] 2026/12/09 23:45:17.260631 [INF] 127.0.0.1:16222 - rid:24 - Router connection closed: Duplicate Route - Remote: nats-2, Host: 127.0.0.1:16222
+[29] 2026/12/09 23:45:22.163970 [INF] JetStream cluster new stream leader for 'ENVOY > CAPTURE_PAGES'
+[29] 2026/12/09 23:45:42.971419 [ERR] 127.0.0.1:59524 - cid:62 - "capture-denied" - "ENVOY/user:capture-denied" - Publish Violation - Subject "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
+[29] 2026/12/09 23:45:53.219800 [INF] JetStream cluster new stream leader for 'ENVOY > CAPTURE_DIRECT'
+[29] 2026/12/09 23:46:05.266727 [ERR] 127.0.0.1:49028 - cid:80 - "capture-denied" - "ENVOY/user:capture-denied" - Publish Violation - Subject "capture.stream"
+[29] 2026/12/09 23:46:09.311672 [ERR] 127.0.0.1:49044 - cid:82 - "capture-denied" - "ENVOY/user:capture-denied" - Publish Violation - Subject "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.CAPTURE_MISSING"
+[29] 2026/12/09 23:46:13.424928 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > capture_pull'
+[29] 2026/12/09 23:46:17.532382 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > capture_term'
+[29] 2026/12/09 23:50:20.424300 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > capture_maxdeliver'
+[29] 2026/12/09 23:54:21.251730 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > capture_maxdeliver'
+[29] 2026/12/09 23:58:39.964145 [INF] Starting restore for stream 'ENVOY > CAPTURE_BACKUP'
+[29] 2026/12/09 23:58:39.966525 [INF] Completed restore of 269 B for stream 'ENVOY > CAPTURE_BACKUP' in 2ms
+[29] 2026/12/09 23:58:39.966632 [INF] JetStream cluster new stream leader for 'ENVOY > CAPTURE_BACKUP'
+[29] 2026/12/09 23:58:39.971474 [INF] Catchup for stream 'ENVOY > CAPTURE_BACKUP' complete (took 0s)
+[29] 2026/12/09 23:58:39.971591 [INF] Catchup for stream 'ENVOY > CAPTURE_BACKUP' complete (took 0s)
+[29] 2026/12/09 23:59:41.854684 [INF] JetStream cluster new stream leader for 'ENVOY > ENVOY_NOTIFICATIONS'
+[29] 2026/12/09 23:59:42.369221 [INF] JetStream cluster new stream leader for 'ENVOY > KV_envoy_sessions'
+[29] 2026/12/09 23:59:47.548125 [INF] JetStream cluster new stream leader for 'ENVOY > KV_envoy_dpop_proofs'
+[29] 2026/12/09 23:59:47.548228 [INF] JetStream cluster new stream leader for 'ENVOY > KV_envoy_interests'
+[29] 2026/12/09 23:59:47.581035 [INF] 127.0.0.1:44580 - rid:21 - Router connection closed: Client Closed - Remote: nats-2, Host: 127.0.0.1:16222
+[29] 2026/12/09 23:59:47.581087 [INF] 127.0.0.1:44592 - rid:22 - Router connection closed: Client Closed - Remote: nats-2, Host: 127.0.0.1:16222
+[29] 2026/12/09 23:59:47.581191 [INF] 127.0.0.1:44578 - rid:20 - Router connection closed: Client Closed - Remote: nats-2, Host: 127.0.0.1:16222
+[29] 2026/12/09 23:59:47.581263 [INF] 127.0.0.1:44562 - rid:19 - Router connection closed: Client Closed - Remote: nats-2, Host: 127.0.0.1:16222
+[29] 2026/12/09 23:59:47.823828 [INF] Trapped "terminated" signal
+[29] 2026/12/09 23:59:47.824078 [INF] Initiating Shutdown...
+[29] 2026/12/09 23:59:47.824087 [INF] Initiating JetStream Shutdown...
+[29] 2026/12/09 23:59:47.824109 [WRN] Metalayer blocking snapshot starting
+[29] 2026/12/09 23:59:47.827195 [WRN] Metalayer blocking snapshot took 0.003s (streams: 7, consumers: 2, compacted: 28.19 KB)
+[29] 2026/12/09 23:59:47.836985 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-capture-baseline-9c715778' [C-R3F-4hxwq7nP]: store is closed
+[29] 2026/12/09 23:59:47.847040 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > legion-state-events' [C-R3F-jhIEtpzJ]: store is closed
+[29] 2026/12/09 23:59:47.858023 [INF] JetStream Shutdown
+[29] 2026/12/09 23:59:47.858096 [INF] 127.0.0.1:44550 - rid:17 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:16221
+[29] 2026/12/09 23:59:47.858124 [INF] 127.0.0.1:44558 - rid:18 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:16221
+[29] 2026/12/09 23:59:47.858176 [INF] 127.0.0.1:44538 - rid:15 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:16221
+[29] 2026/12/09 23:59:47.858189 [INF] 127.0.0.1:44536 - rid:16 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:16221
+[29] 2026/12/09 23:59:47.858371 [INF] Server Exiting..

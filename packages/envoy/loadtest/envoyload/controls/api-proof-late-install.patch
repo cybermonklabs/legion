@@ -1,0 +1,105 @@
+api-proof-late-install: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J9 (J9/cuts_and_lifetimes).
+Changed behavior: the listener installs its bank's observers only at the bank's first cut, after its startup requests (cmd/listener/main.go; internal/bus/jsapi.go, InstallAtFirstCut). It does so only in a listener whose inbox prefix ends in _restart, the restarted listener of J9, so the lifetimes before it keep their install and their cumulative recorder checks pass: the run reaches J9's fresh-prefix startup comparison.
+Required failing step: J9 restart: fresh-prefix bounds
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/cmd/listener/main.go b/packages/envoy/cmd/listener/main.go
+index c68e227273..c7a9b6d60d 100644
+--- a/packages/envoy/cmd/listener/main.go
++++ b/packages/envoy/cmd/listener/main.go
+@@ -13,6 +13,7 @@ import (
+ 	"os"
+ 	"os/signal"
+ 	"strconv"
++	"strings"
+ 	"sync"
+ 	"sync/atomic"
+ 	"syscall"
+@@ -1409,6 +1410,12 @@ func main() {
+ 	// Constructor-time requests count too. Every client takes this bank in its connect options:
+ 	// main, role lane and session consumers through start.extra, and edge relay sockets directly.
+ 	apiBank := bus.NewJetStreamAPIBank(process)
++	// The control installs the bank's observers only at its first cut, after the startup requests,
++	// in a listener whose inbox prefix ends in _restart: the restarted listener of the native API
++	// proof's J9, so the lifetimes before it keep their install and the run reaches J9.
++	if strings.HasSuffix(cfg.InboxPrefix, "_restart") {
++		apiBank.InstallAtFirstCut()
++	}
+ 	dialOptions = append(dialOptions, bus.WithJetStreamAPIBank(apiBank))
+ 	if cfg.InboxPrefix != "" {
+ 		// Applied after edge.connectOptions, so an unset value keeps the edge grant's root,
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index e3f8949204..4cb415bd27 100644
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -9,6 +9,7 @@ import (
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -479,6 +480,15 @@ type JetStreamAPIBank struct {
+ 	// overflowed holds that a count went past the largest uint64 in this lifetime, so no later
+ 	// cut of it is valid.
+ 	overflowed bool
++	// uninstalled holds, for the control, that the bank's observers are not installed yet: the bank
++	// counts no event until its first cut (InstallAtFirstCut).
++	uninstalled atomic.Bool
++}
++
++// InstallAtFirstCut has the bank count no event until its first cut: the control's observers
++// installed after the startup requests.
++func (b *JetStreamAPIBank) InstallAtFirstCut() {
++	b.uninstalled.Store(true)
+ }
+ 
+ // NewJetStreamAPIBank is the bank of the process whose one identity is process, at zero, with its
+@@ -548,7 +558,7 @@ func (a RawAPIAttempt) Refused(sendErr error) {
+ 	}
+ 	b := a.bank
+ 	observeAPI(b, "api-raw-refusal-before-accounting", a.family, originRaw, a.caller, codeNone)
+-	if !apiCountsOff(b) {
++	if !apiCountsOff(b) && !b.uninstalled.Load() {
+ 		b.mu.Lock()
+ 		totals := &b.totals[a.family]
+ 		totals.refusals++
+@@ -584,7 +594,7 @@ func (b *JetStreamAPIBank) OperationReturnedError(caller JetStreamCaller, kind J
+ 
+ // countAttempt counts an attempt of family from origin and caller.
+ func (b *JetStreamAPIBank) countAttempt(family, origin uint8, caller JetStreamCaller) {
+-	if !apiCountsOff(b) {
++	if !apiCountsOff(b) && !b.uninstalled.Load() {
+ 		b.mu.Lock()
+ 		totals := &b.totals[family]
+ 		totals.attempts++
+@@ -598,7 +608,7 @@ func (b *JetStreamAPIBank) countAttempt(family, origin uint8, caller JetStreamCa
+ // countAnswer counts an answer to a request of family from origin and caller, by its code.
+ func (b *JetStreamAPIBank) countAnswer(family, origin uint8, caller JetStreamCaller, code uint16) {
+ 	observeAPI(b, "api-answer-before-accounting", family, origin, caller, code)
+-	if !apiCountsOff(b) {
++	if !apiCountsOff(b) && !b.uninstalled.Load() {
+ 		b.mu.Lock()
+ 		totals := &b.totals[family]
+ 		totals.answers++
+@@ -616,7 +626,7 @@ func (b *JetStreamAPIBank) countOperation(caller JetStreamCaller, kind JetStream
+ 	}
+ 	key := operationKey{caller: uint8(caller.raw()), kind: kind.kind(), outcome: outcome, code: code}
+ 	observeAPIOperationBeforeAccounting(b)
+-	if !apiCountsOff(b) {
++	if !apiCountsOff(b) && !b.uninstalled.Load() {
+ 		b.mu.Lock()
+ 		wrapped := b.operations.add(key)
+ 		b.overflowed = b.overflowed || wrapped
+@@ -655,6 +665,7 @@ func (b *JetStreamAPIBank) cut() jetStreamCut {
+ 		overflowed: b.overflowed,
+ 	}
+ 	b.mu.Unlock()
++	b.uninstalled.Store(false)
+ 	observeAPI(b, "api-cut-copied", familyOther, originSDK, callerNone, codeNone)
+ 	return c
+ }

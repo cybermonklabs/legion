@@ -1,0 +1,71 @@
+# h-v-recipients' C4 row at the head, the full erasure (census_case: full_erasure), on the
+# harness's own cluster: both listeners built with envoy_observation_test and the counters
+# observer. After the profile's producers stop, the case saves a completed segment with U above 0,
+# appends and settles 300 fixtures after every earlier hole, stops every listener with SIGTERM,
+# deletes the census bucket and the census consumer, removes a prefix past every earlier hole that
+# leaves 258 counted fixtures, adds seven fresh messages and deletes one unread interior message,
+# saves the stream's first sequence and starts machine-0-b and machine-1-b with no local state. The
+# new segment counts the 258 retained and six fresh messages once, U = 1 for the new interior hole
+# alone, with no prefix count, no reset and no joined history. COUNTERS.md, "The reader cases".
+checks: [h-v-recipients]
+variant: census_full_erasure
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+      - instance_id: machine-0-b
+        address: 127.0.0.1:18082
+        inbox_prefix: _INBOX.machine-0-b
+        nats_user: listener-machine-0-b
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+      - instance_id: machine-1-b
+        address: 127.0.0.1:18083
+        inbox_prefix: _INBOX.machine-1-b
+        nats_user: listener-machine-1-b
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+settle:
+  bound: 2m
+knobs:
+  census_case: full_erasure
+expect_fail: []

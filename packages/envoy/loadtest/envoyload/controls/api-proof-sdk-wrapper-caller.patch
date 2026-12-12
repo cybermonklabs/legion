@@ -1,0 +1,63 @@
+api-proof-sdk-wrapper-caller: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J2 (J2/compound_and_concurrent).
+Changed behavior: while a compound AddConsumer runs, the bank counts every SDK request, its own and the concurrent ones, under the wrapper's caller durable in place of none (internal/bus/refusal_reads.go, AddConsumer; jsapi.go, SDKAttempt and SDKAnswer).
+Required failing step: J2 lookup/create with concurrent native SDK work: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -9,6 +9,7 @@
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -479,6 +480,9 @@
+ 	// overflowed holds that a count went past the largest uint64 in this lifetime, so no later
+ 	// cut of it is valid.
+ 	overflowed bool
++	// wrapperCaller is the caller of the compound operation a wrapper runs now, 0 when none runs.
++	// The control counts every SDK request under it while it is set.
++	wrapperCaller atomic.Uint32
+ }
+ 
+ // NewJetStreamAPIBank is the bank of the process whose one identity is process, at zero, with its
+@@ -495,7 +499,7 @@
+ 	if b == nil {
+ 		return
+ 	}
+-	b.countAttempt(familyOf(subject), originSDK, callerNone)
++	b.countAttempt(familyOf(subject), originSDK, JetStreamCaller(b.wrapperCaller.Load()))
+ }
+ 
+ // SDKAnswer counts an answer to an SDK request on subject, as a JetStream context's trace reports
+@@ -506,7 +510,7 @@
+ 		return
+ 	}
+ 	family := familyOf(subject)
+-	b.countAnswer(family, originSDK, callerNone, answerCode(family, payload, header))
++	b.countAnswer(family, originSDK, JetStreamCaller(b.wrapperCaller.Load()), answerCode(family, payload, header))
+ }
+ 
+ // RawAttempt counts the attempt of a raw request on subject that a one-request sender of this
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -229,6 +229,12 @@
+ // an ephemeral one, is sent as js sends it: no start or repair makes one through this context.
+ // However many requests it sends, the call is one operation, counted with what it returns.
+ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
++	// The control gives the SDK requests counted while the compound call runs, its own and any
++	// other request of the bank's, the wrapper's caller.
++	if r.operations != nil {
++		r.operations.wrapperCaller.Store(uint32(CallerDurable))
++		defer r.operations.wrapperCaller.Store(0)
++	}
+ 	info, err := r.addConsumer(stream, cfg, opts...)
+ 	return countedOperation(r.operations, CallerDurable, info, err)
+ }

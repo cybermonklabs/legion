@@ -1,0 +1,71 @@
+{
+  "stream_name": "ENVOY_NOTIFICATIONS",
+  "name": "envoy-stream-census",
+  "created": "2026-12-12T08:18:15.195883338Z",
+  "config": {
+    "name": "envoy-stream-census",
+    "durable_name": "envoy-stream-census",
+    "deliver_policy": "all",
+    "ack_policy": "explicit",
+    "ack_wait": 5000000000,
+    "max_deliver": -1,
+    "replay_policy": "instant",
+    "max_waiting": 512,
+    "max_ack_pending": 256,
+    "num_replicas": 0,
+    "metadata": {
+      "_nats.level": "5",
+      "_nats.req.level": "1",
+      "_nats.ver": "2.15.3"
+    },
+    "priority_policy": "pinned_client",
+    "priority_timeout": 5000000000,
+    "priority_groups": [
+      "census"
+    ]
+  },
+  "delivered": {
+    "consumer_seq": 21,
+    "stream_seq": 18,
+    "last_active": "2026-12-12T08:18:36.347333627Z"
+  },
+  "ack_floor": {
+    "consumer_seq": 15,
+    "stream_seq": 12,
+    "last_active": "2026-12-12T08:18:28.011687394Z"
+  },
+  "num_ack_pending": 6,
+  "num_redelivered": 0,
+  "num_waiting": 0,
+  "num_pending": 0,
+  "cluster": {
+    "name": "envoy-contract",
+    "raft_group": "C-R3F-Aj83ZeyE",
+    "leader": "nats-0",
+    "leader_since": "2026-12-12T08:18:15.257603504Z",
+    "system_account": true,
+    "traffic_account": "SYS",
+    "replicas": [
+      {
+        "name": "nats-1",
+        "current": true,
+        "active": 101310454,
+        "peer": "yrzKKRBu"
+      },
+      {
+        "name": "nats-2",
+        "current": true,
+        "active": 101252904,
+        "peer": "cnrtt3eg"
+      }
+    ]
+  },
+  "ts": "2026-12-12T08:18:36.448702641Z",
+  "priority_groups": [
+    {
+      "group": "census",
+      "pinned_client_id": "udVwXn4E0ndTDOXUhtS98o",
+      "pinned_ts": "2026-12-12T08:18:36.347007637Z"
+    }
+  ]
+}

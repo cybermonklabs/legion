@@ -52,7 +52,7 @@ const edgeForwardedRefusal = "the edge listener reads its caller's address from 
 // so what it wrote in the header is its own and chooses nothing, and listenerSourceAddress keys it
 // on the connection.
 func edgeCallerAddress(r *http.Request) (string, bool, error) {
-	if !fromGoogleFrontEnd(r.RemoteAddr) {
+	if !fromGoogleFrontEnd(r.RemoteAddr) && !faultRefusalCallerAddressMissing(r) {
 		return "", false, nil
 	}
 	address, err := netaddr.ForwardedClient(r.Header.Values(edgeForwardedFor))

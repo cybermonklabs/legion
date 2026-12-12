@@ -1,0 +1,26 @@
+h-v-events control (runs/controls/events-drop-kill-start-record.yaml): listener_log.go drops the record of one relay start that the kill caused, the first relay start of a machine move each listener's log gives, so the run must fail events.records.
+diff --git a/packages/envoy/loadtest/envoyload/listener_log.go b/packages/envoy/loadtest/envoyload/listener_log.go
+--- a/packages/envoy/loadtest/envoyload/listener_log.go
++++ b/packages/envoy/loadtest/envoyload/listener_log.go
+@@ -77,6 +77,8 @@
+ 	ControlAddr     string                `json:"control_addr"`
+ 	MissingConsumer []MissingConsumerLine `json:"missing_consumer"`
+ 	Records         []RelayRecord         `json:"records"`
++	// droppedKillStart is set once the log has dropped a relay start of a machine move.
++	droppedKillStart bool
+ }
+ 
+ // ParseListenerLog reads data, a listener generation's whole output. A line that is no JSON
+@@ -173,6 +175,12 @@
+ 		if record.ProcessID != l.ProcessID {
+ 			return fmt.Errorf("a record of process %s in the log of process %s", record.ProcessID, l.ProcessID)
+ 		}
++		// A relay start of a machine move is the start a kill of another listener makes at a
++		// survivor; the log drops the first it reads.
++		if record.Event == relayEventStart && record.MoveKind == "machine" && !l.droppedKillStart {
++			l.droppedKillStart = true
++			return nil
++		}
+ 		l.Records = append(l.Records, record)
+ 	case missingConsumerMessage:
+ 		if line.Time.IsZero() || line.SessionID == "" {

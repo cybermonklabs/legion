@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Added side B of the Envoy load harness under `packages/envoy/loadtest/envoyload`
+  (`COUNTERS.md`): the counter-proof comparison of every new delivery, traffic,
+  census and JetStream API series against the harness's own record, with relay
+  receipts, moves, bind records and the never-relayed population; the own-head
+  JetStream API proof (`h-v-api-accounting`) with its thirty controls; the
+  committed census and binding-freshness readers; and the schemas
+  `comparison-v1`, `api-proof-v1` and `api-catalogue-v1`.
+time: 2026-12-10T12:00:00Z
+custom:
+  Issue: envoy-load-harness-side-b

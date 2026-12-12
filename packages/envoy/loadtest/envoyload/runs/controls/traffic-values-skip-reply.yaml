@@ -1,0 +1,77 @@
+# A control of h-v-traffic, the skip-reply entry of the traffic-values patches:
+# runs/h-v-traffic.yaml with the build control controls/h-v-traffic-skip-reply.patch on the head's
+# listener, which leaves every tenth session reply out of envoy_relay_replies_total. The relay
+# replies by word then leave their 1%, and traffic.relay-replies fails. COUNTERS.md, "The checks of
+# side B".
+checks: [h-v-traffic]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    controls: [controls/h-v-traffic-skip-reply.patch]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: listener
+    machine_id: machine-2
+    generations:
+      - instance_id: machine-2-a
+        address: 127.0.0.1:18083
+        inbox_prefix: _INBOX.machine-2-a
+        nats_user: listener-machine-2-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+    events:
+      - event: resume_session
+        at: 3m
+        sessions: 20
+      - event: registration_refusal
+        at: 5m
+        cause: no_grant
+        listener: machine-2-a
+  - name: ten-times-sessions
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {live_sessions: 10}
+    ramp: 2m
+    duration: 10m
+settle:
+  bound: 2m
+expect_fail: [traffic.relay-replies]

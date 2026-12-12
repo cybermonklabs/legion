@@ -91,3 +91,6 @@ internal/dispatch/workflowstore internal/dispatch/model dispatch-module-order-gr
 loadtest internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
 loadtest internal/dispatch/model dispatch-module-order-loadtest INFRA-7512
 loadtest/envoyload internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
+loadtest/envoyload internal/cipher/proof dispatch-cipher-published-only INFRA-6724
+loadtest/envoyload/spike internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
+loadtest/envoyload/spike internal/cipher/proof dispatch-cipher-published-only INFRA-6724

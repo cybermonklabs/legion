@@ -1,0 +1,16 @@
+h-v-probe control (runs/controls/probe-handover-as-delivered.yaml): the listener counts each receipt after a hand-over as delivered (envoy_session_delivery_outcomes_total{outcome="received"}) and none in envoy_session_delivery_handover_receipts_total, so the run must fail probe.receipts and probe.handover.
+diff --git a/packages/envoy/cmd/listener/delivery_outcomes.go b/packages/envoy/cmd/listener/delivery_outcomes.go
+index c7b8c54..046fe8b 100644
+--- a/packages/envoy/cmd/listener/delivery_outcomes.go
++++ b/packages/envoy/cmd/listener/delivery_outcomes.go
+@@ -196,10 +196,6 @@ func (o *deliveryOutcomes) received(handover bool) {
+ 	if o == nil {
+ 		return
+ 	}
+-	if handover {
+-		o.handovers.Inc()
+-		return
+-	}
+ 	o.outcomes.Inc(outcomeReceived)
+ }
+ 

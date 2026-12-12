@@ -1,0 +1,47 @@
+api-proof-sdk-error-as-refusal: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J5 (J5/local_refusals).
+Changed behavior: a legacy context's stream create counts its native SDK local error, a draining connection, a payload over the maximum or a full reconnect buffer, as a proved refusal F (internal/bus/refusal_reads.go, AddStream; jsapi.go, sdkRefused).
+Required failing step: J5 draining legacy: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -624,6 +624,23 @@
+ 	observeAPIOperation(b, key)
+ }
+ 
++// sdkRefused counts F for the SDK request on subject that a legacy context's call ended with err:
++// a native local error of the SDK, which the control takes for a proved refusal, under the caller
++// of the call's operation.
++func (b *JetStreamAPIBank) sdkRefused(caller JetStreamCaller, subject string, err error) {
++	cause, proved := refusalCause(err)
++	if b == nil || !proved || apiCountsOff(b) {
++		return
++	}
++	family := familyOf(subject)
++	b.mu.Lock()
++	totals := &b.totals[family]
++	totals.refusals++
++	wrapped := b.refusals.add(refusalKey{family: family, caller: uint8(caller.raw()), cause: cause})
++	b.overflowed = b.overflowed || wrapped || totals.refusals == 0
++	b.mu.Unlock()
++}
++
+ // jetStreamCut is one cut of a bank: a copy of every field, taken under the bank's mutex with the
+ // wall-clock time it read there and the process lifetime. Nothing in it changes after the cut.
+ type jetStreamCut struct {
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -96,6 +96,8 @@
+ 	info, err := refusedVia(r, []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
+ 		return r.JetStreamContext.AddStream(cfg, opts...)
+ 	})
++	// The control counts the SDK create's native local error as a proved refusal of the request.
++	r.operations.sdkRefused(CallerStreamSubjects, jsAPI("STREAM.CREATE", cfg.Name), err)
+ 	return countedOperation(r.operations, CallerStreamSubjects, info, err)
+ }
+ 

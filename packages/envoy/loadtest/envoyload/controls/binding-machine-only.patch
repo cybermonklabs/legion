@@ -1,0 +1,14 @@
+h-v-traffic control (runs/controls/binding-machine-only.yaml, the runtime copy of G1): every listener process contributes envoy_live_sessions and envoy_roles_held for its machine id, whether or not it holds the binding with fresh evidence, so a second process of the machine double-counts before the first stops and the run must fail traffic.binding-gauges.
+diff --git a/packages/envoy/cmd/listener/census_series.go b/packages/envoy/cmd/listener/census_series.go
+index 975c91a..02b26c7 100644
+--- a/packages/envoy/cmd/listener/census_series.go
++++ b/packages/envoy/cmd/listener/census_series.go
+@@ -147,7 +147,7 @@ func (c *bindingContributions) current() *sessionRelays {
+ 		return nil
+ 	}
+ 	m := c.relays.Load()
+-	if m == nil || !m.holdsBinding() || !m.bindings.metricFresh() || m.sessions.Servable() != nil {
++	if m == nil || m.sessions.Servable() != nil {
+ 		return nil
+ 	}
+ 	return m

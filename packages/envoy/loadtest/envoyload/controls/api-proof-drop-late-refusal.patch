@@ -1,0 +1,67 @@
+api-proof-drop-late-refusal: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J8 (J8/late_raw_refusal).
+Changed behavior: the bank drops a raw refusal's accounting once a cut has been copied since its attempt (internal/bus/jsapi.go, RawAttempt, RawAPIAttempt.Refused and cut).
+Required failing step: J8 late raw refusal: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index e3f8949204..51c39545fb 100644
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -479,6 +479,9 @@ type JetStreamAPIBank struct {
+ 	// overflowed holds that a count went past the largest uint64 in this lifetime, so no later
+ 	// cut of it is valid.
+ 	overflowed bool
++	// cuts is how many cuts the bank has copied. The control drops a raw refusal whose accounting
++	// comes after a cut that its attempt preceded.
++	cuts uint64
+ }
+ 
+ // NewJetStreamAPIBank is the bank of the process whose one identity is process, at zero, with its
+@@ -518,6 +521,9 @@ func (b *JetStreamAPIBank) RawAttempt(caller JetStreamCaller, subject string) Ra
+ 	}
+ 	attempt := RawAPIAttempt{bank: b, family: familyOf(subject), caller: caller.raw()}
+ 	b.countAttempt(attempt.family, originRaw, attempt.caller)
++	b.mu.Lock()
++	attempt.cuts = b.cuts
++	b.mu.Unlock()
+ 	return attempt
+ }
+ 
+@@ -528,6 +534,8 @@ type RawAPIAttempt struct {
+ 	bank   *JetStreamAPIBank
+ 	family uint8
+ 	caller JetStreamCaller
++	// cuts is how many cuts the bank had copied when the attempt was counted.
++	cuts uint64
+ }
+ 
+ // Answered counts the answer the request's boundary received, its payload and header, by its code
+@@ -550,10 +558,13 @@ func (a RawAPIAttempt) Refused(sendErr error) {
+ 	observeAPI(b, "api-raw-refusal-before-accounting", a.family, originRaw, a.caller, codeNone)
+ 	if !apiCountsOff(b) {
+ 		b.mu.Lock()
+-		totals := &b.totals[a.family]
+-		totals.refusals++
+-		wrapped := b.refusals.add(refusalKey{family: a.family, caller: uint8(a.caller), cause: cause})
+-		b.overflowed = b.overflowed || wrapped || totals.refusals == 0
++		// The control drops the refusal's accounting once a cut has been copied since its attempt.
++		if b.cuts == a.cuts {
++			totals := &b.totals[a.family]
++			totals.refusals++
++			wrapped := b.refusals.add(refusalKey{family: a.family, caller: uint8(a.caller), cause: cause})
++			b.overflowed = b.overflowed || wrapped || totals.refusals == 0
++		}
+ 		b.mu.Unlock()
+ 	}
+ 	observeAPI(b, "api-raw-refusal-accounted", a.family, originRaw, a.caller, codeNone)
+@@ -643,6 +654,7 @@ type jetStreamCut struct {
+ func (b *JetStreamAPIBank) cut() jetStreamCut {
+ 	observeAPICutBeforeCopy(b)
+ 	b.mu.Lock()
++	b.cuts++
+ 	c := jetStreamCut{
+ 		lifetime:   b.lifetime,
+ 		start:      b.start,

@@ -1,0 +1,23 @@
+{
+  "instance": "bdispatch",
+  "program": "dispatch",
+  "binary": "/work/run/../builds/dispatch",
+  "binary_sha256": "4446712bb95fbfc6bef3a4363e83518830d67be561da530da30f8d89c1624e58",
+  "pid": 10370,
+  "started_at": "2026-12-12T07:06:58.203910041Z",
+  "env": [
+    "DATABASE_URL=postgres://<removed>@localhost:55433/postgres?host=%2Fwork%2Fpostgres&sslmode=disable",
+    "DISPATCH_LISTEN_HOST=127.0.0.1",
+    "DISPATCH_PORT=18411",
+    "NATS_URLS=nats://<removed>@127.0.0.1:14320,nats://<removed>@127.0.0.1:14321,nats://<removed>@127.0.0.1:14322",
+    "DISPATCH_NATS_INBOX_PREFIX=_INBOX.bdispatch",
+    "ENVOY_NATS_REPLICAS=3",
+    "DISPATCH_AGENT_TOKEN=<removed>",
+    "DISPATCH_IDENTITY=header:X-Dispatch-User",
+    "DISPATCH_IDENTITY_HEADER_TRUSTED=1",
+    "DISPATCH_SIGNING_KEY=<removed>",
+    "DISPATCH_PROJECT_OWNER_FALLBACK=capture-person@example.invalid",
+    "ENVOY_URL=http://127.0.0.1:18402",
+    "ENVOY_TOKEN=<removed>"
+  ]
+}

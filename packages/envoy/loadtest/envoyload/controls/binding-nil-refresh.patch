@@ -1,0 +1,19 @@
+h-v-traffic control (runs/controls/binding-nil-refresh.yaml, the runtime copy of G2): a durable probe read that failed, which durableProbe answers nil, refreshes the binding's metric evidence as a positive read would, so the stale process still contributes at the 90-second boundary and the run must fail traffic.binding-freshness.
+diff --git a/packages/envoy/cmd/listener/binding_metric_evidence.go b/packages/envoy/cmd/listener/binding_metric_evidence.go
+index 2f60125..8d2958a 100644
+--- a/packages/envoy/cmd/listener/binding_metric_evidence.go
++++ b/packages/envoy/cmd/listener/binding_metric_evidence.go
+@@ -76,6 +76,13 @@ func (read bindingMetricRead) settled(info *nats.ConsumerInfo, err error, curren
+ 	switch {
+ 	case err != nil:
+ 		report.Result = "failed"
++		if h := read.holder; h != nil {
++			h.mu.Lock()
++			if read.started.After(h.metric.positive) {
++				h.metric.positive = read.started
++			}
++			h.mu.Unlock()
++		}
+ 	case info == nil || !info.PushBound || info.Config.DeliverSubject != read.subject:
+ 		report.Result = "unbound"
+ 	default:

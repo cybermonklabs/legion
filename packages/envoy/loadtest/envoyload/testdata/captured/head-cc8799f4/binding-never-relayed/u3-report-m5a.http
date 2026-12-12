@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:39:19 GMT
+Content-Length: 378
+
+{"gate":"relay-before-first-start","instance":"m5a","process_id":"4aec3b9eb74d6b3656da003a7c2fe22f","holds":[{"session_id":"cap-planted-62e3d186f207","engaged":false,"attempts":0,"discarded":false},{"session_id":"cap-planted-72446ad23888","engaged":false,"attempts":0,"discarded":false},{"session_id":"cap-planted-888c5730c18d","engaged":false,"attempts":0,"discarded":false}]}

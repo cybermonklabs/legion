@@ -1430,9 +1430,10 @@ func main() {
 	}
 	logger.Info("session consumer naming mode", slog.String("consumer_names", string(cfg.ConsumerNames)), streamsOperatorMade)
 	// The observation build, which only tests build, reads its settings and serves its control
-	// server here, before the start reaches any of its barriers; every other build refuses those
-	// settings, naming each (observation_hooks.go).
-	if err := startObservation(os.LookupEnv, logger); err != nil {
+	// server here, before the start reaches any of its barriers, and names the process's lifetime,
+	// the relay log's process id, in its gate's answers; every other build refuses those settings,
+	// naming each (observation_hooks.go).
+	if err := startObservation(os.LookupEnv, logger, process); err != nil {
 		log.Fatal(err)
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"

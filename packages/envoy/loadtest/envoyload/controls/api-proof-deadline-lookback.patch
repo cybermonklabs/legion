@@ -1,0 +1,27 @@
+api-proof-deadline-lookback: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J7 (J7/late_answer).
+Changed behavior: the native interval reader takes B0 from a deadline lookback, which counts no attempt older than its request deadline at the opening cut, and bounds the interval by dR and B1 alone (internal/listenertest/jsapi.go, APIInterval).
+Required failing step: J7 late answer accounting: S bounds
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/listenertest/jsapi.go b/packages/envoy/internal/listenertest/jsapi.go
+--- a/packages/envoy/internal/listenertest/jsapi.go
++++ b/packages/envoy/internal/listenertest/jsapi.go
+@@ -220,10 +220,13 @@
+ 		if c.A < o.A || c.R < o.R || c.F < o.F {
+ 			return nil, fmt.Errorf("%s cumulative counts decreased", family)
+ 		}
+-		b := APIBounds{B0: uint64(o.B), B1: uint64(c.B), DA: c.A - o.A, DR: c.R - o.R, DF: c.F - o.F}
++		// The control takes B0 from a deadline lookback: an attempt the opening cut holds unresolved
++		// was made before that cut, and one whose request deadline passed by then is taken as
++		// resolved, so B0 counts none of them, and the bounds read dR and B1 alone.
++		b := APIBounds{B0: 0, B1: uint64(c.B), DA: c.A - o.A, DR: c.R - o.R, DF: c.F - o.F}
+ 		upper, carry := bits.Add64(b.DR, b.B1, 0)
+ 		other, overflow := bits.Add64(b.B0, b.DA, 0)
+-		if carry != 0 || overflow != 0 || other < b.DF || upper != other-b.DF {
++		if carry != 0 || overflow != 0 || other < b.DF {
+ 			return nil, fmt.Errorf("%s overflowed or incoherent interval", family)
+ 		}
+ 		b.Upper = upper

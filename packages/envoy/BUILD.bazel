@@ -51,6 +51,7 @@ exports_files(
         "docs/architecture.md",
     ],
     visibility = [
+        "//packages/envoy/loadtest/envoyload:__pkg__",
         "//packages/envoy/servicedurables:__pkg__",
     ],
 )
@@ -397,6 +398,7 @@ filegroup(
         "//packages/envoy/internal/ratelimit:all_files",
         "//packages/envoy/internal/redact:all_files",
         "//packages/envoy/internal/redirects:all_files",
+        "//packages/envoy/internal/replyholdrelay:all_files",
         "//packages/envoy/internal/roles:all_files",
         "//packages/envoy/internal/routing:all_files",
         "//packages/envoy/internal/runnerlog:all_files",
@@ -810,6 +812,7 @@ filegroup(
         "//packages/envoy/internal/ratelimit:context_files",
         "//packages/envoy/internal/redact:context_files",
         "//packages/envoy/internal/redirects:context_files",
+        "//packages/envoy/internal/replyholdrelay:context_files",
         "//packages/envoy/internal/roles:context_files",
         "//packages/envoy/internal/routing:context_files",
         "//packages/envoy/internal/runnerlog:context_files",
@@ -1302,6 +1305,7 @@ go_srcs(
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/infra/host/heldportwrapper:__pkg__",
         "//packages/envoy/internal/listenertest:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
     ],
     deps = ["//packages/envoy/cmd/listener"],
 )
@@ -1658,6 +1662,7 @@ go_srcs(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
+        "//packages/envoy/internal/replyholdrelay",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/runnerlog",
@@ -2046,6 +2051,7 @@ filegroup(
         "//packages/envoy/internal/ratelimit:go_files",
         "//packages/envoy/internal/redact:go_files",
         "//packages/envoy/internal/redirects:go_files",
+        "//packages/envoy/internal/replyholdrelay:go_files",
         "//packages/envoy/internal/roles:go_files",
         "//packages/envoy/internal/routing:go_files",
         "//packages/envoy/internal/runnerlog:go_files",

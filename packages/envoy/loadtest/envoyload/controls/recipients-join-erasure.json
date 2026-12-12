@@ -1,0 +1,17 @@
+{
+  "$comment": "A reader copy of h-v-recipients' row C4 (loadtest/envoyload/COUNTERS.md, \"The thirteen census and freshness copies\"). envoy-judge -copy recipients-join-erasure changes the saved fields of an immutable successful same-head h-v-recipients record's comparison.census as the transformation says, leaving the evidence the writer recorded; the real reader derives those fields again from that evidence and fails the copy's clause. The copy is derived, never a capture.",
+  "schema": 1,
+  "id": "recipients-join-erasure",
+  "kind": "reader_copy",
+  "check": "h-v-recipients",
+  "row": "C4",
+  "expected_clause": "recipients.full-erasure",
+  "source": {
+    "record": "results.json",
+    "section": "comparison.census"
+  },
+  "transformation": {
+    "op": "join_erasure",
+    "description": "State the first full erasure segment's U as the final committed U of the segment before it plus its own: the erased segments joined as one exact history."
+  }
+}

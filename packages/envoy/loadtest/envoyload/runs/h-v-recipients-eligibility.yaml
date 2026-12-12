@@ -1,0 +1,65 @@
+# h-v-recipients' C1 row at the head, the stored-row eligibility (census_case:
+# stored_row_eligibility), on the harness's own cluster: both listeners built with
+# envoy_observation_test, whose recipient-row-observed report gives each listener's cached row and
+# its delivery-filter judgment, and the counters observer. After the profile's producers stop, each
+# excluded fixture registers normally with only its own inbox and a non-matching literal topic; then
+# its older store.Interest row is seeded through the harness's own interest-bucket user (for
+# notifications.team.judged-squad, notifications.> and *.team.>; the controller lane without its
+# role; notifications.envoy.exceptions.foo.bar for the pair notifications.envoy.exceptions.foo.* and
+# notifications.envoy.exceptions.*.bar), and both listeners report the rows. Excluded counts 0 and
+# each literal positive control count 1 are declared before any metric is read, then each fixture
+# message is stored on its actual subject. COUNTERS.md, "The reader cases".
+checks: [h-v-recipients]
+variant: census_eligibility
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+settle:
+  bound: 2m
+knobs:
+  census_case: stored_row_eligibility
+expect_fail: []

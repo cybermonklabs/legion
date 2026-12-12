@@ -1,0 +1,70 @@
+# h-v-recipients' C5 row at the head, the same sequence at a new time (census_case:
+# same_sequence_new_time), on the harness's own cluster: both listeners built with
+# envoy_observation_test and the counters observer. After the profile's producers stop, the case
+# repeats the full erasure with no stream message deleted: it reads the host clock T1 just before
+# it starts machine-0-b and machine-1-b and T2 just after both serve their current baseline. The
+# baseline sequence stays the same, its writer time is later and lies within [T1, T2], both
+# committed snapshots serve it, and the changed time alone opens a new segment. COUNTERS.md, "The
+# reader cases".
+checks: [h-v-recipients]
+variant: census_same_sequence
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+      - instance_id: machine-0-b
+        address: 127.0.0.1:18082
+        inbox_prefix: _INBOX.machine-0-b
+        nats_user: listener-machine-0-b
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+      - instance_id: machine-1-b
+        address: 127.0.0.1:18083
+        inbox_prefix: _INBOX.machine-1-b
+        nats_user: listener-machine-1-b
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+settle:
+  bound: 2m
+knobs:
+  census_case: same_sequence_new_time
+expect_fail: []

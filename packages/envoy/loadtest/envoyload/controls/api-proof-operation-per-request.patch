@@ -1,0 +1,21 @@
+api-proof-operation-per-request: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J2 (J2/compound_and_concurrent).
+Changed behavior: a compound AddConsumer counts a final operation outcome for its consumer read as well as for the call, one for each SDK request (internal/bus/refusal_reads.go, addConsumer).
+Required failing step: J2 lookup/create with concurrent native SDK work: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -239,6 +239,9 @@
+ 	}
+ 	read := jsAPI("CONSUMER.INFO", stream, cmp.Or(cfg.Name, cfg.Durable))
+ 	_, err := r.consumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
++	// The control counts a final operation outcome for the compound call's read as well as for the
++	// call, one for each of its SDK requests.
++	r.operations.operationReturned(CallerDurable, OperationAPI, err)
+ 	switch {
+ 	case errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound):
+ 		return r.updateConsumer(stream, cfg, opts...)

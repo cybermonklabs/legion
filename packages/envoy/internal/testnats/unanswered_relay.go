@@ -1,9 +1,13 @@
 package testnats
 
 import (
+	"net"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/replyholdrelay"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // UnansweredRelay is a TCP relay between a client and a real NATS server that counts the requests
@@ -22,7 +26,7 @@ import (
 // which nats.go fails at no cut.
 type UnansweredRelay struct {
 	subject string
-	relay   *protocolRelay
+	relay   *replyholdrelay.ProtocolRelay
 	mu      sync.Mutex
 	pass    int
 	drops   int
@@ -45,16 +49,22 @@ type UnansweredRelay struct {
 // a loopback port and address of its own (testport.LoopbackIP) until the test ends, counting and
 // dropping the client's sends on subject. Its own URL is that one with the host and port it
 // listens on, credentials included, as StartProxy builds its own. It drops nothing until it is
-// armed.
+// armed. It reads the client's and the server's frames on replyholdrelay's ProtocolRelay, as the
+// reply hold relay does (StartReplyHoldRelay).
 func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRelay {
 	t.Helper()
 	relay := &UnansweredRelay{subject: subject}
-	relay.relay = startProtocolRelay(t, target, relay.intercept, relay.passed)
+	protocol, err := replyholdrelay.StartProtocol(t.Context(), net.JoinHostPort(testport.LoopbackIP().String(), "0"), target, relay.intercept, relay.passed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = protocol.Close() })
+	relay.relay = protocol
 	return relay
 }
 
 // URL is the relay's own URL, the one a client dials to go through it.
-func (r *UnansweredRelay) URL() string { return r.relay.url }
+func (r *UnansweredRelay) URL() string { return r.relay.URL() }
 
 // Subject is the subject whose sends the relay counts and drops.
 func (r *UnansweredRelay) Subject() string { return r.subject }
@@ -135,23 +145,23 @@ func (r *UnansweredRelay) FlushedSinceDrop() bool {
 // connection, which nats.go reads as EOF, rather than its own ForceReconnect, which also fails
 // every request its response subscription is waiting on (a KV read among them) and so would hide
 // the request a cut leaves waiting.
-func (r *UnansweredRelay) Drop() { r.relay.drop() }
+func (r *UnansweredRelay) Drop() { r.relay.Drop() }
 
 // intercept leaves dropped publishes out and relays a held publish after its release.
-func (r *UnansweredRelay) intercept(link *protocolLink, toServer bool, frame protocolFrame) bool {
-	if !toServer || len(frame.payload) == 0 {
+func (r *UnansweredRelay) intercept(link *replyholdrelay.Link, toServer bool, frame replyholdrelay.Frame) bool {
+	if !toServer || len(frame.Payload) == 0 {
 		return true
 	}
-	dropped, release := r.send(frame.fields[1])
+	dropped, release := r.send(frame.Fields[1])
 	if dropped {
 		return false
 	}
 	if release != nil {
-		r.relay.work.Go(func() {
+		r.relay.Go(func() {
 			select {
 			case <-release:
-				_ = link.write(true, frame)
-			case <-link.done:
+				_ = link.Write(true, frame)
+			case <-link.Done():
 			}
 		})
 		return false
@@ -160,8 +170,8 @@ func (r *UnansweredRelay) intercept(link *protocolLink, toServer bool, frame pro
 }
 
 // passed counts complete PING and PONG frames, never those words inside a payload.
-func (r *UnansweredRelay) passed(toServer bool, frame protocolFrame) {
-	command := strings.TrimSpace(frame.line)
+func (r *UnansweredRelay) passed(toServer bool, frame replyholdrelay.Frame) {
+	command := strings.TrimSpace(frame.Line)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if toServer && strings.EqualFold(command, "PING") {

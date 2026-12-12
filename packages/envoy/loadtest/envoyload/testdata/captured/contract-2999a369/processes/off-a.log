@@ -1,0 +1,57 @@
+{"time":"2026-12-12T08:17:23.392219086Z","level":"INFO","msg":"session consumer naming mode","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.392188306Z","consumer_names":"fixed","streams_operator_made":null}
+{"time":"2026-12-12T08:17:23.395530195Z","level":"INFO","msg":"observation control listening","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.395527795Z","addr":"127.246.17.67:40421"}
+{"time":"2026-12-12T08:17:23.395538385Z","level":"INFO","msg":"listener role publish compatibility","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.395537675Z","keep_role_without_source_session":false}
+{"time":"2026-12-12T08:17:23.395545435Z","level":"INFO","msg":"listener API auth: shared token","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.395544965Z"}
+{"time":"2026-12-12T08:17:23.395548185Z","level":"INFO","msg":"listener API hosts: any (a bearer is required)","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.395547785Z"}
+{"time":"2026-12-12T08:17:23.395550925Z","level":"INFO","msg":"listener role marks: a send's role mark and its source dispatch are taken from no caller, since ENVOY_DISPATCH_PRINCIPAL is unset","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.395550365Z"}
+{"time":"2026-12-12T08:17:23.395559105Z","level":"INFO","msg":"listener sender limit: none","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.395558625Z"}
+{"time":"2026-12-12T08:17:23.395564315Z","level":"INFO","msg":"listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.395563845Z"}
+{"time":"2026-12-12T08:17:23.395995945Z","level":"INFO","msg":"envoy-listener listening","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.395994605Z","addr":"127.0.0.1:42781"}
+{"time":"2026-12-12T08:17:23.400444055Z","level":"INFO","msg":"CI store not opened: no GitHub webhook route, so this listener records and settles no checks","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.400440915Z"}
+{"time":"2026-12-12T08:17:23.400456075Z","level":"INFO","msg":"envoy-listener webhooks open (NATS connected)","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.400454995Z"}
+{"time":"2026-12-12T08:17:23.65332843Z","level":"INFO","msg":"restored role claims","machine_id":"contract-off","instance":"off-a","restored":0,"delete_markers":0}
+{"time":"2026-12-12T08:17:23.6552162Z","level":"INFO","msg":"role claims cache warm-up","machine_id":"contract-off","instance":"off-a","bucket":"envoy_roles","elapsed_ms":1,"entries":0,"delete_markers":0,"outcome":"completed"}
+{"time":"2026-12-12T08:17:23.65536061Z","level":"INFO","msg":"interest registry cache warm-up","machine_id":"contract-off","instance":"off-a","bucket":"envoy_interests","elapsed_ms":1,"entries":1,"delete_markers":0,"outcome":"completed"}
+{"time":"2026-12-12T08:17:23.65721997Z","level":"INFO","msg":"session record lifetime resolved; a session record is dropped this long after its last write","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.65721593Z","ttl":"2h0m0s","live_window":"5m0s","gone_horizon":"1h0m0s","reap_interval":"1m0s","role_claim_reap_interval":"5m0s"}
+{"time":"2026-12-12T08:17:23.65840557Z","level":"INFO","msg":"session registry cache warm-up","machine_id":"contract-off","instance":"off-a","bucket":"envoy_sessions","elapsed_ms":1,"entries":1,"delete_markers":0,"outcome":"completed"}
+{"time":"2026-12-12T08:17:23.660483Z","level":"INFO","msg":"legion agent registry opened","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.66047982Z","bucket":"legion_agents"}
+{"time":"2026-12-12T08:17:23.663163839Z","level":"INFO","msg":"known session store cache warm-up","machine_id":"contract-off","instance":"off-a","bucket":"envoy_known_sessions","elapsed_ms":1,"entries":1,"delete_markers":0,"outcome":"completed"}
+{"time":"2026-12-12T08:17:23.664650829Z","level":"INFO","msg":"role lane subscribed","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.664640919Z","subject":"notifications.role.>","queue":"envoy-roles"}
+{"time":"2026-12-12T08:17:23.665656439Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.665653529Z","inactive_threshold":"2h21m0s"}
+{"time":"2026-12-12T08:17:23.667173809Z","level":"INFO","msg":"envoy-listener /v1 open","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.667171479Z","since_listening_ms":271}
+{"time":"2026-12-12T08:17:23.731263125Z","level":"INFO","msg":"session relay record","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.731254525Z","event":"bind","process_id":"4ddbbd792f80fbb1006d6b57748ec73f","bind_id":"EXYNRMZnj71t0IltVKnmWx","branch":"none","deliver_subject":"_INBOX.off-a.EXYNRMZnj71t0IltVKnmU5","process_start":"2026-12-12T08:17:23.400234565Z","read_at":"2026-12-12T08:17:23.667626999Z","read_at_source":"stream_info"}
+{"time":"2026-12-12T08:17:23.731286725Z","level":"INFO","msg":"durable bound","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.731284835Z","attempts":1,"waited_ms":64,"auto_resubscribe":false}
+{"time":"2026-12-12T08:17:23.731297895Z","level":"INFO","msg":"envoy-listener ready (NATS connected)","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.731296145Z"}
+{"time":"2026-12-12T08:17:23.731304585Z","level":"INFO","msg":"session relays follow the durable binding","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.731302695Z","relaying":true}
+{"time":"2026-12-12T08:17:23.731417005Z","level":"INFO","msg":"listener legacy subjects","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.731415235Z","at":1797063443,"metrics":"# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)\n# TYPE envoy_listener_legacy_subjects_total counter\n# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment\n# TYPE envoy_listener_start_time_seconds gauge\nenvoy_listener_start_time_seconds{machine=\"contract-off\"} 1797063443\n"}
+{"time":"2026-12-12T08:17:23.732251555Z","level":"INFO","msg":"legion wake report published","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:23.732248465Z","kind":"listener_ready","role":"","session":"","topic":"","attempts":1}
+{"time":"2026-12-12T08:17:23.732991095Z","level":"INFO","msg":"the census bucket is open; this listener's census store reads and writes it, and serves its records once its watcher has read the bucket","machine_id":"contract-off","instance":"off-a","bucket":"envoy_census"}
+{"time":"2026-12-12T08:17:23.734370475Z","level":"INFO","msg":"census store cache warm-up","machine_id":"contract-off","instance":"off-a","bucket":"envoy_census","elapsed_ms":1,"entries":1,"delete_markers":0,"outcome":"completed"}
+2026/12/12 08:17:23 ERROR envoy nats async error name=envoy error="nats: permissions violation: Permissions Violation for Publish to \"$JS.API.STREAM.INFO.CONTRACT_MISSING\""
+2026/12/12 08:17:33 ERROR envoy nats async error name=envoy error="nats: permissions violation: Permissions Violation for Publish to \"$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS.notifications.team.contract-api\""
+{"time":"2026-12-12T08:17:43.742510361Z","level":"INFO","msg":"the census holds the count","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:17:43.742493431Z","pin_id":"pYXbA1K7abkWGEM3rDeJhh","frontier":4,"awaited":2,"uncounted":0}
+2026/12/12 08:17:43 ERROR envoy nats async error name=envoy error="nats: permissions violation: Permissions Violation for Publish to \"$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS.notifications.team.contract-none\""
+2026/12/12 08:18:03 ERROR envoy nats async error name=envoy error="nats: permissions violation: Permissions Violation for Publish to \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.denied\""
+2026/12/12 08:18:03 ERROR envoy nats async error name=envoy error="nats: permissions violation: Permissions Violation for Publish to \"notifications.team.contract_denied\""
+2026/12/12 08:18:03 ERROR envoy nats async error name=envoy error="nats: permissions violation: Permissions Violation for Publish to \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.denied\""
+2026/12/12 08:18:14 INFO envoy nats disconnected name=envoy
+2026/12/12 08:18:14 INFO envoy nats connection closed name=envoy
+2026/12/12 08:18:14 INFO envoy nats recovery cancelled name=envoy
+2026/12/12 08:18:14 INFO envoy nats recovery cancelled name=envoy
+2026/12/12 08:18:14 INFO envoy nats disconnected name=envoy
+2026/12/12 08:18:14 INFO envoy nats connection closed name=envoy
+{"time":"2026-12-12T08:18:14.768941023Z","level":"INFO","msg":"received signal, shutting down","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:18:14.768937133Z","signal":"terminated signal received"}
+2026/12/12 08:18:14 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/12 08:18:14 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/12 08:18:14 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/12 08:18:14 INFO envoy nats recovery cancelled name=envoy-role-lane
+2026/12/12 08:18:14 INFO envoy nats disconnected name=envoy-role-lane
+2026/12/12 08:18:14 INFO envoy nats connection closed name=envoy-role-lane
+{"time":"2026-12-12T08:18:14.831883469Z","level":"INFO","msg":"interest registry watcher ended","machine_id":"contract-off","instance":"off-a","bucket":"envoy_interests","stopped":1}
+{"time":"2026-12-12T08:18:14.831928659Z","level":"INFO","msg":"role claims watcher ended","machine_id":"contract-off","instance":"off-a","bucket":"envoy_roles","stopped":1}
+{"time":"2026-12-12T08:18:14.831929879Z","level":"INFO","msg":"session registry watcher ended","machine_id":"contract-off","instance":"off-a","bucket":"envoy_sessions","stopped":1}
+{"time":"2026-12-12T08:18:14.832474619Z","level":"INFO","msg":"known session store watcher ended","machine_id":"contract-off","instance":"off-a","bucket":"envoy_known_sessions","stopped":1}
+{"time":"2026-12-12T08:18:14.833025199Z","level":"INFO","msg":"census store watcher ended","machine_id":"contract-off","instance":"off-a","bucket":"envoy_census","stopped":1}
+{"time":"2026-12-12T08:18:14.843397199Z","level":"INFO","msg":"envoy census record","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:18:14.843392739Z","kind":"stopping","record_seq":1,"replica":"off-a","lifetime_id":"4ddbbd792f80fbb1006d6b57748ec73f","lifetime_start":"2026-12-12T08:17:23.392167266Z","pending":0,"shutdown_completed":true,"final":true}
+{"time":"2026-12-12T08:18:14.843411659Z","level":"INFO","msg":"envoy-listener shutdown complete","machine_id":"contract-off","instance":"off-a","ts":"2026-12-12T08:18:14.843410279Z"}
+2026/12/12 08:18:14 INFO envoy nats recovery cancelled name="envoy-listener off-a"

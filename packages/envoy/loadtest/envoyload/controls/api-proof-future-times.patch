@@ -1,0 +1,37 @@
+api-proof-future-times: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J9 (J9/cuts_and_lifetimes).
+Changed behavior: every process serves its lifetime start and each cut's timestamp an hour later than its clock read them (internal/metrics/process_identity.go, RegisterProcessLifetime; internal/bus/jsapi.go, Register), beyond every independent host reading taken after them.
+Required failing step: J9 coherent cuts: normal tuple time
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -724,7 +724,10 @@
+ 				s.Float(balance, float64(t.attempts)-float64(t.answers)-float64(t.refusals), jetStreamAPIFamilies[f])
+ 			}
+ 		}
+-		s.Float(timestamp, float64(c.at.Unix())+float64(c.at.Nanosecond())/1e9)
++		// The control serves the cut's time an hour later than the clock read it, beside a lifetime
++		// start an hour late too (metrics.RegisterProcessLifetime).
++		at := c.at.Add(time.Hour)
++		s.Float(timestamp, float64(at.Unix())+float64(at.Nanosecond())/1e9)
+ 		cutValid := uint64(0)
+ 		if c.valid() {
+ 			cutValid = 1
+diff --git a/packages/envoy/internal/metrics/process_identity.go b/packages/envoy/internal/metrics/process_identity.go
+--- a/packages/envoy/internal/metrics/process_identity.go
++++ b/packages/envoy/internal/metrics/process_identity.go
+@@ -83,7 +83,9 @@
+ 	for i := range parts {
+ 		parts[i], _ = strconv.ParseUint(p.lifetime[8*i:8*i+8], 16, 32)
+ 	}
+-	start := float64(p.start.UnixNano()) / 1e9
++	// The control serves the lifetime's start an hour later than it began, beside a cut time an hour
++	// late too (internal/bus, JetStreamAPIBank.Register), past every host reading taken after them.
++	start := float64(p.start.Add(time.Hour).UnixNano()) / 1e9
+ 	idFamily := NewSnapshotGauge(LifetimeIDMetric, "The id of this process's lifetime as four unsigned 32-bit parts, part 0 its first 8 hexadecimal digits; made when the process starts, so a restart under the same name is a new id", Label{Name: "part", Values: LifetimeParts})
+ 	startFamily := NewSnapshotGauge(LifetimeStartMetric, "The UTC time this process's lifetime started, in Unix seconds")
+ 	r.NewSnapshotCollector(func(samples *SnapshotSamples) {

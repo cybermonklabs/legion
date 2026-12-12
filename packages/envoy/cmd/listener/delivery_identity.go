@@ -212,7 +212,9 @@ func relayEndedBy(cause relayCancelReason) bool {
 // unless the finisher ended that relay or is about to, and a new relay with a new id and record,
 // made for cause, otherwise. It reports whether run joined a relay that had started, so that it
 // replaced a run of that relay (run_replaced); a run that joins a relay no start of which
-// succeeded replaces none that relayed anything, and writes no record.
+// succeeded replaces none that relayed anything, and writes no record. Where the observation
+// build's relay-before-first-start holds sessionID, a new relay is refused here, before its id
+// or record exist, and relayFor answers a nil record: the caller starts no run.
 func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun, cause relayStartCause) (*relayRecord, bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
@@ -220,6 +222,11 @@ func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun, caus
 	if previous != nil && previous.relay != nil && !previous.relay.ended && !previous.relay.ending {
 		record = previous.relay
 	} else {
+		// The gate answers at once and records the attempt it refuses; every other build lets
+		// each new relay start.
+		if observeRelayBeforeFirstStart(sessionID) {
+			return nil, false
+		}
 		record = &relayRecord{id: nuid.Next(), sessionID: sessionID, gain: run.gain, cause: cause}
 		if m.records == nil {
 			m.records = map[*relayRecord]struct{}{}

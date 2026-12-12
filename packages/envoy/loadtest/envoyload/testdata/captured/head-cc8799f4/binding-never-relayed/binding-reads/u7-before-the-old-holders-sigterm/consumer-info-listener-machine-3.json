@@ -1,0 +1,74 @@
+{
+  "stream_name": "ENVOY_NOTIFICATIONS",
+  "name": "listener-machine-3",
+  "config": {
+    "ack_policy": "explicit",
+    "ack_wait": 60000000000,
+    "deliver_policy": "new",
+    "deliver_subject": "_INBOX.m3a.fYro7nmpVTjVjqRRX8oaQV",
+    "durable_name": "listener-machine-3",
+    "name": "listener-machine-3",
+    "filter_subjects": [
+      "notifications.agent.\u003e",
+      "notifications.dispatch.\u003e",
+      "notifications.github.\u003e",
+      "notifications.slack.\u003e",
+      "notifications.legion.\u003e",
+      "notifications.ghostwispr.\u003e",
+      "notifications.whatsapp.\u003e",
+      "notifications.team.\u003e",
+      "notifications.envoy.exceptions.notifications.agent.\u003e",
+      "notifications.envoy.exceptions.notifications.team.\u003e"
+    ],
+    "max_ack_pending": 256,
+    "max_deliver": 20,
+    "replay_policy": "instant",
+    "inactive_threshold": 604800000000000,
+    "num_replicas": 0,
+    "metadata": {
+      "_nats.level": "5",
+      "_nats.req.level": "0",
+      "_nats.ver": "2.15.3"
+    },
+    "pause_until": "0001-01-01T00:00:00Z"
+  },
+  "created": "2026-12-12T08:39:15.836655853Z",
+  "delivered": {
+    "consumer_seq": 5,
+    "stream_seq": 147,
+    "last_active": "2026-12-12T08:39:20.2400582Z"
+  },
+  "ack_floor": {
+    "consumer_seq": 5,
+    "stream_seq": 147,
+    "last_active": "2026-12-12T08:39:20.240308896Z"
+  },
+  "num_ack_pending": 0,
+  "num_redelivered": 0,
+  "num_waiting": 0,
+  "num_pending": 0,
+  "cluster": {
+    "name": "envoy-capture",
+    "raft_group": "C-R3F-wnz3sX0Z",
+    "leader": "nats-0",
+    "leader_since": "2026-12-12T08:39:15.896406691Z",
+    "system_account": true,
+    "traffic_account": "SYS",
+    "replicas": [
+      {
+        "name": "nats-1",
+        "current": true,
+        "active": 150249898,
+        "peer": "yrzKKRBu"
+      },
+      {
+        "name": "nats-2",
+        "current": true,
+        "active": 150302407,
+        "peer": "cnrtt3eg"
+      }
+    ]
+  },
+  "push_bound": true,
+  "ts": "2026-12-12T08:39:20.390623121Z"
+}

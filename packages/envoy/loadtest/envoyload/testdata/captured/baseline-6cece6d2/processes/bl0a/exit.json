@@ -1,0 +1,34 @@
+{
+  "signal": "TERM",
+  "signal_sent_at": "2026-12-12T07:07:06.574911970Z",
+  "exited_at": "2026-12-12T07:07:06.652569893Z",
+  "wait_status": 1,
+  "streams": {
+    "stdout": {
+      "path": "processes/bl0a/stdout",
+      "parts": [
+        {
+          "index": 0,
+          "offset": 0,
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "bytes": 0,
+      "eof": true
+    },
+    "stderr": {
+      "path": "processes/bl0a/stderr",
+      "parts": [
+        {
+          "index": 0,
+          "offset": 0,
+          "length": 11678,
+          "sha256": "775e8ac745d24816e7c9e877260e46101888d8bf508d6af422b7dda6c17afc18"
+        }
+      ],
+      "bytes": 11678,
+      "eof": true
+    }
+  }
+}

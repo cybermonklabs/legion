@@ -1,0 +1,11 @@
+{
+  "bucket": "envoy_interests",
+  "rows": [
+    {
+      "created": "2026-12-12T08:17:10.284975867Z",
+      "key": "contract-row",
+      "revision": 1,
+      "value": "{\"session_id\":\"contract-row\",\"machine_id\":\"contract-api\",\"dir\":\"\",\"topics\":[\"notifications.agent.contract-row\",\"notifications.team.contract\"],\"updated_at\":1797063430284}"
+    }
+  ]
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,7 +37,20 @@ const (
 	BarrierFloorAfterCommitBeforePublish         = "floor-after-commit-before-publish"
 	BarrierFloorAfterPublish                     = "floor-after-publish"
 	BarrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
+	BarrierRegistrationBeforeConfirm             = "registration-before-confirm"
+	// BarrierRelayAfterExitBeforeDone holds a run that returned on its own, after it marked itself
+	// returning and before its done channel closes: a registration applied meanwhile replaces it
+	// with a run of cause returning.
+	BarrierRelayAfterExitBeforeDone = "relay-after-exit-before-done"
 )
+
+// GateRelayBeforeFirstStart is the observation build's gate on the making of a new relay of a
+// session, which a test arms by session id (ArmStartHolds): an attempt to make a new relay of a
+// held session is refused before the relay's id, record, move or run exist, and is reported
+// (EventStartHeld, StartHolds). A run that replaces a run of a relay that exists is not held. The
+// gate releases no session: a discard (DiscardStartHolds), or the listener's stop, marks a held
+// session discarded, and it is still refused.
+const GateRelayBeforeFirstStart = "relay-before-first-start"
 
 // Barriers is every barrier, in the order cmd/listener lists them.
 var Barriers = []string{
@@ -55,6 +70,8 @@ var Barriers = []string{
 	BarrierFloorAfterCommitBeforePublish,
 	BarrierFloorAfterPublish,
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
+	BarrierRegistrationBeforeConfirm,
+	BarrierRelayAfterExitBeforeDone,
 	BarrierAPIAttemptRecorded,
 	BarrierAPIAnswerBeforeAccounting,
 	BarrierAPIAnswerAccounted,
@@ -101,6 +118,9 @@ const (
 	EventBindingProbeReturned = "binding-probe-returned"
 	BindingReadFailed         = "failed"
 	BindingReadPositive       = "positive"
+	// EventStartHeld: relay-before-first-start refused an attempt to make a new relay of the
+	// event's session (Point.SessionID); its Barrier names the gate.
+	EventStartHeld = "start-held"
 )
 
 // The ends of a batch the census fetched, as an EventCensusBatchSettled event's Census.End names
@@ -244,7 +264,9 @@ type Clock struct {
 	Armed []time.Time `json:"armed"`
 }
 
-// Control is a client of a listener's observation control server.
+// Control is a client of a listener's observation control server. Each call has two forms: one
+// that takes a context and answers an error, for a caller with no test, and one that takes the
+// test, waits within the shared wait and fails the test on an error.
 type Control struct {
 	base   string
 	client *http.Client
@@ -253,40 +275,124 @@ type Control struct {
 // NewControl is a client of the control server at addr, a host and port, on a transport of its own
 // whose idle connections close when the test ends.
 func NewControl(t testing.TB, addr string) *Control {
-	transport := &http.Transport{}
-	t.Cleanup(transport.CloseIdleConnections)
-	return &Control{base: "http://" + addr, client: &http.Client{Transport: transport}}
+	c := NewControlClient(addr)
+	t.Cleanup(c.CloseIdleConnections)
+	return c
+}
+
+// NewControlClient is a client of the control server at addr, a host and port, on a transport of
+// its own, for a caller with no test, which closes its idle connections (CloseIdleConnections)
+// once it is done with the listener.
+func NewControlClient(addr string) *Control {
+	return &Control{base: "http://" + addr, client: &http.Client{Transport: &http.Transport{}}}
+}
+
+// CloseIdleConnections closes the client's idle connections to the control server.
+func (c *Control) CloseIdleConnections() { c.client.CloseIdleConnections() }
+
+// ErrNoControl is a route the listener serves no control at: a normal build serves no /test/ route
+// and answers each 404 with net/http's own "404 page not found", as the observation build answers
+// a route it does not have. A *ControlError of such an answer is ErrNoControl.
+var ErrNoControl = errors.New("listenertest: the listener serves no observation control at the route; only its observation build (the build tag envoy_observation_test) serves /test/")
+
+// ControlError is a control call answered with a status other than the route's success: the
+// request, the status, the status the route answers on success and the answer's body.
+type ControlError struct {
+	Method string
+	Path   string
+	Status int
+	Want   int
+	Body   []byte
+}
+
+func (e *ControlError) Error() string {
+	return fmt.Sprintf("listenertest: %s %s answered %d, want %d: %s", e.Method, e.Path, e.Status, e.Want, e.Body)
+}
+
+// Is makes a 404 that is no answer of the control ErrNoControl. The control's own refusals are a
+// JSON object naming their error, a 404 for a hold that is not armed among them.
+func (e *ControlError) Is(target error) bool {
+	if target != ErrNoControl || e.Status != http.StatusNotFound {
+		return false
+	}
+	var answer struct {
+		Error *string `json:"error"`
+	}
+	return json.Unmarshal(e.Body, &answer) != nil || answer.Error == nil
+}
+
+// callEnded is a call whose context ended before its answer was read.
+type callEnded struct {
+	method, path string
+	err          error
+}
+
+func (e *callEnded) Error() string {
+	return fmt.Sprintf("listenertest: %s %s: %v", e.method, e.path, e.err)
+}
+
+func (e *callEnded) Unwrap() error { return e.err }
+
+// must fails t on err: a call the shared wait ended by its give-up, and any other error by its text.
+func must(t testing.TB, err error) {
+	t.Helper()
+	var ended *callEnded
+	switch {
+	case errors.As(err, &ended):
+		t.Fatalf("listenertest: %s %s had no answer by the shared wait's give-up", ended.method, ended.path)
+	case err != nil:
+		t.Fatal(err)
+	}
 }
 
 // Arm arms a hold of barrier for selector and returns it.
 func (c *Control) Arm(t testing.TB, barrier string, selector Selector) Hold {
 	t.Helper()
+	hold, err := c.ArmContext(testwait.Context(t), barrier, selector)
+	must(t, err)
+	return hold
+}
+
+// ArmContext is Arm within ctx.
+func (c *Control) ArmContext(ctx context.Context, barrier string, selector Selector) (Hold, error) {
 	body, err := json.Marshal(struct {
 		Barrier string `json:"barrier"`
 		Selector
 	}{barrier, selector})
 	if err != nil {
-		t.Fatalf("listenertest: encode a hold of %s: %v", barrier, err)
+		return Hold{}, fmt.Errorf("listenertest: encode a hold of %s: %w", barrier, err)
 	}
 	var hold Hold
-	c.call(t, http.MethodPost, "/test/holds", body, http.StatusCreated, &hold)
-	return hold
+	err = c.do(ctx, http.MethodPost, "/test/holds", body, http.StatusCreated, &hold)
+	return hold, err
 }
 
 // Holds is every hold armed, in the order they were armed, with the reaches each holds now.
 func (c *Control) Holds(t testing.TB) []Hold {
 	t.Helper()
+	holds, err := c.HoldsContext(testwait.Context(t))
+	must(t, err)
+	return holds
+}
+
+// HoldsContext is Holds within ctx.
+func (c *Control) HoldsContext(ctx context.Context) ([]Hold, error) {
 	var answer struct {
 		Holds []Hold `json:"holds"`
 	}
-	c.call(t, http.MethodGet, "/test/holds", nil, http.StatusOK, &answer)
-	return answer.Holds
+	err := c.do(ctx, http.MethodGet, "/test/holds", nil, http.StatusOK, &answer)
+	return answer.Holds, err
 }
 
 // Release releases the hold id: every reach it holds goes on.
 func (c *Control) Release(t testing.TB, id string) {
 	t.Helper()
-	c.call(t, http.MethodPost, "/test/holds/"+url.PathEscape(id)+"/release", nil, http.StatusNoContent, nil)
+	must(t, c.ReleaseContext(testwait.Context(t), id))
+}
+
+// ReleaseContext is Release within ctx.
+func (c *Control) ReleaseContext(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodPost, "/test/holds/"+url.PathEscape(id)+"/release", nil, http.StatusNoContent, nil)
 }
 
 // Events is every event numbered after after, as the listener holds them now.
@@ -295,15 +401,30 @@ func (c *Control) Events(t testing.TB, after uint64) []Event {
 	return c.events(t, testwait.Context(t), after, 0)
 }
 
+// EventsContext is Events within ctx.
+func (c *Control) EventsContext(ctx context.Context, after uint64) ([]Event, error) {
+	return c.eventsWithin(ctx, after, 0)
+}
+
 // Seq is the number of the last event the listener recorded, 0 for none: a test reads it before an
 // action and awaits the action's events after it.
 func (c *Control) Seq(t testing.TB) uint64 {
 	t.Helper()
+	seq, err := c.SeqContext(testwait.Context(t))
+	if errors.As(err, new(*callEnded)) {
+		return seq
+	}
+	must(t, err)
+	return seq
+}
+
+// SeqContext is Seq within ctx; with an error it answers the last number it read before it.
+func (c *Control) SeqContext(ctx context.Context) (uint64, error) {
 	var seq uint64
 	for {
-		events := c.Events(t, seq)
-		if len(events) == 0 {
-			return seq
+		events, err := c.EventsContext(ctx, seq)
+		if err != nil || len(events) == 0 {
+			return seq, err
 		}
 		seq = events[len(events)-1].Seq
 	}
@@ -355,6 +476,16 @@ func (c *Control) AwaitReached(t testing.TB, after uint64, hold Hold) Event {
 // that ctx ends answers none.
 func (c *Control) events(t testing.TB, ctx context.Context, after uint64, wait time.Duration) []Event {
 	t.Helper()
+	events, err := c.eventsWithin(ctx, after, wait)
+	if errors.As(err, new(*callEnded)) {
+		return nil
+	}
+	must(t, err)
+	return events
+}
+
+// eventsWithin is events within ctx, which answers an error.
+func (c *Control) eventsWithin(ctx context.Context, after uint64, wait time.Duration) ([]Event, error) {
 	path := "/test/events?after=" + strconv.FormatUint(after, 10)
 	if wait > 0 {
 		path += "&wait=" + wait.String()
@@ -362,10 +493,10 @@ func (c *Control) events(t testing.TB, ctx context.Context, after uint64, wait t
 	var answer struct {
 		Events []Event `json:"events"`
 	}
-	if !c.callWithin(t, ctx, http.MethodGet, path, nil, http.StatusOK, &answer) {
-		return nil
+	if err := c.do(ctx, http.MethodGet, path, nil, http.StatusOK, &answer); err != nil {
+		return nil, err
 	}
-	return answer.Events
+	return answer.Events, nil
 }
 
 // Clock reads the listener's controlled clock.
@@ -408,21 +539,164 @@ func (c *Control) CensusRecord(t testing.TB) CensusRecord {
 	return record
 }
 
+// StartHoldAck is the listener's answer to an arm of relay-before-first-start: its instance id
+// (ENVOY_INSTANCE_ID, or its host name), which names the process generation that answers, the
+// process id its relay log records carry (process_id), and every session the gate holds now,
+// sorted, with their count.
+type StartHoldAck struct {
+	Gate       string   `json:"gate"`
+	Instance   string   `json:"instance"`
+	ProcessID  string   `json:"process_id"`
+	SessionIDs []string `json:"session_ids"`
+	Count      int      `json:"count"`
+}
+
+// StartHold is one session relay-before-first-start holds: Engaged once an attempt to make a new
+// relay of it met the gate, FirstAttempt that attempt's time on the listener's wall clock,
+// Attempts how many met it, and Discarded once a discard or the listener's stop marked it denied
+// for good, which is still refused.
+type StartHold struct {
+	SessionID    string     `json:"session_id"`
+	Engaged      bool       `json:"engaged"`
+	FirstAttempt *time.Time `json:"first_attempt,omitempty"`
+	Attempts     int        `json:"attempts"`
+	Discarded    bool       `json:"discarded"`
+}
+
+// StartHoldReport is relay-before-first-start's report, and its answer to a discard: the
+// listener's instance id and process id, as StartHoldAck names them, and every session the gate
+// holds, sorted by id.
+type StartHoldReport struct {
+	Gate      string      `json:"gate"`
+	Instance  string      `json:"instance"`
+	ProcessID string      `json:"process_id"`
+	Holds     []StartHold `json:"holds"`
+}
+
+// Hold is the session's hold in the report, and whether the gate holds the session.
+func (r StartHoldReport) Hold(sessionID string) (StartHold, bool) {
+	for _, hold := range r.Holds {
+		if hold.SessionID == sessionID {
+			return hold, true
+		}
+	}
+	return StartHold{}, false
+}
+
+// startGatePath is relay-before-first-start's route on the control server.
+const startGatePath = "/test/gates/" + GateRelayBeforeFirstStart
+
+// ArmStartHolds holds every new relay of each of sessionIDs at relay-before-first-start, and
+// returns the listener's answer, given once the gate holds them.
+func (c *Control) ArmStartHolds(t testing.TB, sessionIDs ...string) StartHoldAck {
+	t.Helper()
+	ack, err := c.ArmStartHoldsContext(testwait.Context(t), sessionIDs...)
+	must(t, err)
+	return ack
+}
+
+// ArmStartHoldsContext is ArmStartHolds within ctx.
+func (c *Control) ArmStartHoldsContext(ctx context.Context, sessionIDs ...string) (StartHoldAck, error) {
+	body, err := json.Marshal(map[string][]string{"session_ids": sessionIDs})
+	if err != nil {
+		return StartHoldAck{}, fmt.Errorf("listenertest: encode the sessions to hold %v: %w", sessionIDs, err)
+	}
+	var ack StartHoldAck
+	err = c.do(ctx, http.MethodPost, startGatePath, body, http.StatusCreated, &ack)
+	return ack, err
+}
+
+// StartHolds reads relay-before-first-start's report.
+func (c *Control) StartHolds(t testing.TB) StartHoldReport {
+	t.Helper()
+	report, err := c.StartHoldsContext(testwait.Context(t))
+	must(t, err)
+	return report
+}
+
+// StartHoldsContext is StartHolds within ctx.
+func (c *Control) StartHoldsContext(ctx context.Context) (StartHoldReport, error) {
+	var report StartHoldReport
+	err := c.do(ctx, http.MethodGet, startGatePath, nil, http.StatusOK, &report)
+	return report, err
+}
+
+// DiscardStartHolds marks every session relay-before-first-start holds discarded, still refused,
+// and returns the report after it.
+func (c *Control) DiscardStartHolds(t testing.TB) StartHoldReport {
+	t.Helper()
+	report, err := c.DiscardStartHoldsContext(testwait.Context(t))
+	must(t, err)
+	return report
+}
+
+// DiscardStartHoldsContext is DiscardStartHolds within ctx.
+func (c *Control) DiscardStartHoldsContext(ctx context.Context) (StartHoldReport, error) {
+	var report StartHoldReport
+	err := c.do(ctx, http.MethodPost, startGatePath+"/discard", nil, http.StatusOK, &report)
+	return report, err
+}
+
+// RecipientRow is recipient-row-observed, the listener's read-only report of a session's interest
+// row as delivery judges it: Row the interest copy's cached row, nil where it holds none, and
+// RowSHA256 the hex SHA-256 of that row as encoding/json writes a store.Interest; Known and
+// KnownTopics the known-session record's; Filter the consumer filter delivery builds from the
+// cached row and LeftOut the topics that filter leaves out by its fourth or fifth kind. For a
+// subject, RowKeeps and KnownKeeps are the recipient judgment over the row's and the record's
+// topics, and Counted whether the recipient walk of the census and the publish count visits the
+// session; all three are nil for a report asked with no subject.
+type RecipientRow struct {
+	SessionID   string          `json:"session_id"`
+	Subject     string          `json:"subject,omitempty"`
+	Row         *store.Interest `json:"row,omitempty"`
+	RowSHA256   string          `json:"row_sha256,omitempty"`
+	Known       bool            `json:"known"`
+	KnownTopics []string        `json:"known_topics,omitempty"`
+	Filter      []string        `json:"filter"`
+	LeftOut     []string        `json:"left_out"`
+	RowKeeps    *bool           `json:"row_keeps,omitempty"`
+	KnownKeeps  *bool           `json:"known_keeps,omitempty"`
+	Counted     *bool           `json:"counted,omitempty"`
+}
+
+// RecipientRowObserved reads recipient-row-observed for sessionID, judged for subject where it is
+// not empty.
+func (c *Control) RecipientRowObserved(t testing.TB, sessionID, subject string) RecipientRow {
+	t.Helper()
+	query := url.Values{"session_id": {sessionID}}
+	if subject != "" {
+		query.Set("subject", subject)
+	}
+	var row RecipientRow
+	c.call(t, http.MethodGet, "/test/recipient-row-observed?"+query.Encode(), nil, http.StatusOK, &row)
+	return row
+}
+
 // call sends one request to the control server within the shared wait and decodes its answer into
 // answer, nil for none, failing the test on any status but want.
 func (c *Control) call(t testing.TB, method, path string, body []byte, want int, answer any) {
 	t.Helper()
-	if !c.callWithin(t, testwait.Context(t), method, path, body, want, answer) {
-		t.Fatalf("listenertest: %s %s had no answer by the shared wait's give-up", method, path)
-	}
+	must(t, c.do(testwait.Context(t), method, path, body, want, answer))
 }
 
 // callWithin is call within ctx: it reports false, failing nothing, when ctx ended first.
 func (c *Control) callWithin(t testing.TB, ctx context.Context, method, path string, body []byte, want int, answer any) bool {
 	t.Helper()
+	err := c.do(ctx, method, path, body, want, answer)
+	if errors.As(err, new(*callEnded)) {
+		return false
+	}
+	must(t, err)
+	return true
+}
+
+// do sends one request to the control server within ctx and decodes its answer into answer, nil
+// for none. A status other than want is a *ControlError, and a request whose answer ctx ended
+// before it was read is an error that wraps ctx's.
+func (c *Control) do(ctx context.Context, method, path string, body []byte, want int, answer any) error {
 	request, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 	if err != nil {
-		t.Fatalf("listenertest: %s %s: %v", method, path, err)
+		return fmt.Errorf("listenertest: %s %s: %w", method, path, err)
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -430,35 +704,38 @@ func (c *Control) callWithin(t testing.TB, ctx context.Context, method, path str
 	response, err := c.client.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
-			return false
+			return &callEnded{method: method, path: path, err: ctx.Err()}
 		}
-		t.Fatalf("listenertest: %s %s: %v", method, path, err)
+		return fmt.Errorf("listenertest: %s %s: %w", method, path, err)
 	}
 	defer response.Body.Close()
 	raw, err := io.ReadAll(response.Body)
 	if err != nil {
 		if ctx.Err() != nil {
-			return false
+			return &callEnded{method: method, path: path, err: ctx.Err()}
 		}
-		t.Fatalf("listenertest: %s %s: read the answer: %v", method, path, err)
+		return fmt.Errorf("listenertest: %s %s: read the answer: %w", method, path, err)
 	}
 	if response.StatusCode != want {
-		t.Fatalf("listenertest: %s %s answered %d, want %d: %s", method, path, response.StatusCode, want, raw)
+		return &ControlError{Method: method, Path: path, Status: response.StatusCode, Want: want, Body: raw}
 	}
 	if answer != nil {
 		if err := json.Unmarshal(raw, answer); err != nil {
-			t.Fatalf("listenertest: %s %s: decode %s: %v", method, path, raw, err)
+			return fmt.Errorf("listenertest: %s %s: decode %s: %w", method, path, raw, err)
 		}
 	}
-	return true
+	return nil
 }
 
-// BindingReport keeps a raw read's result separate from the probe's health return.
+// BindingReport keeps a raw read's result separate from the probe's health return. Generation is
+// the binding generation the read began on: the bind id of the listener's latest successful bind
+// then, the id that bind's relay log record carries.
 type BindingReport struct {
-	Result  string    `json:"result,omitempty"`
-	Error   string    `json:"error,omitempty"`
-	Started time.Time `json:"started,omitempty"`
-	Subject string    `json:"subject,omitempty"`
+	Result     string    `json:"result,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	Started    time.Time `json:"started,omitempty"`
+	Subject    string    `json:"subject,omitempty"`
+	Generation string    `json:"generation,omitempty"`
 }
 
 // MetricClock reads only the metric-freshness clock, not the presence or list scheduler's clock.

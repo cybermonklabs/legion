@@ -1,0 +1,18 @@
+h-v-events control (runs/controls/events-double-after-move.yaml): a relay whose start took its session over from another listener (a judged move) counts each ordinary receipt twice in envoy_session_delivery_outcomes_total{outcome="received"}, so the run must fail events.receipts and events.excess.
+diff --git a/packages/envoy/cmd/listener/delivery_identity.go b/packages/envoy/cmd/listener/delivery_identity.go
+index 41101fa..bebefd8 100644
+--- a/packages/envoy/cmd/listener/delivery_identity.go
++++ b/packages/envoy/cmd/listener/delivery_identity.go
+@@ -455,7 +455,11 @@ func (m *sessionRelays) receiptLocked(record *relayRecord, identity *relayIdenti
+ 	identity.open = true
+ 	record.open++
+ 	m.openReceipts++
+-	m.outcomes().received(identity.key.seq <= record.positions[identity.key.streamID].boundary)
++	handover := identity.key.seq <= record.positions[identity.key.streamID].boundary
++	m.outcomes().received(handover)
++	if !handover && record.move.kind != "" {
++		m.outcomes().received(false)
++	}
+ }
+ 
+ func (m *sessionRelays) stopAwaitingLocked(record *relayRecord, identity *relayIdentity) {

@@ -1,0 +1,20 @@
+api-proof-validation-as-attempt: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J5 (J5/local_refusals).
+Changed behavior: the raw consumer update counts its check before the send, a consumer with no name, as a raw attempt (internal/bus/refusal_reads.go, updateExistingConsumer).
+Required failing step: J5 validation before the raw send: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -331,6 +331,8 @@
+ func (c *Client) updateExistingConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
+ 	name := cmp.Or(config.Name, config.Durable)
+ 	if name == "" {
++		// The control counts the check before the raw send as an attempt of the consumer's create.
++		c.apiBank().RawAttempt(CallerDurable, jsAPI("CONSUMER.CREATE", stream))
+ 		return nil, nats.ErrConsumerNameRequired
+ 	}
+ 	data, err := json.Marshal(struct {

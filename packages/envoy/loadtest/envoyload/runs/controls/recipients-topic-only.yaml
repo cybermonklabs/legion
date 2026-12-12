@@ -1,0 +1,61 @@
+# The runtime copy of h-v-recipients' C1 row: runs/h-v-recipients-eligibility.yaml (census_case:
+# stored_row_eligibility), whose unmodified setup must pass, with the build control
+# controls/recipients-topic-only.patch on the head's listener, whose stream census counts as a
+# session recipient every row or known-session record whose topics match the stored subject, the
+# excluded topic-matching rows among them. The recipient histogram then counts the excluded rows,
+# and recipients.eligibility fails. COUNTERS.md, "The thirteen census and freshness copies".
+checks: [h-v-recipients]
+variant: census_eligibility
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+    controls: [controls/recipients-topic-only.patch]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+settle:
+  bound: 2m
+knobs:
+  census_case: stored_row_eligibility
+expect_fail: [recipients.eligibility]

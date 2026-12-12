@@ -1,0 +1,7 @@
+INFO {"server_id":"NBNQMBOVHLS2SDVSDOUMDFK66MXCBMGQ46PG66W7AH2U4QXDHP3V7S6Z","server_name":"nats-1","version":"2.15.3","proto":1,"git_commit":"2a9066e","go":"go1.27.4","host":"127.0.0.1","port":14221,"headers":true,"auth_required":true,"max_payload":1048576,"jetstream":true,"client_id":75,"client_ip":"127.0.0.1","cluster":"envoy-spike","connect_urls":["127.0.0.1:14221","127.0.0.1:14220","127.0.0.1:14222"],"api_lvl":5,"xkey":"XAZTVWCPW7ZSYVE4CWHIPGCQVY5MTEELTLL4THPOVUK3BX2MHQJEHAVC"} 
++OK
++OK
++OK
+PONG
+MSG _INBOX.capture.capture_accepted 1 83
+{"type":"io.nats.jetstream.api.v1.stream_purge_response","success":true,"purged":1}

@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
