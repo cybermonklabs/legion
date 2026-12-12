@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -60,28 +61,37 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
 	})
 }
 
-// A call whose answer is the error its ctx ended with is not answered: answered false, with ctx's
-// bare error, whichever of the answer and ctx's end the select takes. Such a call was handed ctx
-// and ended because ctx did, as the store's claim read from the role bucket stream's leader does
-// (store.Registry's roleClaimToWrite, KeyValue.ReadFromLeader): cmd/listener's
+// A call whose answer is the error its ctx ended with and nothing else is not answered: answered
+// false, with ctx's bare error, whichever of the answer and ctx's end the select takes. Such a call
+// was handed ctx and ended because ctx did, as the store's claim read from the role bucket stream's
+// leader does (store.Registry's roleClaimToWrite, KeyValue.ReadFromLeader): cmd/listener's
 // TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget holds its refusal to `read role
 // role-store-read's claim: context deadline exceeded` at the route's deadline, and in some runs
 // it read `read role role-store-read's claim: read key role-store-read of KV bucket envoy_roles
 // from its stream's leader: context deadline exceeded`. The ctx ends at the select's first pass,
-// once the call has sent its answer (endsAtFirstWait), whose error is the one that ctx's Err then
-// gives, in the leader read's wording. The control: a call's own error, ready as ctx ends, is
-// answered with that error.
+// once the call has sent its answer (endsAtFirstWait), and context.Canceled is the error its Err
+// then gives. The controls: an answer that carries its own cause beside ctx's error - a failure of
+// the call's own, or ErrReconnecting as reconnectWaitEnded words it - is answered with that error
+// and keeps its class, and so is a call's own error.
 func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 	t.Parallel()
+	leaderRead := fmt.Errorf("read key role-store-read of KV bucket envoy_roles from its stream's leader: %w", context.Canceled)
+	permanent := errors.New("permanent call failure")
+	ownFailure := fmt.Errorf("%w: %w", permanent, context.Canceled)
+	reconnectEnded := fmt.Errorf("bus: %w: %w", ErrReconnecting, context.Canceled)
 	for _, row := range []struct {
 		name     string
 		answer   error
 		answered bool
 		value    int
 		want     error
+		is       error
 	}{
-		{"the call's error is ctx's", fmt.Errorf("read key role-store-read of KV bucket envoy_roles from its stream's leader: %w", context.Canceled), false, 0, context.Canceled},
-		{"control: the call's error is its own", nats.ErrTimeout, true, 7, nats.ErrTimeout},
+		{"the call's error is ctx's own", context.Canceled, false, 0, context.Canceled, nil},
+		{"the call's error wraps ctx's alone", leaderRead, false, 0, context.Canceled, nil},
+		{"control: the call's error is its own", nats.ErrTimeout, true, 7, nats.ErrTimeout, nil},
+		{"control: the call's error wraps a failure of its own beside ctx's", ownFailure, true, 7, ownFailure, permanent},
+		{"control: the call's error wraps ErrReconnecting beside ctx's", reconnectEnded, true, 7, reconnectEnded, ErrReconnecting},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -92,6 +102,9 @@ func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 						func() (int, error) { return 7, row.answer })
 					if answered != row.answered || err != row.want || value != row.value {
 						t.Fatalf("run %d: boundedBeside = %d, answered %t, %v; want %d, answered %t, %v", run, value, answered, err, row.value, row.answered, row.want)
+					}
+					if row.is != nil && !errors.Is(err, row.is) {
+						t.Fatalf("run %d: boundedBeside's error %v is not %v", run, err, row.is)
 					}
 				}
 			})

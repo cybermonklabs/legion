@@ -607,11 +607,13 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // nats.ErrConnectionClosed or nats.ErrDisconnected is answered, and the server may have taken it
 // too. Two things differ. A ctx that can never end: Bounded runs call in the caller's goroutine
 // then, with no wait for the connection, and BoundedOn waits for it from another, since the
-// connection can still end the wait. And an answer that is the error ctx ended with, once ctx has
-// ended, is ctx's end rather than an answer: answered is false, with ctx's error, as when the
-// wait saw ctx end first. A call handed ctx, such as a read from the stream's leader
+// connection can still end the wait. And an answer that is ctx's end alone, once ctx has ended,
+// is ctx's end rather than an answer (endedOnly): answered is false, with ctx's error, as when
+// the wait saw ctx end first. A call handed ctx, such as a read from the stream's leader
 // (ReadFromLeader, GetFromLeader), ends with that error at the moment ctx ends, so which of the
-// two the wait sees first is chance, and its caller's refusal reads the same either way.
+// two the wait sees first is chance, and its caller's refusal reads the same either way. An
+// answer that carries another cause beside ctx's error, such as `bus: NATS is reconnecting:
+// context deadline exceeded`, is answered as before.
 //
 // The watch is the one of the client that owns the connection kv was opened on (watchConnection);
 // a handle whose connection no client serves with - one a test opened on its own, or one its
@@ -707,11 +709,12 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // loss seen at the same moment, and the abandoned call runs on to its own end, as Bounded's does.
 // A watch on no connection follows none, and call is then waited for as Bounded waits.
 //
-// An answer that is the error ctx ended with, once ctx has ended, is no answer (answerOrEnd): it
+// An answer that is ctx's end alone, once ctx has ended, is no answer (answerOrEnd, endedOnly): it
 // is the answer of a call handed ctx, which ends with ctx's error at the moment the wait's own
 // case for ctx's end becomes ready, so the select can take either. The wait answers false with
 // ctx's error for both, as when it sees ctx end first, so its caller's refusal reads the same
-// either way (store.Registry's claim read from the stream's leader, roleClaimToWrite).
+// either way (store.Registry's claim read from the stream's leader, roleClaimToWrite). An answer
+// that carries a cause or a class of its own beside ctx's error is an answer, as any other is.
 func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func() (T, error)) (T, bool, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
@@ -743,7 +746,7 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 		}
 	}
 	answerOrEnd := func(got answer) (T, bool, error) {
-		if ended := ctx.Err(); ended != nil && errors.Is(got.err, ended) {
+		if ended := ctx.Err(); ended != nil && endedOnly(got.err, ended) {
 			return zero, false, ended
 		}
 		return got.value, true, got.err
@@ -775,6 +778,28 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			return zero, false, fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection)
 		}
 	}
+}
+
+// endedOnly reports whether err is ended, the error a ctx ended with, and nothing else: ended
+// itself, or a chain of errors that each wrap exactly one other and claim no class of their own
+// (no Is method), such as fmt.Errorf with one %w naming the call, that reaches ended. An error
+// that also carries another cause - fmt.Errorf with two %w, errors.Join, reconnectingSend,
+// reconnectWaitEnded's ErrReconnecting beside ctx's error - or that ends at another error is not.
+func endedOnly(err, ended error) bool {
+	for err != nil {
+		if err == ended {
+			return true
+		}
+		if _, classed := err.(interface{ Is(error) bool }); classed {
+			return false
+		}
+		wrapper, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			return false
+		}
+		err = wrapper.Unwrap()
+	}
+	return false
 }
 
 // RequestOnConnection makes request, a JetStream request on client's connection that waits on the
