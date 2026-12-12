@@ -575,7 +575,12 @@ func memoryProofStart(t *testing.T, rig *proctest.Rig, generator string, refresh
 		}
 	}))
 	t.Cleanup(wire.Close)
-	c.cmd = exec.CommandContext(t.Context(), memoryProofCopy(t))
+	// The child lives until the cleanup below has closed its stdin and waited for it to exit.
+	// t.Context ends before every cleanup runs, so a child under it is killed before that wait;
+	// testwait.Context's cancel is a cleanup registered here, before the wait's, so it runs after
+	// it, and its give-up deadline still kills a child that outlives the test binary's bound.
+	life := testwait.Context(t)
+	c.cmd = exec.CommandContext(life, memoryProofCopy(t))
 	c.cmd.Env = append(os.Environ(), memoryProofRole+"=measure", "ENVOY_MEMORY_PROOF_URL="+proxy.URL(), "ENVOY_MEMORY_PROOF_NATS="+rig.URL, "ENVOY_MEMORY_PROOF_GENERATOR="+generator, "ENVOY_MEMORY_PROOF_WIRE="+wire.URL, fmt.Sprintf("GOMAXPROCS=%d", memoryProofCPUs))
 	var err error
 	c.w, err = c.cmd.StdinPipe()
@@ -587,7 +592,16 @@ func memoryProofStart(t *testing.T, rig *proctest.Rig, generator string, refresh
 	require.NoError(t, memoryProofStartOnProcessorCPUs(c.cmd))
 	t.Cleanup(func() {
 		_ = c.w.Close()
-		if err := c.cmd.Wait(); err != nil {
+		exited := make(chan error, 1)
+		go func() { exited <- c.cmd.Wait() }()
+		err, ok := testwait.Within(exited, testwait.CleanupShare)
+		switch {
+		case !ok:
+			_ = c.cmd.Process.Kill()
+			t.Errorf("memory proof child: still running %s after its stdin closed, so killed (%v); %s", testwait.CleanupShare, <-exited, c.log.String())
+		case err != nil && life.Err() != nil:
+			t.Errorf("memory proof child: ended by the test's give-up deadline: %v; %s", err, c.log.String())
+		case err != nil:
 			t.Errorf("memory proof child: %v; %s", err, c.log.String())
 		}
 	})
