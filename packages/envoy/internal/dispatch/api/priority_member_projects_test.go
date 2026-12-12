@@ -132,19 +132,25 @@ func priorityProjectsStatement(t *testing.T, sent []string, summary, stored bool
 func TestThePrioritiesReadAnswersAsTheWalkForEachViewer(t *testing.T) {
 	t.Parallel()
 	w := newPriorityProjectsWorld(t)
+	origins := seedPriorityProjectsOrigins(t, w)
 	logins := []string{rlsOwner, rlsMember, rlsGrouped, rlsListed, rlsUnlisted}
 	compare := func(t *testing.T, login, target string, summary bool) {
 		t.Helper()
-		setPriorityProjectsRecords(t, w, false, false)
-		before := len(w.trace.Statements())
-		walk := w.asOK(t, login, http.MethodGet, target, nil, http.StatusOK)
-		priorityProjectsStatement(t, w.trace.Statements()[before:], summary, false)
-		setPriorityProjectsRecords(t, w, true, true)
-		before = len(w.trace.Statements())
-		stored := w.asOK(t, login, http.MethodGet, target, nil, http.StatusOK)
-		priorityProjectsStatement(t, w.trace.Statements()[before:], summary, true)
-		if !bytes.Equal(stored.Body.Bytes(), walk.Body.Bytes()) {
-			t.Fatalf("%s as %s differs from its walk:\nstored=%s\nwalk=%s", target, login, stored.Body.String(), walk.Body.String())
+		for _, fields := range []bool{false, true} {
+			setPriorityProjectsFields(t, w, origins.mixed, fields)
+			w.served.priorityMembersFields.filled.Store(false)
+			w.served.priorityMembersFields.rereadAt.Store(0)
+			setPriorityProjectsRecords(t, w, false, false)
+			before := len(w.trace.Statements())
+			walk := w.asOK(t, login, http.MethodGet, target, nil, http.StatusOK)
+			priorityProjectsStatement(t, w.trace.Statements()[before:], summary, false)
+			setPriorityProjectsRecords(t, w, true, true)
+			before = len(w.trace.Statements())
+			stored := w.asOK(t, login, http.MethodGet, target, nil, http.StatusOK)
+			priorityProjectsStatement(t, w.trace.Statements()[before:], summary, true)
+			if !bytes.Equal(stored.Body.Bytes(), walk.Body.Bytes()) {
+				t.Fatalf("%s as %s with fields filled=%t differs from its walk:\nstored=%s\nwalk=%s", target, login, fields, stored.Body.String(), walk.Body.String())
+			}
 		}
 	}
 	matrix := func(t *testing.T) {
@@ -180,9 +186,8 @@ func TestThePrioritiesReadAnswersAsTheWalkForEachViewer(t *testing.T) {
 	t.Run("an_own_project_only_copy_is_a_negative_control", func(t *testing.T) { priorityProjectsOwnOnlyControl(t, w) })
 	t.Run("an_own_member_below_a_hidden_parent_is_parked", func(t *testing.T) {
 		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+w.own, map[string]any{"status": "backlog"}, http.StatusOK)
-		for _, form := range prioritiesReadForms {
-			compare(t, rlsMember, form.target(nil), form.summary)
-		}
+		matrix(t)
+		priorityProjectsOrigins(t, w, origins)
 		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+w.own, map[string]any{"status": "in_progress"}, http.StatusOK)
 	})
 	t.Run("the_stored_read_with_reading_off", func(t *testing.T) {

@@ -1498,6 +1498,7 @@ go_test(
         "priority_member_projects_drives_test.go",
         "priority_member_projects_hand_test.go",
         "priority_member_projects_listing_test.go",
+        "priority_member_projects_origins_test.go",
         "priority_member_projects_routes_test.go",
         "priority_member_projects_test.go",
         "priority_members_append_cost_test.go",
