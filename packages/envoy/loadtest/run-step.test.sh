@@ -83,6 +83,9 @@ mkdir -p "$fake_bin_dir"
 cat >"${fake_bin_dir}/go" <<'EOF'
 #!/usr/bin/env bash
 printf '%s go %s\n' "${LOADTEST_TEST_RUN:?}" "$*" >>"${LOADTEST_TEST_CALLS:?}"
+if [[ "$LOADTEST_TEST_RUN" == engine ]]; then
+  exit "${LOADTEST_TEST_GO_STATUS:-1}"
+fi
 if [[ "$LOADTEST_TEST_RUN" == first ]]; then
   read -r _ <"${LOADTEST_TEST_RELEASE:?}"
 fi
@@ -758,3 +761,56 @@ if ((rc != 0)); then
   exit 1
 fi
 printf 'PASS: stop stops this root'"'"'s own postgres\n'
+
+# (v) setup gets each tree's Markdown engine ready with that tree's own markdown-engine.sh before
+# the go build that links it, and stops when it fails. The stand-in records the tree it was given and
+# whether that tree holds the editor package the bundle is built from, which an export of
+# packages/envoy alone lacks.
+mkdir -p "$src/packages/envoy/scripts" "$src/packages/proof-editor/scripts"
+: >"$src/packages/proof-editor/scripts/build-engine-bundle.ts"
+: >"$src/packages/envoy/cmd/dispatch/pprof.go"
+cat >"$src/packages/envoy/scripts/markdown-engine.sh" <<'EOF'
+#!/usr/bin/env bash
+editor=no-editor
+[ ! -f "$1/packages/proof-editor/scripts/build-engine-bundle.ts" ] || editor=editor
+printf 'engine %s %s\n' "$1" "$editor" >>"${LOADTEST_TEST_CALLS:?}"
+exit "${LOADTEST_TEST_ENGINE_STATUS:-0}"
+EOF
+engine_root="${temporary_dir}/engine-root"
+engine_setup=(env LOADTEST_ROOT="$engine_root" LOADTEST_TEST_RUN=engine bash "$here/stack.sh" setup)
+src_phys=$(cd "$src" && pwd -P)
+# engine_calls_fail WHAT: print the setup's output and calls, and fail naming WHAT.
+engine_calls_fail() {
+  cat "${temporary_dir}/engine-output" "$calls_file" >&2
+  printf 'FAIL: %s\n' "$1" >&2
+  exit 1
+}
+: >"$calls_file"
+rc=0
+LOADTEST_TEST_ENGINE_STATUS=1 "${engine_setup[@]}" >"${temporary_dir}/engine-output" 2>&1 || rc=$?
+if ((rc == 0)) || [[ $(<"$calls_file") != "engine $src_phys editor" ]]; then
+  engine_calls_fail "setup did not stop at a failed engine preparation, before it built Dispatch (exit $rc)"
+fi
+printf 'PASS: setup stops at a failed engine preparation, before it builds Dispatch\n'
+: >"$calls_file"
+LOADTEST_TEST_GO_STATUS=0 "${engine_setup[@]}" >"${temporary_dir}/engine-output" 2>&1 || true
+engine_root_phys=$(cd "$engine_root" && pwd -P)
+mapfile -t engine_calls <"$calls_file"
+if [[ ${engine_calls[0]:-} != "engine $src_phys editor" ||
+  ${engine_calls[1]:-} != "engine go build -o ${engine_root_phys}/bin/envoy-dispatch ./cmd/dispatch" ||
+  ${engine_calls[2]:-} != "engine $src_phys editor" ||
+  ${engine_calls[5]:-} != "engine go build -o ${engine_root_phys}/bin/loadgen ./loadtest" ]]; then
+  engine_calls_fail "setup did not get the Dispatch and loadgen checkouts' engines ready before their builds"
+fi
+printf 'PASS: setup gets the Dispatch and loadgen checkouts'"'"' engines ready before their builds\n'
+git -C "$src" add -A
+git -C "$src" -c core.hooksPath=/dev/null -c user.name=loadtest -c user.email=loadtest@example.com commit -qm engine
+engine_commit=$(git -C "$src" rev-parse HEAD)
+: >"$calls_file"
+LOADTEST_DISPATCH_COMMIT=HEAD "${engine_setup[@]}" >"${temporary_dir}/engine-output" 2>&1 || true
+mapfile -t engine_calls <"$calls_file"
+if [[ ${engine_calls[0]:-} != "engine ${engine_root_phys}/dispatch-src/${engine_commit} editor" ||
+  ${engine_calls[1]:-} != "engine go build -o ${engine_root_phys}/bin/envoy-dispatch ./cmd/dispatch" ]]; then
+  engine_calls_fail "setup did not get the whole export of LOADTEST_DISPATCH_COMMIT's engine ready before its build"
+fi
+printf 'PASS: setup exports the whole of LOADTEST_DISPATCH_COMMIT and gets its engine ready before its build\n'

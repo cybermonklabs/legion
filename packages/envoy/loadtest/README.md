@@ -84,6 +84,7 @@ same step before and after its change, and compares the two rows.
 | `server_latency.go` | `loadgen server-latency`: the server's time per route from a step's `dispatch.log` request lines, its verdict per route, and with `--scheduled` each listed route's 200s against the generator's schedule (The polls run, below) |
 | `curvetrend.go` | `TREND.md`: the hour step's least-squares trend of Dispatch's cores, working set and heap |
 | `codepaths.go` | `loadgen codepaths`: `CODEPATHS.md` and `codepaths.json`, Dispatch's CPU and memory by code path beside the outage |
+| `enginelimits.go` | `loadgen engine-limits`: one request at a time, generated documents of the given sizes, document write, edit, snapshot, display-tree, text and settlement times, with Dispatch's CPU per request, and inputs past the Markdown engine's limits (The Markdown engine's costs and limits, below). |
 | `outage-2026-10-26-buckets.csv` | Production's 10-minute buckets of the outage (Dispatch's cores and memory, mean and max), the default of `codepaths -outage-buckets` |
 | `guard.go` | `stack.json`, the endpoint flags and the check that every endpoint is the stack's own |
 | `util.go` | Helpers that several files share: the sleep, the profile fetch, the JSON file write and the collector of a step's records |
@@ -159,6 +160,11 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 - One run at a time on a `LOADTEST_ROOT` (One run at a time, below).
 - The Go toolchain (`go`). `stack.sh setup` builds the binaries and installs `nats-server` with it.
   `loadgen tables` uses `go tool pprof`.
+- A Dispatch or loadgen tree with the Markdown engine needs Bun at that tree's `.bun-version`, cgo, and the pinned clang 21.1.8 toolchain.
+  Set `CGO_ENABLED=1`, `CC`, `CXX`, `CGO_CXXFLAGS` and `CGO_LDFLAGS` as the repository root's `README.md`, "Development", describes before setup.
+  Setup runs each build tree's `packages/envoy/scripts/markdown-engine.sh`, which builds its own editor's missing or stale bundle and refuses a non-cgo environment rather than linking a stub whose Markdown calls fail.
+  This applies to `loadgen` as well as Dispatch: its document generators and replay planners call `pmdoc`.
+  Trees from before the engine need neither step and build as before.
 - A native PostgreSQL 18 installation with `postgres`, `initdb`, `pg_config`, `psql`, `pg_dump` and `pg_restore` in one bin directory.
   The default is `/usr/lib/postgresql/18/bin`, as in the worker and browser images.
   Another installed PostgreSQL 18 can be selected with `LOADTEST_PG_BINDIR`.
@@ -962,6 +968,49 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 - The editors' tables are Editors and Document rooms (The tables, below). `loadgen tables` over
   the step directories puts the runs side by side.
 
+## The Markdown engine's costs and limits
+
+On a running stack, with no other drive:
+
+```bash
+packages/envoy/loadtest/stack.sh loadgen engine-limits \
+  -out "$LOADTEST_ROOT/engine-limits" -sizes 1048576 -samples 20
+```
+
+The command writes its own project and documents through the stack's API.
+It needs no ordinary seed, but Dispatch must be running (`stack.sh reset`).
+On a root without a seed, an empty template is enough for that reset, since Dispatch migrates its database at start:
+create it with the stack's own `psql`, `-h 127.0.0.1 -p <stack.json ports.postgres> -U postgres -c 'create database dispatch_seed'`.
+`-project` gives its project key (default `ELM`); `-sizes` is a comma-separated list of document sizes, each from 1 to 1,048,576 bytes.
+Its generator writes headings and long prose paragraphs through `pmdoc`'s writer, calibrating its estimate down so the Markdown it writes stays at or below the requested size.
+Prose reaches the 1 MiB byte limit within the 65,536-element document cap; a mebibyte of the ordinary seed's tables makes more elements and is refused `413 CAP_EXCEEDED`, as B and H both refuse it.
+The output records the exact size and SHA-256 of each generated input.
+It refuses an output directory that already holds either result file.
+
+For each size it creates an issue, uploads that document as its spec, then measures `-samples` uploads, agent edits, version snapshots, first and second display-tree reads of each new snapshot, text reads, room opens and browser-update settlements.
+The settlement probe speaks the editor's real Hocuspocus/Yjs protocol (`dialEditor`, `editorConn.send`), types a marker into a paragraph and reads the document's text until settlement has written that marker.
+Its time includes the service's 2 s settlement delay and the probe's 200 ms polling interval.
+The connection remains open through that measurement.
+The room-open time runs from its dial to its sync step 2.
+The two display reads send `Dispatch-Trees: 1`; the first is of a new snapshot and the second repeats it.
+
+Every request is recorded with its answer, client elapsed time, and Dispatch's CPU time across it, from `/proc/<pid>/stat` (`utime + stime`, 100 ticks per second).
+It also records Dispatch's CPU from the request's start until the process becomes quiet again, to include work left after the answer.
+Quiet means no more than one tick over a second, waited for at most 90 s.
+The quiet reading is absent when that bound is missed, never zero.
+These are whole-server CPU measurements, not engine-only times.
+Keep the stack free of other drives; its background work is still included, so the reading is not an attribution of every CPU tick to the request.
+`ENGINE-LIMITS.md` gives nearest-rank p50, p90, p95, p99 and max elapsed time and mean/max CPU by operation and document.
+`engine-limits.json` keeps each sample, each generated document, the full Dispatch build record and a failure that ended the run.
+
+By default it then writes a small control document and reads it back, then sends each costly inline shape and several tree-heavy shapes at the document limit.
+Each is followed by a health read, the same control written as a new document and a read-back of that document.
+It records the actual error code and whether Dispatch stayed alive, answered the health read and read the control back as it read the control before the inputs.
+A run whose first control is not read back stops there.
+`-over-limit=false` skips this part for a timing-only run.
+A shape that the server refuses under another bound, or finishes within the adapter's limits, is not proof of a CPU- or heap-limit stop.
+The adapter's own named CPU- and heap-limit tests supply the corresponding evidence when no server route can reach the limit.
+
 ## The stack (`stack.sh`)
 
 | Command | What it does |
@@ -1386,9 +1435,11 @@ packages/envoy/loadtest/run-step.sh restart-after <flags>
 ```
 
 `LOADTEST_DISPATCH_COMMIT=<rev>` is the other way to name that older Dispatch: `setup` then builds
-`envoy-dispatch` alone from that commit of `LOADTEST_SRC`, in a `git archive` export of its
-`packages/envoy` (The replay, below), and ignores `LOADTEST_DISPATCH_SRC`. Use it when the older
-build is a commit of this checkout rather than a checkout of its own.
+`envoy-dispatch` alone from that commit of `LOADTEST_SRC`, in a `git archive` export of the whole
+commit, and ignores `LOADTEST_DISPATCH_SRC`.
+The whole tree supplies that commit's editor, contracts and workspace lockfile for its engine bundle.
+Exports marked `.complete` from an older harness are replaced; `.complete-tree` marks a complete export.
+Use it when the older build is a commit of this checkout rather than a checkout of its own.
 
 `run-step.sh` with another `LOADTEST_SRC` or `LOADTEST_DISPATCH_SRC` prepares the stack for that
 checkout: it runs `setup`, which builds that checkout's Dispatch, listener and loadgen into

@@ -1,0 +1,764 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// loadgen engine-limits (README.md, "The Markdown engine's costs and limits") sends one request at
+// a time, so Dispatch's CPU ticks across a request belong to that request.
+
+// elDocumentLimit is the most bytes of Markdown one document holds.
+const elDocumentLimit = pmdoc.MaxDocumentBytes
+
+// elQuietSpan, elQuietTicks and elQuietMax are when Dispatch counts as quiet again after a
+// request: no more than elQuietTicks of CPU over elQuietSpan, waited for at most elQuietMax. A
+// write leaves work behind its answer (the block index, settlement, the outbox), which the
+// request's CPU to quiet counts.
+const (
+	elQuietSpan  = time.Second
+	elQuietTicks = 1
+	elQuietMax   = 90 * time.Second
+	elPoll       = 100 * time.Millisecond
+)
+
+const (
+	elSettleMax  = 2 * time.Minute
+	elSettlePoll = 50 * time.Millisecond
+)
+
+// elControl is the small document written before the inputs past the limits and after each:
+// the engine answers correctly after an input when it reads this back as it did before them.
+const elControl = "Control: **strong** and *emphasis*.\n"
+
+// elInput is a document of one shape repeated to the document limit: head, unit as many times as
+// fit, then tail.
+type elInput struct {
+	Name, Head, Unit, Tail string
+}
+
+// elOverLimitInputs are the inputs sent past the engine's limits. The first five are the inline
+// shapes of the engine's cost rows (mdengine's testdata/answers.json costReads), whose read cost
+// grew faster than their size; the rest make many small elements, a heap's worth of tree.
+var elOverLimitInputs = []elInput{
+	{"resource titles", "", "[a](x (", " [@Alice](dispatch://agent/x) now."},
+	{"emphasis delimiters", "", ")_", ""},
+	{"parentheses and underscores after a reference", "dispatch://CORE-1", ")_", ""},
+	{"parentheses and asterisks after a dashboard URL", "https://dispatch.example/issues/CORE-1", ")*", ""},
+	{"square brackets after a dashboard URL", "https://dispatch.example/issues/CORE-1", "]", ""},
+	{"emphasis runs", "", "*a* ", ""},
+	{"links", "", "[a](b) ", ""},
+	{"list items", "", "- a\n", ""},
+	{"table rows", "| a | b |\n| - | - |\n", "| a | b |\n", ""},
+}
+
+// text is the input filled to limit bytes.
+func (in elInput) text(limit int) string {
+	n := max(0, (limit-len(in.Head)-len(in.Tail))/len(in.Unit))
+	return in.Head + strings.Repeat(in.Unit, n) + in.Tail
+}
+
+// elRecord is one request: its kind, the document it was on, its answer, the client's time from
+// its start to the end of its answer, Dispatch's CPU over that time, and Dispatch's CPU from its
+// start until Dispatch was quiet again (null where /proc gave no reading).
+type elRecord struct {
+	Op           string   `json:"op"`
+	Doc          string   `json:"doc"`
+	Bytes        int      `json:"bytes"`
+	Sample       int      `json:"sample"`
+	Status       int      `json:"status"`
+	Code         string   `json:"code,omitempty"`
+	ElapsedMs    float64  `json:"elapsed_ms"`
+	CPUMs        *float64 `json:"cpu_ms"`
+	CPUToQuietMs *float64 `json:"cpu_to_quiet_ms"`
+	Note         string   `json:"note,omitempty"`
+}
+
+// elSummary is one op on one document over its samples: nearest-rank percentiles of the elapsed
+// time, and the mean and largest CPU per request.
+type elSummary struct {
+	Op               string         `json:"op"`
+	Doc              string         `json:"doc"`
+	Bytes            int            `json:"bytes"`
+	N                int            `json:"n"`
+	Statuses         map[string]int `json:"statuses"`
+	ElapsedP50       float64        `json:"elapsed_ms_p50"`
+	ElapsedP90       float64        `json:"elapsed_ms_p90"`
+	ElapsedP95       float64        `json:"elapsed_ms_p95"`
+	ElapsedP99       float64        `json:"elapsed_ms_p99"`
+	ElapsedMax       float64        `json:"elapsed_ms_max"`
+	CPUMean          *float64       `json:"cpu_ms_mean"`
+	CPUMax           *float64       `json:"cpu_ms_max"`
+	CPUToQuietMean   *float64       `json:"cpu_to_quiet_ms_mean"`
+	CPUToQuietMax    *float64       `json:"cpu_to_quiet_ms_max"`
+	SamplesWithNoCPU int            `json:"samples_with_no_cpu,omitempty"`
+}
+
+// elFile is engine-limits.json.
+type elFile struct {
+	Started   time.Time       `json:"started"`
+	Ended     time.Time       `json:"ended"`
+	Build     json.RawMessage `json:"build"`
+	Samples   int             `json:"samples"`
+	Documents []elDocument    `json:"documents"`
+	Records   []elRecord      `json:"records"`
+	Summaries []elSummary     `json:"summaries"`
+	// ControlBefore is elControl as Dispatch read it back before the inputs past the limits.
+	ControlBefore string        `json:"control_before,omitempty"`
+	OverLimit     []elOverLimit `json:"over_limit"`
+	Unfinished    string        `json:"unfinished,omitempty"`
+}
+
+// elDocument is a document the drive generated: its name, its bytes and their sha256.
+type elDocument struct {
+	Name   string `json:"name"`
+	Bytes  int    `json:"bytes"`
+	SHA256 string `json:"sha256"`
+	Issue  string `json:"issue"`
+	ID     string `json:"artifact_id"`
+}
+
+// elOverLimit is one input past a limit: the write's answer, then whether the server answered
+// the next request (its health read) and whether the next engine call answered correctly (a
+// small write, and its text read back as before the inputs).
+type elOverLimit struct {
+	Input        string    `json:"input"`
+	Bytes        int       `json:"bytes"`
+	Write        elRecord  `json:"write"`
+	Health       elRecord  `json:"health"`
+	Control      elRecord  `json:"control"`
+	ControlRead  elRecord  `json:"control_read"`
+	ReadBack     bool      `json:"read_back_as_before"`
+	DispatchLive bool      `json:"dispatch_live"`
+	At           time.Time `json:"at"`
+}
+
+type elRun struct {
+	base, token string
+	client      *http.Client
+	pg          *pgx.Conn
+	pid         int
+	ws          string
+	lg          *log.Logger
+	file        elFile
+	project     string
+	marker      int
+}
+
+// elAnswer is one request's answer.
+type elAnswer struct {
+	status  int
+	code    string
+	body    []byte
+	elapsed time.Duration
+	err     error
+}
+
+func runEngineLimits(args []string) error {
+	fs := flag.NewFlagSet("engine-limits", flag.ExitOnError)
+	stackPath := fs.String("stack", "", "stack.json (default $LOADTEST_ROOT/stack.json)")
+	out := fs.String("out", "", "the directory it writes engine-limits.json and ENGINE-LIMITS.md into (required; created, and refused when it holds either)")
+	sizes := fs.String("sizes", strconv.Itoa(elDocumentLimit), "the documents' sizes in bytes, comma-separated, each at most the document limit")
+	samples := fs.Int("samples", 20, "the requests of each kind on each document")
+	overLimit := fs.Bool("over-limit", true, "send each input of elOverLimitInputs, each followed by a health read and a small write")
+	project := fs.String("project", "ELM", "the project key the drive creates and writes in")
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *out == "" {
+		return errors.New("-out is required")
+	}
+	if *samples < 1 {
+		return fmt.Errorf("-samples %d: at least 1", *samples)
+	}
+	docSizes, err := elSizes(*sizes)
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"engine-limits.json", "ENGINE-LIMITS.md"} {
+		if _, err := os.Stat(filepath.Join(*out, name)); err == nil {
+			return fmt.Errorf("%s already holds %s", *out, name)
+		}
+	}
+	if err := os.MkdirAll(*out, 0o755); err != nil {
+		return err
+	}
+	if *stackPath == "" {
+		*stackPath = filepath.Join(loadtestRoot(), "stack.json")
+	}
+	st, err := loadStack(*stackPath)
+	if err != nil {
+		return err
+	}
+	if st.PIDs.Dispatch == 0 {
+		return fmt.Errorf("%s records no running Dispatch: stack.sh reset starts one", *stackPath)
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", st.Ports.Dispatch)
+	r := &elRun{
+		base: base, token: st.DispatchToken, pid: st.PIDs.Dispatch, project: *project,
+		client: &http.Client{Timeout: 10 * time.Minute},
+		ws:     "ws" + strings.TrimPrefix(base, "http"),
+		lg:     log.New(os.Stderr, "engine-limits: ", log.LstdFlags|log.Lmicroseconds),
+	}
+	r.file.Samples = *samples
+	r.file.Started = time.Now().UTC()
+	if build, err := os.ReadFile(filepath.Join(filepath.Dir(*stackPath), "bin", "envoy-dispatch.json")); err == nil && json.Valid(build) {
+		r.file.Build = build
+	}
+	ctx := context.Background()
+	pg, err := connectAs(ctx, fmt.Sprintf("postgres://postgres@127.0.0.1:%d/dispatch?sslmode=disable", st.Ports.Postgres), "loadgen-settlement-probe")
+	if err != nil {
+		return fmt.Errorf("open the stack's settlement probe: %w", err)
+	}
+	defer pg.Close(context.Background())
+	r.pg = pg
+	err = r.drive(ctx, docSizes, *samples, *overLimit)
+	if err != nil {
+		r.file.Unfinished = err.Error()
+	}
+	r.file.Ended = time.Now().UTC()
+	r.file.Summaries = elSummarize(r.file.Records)
+	writeJSONFile(filepath.Join(*out, "engine-limits.json"), r.file, 0o644, r.lg)
+	if werr := os.WriteFile(filepath.Join(*out, "ENGINE-LIMITS.md"), []byte(elMarkdown(r.file)), 0o644); werr != nil && err == nil {
+		err = werr
+	}
+	return err
+}
+
+// elSizes reads -sizes.
+func elSizes(text string) ([]int, error) {
+	var sizes []int
+	for _, field := range strings.Split(text, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(field))
+		if err != nil || n < 1 || n > elDocumentLimit {
+			return nil, fmt.Errorf("-sizes: %q is no size from 1 to %d bytes", field, elDocumentLimit)
+		}
+		sizes = append(sizes, n)
+	}
+	return sizes, nil
+}
+
+func (r *elRun) drive(ctx context.Context, sizes []int, samples int, overLimit bool) error {
+	created := r.request(ctx, http.MethodPost, "/api/v1/projects", "person-0", map[string]any{"key": r.project, "name": "Engine limits"}, nil)
+	if created.status/100 != 2 && created.status != http.StatusConflict {
+		return fmt.Errorf("create project %s: %s", r.project, created)
+	}
+	for _, size := range sizes {
+		if err := r.document(ctx, size, samples); err != nil {
+			return err
+		}
+	}
+	if overLimit {
+		return r.overLimit(ctx)
+	}
+	return nil
+}
+
+// elGenerate is a document of headings and long prose paragraphs as close under size bytes as a
+// few tries come, written by pmdoc's writer (writeDocument). Prose, since a server refuses a
+// document of more than pmdoc.MaxDocumentElements elements: a mebibyte of the seed's tables makes
+// far more and is refused 413 CAP_EXCEEDED, where a mebibyte of prose reaches the byte limit.
+func elGenerate(size int) (string, error) {
+	target := size
+	var text string
+	for range 6 {
+		r := rand.New(rand.NewPCG(uint64(size), 11))
+		blocks := []*pmdoc.Node{headingNode(1, fmt.Sprintf("Spec for ELM-%d", size)), paragraphNode(revisionToken(0))}
+		for section, estimate := 1, 0; estimate < target; section++ {
+			blocks = append(blocks, headingNode(2, fmt.Sprintf("Section %d", section)))
+			for range 6 {
+				paragraph := sentence(r, 100) + "."
+				blocks = append(blocks, paragraphNode(paragraph))
+				estimate += len(paragraph) + 2
+			}
+		}
+		var err error
+		if text, err = writeDocument(blocks...); err != nil {
+			return "", err
+		}
+		if len(text) <= size && len(text) >= size-max(size/50, 4096) {
+			return text, nil
+		}
+		target = max(1, int(float64(target)*float64(size)*0.99/float64(len(text))))
+	}
+	if len(text) > size {
+		return "", fmt.Errorf("the generator wrote %d bytes for a document of at most %d", len(text), size)
+	}
+	return text, nil
+}
+
+// document creates an issue, uploads a generated document of size bytes as its spec, and times
+// samples rounds of the document's requests on it.
+func (r *elRun) document(ctx context.Context, size, samples int) error {
+	text, err := elGenerate(size)
+	if err != nil {
+		return err
+	}
+	name := fmt.Sprintf("spec-%d", size)
+	issue := r.request(ctx, http.MethodPost, "/api/v1/issues", "", map[string]any{
+		"project": r.project, "title": "Engine limits " + name, "spec": "# Engine limits\n\n" + revisionToken(0) + "\n",
+		"force": true, "actor": sessionActor("ses-engine-limits"),
+	}, nil)
+	var made struct {
+		Key        string `json:"key"`
+		ArtifactID string `json:"primary_artifact_id"`
+	}
+	if issue.status/100 != 2 || json.Unmarshal(issue.body, &made) != nil || made.Key == "" || made.ArtifactID == "" {
+		return fmt.Errorf("create the issue of %s: %s", name, issue)
+	}
+	doc := elDocument{Name: name, Bytes: len(text), SHA256: sha256Hex([]byte(text)), Issue: made.Key, ID: made.ArtifactID}
+	r.file.Documents = append(r.file.Documents, doc)
+	r.lg.Printf("%s: %d bytes on %s (%s)", name, len(text), made.Key, made.ArtifactID)
+	markdown, token, err := r.text(ctx, doc.ID)
+	if err != nil {
+		return err
+	}
+	first := r.measure(ctx, "upload (first)", doc, 0, func(ctx context.Context) elAnswer {
+		return r.upload(ctx, doc, text, token)
+	})
+	if first.Status/100 != 2 {
+		return fmt.Errorf("the first upload of %s answered %d %s", name, first.Status, first.Code)
+	}
+	_ = markdown
+	for sample := 1; sample <= samples; sample++ {
+		markdown, token, err = r.text(ctx, doc.ID)
+		if err != nil {
+			return err
+		}
+		rev, ok := currentRevision(markdown)
+		if !ok {
+			return fmt.Errorf("%s holds no revision token", name)
+		}
+		r.measure(ctx, "upload", doc, sample, func(ctx context.Context) elAnswer {
+			return r.upload(ctx, doc, strings.Replace(markdown, revisionToken(rev), revisionToken(rev+1), 1), token)
+		})
+		r.measure(ctx, "agent edit", doc, sample, func(ctx context.Context) elAnswer {
+			return r.request(ctx, http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/edits", "", map[string]any{
+				"ops":     []map[string]any{{"op": "replace", "find": revisionToken(rev + 1), "with": revisionToken(rev + 2)}},
+				"summary": fmt.Sprintf("engine-limits edit %d", sample), "actor": sessionActor("ses-engine-limits"),
+			}, nil)
+		})
+		var version struct {
+			Number int `json:"number"`
+		}
+		snapshot := r.measure(ctx, "version snapshot", doc, sample, func(ctx context.Context) elAnswer {
+			answer := r.request(ctx, http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/versions", "", map[string]any{
+				"summary": fmt.Sprintf("engine-limits snapshot %d", sample), "actor": sessionActor("ses-engine-limits"),
+			}, nil)
+			_ = json.Unmarshal(answer.body, &version)
+			return answer
+		})
+		if snapshot.Status/100 == 2 && version.Number > 0 {
+			path := fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", doc.ID, version.Number)
+			trees := map[string]string{"Dispatch-Trees": "1"}
+			r.measure(ctx, "display tree, cold", doc, sample, func(ctx context.Context) elAnswer {
+				return r.request(ctx, http.MethodGet, path, "", nil, trees)
+			})
+			r.measure(ctx, "display tree, warm", doc, sample, func(ctx context.Context) elAnswer {
+				return r.request(ctx, http.MethodGet, path, "", nil, trees)
+			})
+		}
+		r.measure(ctx, "text read", doc, sample, func(ctx context.Context) elAnswer {
+			return r.request(ctx, http.MethodGet, "/api/v1/artifacts/"+doc.ID+"/text", "", nil, nil)
+		})
+		r.settlement(ctx, doc, sample)
+	}
+	return nil
+}
+
+func (r *elRun) upload(ctx context.Context, doc elDocument, content, token string) elAnswer {
+	return r.request(ctx, http.MethodPost, "/api/v1/issues/"+doc.Issue+"/artifacts", "", map[string]any{
+		"name": specName, "content": content, "summary": "engine-limits upload",
+		"precondition": map[string]any{"document": token}, "actor": sessionActor("ses-engine-limits"),
+	}, nil)
+}
+
+// text is a document's Markdown and its document token.
+func (r *elRun) text(ctx context.Context, id string) (string, string, error) {
+	answer := r.request(ctx, http.MethodGet, "/api/v1/artifacts/"+id+"/text", "", nil, nil)
+	var read struct {
+		Markdown string `json:"markdown"`
+		Token    string `json:"token"`
+	}
+	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &read) != nil || read.Token == "" {
+		return "", "", fmt.Errorf("read the text of %s: %s", id, answer)
+	}
+	return read.Markdown, read.Token, nil
+}
+
+// Reading the latest stored version avoids forcing a render of live text: GET /text can show an
+// un-settled edit already and would measure its own rendering work rather than settlement.
+func (r *elRun) settlement(ctx context.Context, doc elDocument, sample int) {
+	schema := strconv.Itoa(pmdoc.SchemaVersion())
+	url := r.ws + "/ws/doc/" + doc.ID + "?schema_version=" + schema
+	ed := &editorDoc{key: doc.Issue, artifactID: doc.ID, editors: 1}
+	var conn *editorConn
+	open := r.measure(ctx, "room open", doc, sample, func(ctx context.Context) elAnswer {
+		started := time.Now()
+		c, err := dialEditor(ctx, url, "person-0", schema, ed, newEditorStats())
+		if err != nil {
+			return elAnswer{err: err, elapsed: time.Since(started)}
+		}
+		for !c.synced.Load() {
+			select {
+			case <-c.ended:
+				return elAnswer{err: errors.New("the room closed the connection before its sync step 2"), elapsed: time.Since(started)}
+			case <-time.After(10 * time.Millisecond):
+			}
+			if time.Since(started) > elSettleMax {
+				c.close()
+				return elAnswer{err: errors.New("no sync step 2"), elapsed: time.Since(started)}
+			}
+		}
+		conn = c
+		return elAnswer{status: http.StatusSwitchingProtocols, elapsed: time.Since(started)}
+	})
+	if conn == nil {
+		r.lg.Printf("%s sample %d: the room did not open (%s)", doc.Name, sample, open.Note)
+		return
+	}
+	defer conn.close()
+	r.marker++
+	marker := fmt.Sprintf("lgx%012dx", r.marker)
+	var floor int64
+	if err := r.pg.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1`, doc.ID).Scan(&floor); err != nil {
+		r.lg.Printf("%s sample %d: read the newest version: %v", doc.Name, sample, err)
+		return
+	}
+	r.measure(ctx, "browser update settlement", doc, sample, func(ctx context.Context) elAnswer {
+		var sent time.Time
+		if err := conn.send(rand.New(rand.NewPCG(uint64(r.marker), 13)), " "+marker, true, func(at time.Time) { sent = at }); err != nil {
+			return elAnswer{err: err}
+		}
+		for time.Since(sent) < elSettleMax {
+			time.Sleep(elSettlePoll)
+			var settled bool
+			err := r.pg.QueryRow(ctx, `select exists (select 1 from artifact_versions where artifact_id = $1 and number > $2 and position($3 in markdown) > 0)`,
+				doc.ID, floor, marker).Scan(&settled)
+			if err != nil {
+				return elAnswer{err: fmt.Errorf("read the versions after the update: %w", err), elapsed: time.Since(sent)}
+			}
+			if settled {
+				return elAnswer{status: http.StatusOK, elapsed: time.Since(sent)}
+			}
+		}
+		return elAnswer{err: fmt.Errorf("no version held the marker %s after its send", elSettleMax), elapsed: time.Since(sent)}
+	})
+}
+
+// overLimit writes elControl and reads it back, then sends each input of elOverLimitInputs as a
+// new document, then a health read, then elControl again.
+func (r *elRun) overLimit(ctx context.Context) error {
+	issue := r.request(ctx, http.MethodPost, "/api/v1/issues", "", map[string]any{
+		"project": r.project, "title": "Engine limits: inputs past the limits", "spec": "# Inputs past the limits\n",
+		"force": true, "actor": sessionActor("ses-engine-limits"),
+	}, nil)
+	var made struct {
+		Key string `json:"key"`
+	}
+	if issue.status/100 != 2 || json.Unmarshal(issue.body, &made) != nil || made.Key == "" {
+		return fmt.Errorf("create the issue of the inputs past the limits: %s", issue)
+	}
+	before, _, text := r.control(ctx, made.Key, "control-before.md", elDocument{Name: "before the inputs", Issue: made.Key}, 0)
+	if text == "" {
+		return fmt.Errorf("the control before the inputs past the limits was not read back (write %d %s %s)", before.Status, before.Code, before.Note)
+	}
+	r.file.ControlBefore = text
+	for i, input := range elOverLimitInputs {
+		content := input.text(elDocumentLimit)
+		doc := elDocument{Name: input.Name, Bytes: len(content), Issue: made.Key}
+		result := elOverLimit{Input: input.Name, Bytes: len(content), At: time.Now().UTC()}
+		result.Write = r.measure(ctx, "past a limit", doc, i, func(ctx context.Context) elAnswer {
+			return r.request(ctx, http.MethodPost, "/api/v1/issues/"+made.Key+"/artifacts", "", map[string]any{
+				"name": fmt.Sprintf("over-%02d.md", i), "content": content, "summary": input.Name,
+				"actor": sessionActor("ses-engine-limits"),
+			}, nil)
+		})
+		result.Health = r.measure(ctx, "health after", doc, i, func(ctx context.Context) elAnswer {
+			return r.request(ctx, http.MethodGet, "/healthz", "", nil, nil)
+		})
+		result.Control, result.ControlRead, text = r.control(ctx, made.Key, fmt.Sprintf("control-%02d.md", i), doc, i)
+		result.ReadBack = text == r.file.ControlBefore
+		_, result.DispatchLive = r.ticks()
+		r.file.OverLimit = append(r.file.OverLimit, result)
+		r.lg.Printf("past a limit, %s (%d bytes): %d %s in %.0f ms; health %d; control %d, read back %t; Dispatch live %t",
+			input.Name, len(content), result.Write.Status, result.Write.Code, result.Write.ElapsedMs, result.Health.Status,
+			result.Control.Status, result.ReadBack, result.DispatchLive)
+		if !result.DispatchLive {
+			return fmt.Errorf("Dispatch (pid %d) is gone after the input %q", r.pid, input.Name)
+		}
+	}
+	return nil
+}
+
+// control writes elControl as a new document of issue named name, and reads its text back; ""
+// where the write named no document or the read answered none.
+func (r *elRun) control(ctx context.Context, issue, name string, doc elDocument, sample int) (write, read elRecord, text string) {
+	var written struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	write = r.measure(ctx, "control write", doc, sample, func(ctx context.Context) elAnswer {
+		answer := r.request(ctx, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", "", map[string]any{
+			"name": name, "content": elControl, "summary": "control", "actor": sessionActor("ses-engine-limits"),
+		}, nil)
+		_ = json.Unmarshal(answer.body, &written)
+		return answer
+	})
+	if written.Artifact.ID == "" {
+		return write, read, ""
+	}
+	var got struct {
+		Markdown string `json:"markdown"`
+	}
+	read = r.measure(ctx, "control read", doc, sample, func(ctx context.Context) elAnswer {
+		answer := r.request(ctx, http.MethodGet, "/api/v1/artifacts/"+written.Artifact.ID+"/text", "", nil, nil)
+		_ = json.Unmarshal(answer.body, &got)
+		return answer
+	})
+	return write, read, got.Markdown
+}
+
+// measure waits for Dispatch to be quiet, sends one request, reads Dispatch's CPU across it, and
+// waits for quiet again, and records it.
+func (r *elRun) measure(ctx context.Context, op string, doc elDocument, sample int, send func(context.Context) elAnswer) elRecord {
+	r.quiet()
+	before, okBefore := r.ticks()
+	answer := send(ctx)
+	after, okAfter := r.ticks()
+	quietAt, okQuiet := r.quiet()
+	rec := elRecord{Op: op, Doc: doc.Name, Bytes: doc.Bytes, Sample: sample, Status: answer.status, Code: answer.code,
+		ElapsedMs: float64(answer.elapsed) / 1e6}
+	if answer.err != nil {
+		rec.Note = answer.err.Error()
+	}
+	if okBefore && okAfter {
+		cpu := (after - before) * 1000 / clkTck
+		rec.CPUMs = &cpu
+		if okQuiet {
+			toQuiet := (quietAt - before) * 1000 / clkTck
+			rec.CPUToQuietMs = &toQuiet
+		}
+	}
+	r.file.Records = append(r.file.Records, rec)
+	r.lg.Printf("%s %s #%d: %d %s %.0f ms, CPU %s ms, to quiet %s ms %s", op, doc.Name, sample, rec.Status, rec.Code,
+		rec.ElapsedMs, elFloat(rec.CPUMs), elFloat(rec.CPUToQuietMs), rec.Note)
+	return rec
+}
+
+// ticks is Dispatch's CPU time so far, in clock ticks; false once its /proc entry is gone.
+func (r *elRun) ticks() (float64, bool) {
+	fields, ok := readProcStat(r.pid)
+	if !ok || fields.state == "Z" {
+		return 0, false
+	}
+	return fields.utime + fields.stime, true
+}
+
+// quiet waits until Dispatch used at most elQuietTicks of CPU over elQuietSpan, and returns its
+// CPU ticks at the start of that span; false when it never was within elQuietMax.
+func (r *elRun) quiet() (float64, bool) {
+	window := int(elQuietSpan / elPoll)
+	var seen []float64
+	deadline := time.Now().Add(elQuietMax)
+	for time.Now().Before(deadline) {
+		t, ok := r.ticks()
+		if !ok {
+			return 0, false
+		}
+		seen = append(seen, t)
+		if len(seen) > window && seen[len(seen)-1]-seen[len(seen)-1-window] <= elQuietTicks {
+			return seen[len(seen)-1-window], true
+		}
+		time.Sleep(elPoll)
+	}
+	return 0, false
+}
+
+// request sends one request as person (the stack's header identity), or with the stack's agent
+// token when person is "".
+func (r *elRun) request(ctx context.Context, method, path, person string, body any, headers map[string]string) elAnswer {
+	var payload io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return elAnswer{err: err}
+		}
+		payload = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, r.base+path, payload)
+	if err != nil {
+		return elAnswer{err: err}
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if person != "" {
+		req.Header.Set("X-Dispatch-User", person)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+r.token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	started := time.Now()
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return elAnswer{err: err, elapsed: time.Since(started)}
+	}
+	answer := elAnswer{status: resp.StatusCode}
+	answer.body, answer.err = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	answer.elapsed = time.Since(started)
+	if resp.StatusCode/100 != 2 {
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(answer.body, &refusal)
+		answer.code = refusal.Code
+	}
+	return answer
+}
+
+func (a elAnswer) String() string {
+	if a.err != nil {
+		return fmt.Sprintf("status %d, %v", a.status, a.err)
+	}
+	return fmt.Sprintf("status %d %s %s", a.status, a.code, trunc(a.body))
+}
+
+func elFloat(v *float64) string {
+	if v == nil {
+		return "-"
+	}
+	return strconv.FormatFloat(*v, 'f', 0, 64)
+}
+
+// elRank is the nearest-rank p-th percentile of sorted.
+func elRank(sorted []float64, p float64) float64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	i := int(float64(len(sorted))*p/100+0.999999) - 1
+	return sorted[min(max(i, 0), len(sorted)-1)]
+}
+
+func elSummarize(records []elRecord) []elSummary {
+	type key struct{ op, doc string }
+	var order []key
+	byKey := map[key][]elRecord{}
+	for _, rec := range records {
+		k := key{rec.Op, rec.Doc}
+		if _, seen := byKey[k]; !seen {
+			order = append(order, k)
+		}
+		byKey[k] = append(byKey[k], rec)
+	}
+	var out []elSummary
+	for _, k := range order {
+		recs := byKey[k]
+		s := elSummary{Op: k.op, Doc: k.doc, Bytes: recs[0].Bytes, N: len(recs), Statuses: map[string]int{}}
+		var elapsed, cpu, toQuiet []float64
+		for _, rec := range recs {
+			label := strconv.Itoa(rec.Status)
+			if rec.Code != "" {
+				label += " " + rec.Code
+			}
+			if rec.Note != "" && rec.Status == 0 {
+				label = "no answer"
+			}
+			s.Statuses[label]++
+			elapsed = append(elapsed, rec.ElapsedMs)
+			if rec.CPUMs == nil {
+				s.SamplesWithNoCPU++
+			} else {
+				cpu = append(cpu, *rec.CPUMs)
+			}
+			if rec.CPUToQuietMs != nil {
+				toQuiet = append(toQuiet, *rec.CPUToQuietMs)
+			}
+		}
+		slices.Sort(elapsed)
+		s.ElapsedP50, s.ElapsedP90, s.ElapsedP95 = elRank(elapsed, 50), elRank(elapsed, 90), elRank(elapsed, 95)
+		s.ElapsedP99, s.ElapsedMax = elRank(elapsed, 99), elapsed[len(elapsed)-1]
+		s.CPUMean, s.CPUMax = elMeanMax(cpu)
+		s.CPUToQuietMean, s.CPUToQuietMax = elMeanMax(toQuiet)
+		out = append(out, s)
+	}
+	return out
+}
+
+func elMeanMax(values []float64) (*float64, *float64) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	sum, top := 0.0, values[0]
+	for _, v := range values {
+		sum += v
+		top = max(top, v)
+	}
+	mean := sum / float64(len(values))
+	return &mean, &top
+}
+
+func elMarkdown(f elFile) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# The Markdown engine's costs and limits\n\n%s to %s, %d samples of each request on each document.\n",
+		f.Started.Format(time.RFC3339), f.Ended.Format(time.RFC3339), f.Samples)
+	if len(f.Build) > 0 {
+		var build struct {
+			Commit string `json:"dispatch_commit"`
+			Dirty  bool   `json:"build_dirty"`
+		}
+		_ = json.Unmarshal(f.Build, &build)
+		fmt.Fprintf(&b, "Dispatch built at %s (uncommitted changes: %t).\n", build.Commit, build.Dirty)
+	}
+	if f.Unfinished != "" {
+		fmt.Fprintf(&b, "\n**Unfinished:** %s\n", f.Unfinished)
+	}
+	b.WriteString("\n| request | document | bytes | n | answers | p50 ms | p90 ms | p95 ms | p99 ms | max ms | CPU ms mean | CPU ms max | CPU to quiet ms mean | CPU to quiet ms max |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, s := range f.Summaries {
+		var answers []string
+		for label, n := range s.Statuses {
+			answers = append(answers, fmt.Sprintf("%s ×%d", label, n))
+		}
+		slices.Sort(answers)
+		fmt.Fprintf(&b, "| %s | %s | %d | %d | %s | %.0f | %.0f | %.0f | %.0f | %.0f | %s | %s | %s | %s |\n",
+			s.Op, s.Doc, s.Bytes, s.N, strings.Join(answers, ", "), s.ElapsedP50, s.ElapsedP90, s.ElapsedP95, s.ElapsedP99,
+			s.ElapsedMax, elFloat(s.CPUMean), elFloat(s.CPUMax), elFloat(s.CPUToQuietMean), elFloat(s.CPUToQuietMax))
+	}
+	if len(f.OverLimit) > 0 {
+		fmt.Fprintf(&b, "\n## Inputs past the limits\n\nControl read before the inputs: %q.\n\n", f.ControlBefore)
+		b.WriteString("| input | bytes | answer | ms | CPU ms | health after | control write | read back as before | Dispatch live |\n")
+		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		for _, o := range f.OverLimit {
+			fmt.Fprintf(&b, "| %s | %d | %d %s | %.0f | %s | %d | %d | %t | %t |\n", o.Input, o.Bytes, o.Write.Status, o.Write.Code,
+				o.Write.ElapsedMs, elFloat(o.Write.CPUMs), o.Health.Status, o.Control.Status, o.ReadBack, o.DispatchLive)
+		}
+	}
+	return b.String()
+}
