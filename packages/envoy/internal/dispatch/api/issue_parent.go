@@ -145,8 +145,8 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 }
 
 // normalizeIssueBlockers holds the issue keys of field, a list member of a write (blocked_by,
-// blocked_by_add or blocked_by_remove), to contracts.MaxIssueBlockers, counted before repeats are
-// removed, and answers them sorted without repeats. A refusal names field.
+// needs_add or needs_remove), to contracts.MaxIssueBlockers, counted before repeats are removed,
+// and answers them sorted without repeats. A refusal names field.
 func normalizeIssueBlockers(field string, targets []string) ([]string, error) {
 	if len(targets) > contracts.MaxIssueBlockers {
 		return nil, countExceededError(apicode.BlockedByInput, field, len(targets), contracts.MaxIssueBlockers)
@@ -155,24 +155,24 @@ func normalizeIssueBlockers(field string, targets []string) ([]string, error) {
 	return slices.Compact(targets), nil
 }
 
-// normalizeBlockedByChange is the keys of a write's blocked_by_add (add) and blocked_by_remove
-// (remove), each held and sorted as normalizeIssueBlockers holds a list, and nil for a member the
-// write leaves out. A key named in both is 400 BLOCKED_BY_INPUT, since such a write does not say
-// whether the issue keeps that link.
-func normalizeBlockedByChange(add, remove *[]string) (adds, removes []string, err error) {
+// normalizeNeedsChange is the keys of a write's needs_add (add) and needs_remove (remove), each
+// held and sorted as normalizeIssueBlockers holds a list, and nil for a member the write leaves
+// out. A key named in both is 400 BLOCKED_BY_INPUT, since such a write does not say whether the
+// issue keeps that link.
+func normalizeNeedsChange(add, remove *[]string) (adds, removes []string, err error) {
 	if add != nil {
-		if adds, err = normalizeIssueBlockers("blocked_by_add", *add); err != nil {
+		if adds, err = normalizeIssueBlockers("needs_add", *add); err != nil {
 			return nil, nil, err
 		}
 	}
 	if remove != nil {
-		if removes, err = normalizeIssueBlockers("blocked_by_remove", *remove); err != nil {
+		if removes, err = normalizeIssueBlockers("needs_remove", *remove); err != nil {
 			return nil, nil, err
 		}
 	}
 	for _, key := range adds {
 		if _, both := slices.BinarySearch(removes, key); both {
-			return nil, nil, errorf(apicode.BlockedByInput, "%s is in both blocked_by_add and blocked_by_remove", key)
+			return nil, nil, errorf(apicode.BlockedByInput, "%s is in both needs_add and needs_remove", key)
 		}
 	}
 	return adds, removes, nil
@@ -718,28 +718,28 @@ func assertBlockersLeaveNoWaitPath(ctx context.Context, tx pgx.Tx, issue string,
 	return assertNoWaitPath(ctx, tx, from, waitNode{key: issue})
 }
 
-// issueBlockedByChange is what a write of blocked_by_add and blocked_by_remove did to an issue's
-// blocked-by links, which the write's answer carries as blocked_by_change (issuePatchAnswer): the
-// keys it added, which the issue did not hold before, and the keys it removed, which it did, each
-// sorted, and [] where the write changed none.
-type issueBlockedByChange struct {
+// issueNeedsChange is what a write of needs_add and needs_remove did to an issue's blocked-by
+// links, which the write's answer carries as needs_change (issuePatchAnswer): the keys it added,
+// which the issue did not hold before, and the keys it removed, which it did, each sorted, and []
+// where the write changed none.
+type issueNeedsChange struct {
 	Added   []string `json:"added"`
 	Removed []string `json:"removed"`
 }
 
 // moved reports whether the write changed a link.
-func (change issueBlockedByChange) moved() bool {
+func (change issueNeedsChange) moved() bool {
 	return len(change.Added) > 0 || len(change.Removed) > 0
 }
 
-// mergeBlockedBy merges adds and removes, a write's blocked_by_add and blocked_by_remove as
-// normalizeBlockedByChange answers them, into held, the issue's blocked-by links as the write reads
+// mergeNeeds merges adds and removes, a write's needs_add and needs_remove as
+// normalizeNeedsChange answers them, into held, the issue's blocked-by links as the write reads
 // them under its locks: the links after the write are held and adds, less removes. It answers the
 // keys the merge adds and removes, and refuses a merge that leaves the issue more than
 // contracts.MaxIssueBlockers links with 400 BLOCKED_BY_INPUT, naming the count after the merge. A
 // key of adds that held names, and a key of removes it does not, changes nothing.
-func mergeBlockedBy(held, adds, removes []string) (issueBlockedByChange, error) {
-	change := issueBlockedByChange{Added: []string{}, Removed: []string{}}
+func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
+	change := issueNeedsChange{Added: []string{}, Removed: []string{}}
 	for _, key := range adds {
 		if !slices.Contains(held, key) {
 			change.Added = append(change.Added, key)
@@ -751,21 +751,20 @@ func mergeBlockedBy(held, adds, removes []string) (issueBlockedByChange, error) 
 		}
 	}
 	if count := len(held) + len(change.Added) - len(change.Removed); count > contracts.MaxIssueBlockers {
-		return issueBlockedByChange{}, countExceededError(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
+		return issueNeedsChange{}, countExceededError(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
 	}
 	return change, nil
 }
 
-// writeBlockedByChange writes change, the merge of a write's blocked_by_add (adds) and
-// blocked_by_remove into issue's blocked-by links (mergeBlockedBy), to issue_links: it deletes the
-// rows of the keys the merge removes, inserts those of the keys it adds, and leaves every other
-// link as it stands. It checks the keys adds names alone (refuseBlockedByTargets), not the links
-// the issue already holds: such a link is no part of what the caller asked, and a check of it could
-// refuse a write over a link the caller did not name. A key the merge adds must not make the issue
-// wait on itself (assertBlockersLeaveNoWaitPath); a removed key gets no check, since dropping a
-// wait closes no ring. caller is the one project the request's credential names, as writeBlockedBy
-// takes it.
-func writeBlockedByChange(ctx context.Context, tx pgx.Tx, issue, project, caller string, adds []string, change issueBlockedByChange) error {
+// writeNeedsChange writes change, the merge of a write's needs_add (adds) and needs_remove into
+// issue's blocked-by links (mergeNeeds), to issue_links: it deletes the rows of the keys the merge
+// removes, inserts those of the keys it adds, and leaves every other link as it stands. It checks
+// the keys adds names alone (refuseBlockedByTargets), not the links the issue already holds: such
+// a link is no part of what the caller asked, and a check of it could refuse a write over a link
+// the caller did not name. A key the merge adds must not make the issue wait on itself
+// (assertBlockersLeaveNoWaitPath); a removed key gets no check, since dropping a wait closes no
+// ring. caller is the one project the request's credential names, as writeBlockedBy takes it.
+func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller string, adds []string, change issueNeedsChange) error {
 	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, adds); err != nil {
 		return err
 	}

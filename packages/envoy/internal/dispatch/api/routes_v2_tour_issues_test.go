@@ -168,10 +168,10 @@ func issuesTourSteps() []tourStep {
 			Missing: issueMissing,
 		},
 		{
-			// The answer to a write of blocked_by_add carries blocked_by_change beside the issue.
+			// The answer to a write of needs_add carries needs_change beside the issue.
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a blocked-by link added", Status: http.StatusOK,
 			Setup: onIssue(nil, func(t *testing.T, tour *routeTour, _ tourIssue) any {
-				return map[string]any{"blocked_by_add": []string{tour.issue(t).Key}}
+				return map[string]any{"needs_add": []string{tour.issue(t).Key}}
 			}),
 			Missing: issueMissing,
 		},
