@@ -13,6 +13,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 
 import {
   blockWords,
+  codeValues,
   gfmItems,
   markdownItems,
   paragraphWords,
@@ -37,6 +38,173 @@ import { TABLES } from "./textarea-list-source";
  *  browser's own newline. */
 function applyNewline(text: string, caret = text.length): string | undefined {
   return pressNewline(text, caret)?.text;
+}
+
+for (const [id, before, caret, after, placed, items] of [
+  [
+    "P-code",
+    "-    ab\n\n    code",
+    6,
+    "-    a\n-    b\n\n    code",
+    12,
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+    ],
+  ],
+  [
+    "P-sibling",
+    "-  ab\n  - kid",
+    4,
+    "-  a\n-  b\n  - kid",
+    8,
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+      ["kid", null, 1, null],
+    ],
+  ],
+  [
+    "P-lazy-dash",
+    "-    ab\n    - kid",
+    6,
+    "-    a\n-    b\n    - kid",
+    12,
+    [
+      ["a", null, 1, null],
+      ["b\n- kid", null, 1, null],
+    ],
+  ],
+  [
+    "P-lazy-quote",
+    "-    ab\n    > kid",
+    6,
+    "-    a\n-    b\n    > kid",
+    12,
+    [
+      ["a", null, 1, null],
+      ["b\n> kid", null, 1, null],
+    ],
+  ],
+  [
+    "P-digit",
+    "9.   ab\n\n    code",
+    6,
+    "9.   a\n10.  b\n\n    code",
+    12,
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+    ],
+  ],
+  [
+    "P-quoted",
+    "> -    ab\n>\n>     code",
+    8,
+    "> -    a\n> -    b\n>\n>     code",
+    16,
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+    ],
+  ],
+  [
+    "P-tab",
+    "-\t ab\n\n    code",
+    4,
+    "-\t a\n-    b\n\n    code",
+    10,
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${id}: a word split keeps the reader's content column and outside readings`, () => {
+    const made = pressNewline(before, caret);
+    expect(made).toEqual({ caret: placed, text: after });
+    if (made === undefined) throw new Error("The newline key was not taken");
+    expect(gfmItems(made.text)).toEqual(items);
+    expect(codeValues(made.text)).toEqual(codeValues(before));
+    if (before.includes("code")) {
+      const root = fromMarkdown(made.text);
+      const blocks =
+        root.children[0]?.type === "blockquote" ? root.children[0].children : root.children;
+      expect(blocks.at(-1)?.type).toBe("code");
+    }
+  });
+}
+
+for (const [prefix, indent, boundaries] of [
+  [
+    "",
+    "   ",
+    [
+      [0, "x ", " y"],
+      [1, "x ", " y"],
+      [2, "x ", " y"],
+      [3, "x  ", "y"],
+    ],
+  ],
+  [
+    "",
+    "  \t",
+    [
+      [0, "x ", "\ty"],
+      [1, "x ", "\ty"],
+      [2, "x ", "\ty"],
+      [3, "x \t", "y"],
+    ],
+  ],
+  [
+    "",
+    "\t ",
+    [
+      [0, "x   ", " y"],
+      [1, "x   ", " y"],
+      [2, "x    ", "y"],
+    ],
+  ],
+  [
+    "> ",
+    ">    ",
+    [
+      [0, "x ", " y"],
+      [1, "x ", " y"],
+      [2, "x ", " y"],
+      [3, "x ", " y"],
+      [4, "x ", " y"],
+      [5, "x  ", "y"],
+    ],
+  ],
+] as const) {
+  for (const [at, left, right] of boundaries) {
+    test(`a code split keeps both blank halves without a fence: ${JSON.stringify([prefix, indent, at])}`, () => {
+      const head = `${prefix}- a \`\`\`x\n`;
+      const before = `${head}${indent}y\`\`\` z`;
+      const after = `${prefix}- a \`\`\`${left}\`\`\`\n${prefix}- \`\`\`${right}\`\`\` z`;
+      const made = pressNewline(before, head.length + at);
+      expect(made?.text).toBe(after);
+      if (made === undefined) throw new Error("The newline key was not taken");
+      expect(codeValues(made.text)).toEqual([]);
+      expect(itemRuns(made.text)).toEqual([
+        [
+          null,
+          [
+            ["a ", ""],
+            [left, "inlineCode"],
+          ],
+        ],
+        [
+          null,
+          [
+            [right, "inlineCode"],
+            [" z", ""],
+          ],
+        ],
+      ]);
+    });
+  }
 }
 
 // The newline key at the end of a list item's line starts the next item of the same list, with

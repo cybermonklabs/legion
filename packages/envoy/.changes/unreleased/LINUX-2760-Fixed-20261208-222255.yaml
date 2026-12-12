@@ -2,9 +2,11 @@ kind: Fixed
 body: |-
   Dispatch's writing boxes continue a list on the box's newline key, as the document editor's
   Enter does at the same place: the next item keeps its indent and marker, a numbered item counts
-  on up to 999999999, and a task item gets an empty box. The new marker has one space after it,
-  rather than copied tabs or extra spaces; the original marker keeps its spelling. Later blocks
-  move by the difference between the new and old content columns, including left when the new
+  on up to 999999999, and a task item gets an empty box. Inside words, the new marker's padding is
+  spaces, never a tab, keeping the split item's parsed content column. A number that gains a digit
+  takes one fewer padding space, with a minimum of one. At the end of the words, the empty new
+  item's marker takes one space; the original marker keeps its spelling. Later blocks move by
+  the difference between the new and old content columns, including left when the empty new
   marker's padding is narrower. Inside an item's words the new item
   takes the rest of the line. In bold, italic, struck-through or linked words each part keeps
   its formatting, a reference link written `[words][label]` as two links with that label, and
@@ -86,11 +88,13 @@ body: |-
   quote, or to where the block's content starts on that line, become spaces of their old width.
   This includes code and HTML that began on an earlier line. A tab cut by a boundary keeps its
   remaining columns as spaces too; every byte past the last boundary, a tab after a task box
-  included, stays as written. An empty item's tab outside code and HTML stays as written.
+  included, stays as written. A tab after an empty item's or empty quote line's marker stays as
+  written outside code and HTML.
   All three keys read marker, quote, whitespace and block-content boundaries from the whole box's
   Markdown, including lazy continuations, rather than recognizing prefixes again on each line.
   A literal `>` in paragraph text and its following tab stay literal. Existing blanks after a
-  newline split stay, and their parsed content column sets how later blocks move.
+  newline split stay where they widen the parsed padding without opening code; blanks that would
+  open code go. After a task box they stay as words.
   A newline split writes each missing quote once on lazy lines. Lifting an item whose marker
   shares its parent's line keeps the parent's quoted tab.
   A newline split aligns a paragraph continuation at the new item's content column without

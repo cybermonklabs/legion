@@ -857,8 +857,6 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const nextToken = nextMarker(head.token);
   if (nextToken === undefined) return undefined;
   let token = nextToken;
-  // Copied padding could put an empty new item's later blocks past its content column.
-  const padding = " ";
   const { marks, place } = splitMarks(
     text,
     nodes,
@@ -918,6 +916,8 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const emptied = box === undefined ? !atEnd && place <= boxEnd : movesBox;
   const bullet = emptied ? otherBullet(text, start, head) : undefined;
   if (bullet !== undefined) token = bullet;
+  // A marker holding words keeps the reader's content column; an empty marker takes one space.
+  const padding = " ".repeat(atEnd ? 1 : Math.max(1, head.width - token.length));
   const blank =
     emptied && followsParagraph(text, head, lineParagraph(found))
       ? quotedBlankLine(text, start, head)
@@ -1033,7 +1033,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // CommonMark reads as the item's list after its words (`sublistAt`), the new marker takes that
     // item's marker on its line, in place of the line break, the blank lines and that line's
     // quotes and indent, as the editor writes an item that opens with a sublist: right after the
-    // new marker's padding, the item's own, at the new item's content column. Each item of the
+    // new marker and its one space, at the new item's content column. Each item of the
     // sublist moves to that column, and its later lines as far as its content, as Shift+Tab moves
     // the items it adopts (`moveItem`), so items written further left or right stay in it; a lazy
     // line moves as far as its blanks allow and stays more of its paragraph. The blocks after the
@@ -1041,13 +1041,11 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // in the new item. A task's new box would make the inner
     // marker words, so after a task the new marker line, box and all, goes right after the item's
     // line, before the blank lines, and the box keeps the item open past them.
-    const width = newWidth;
     const list =
       sublist === undefined || box !== undefined ? undefined : sublistAt(found.item, sublist.at);
     const listEnd = list === undefined ? undefined : blockEnd(text, list);
     if (sublist !== undefined && list !== undefined && listEnd !== undefined) {
-      const line = `\n${lead}${token}${" ".repeat(width - token.length)}`;
-      edits.push({ end: sublist.at, start: split, text: line });
+      edits.push({ end: sublist.at, start: split, text: newMarker });
       // The new item's content column, where each item of the sublist goes.
       const content = newHead.contentColumn;
       for (const [index, item] of list.children.entries()) {
@@ -1069,7 +1067,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       }
       joinedEnd = listEnd;
       // The caret ends right before the inner marker, at the start of the new item's words.
-      lineCaret = split + closed + line.length;
+      lineCaret = split + closed + newMarker.length;
     } else {
       const line = blankMarkerLine ? `${emptyBox}${newMarker}` : `${newMarker}${emptyBox}`;
       edits.push({ end: split, start: split, text: line });
@@ -1100,7 +1098,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
         paragraph?.type === "paragraph" &&
         goesOn
       ) {
-        const shift = width - oldWidth;
+        const shift = newWidth - oldWidth;
         const continued = continuationEscape(
           text,
           head,
@@ -1176,11 +1174,12 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     const fences =
       /`{3}/.test(inner?.close ?? "") &&
       (lineIndent.quotes < found.quotes ||
-        lineIndent.indent + (codeBlanks?.columns ?? 0) < contentIndent(head) + 4);
+        lineIndent.indent + (codeBlanks?.columnsAt(place) ?? 0) < contentIndent(head) + 4);
     const breakAt =
       lineFrom > start &&
       (!inner?.code || fences) &&
-      place === (codeBlanks?.end ?? source.contentStart)
+      place >= source.contentStart &&
+      place <= (codeBlanks?.end ?? source.contentStart)
         ? lineEndAt(text, lineFrom - 1)
         : undefined;
     let codeBreak = "";

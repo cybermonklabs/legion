@@ -84,9 +84,11 @@ A line of only list markers right under the moved item's words stays as its empt
 Where the plain move would turn an item into words, such as the child `- 2. x` under the moved item's words, or a line of markers after a paragraph outside a list, `Shift+Tab` changes nothing.
 When the moved item's marker shared its line with its parent's, as Bravo's in `- - Bravo`, that line keeps the markers before Bravo's, with the parent's last, such as `- -` from `- - - Bravo`.
 Without a task box, an empty item's content column is one column past its marker, however many spaces or tabs follow the marker.
-A textarea's newline key writes the new item's marker with one space after it; the original marker keeps its spelling.
-Later blocks move by the difference between the new and old content columns, including left when the new marker's padding is narrower.
-Existing spaces and tabs after the caret keep their behavior: retained blanks can widen the new line's parsed content column, and later blocks move by that column rather than by the blanks' raw length.
+Inside an item's words, a textarea's newline key writes the new marker's padding as spaces to keep the split item's parsed content column, never as a tab; the original marker keeps its spelling.
+A numbered marker that gains a digit takes one fewer padding space, with a minimum of one.
+At the end of the words, the empty new item's marker takes one space.
+Later blocks move by the difference between the new and old content columns, including left when the empty new marker's padding is narrower.
+Existing blanks after the caret stay where they widen the parsed padding without opening code; blanks that would open code go. After a task box they stay as words.
 `Tab`, `Shift+Tab` and a textarea's newline key move a line of only spaces or tabs inside a code block, or inside an HTML block that a blank line does not end, such as `<pre>`, `<script>` or a comment, with that block; such a line anywhere else does not move, such as one that ends a `<div>` block.
 Three kinds of moved line keep every character past the column where their block's content starts, a tab included: every line of indented code, past four columns beyond the content column of the item that holds it; each line of fenced code after its opening fence, up to but not including its closing fence, past the column of the opening fence; and each line of an HTML block after its first, past the content column of the item that holds it.
 Only the columns up to that column change, written as spaces at their new place, and a tab that the column cuts through keeps its columns past it as spaces.
@@ -94,7 +96,7 @@ Every other moved line, an opening or closing fence, an HTML block's first line,
 On each moved line, the columns after each list marker and quote `>` up to the next marker or quote, or to where the block's content starts on that line, become spaces of their old width.
 This includes code and HTML that began on an earlier line.
 A tab cut by a boundary keeps its remaining columns as spaces too; every byte past the last boundary, including a tab after a task box, stays as written.
-An empty item's tab outside code and HTML stays as written.
+A tab after an empty item's or empty quote line's marker stays as written outside code and HTML.
 A moved item whose column, marker and words do not change keeps its line as written, tabs included.
 The keys read these boundaries from the whole box's Markdown, so a `>` that belongs to paragraph text is not treated as a quote marker, and its following tab stays literal.
 Missing quote markers on a lazy continuation do not turn its literal text into a new prefix.

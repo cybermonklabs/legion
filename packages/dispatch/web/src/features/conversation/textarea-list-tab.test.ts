@@ -25,6 +25,14 @@ import { changesNothing } from "./textarea-list-move";
 import { TABLES } from "./textarea-list-source";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
+test("Tab keeps the tab after an empty quote marker", () => {
+  const before = "- old\n- move\n  >\t";
+  const edit = listTabEdit(before, 12, false);
+  if (edit === undefined) throw new Error("The key was not taken");
+  expect(applyEdit(before, edit)).toBe("- old\n  - move\n    >\t");
+  expect(edit.map(12)).toBe(14);
+});
+
 for (const [before, after] of [
   ["- z\n|- a|\n  - >\t-\tb", "- z\n  - |a|\n    - >   -   b"],
   ["- z\n|- a|\n   > > p\n   >\tq", "- z\n  - |a|\n     > > p\n     >    q"],
@@ -50,32 +58,16 @@ for (const [id, block, moved] of [
   ["B-break", "  ***", "    ***"],
   ["B-list2", "  2. kid", "    2. kid"],
 ] as const) {
-  test(`${id}: Tab writes the plain move without a new blank line before the marker`, () => {
-    const before = `- z\n-\n${block}`;
-    const edit = listTabEdit(before, 5, false);
-    if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(`- z\n  - \n${moved}`);
-    expect(edit.map(5)).toBe(8);
-  });
-}
-
-for (const [kind, block, moved] of [
-  ["fence", "  ```\n  x\n  ```", "    ```\n    x\n    ```"],
-  ["quote", "  > q", "    > q"],
-  ["indented code", "      code", "        code"],
-  ["heading", "  # h", "    # h"],
-  ["HTML", "  <div>\n  x\n  </div>", "    <div>\n    x\n    </div>"],
-  ["table", "  | a |\n  | - |\n  | b |", "    | a |\n    | - |\n    | b |"],
-  ["thematic break", "  ***", "    ***"],
-  ["list starting at 2", "  2. kid", "    2. kid"],
-] as const) {
-  test(`Tab still moves a bare marker before a ${kind} after an existing blank line`, () => {
-    const before = `- z\n\n-\n${block}`;
-    const edit = listTabEdit(before, 6, false);
-    if (edit === undefined) throw new Error("The key was not taken");
-    expect(applyEdit(before, edit)).toBe(`- z\n\n  - \n${moved}`);
-    expect(edit.map(6)).toBe(9);
-  });
+  for (const blank of ["", "\n"]) {
+    test(`${id}: Tab adds no blank line and keeps an existing one: ${JSON.stringify(blank)}`, () => {
+      const before = `- z\n${blank}-\n${block}`;
+      const caret = 5 + blank.length;
+      const edit = listTabEdit(before, caret, false);
+      if (edit === undefined) throw new Error("The key was not taken");
+      expect(applyEdit(before, edit)).toBe(`- z\n${blank}  - \n${moved}`);
+      expect(edit.map(caret)).toBe(8 + blank.length);
+    });
+  }
 }
 
 for (const [id, before, caret, after, placed] of [
@@ -689,7 +681,7 @@ for (const [box, checked] of [
 }
 
 // The column of fenced code is counted from where its fence line's quotes end, past the markers of
-// the items that open on that line before the quote (`containerPrefix`): in `- > - - ```js` the
+// the items that open on that line before the quote (`sourceLine`): in `- > - - ```js` the
 // quote ends at column 4 and the fence stands at column 8, so the code's column is four columns
 // past the quote. A selection from the inner item's marker lifts that item beside the item before
 // it. On the code's line the four columns before that column become two spaces and the tab after

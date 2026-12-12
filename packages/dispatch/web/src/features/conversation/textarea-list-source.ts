@@ -212,7 +212,9 @@ export interface PrefixPiece {
  *  before its block's content, in order, where that content starts and its column, the columns of a
  *  tab that its last piece cuts and the content holds (`remainder`), and whether code or an HTML
  *  block holds the line (`verbatim`). Leading blanks inside an inline code token are content,
- *  not structural pieces; `codeBlanks` measures them without making the shared writer move them. */
+ *  not structural pieces; `codeBlanks` measures them without making the shared writer move them.
+ *  Its `columnsAt` counts columns before a source byte offset, including any virtual columns of
+ *  a tab that the containers cut, so a caret before the first word has an exact code column. */
 export interface SourceLine {
   readonly start: number;
   readonly end: number;
@@ -221,7 +223,11 @@ export interface SourceLine {
   readonly contentColumn: number;
   readonly remainder: number;
   readonly verbatim: boolean;
-  readonly codeBlanks?: { readonly end: number; readonly columns: number };
+  readonly codeBlanks?: {
+    readonly end: number;
+    readonly columns: number;
+    readonly columnsAt: (offset: number) => number;
+  };
 }
 
 interface Reading {
@@ -304,16 +310,17 @@ export function readEvents(text: string, extensions: Options["extensions"]) {
 }
 
 /** A token's leading blanks in micromark's chunks, including virtual columns of a cut tab. */
-function leadingBlanks(chunks: Chunks) {
+function leadingBlanks(chunks: Chunks, byteLimit = Number.POSITIVE_INFINITY) {
   let columns = 0;
   let bytes = 0;
   for (const chunk of chunks) {
     if (typeof chunk === "string") {
-      const blanks = /^ */.exec(chunk)?.[0].length ?? 0;
+      const blanks = Math.min(/^ */.exec(chunk)?.[0].length ?? 0, byteLimit - bytes);
       columns += blanks;
       bytes += blanks;
       if (blanks < chunk.length) break;
     } else if (chunk === -2 || chunk === -1) {
+      if (chunk === -2 && bytes >= byteLimit) break;
       columns++;
       if (chunk === -2) bytes++;
     } else break;
@@ -363,10 +370,13 @@ function readLines(
       const found = lineFacts(token.start.line);
       const contentStart = found?.pieces.at(-1)?.end ?? original(starts[token.start.line - 1]);
       if (found !== undefined && original(token.start.offset) === contentStart) {
-        const blanks = leadingBlanks(context.sliceStream(token));
+        const chunks = context.sliceStream(token);
+        const blanks = leadingBlanks(chunks);
         if (blanks.columns > 0) {
           found.codeBlanks = {
             columns: blanks.columns,
+            columnsAt: (offset) =>
+              leadingBlanks(chunks, Math.max(0, offset - contentStart)).columns,
             end: original(token.start.offset + blanks.bytes),
           };
         }
@@ -1298,7 +1308,11 @@ export function innerLead(text: string, start: number, head: ListMarker): string
 /** A blank line inside the quotes of the line that starts at `start`, whose marker `head` reads:
  *  the line's quotes, with no blank after the last, and a line break. */
 export function quotedBlankLine(text: string, start: number, head: ListMarker): string {
-  return `${text.slice(start, start + head.prefixEnd).replace(/[ \t]+$/, "")}\n`;
+  const line = sourceLine(text, start);
+  const last = line.pieces.findLast(
+    (piece) => piece.kind === "quote" && piece.end <= start + head.prefixEnd
+  );
+  return `${text.slice(start, last?.end ?? start)}\n`;
 }
 
 /** Whether CommonMark lets the item whose marker `head` reads start on the line right after a

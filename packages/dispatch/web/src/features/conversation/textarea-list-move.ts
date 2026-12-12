@@ -48,7 +48,8 @@ export function changesNothing(edit: ListTabEdit): boolean {
   return edit.start === edit.end && edit.replacement === "";
 }
 
-/** A container's ordinal on its marker line also identifies its continuation indentation. */
+/** The marker's container ordinal, counting quotes and list items, not its Markdown list depth.
+ *  The same ordinal selects that item's indentation on a later line. */
 export function itemDepth(text: string, head: ListMarker): number {
   let depth = 0;
   for (const piece of sourceLine(text, head.at).pieces) {
@@ -58,6 +59,8 @@ export function itemDepth(text: string, head: ListMarker): number {
   throw new Error("The item's marker is absent from its source line");
 }
 
+/** The whitespace piece at the container ordinal `depth`, or its insertion byte offset when
+ *  that container has no whitespace piece. Quote-owned blanks are never the item's indent. */
 export function lineTarget(line: SourceLine, depth: number): PrefixPiece | number {
   const containers = line.pieces.filter(
     (piece) => piece.kind !== "space" || piece.role === "itemIndent"
@@ -72,7 +75,12 @@ export function lineTarget(line: SourceLine, depth: number): PrefixPiece | numbe
   return last?.kind === "space" && last.role !== "quoteSpace" ? last : line.contentStart;
 }
 
-/** Marker bytes never enter a whitespace edit, so read-back can still locate their identities. */
+/** Changes `target` by `shift` columns: a whitespace piece, or an insertion byte offset. A
+ *  narrowing can consume preceding indentation too, but never a marker or quote-owned blank.
+ *  `from` and `to` bound the original whitespace pieces to rewrite. Other structural blanks
+ *  become spaces, except unselected trailing blanks after an empty marker outside code or HTML.
+ *  Each piece gets its own edit so read-back still locates every marker. A tab cut by the content
+ *  boundary leaves its remaining columns as spaces; bytes past that boundary stay untouched. */
 export function writeLine(
   line: SourceLine,
   shift: number,
@@ -108,15 +116,11 @@ export function writeLine(
     edits.push({ end: target, start: target, text: " ".repeat(shift + quoteSpace) });
   }
   let lastMarker = line.pieces.length - 1;
-  while (lastMarker >= 0 && line.pieces[lastMarker].kind !== "list") lastMarker--;
+  while (lastMarker >= 0 && line.pieces[lastMarker].kind === "space") lastMarker--;
   for (const [index, piece] of line.pieces.entries()) {
     if (piece.kind !== "space" || piece.start < from || piece.end > to) continue;
     const trailingEmpty =
-      !line.verbatim &&
-      lastMarker >= 0 &&
-      index > lastMarker &&
-      line.contentStart === line.end &&
-      line.pieces.slice(index).every((part) => part.kind === "space");
+      !line.verbatim && lastMarker >= 0 && index > lastMarker && line.contentStart === line.end;
     if (trailingEmpty && !widths.has(piece)) continue;
     const spaces = " ".repeat(widths.get(piece) ?? piece.columns);
     if (piece.bytes !== spaces) edits.push({ end: piece.end, start: piece.start, text: spaces });
@@ -142,6 +146,8 @@ export function lineIsBlank(text: string, line: SourceLine, depth: number): bool
   );
 }
 
+/** Moves whole lines in [start, end) by `shift` columns at container ordinal `depth`. A partial
+ *  first line belongs to the caller; blank lines move only when code or HTML holds them. */
 export function shiftLines(
   text: string,
   start: number,
@@ -172,14 +178,6 @@ export function shiftLines(
     if (next === -1) break;
     at = next + 1;
   }
-}
-
-/** How an item that Tab or Shift+Tab puts right under a paragraph line is written there, where its
- *  marker line holds nothing but its marker and a task's box (`itemOpening`): its first block's
- *  first line goes on the marker line with `edits`, the last of which ends right before that
- *  line's words or inner marker. */
-export interface Opening {
-  readonly edits: readonly SourceEdit[];
 }
 
 /** What the marker line of `item`, whose marker `head` reads, holds once its first block goes on
@@ -239,10 +237,10 @@ export function itemOpening(
   head: ListMarker,
   paragraphEnd: number | undefined,
   quotes: number
-): Opening | undefined {
+): readonly SourceEdit[] | undefined {
   if (head.split !== undefined || !followsParagraph(text, head, paragraphEnd)) return undefined;
   const line = markerLineOpening(text, item, head, quotes);
-  return line === "words" || line === "none" ? undefined : { edits: line };
+  return line === "words" || line === "none" ? undefined : line;
 }
 
 /** Re-indents the source lines of `item`, whose marker `head` reads: its marker line by `by`, with
@@ -262,7 +260,7 @@ export function moveItem(
   by: number,
   token: string,
   edits: SourceEdit[],
-  opening?: Opening
+  opening?: readonly SourceEdit[]
 ): { readonly column: number; readonly content: number; readonly end: number } | undefined {
   const end = blockEnd(text, item);
   if (end === undefined) return undefined;
@@ -272,7 +270,7 @@ export function moveItem(
   const markerEnd = head.at + head.token.length;
   const line = sourceLine(text, head.at);
   const depth = itemDepth(text, head);
-  const limit = opening === undefined ? head.end : opening.edits[0].start;
+  const limit = opening === undefined ? head.end : opening[0].start;
   if (head.split !== undefined) {
     edits.push({
       end: head.at,
@@ -282,11 +280,7 @@ export function moveItem(
     writeLine(line, 0, head.at, edits, head.at, limit);
   } else if (by !== 0 || token !== head.token || opening !== undefined) {
     // Adopted siblings can already be at their destination; rewriting their prefixes would change unmoved tabs.
-    const piece = line.pieces.find((part) => part.kind === "list" && part.start === head.at);
-    if (piece === undefined) return undefined;
-    const before = line.pieces[line.pieces.indexOf(piece) - 1];
-    const target = before?.kind === "space" && before.role !== "quoteSpace" ? before : head.at;
-    writeLine(line, by, target, edits, line.start, limit);
+    writeLine(line, by, lineTarget(line, depth), edits, line.start, limit);
   }
   if (token !== head.token) {
     edits.push({ end: markerEnd, start: head.at, text: token });
@@ -295,8 +289,8 @@ export function moveItem(
   const content = contentIndent(head) + delta;
   let rest = head.end;
   if (opening !== undefined) {
-    edits.push(...opening.edits);
-    const inner = opening.edits[opening.edits.length - 1].end;
+    edits.push(...opening);
+    const inner = opening[opening.length - 1].end;
     rest = lineEndAt(text, inner);
     writeLine(sourceLine(text, inner), 0, inner, edits, inner);
   }

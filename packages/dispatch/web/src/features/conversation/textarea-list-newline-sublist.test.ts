@@ -59,6 +59,9 @@ for (const [family, beforeHead, newMarker, at, innerIndent, numKidIndent, bulKid
           ["", null, 1, null],
           ["kid", "", 2, null],
         ]);
+        expect(listBlocks(after, "Zed")).toEqual([["Zed"], ["list"]]);
+        const inner = firstItem(gfmTree(after), (node) => itemWords(node) === "kid");
+        expect(blockWords(inner)).toEqual(["kid"]);
       });
     }
   }
@@ -80,33 +83,6 @@ for (const [before, after] of [
     const quote = item?.children?.find((node) => node.type === "blockquote");
     expect(blockWords(quote)).toEqual(["p\n>\tq"]);
   });
-}
-
-for (const [token, kidIndent, movedIndent] of [
-  ["2.", "         ", "     "],
-  ["-", "        ", "    "],
-] as const) {
-  for (const padding of ["\t", "  ", "   ", "    "]) {
-    test(`the newline key moves an empty ${token} item's continuation by its content column: ${JSON.stringify(padding)}`, () => {
-      const before = `-  Zed\n\n      ${token}${padding}\n${kidIndent}kid`;
-      const after = `-  Zed\n- ${token}${padding}\n${movedIndent}kid`;
-      const made = pressNewline(before, 6);
-      expect(made).toEqual({ caret: 9, text: after });
-      if (made === undefined) throw new Error("The newline key was not taken");
-      expect(gfmItems(before)).toEqual([
-        ["Zed", null, 1, null],
-        ["kid", "Zed", 2, null],
-      ]);
-      expect(gfmItems(made.text)).toEqual([
-        ["Zed", null, 1, null],
-        ["", null, 1, null],
-        ["kid", "", 2, null],
-      ]);
-      expect(listBlocks(made.text, "Zed")).toEqual([["Zed"], ["list"]]);
-      const inner = firstItem(gfmTree(made.text), (node) => itemWords(node) === "kid");
-      expect(blockWords(inner)).toEqual(["kid"]);
-    });
-  }
 }
 
 for (const [line, marker, indent, codeIndent, nextIndent, caret, checked] of [
