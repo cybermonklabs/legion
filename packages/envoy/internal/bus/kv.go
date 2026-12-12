@@ -605,9 +605,13 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // connection is not answered either, unless its answer is ready when the loss is seen: the server
 // may have taken it before its answer was lost. A call nats.go failed with
 // nats.ErrConnectionClosed or nats.ErrDisconnected is answered, and the server may have taken it
-// too. The one difference is a ctx that can never end: Bounded runs call in the caller's goroutine
+// too. Two things differ. A ctx that can never end: Bounded runs call in the caller's goroutine
 // then, with no wait for the connection, and BoundedOn waits for it from another, since the
-// connection can still end the wait.
+// connection can still end the wait. And an answer that is the error ctx ended with, once ctx has
+// ended, is ctx's end rather than an answer: answered is false, with ctx's error, as when the
+// wait saw ctx end first. A call handed ctx, such as a read from the stream's leader
+// (ReadFromLeader, GetFromLeader), ends with that error at the moment ctx ends, so which of the
+// two the wait sees first is chance, and its caller's refusal reads the same either way.
 //
 // The watch is the one of the client that owns the connection kv was opened on (watchConnection);
 // a handle whose connection no client serves with - one a test opened on its own, or one its
@@ -702,6 +706,12 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // that are ready, so the answer is read once more before either ends the wait. ctx wins over a
 // loss seen at the same moment, and the abandoned call runs on to its own end, as Bounded's does.
 // A watch on no connection follows none, and call is then waited for as Bounded waits.
+//
+// An answer that is the error ctx ended with, once ctx has ended, is no answer (answerOrEnd): it
+// is the answer of a call handed ctx, which ends with ctx's error at the moment the wait's own
+// case for ctx's end becomes ready, so the select can take either. The wait answers false with
+// ctx's error for both, as when it sees ctx end first, so its caller's refusal reads the same
+// either way (store.Registry's claim read from the stream's leader, roleClaimToWrite).
 func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func() (T, error)) (T, bool, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
@@ -732,13 +742,19 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			return answer{}, false
 		}
 	}
+	answerOrEnd := func(got answer) (T, bool, error) {
+		if ended := ctx.Err(); ended != nil && errors.Is(got.err, ended) {
+			return zero, false, ended
+		}
+		return got.value, true, got.err
+	}
 	for {
 		select {
 		case got := <-answers:
-			return got.value, true, got.err
+			return answerOrEnd(got)
 		case <-ctx.Done():
 			if got, ok := ready(); ok {
-				return got.value, true, got.err
+				return answerOrEnd(got)
 			}
 			return zero, false, ctx.Err()
 		case taken := <-watches:
@@ -750,7 +766,7 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			lost = bounded.Done()
 		case <-lost:
 			if got, ok := ready(); ok {
-				return got.value, true, got.err
+				return answerOrEnd(got)
 			}
 			// bounded ends with ctx too, and ctx wins over a loss seen at the same moment.
 			if err := ctx.Err(); err != nil {
