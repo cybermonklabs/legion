@@ -180,9 +180,11 @@ New epic waits for the create's answer before registering parent changes. Start 
 A command that a Dispatch spec defines, given several problems, is refused once with every problem
 listed, so the next run can fix them all. It exits 0 when it wrote or read. It exits 1 when Dispatch
 or AskGate refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token
-at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing. It exits 2
-on a usage error, such as flags it refused before any request, and on a session or configuration it
-cannot use. An unknown command exits 2 too.
+at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing.
+`dispatch issue blocker add` and `dispatch issue blocker remove` also exit 1 when Dispatch
+answers without `needs_change` (a Dispatch older than the command), or when their write's answer
+is lost. It exits 2 on a usage error, such as flags it refused before any request, and on a
+session or configuration it cannot use. An unknown command exits 2 too.
 The commands that no spec defines exit by rules of their own,
 which each one's help gives. `dispatch proxy` exits with the status of the command it runs. It
 exits 127 for a command that does not exist, 126 for a command that cannot run, 128 plus the

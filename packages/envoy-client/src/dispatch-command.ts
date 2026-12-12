@@ -30,14 +30,19 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * - boolean: `--<field>` (true) and `--no-<field>` (false);
  * - nullable: `--clear-<field>` sends null;
  * - array of scalars: the singular flag, repeated (`--label a --label b`), and `--clear-<field>`
- *   sends an empty list where the schema admits one (no `minItems` above 0); in an array of
- *   numbers that admits null, `none` or `null` is null; an
+ *   sends an empty list only where the schema admits one (no `minItems` above 0) and the field is
+ *   not nullable; in an array of numbers that admits null, `none` or `null` is null; an
  *   `--image` item names a local picture file, so `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0`
  *   there count as a stdin reader too, while `-` names the local file `-`;
  * - `options`: `--option "Label: description"`, repeated, split at the first ": "; and
- *   `--options-json <json>` for a list whose labels hold ": " themselves, which `commandLine`
- *   writes for such a list so every list round-trips; `--clear-options` as for an array of scalars;
+ *   `--options-json <json>` for a list whose labels hold ": " themselves; `--clear-options` as for
+ *   an array of scalars;
  * - any other object or array: `--<field>-json <json>` and `--<field>-json-file <path>`.
+ * `commandLine` writes `--clear-<field>` only for the value that flag sends. It writes
+ * `--options-json` for an options list whose labels hold ": ", and for an options null or empty
+ * list that the field's clear flag does not send, so every options list parses back unchanged. It
+ * throws for a null or an empty list that no flag sends, such as `blocked_by: []` of
+ * `dispatch issue blocker add`.
  * A file's or stdin's text is `io.readText`'s, which the `dispatch` entry reads as bytes that must
  * be UTF-8 (`readFileText`): bytes that are not refuse the command in Dispatch's own words (an
  * `unstorable` parse, which `runDispatchCli` refuses).
@@ -71,7 +76,6 @@ type Kind = "string" | "number" | "boolean" | "options" | "json" | { readonly ar
 
 interface FieldInfo {
   readonly kind: Kind;
-  readonly nullable: boolean;
   readonly required: boolean;
   readonly description?: string;
   readonly values?: readonly string[];
@@ -351,7 +355,6 @@ function fieldKinds(spec: DispatchToolSpec): ReadonlyMap<string, FieldInfo> {
         : undefined;
     fields.set(field, {
       kind,
-      nullable,
       required: required.has(field),
       ...(description === undefined ? {} : { description }),
       ...(values === undefined ? {} : { values }),
@@ -930,16 +933,24 @@ function scalarText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-function fieldWords(field: string, info: FieldInfo, value: unknown): string[] {
+function fieldWords(command: string, field: string, info: FieldInfo, value: unknown): string[] {
   const name = flagName(field);
   const { kind } = info;
-  if (value === null && info.nullable) return [`--clear-${name}`];
+  const emptyList = Array.isArray(value) && value.length === 0;
+  if ((value === null && info.clears === "null") || (emptyList && info.clears === "empty list")) {
+    return [`--clear-${name}`];
+  }
+  if (kind === "json") return flagWithValue(`--${name}-json`, JSON.stringify(value));
+  if (value === null || emptyList) {
+    if (kind === "options") return flagWithValue(`--${name}-json`, JSON.stringify(value));
+    throw new Error(
+      `No flag of dispatch ${command} sends field ${field} as ${JSON.stringify(value)}.`
+    );
+  }
   if (kind === "boolean" && typeof value === "boolean") {
     return [value ? `--${name}` : `--no-${name}`];
   }
-  if (kind === "json") return flagWithValue(`--${name}-json`, JSON.stringify(value));
   if (Array.isArray(value) && (kind === "options" || typeof kind === "object")) {
-    if (value.length === 0) return [`--clear-${name}`];
     if (kind === "options") {
       const texts = value.map(optionText);
       // A label holding the separator cannot be written as `--option`, whose value splits at it.
@@ -970,7 +981,7 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
   const words = ["dispatch", surface.command];
   for (const [field, info] of surface.fields) {
     const value = args[field];
-    if (value !== undefined) words.push(...fieldWords(field, info, value));
+    if (value !== undefined) words.push(...fieldWords(surface.command, field, info, value));
   }
   for (const [field, value] of Object.entries(args)) {
     if (value !== undefined && !surface.fields.has(field)) {

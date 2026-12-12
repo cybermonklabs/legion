@@ -51,11 +51,6 @@ function blockerCommand(change: BlockerChange) {
     const named = [...new Set(optionalStringArray(args, "blocked_by") ?? [])];
     const keys: Pick<UpdateIssueInput, IssueNeedsMember> = { [change.member]: named };
     const after = await client.updateIssue(issueKey, { ...keys, actor }).catch((error: unknown) => {
-      // Most writes whose answer was lost read as done, but not this PATCH: a Dispatch older than
-      // the member takes the PATCH and ignores the member, and only the answer's `needs_change`
-      // tells the two apart. So the call fails (exit 1), claiming neither a change nor none, and
-      // says to read the issue. Every other failure is thrown as it was, a refusal with its code
-      // (`refusalWithCode`).
       if (error instanceof DispatchWriteLandedError) {
         throw new Error(
           `${error.message} Without the answer's needs_change, this command cannot tell whether the links of ${issueKey} changed: a Dispatch older than dispatch ${command} ignores ${change.member} and changes no link. Read the issue's blocked-by links with ${commandLine("dispatch_read", { issue: issueKey })}.`,

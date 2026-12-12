@@ -422,10 +422,6 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  // A clear flag sends the value that stands for none: null for a nullable field, an empty list
-  // for a list. It is a flag only where the field's own schema takes that value, so a list that
-  // must hold an item, as each blocker command's --blocked-by must, has none: every call that gave
-  // one was refused.
   test("each clear flag sends a value its field's schema takes, and a field that takes neither null nor an empty list has none", () => {
     const kept: string[] = [];
     const dropped: string[] = [];
@@ -469,6 +465,39 @@ describe("the dispatch command surface", () => {
         "dispatch_answer --clear-options",
       ])
     );
+  });
+
+  test("every clear flag's value survives commandLine then parseCommand unchanged", () => {
+    const checked: string[] = [];
+    const specs: readonly DispatchToolSpec[] = dispatchToolSpecs;
+    for (const spec of specs) {
+      const fields = spec.arguments(zodSchemaApi(z));
+      const flags = commandFlags(spec.name);
+      for (const field of Object.keys(fields)) {
+        const flag = `--clear-${flagName(field)}`;
+        if (!flags.includes(flag)) continue;
+        const named = `${spec.name} ${flag}`;
+        const cleared = parseCommand([...commandName(spec.name).split(" "), flag], noFiles);
+        if (cleared.kind !== "call") throw new Error(`${named} was not a call: ${cleared.kind}`);
+        const line = commandLine(spec.name, cleared.args);
+        expect(line, named).toBe(`dispatch ${commandName(spec.name)} ${flag}`);
+        expect(parseCommand(shellWords(line).slice(1), noFiles), named).toEqual(cleared);
+        checked.push(named);
+      }
+    }
+    expect(checked).toEqual(
+      expect.arrayContaining([
+        "dispatch_issue_update --clear-priority",
+        "dispatch_issue_update --clear-labels",
+        "dispatch_ask --clear-options",
+      ])
+    );
+  });
+
+  test("commandLine throws for an empty blocker list that no flag sends", () => {
+    expect(() =>
+      commandLine("dispatch_issue_blocker_add", { issue: "ACME-1", blocked_by: [] })
+    ).toThrow("No flag of dispatch issue blocker add sends field blocked_by as [].");
   });
 
   test("issue blocker add and remove refuse --clear-blocked-by as a flag they do not take", () => {
