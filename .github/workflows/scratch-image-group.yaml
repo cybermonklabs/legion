@@ -1,0 +1,38 @@
+# Scratch caller of INFRA-9074's c-image-group check: never merged. Its draft pull request is
+# closed and its branch deleted after the read. It calls ci-image-build.yaml with a pull_request
+# context, in an outer group of its own per run, and runs no cancel step.
+name: Scratch image group
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+concurrency:
+  group: scratch-image-group-${{ github.run_id }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  group:
+    if: github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Print the group ci-image-build.yaml's expression gives in this caller's context
+        env:
+          GROUP: ci-image-build-.github/docker/browser.Dockerfile-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ACTION: ${{ github.event.action }}
+        run: printf 'event action: %s\nhead: %s\nimage group: %s\n' "$ACTION" "$HEAD_SHA" "$GROUP"
+  browser-image:
+    if: github.event.pull_request.draft
+    uses: ./.github/workflows/ci-image-build.yaml
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+      checks: write
+      id-token: write
+      attestations: write
+    with:
+      dockerfile: .github/docker/browser.Dockerfile
+      context: .github/docker
+      job: browser-image

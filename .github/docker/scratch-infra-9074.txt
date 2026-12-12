@@ -1,0 +1,1 @@
+Scratch file of INFRA-9074 c-image-group: it changes the browser recipe so this scratch pull request builds. Never merged.
