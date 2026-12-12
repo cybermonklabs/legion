@@ -21,5 +21,12 @@ for endpoint in "$first" "$second"; do
   done
   if [[ -z "$ready" ]]; then echo "ClickHouse $endpoint did not start" >&2; exit 1; fi
 done
-EVENTSTORE_FIRST_URL="http://$first" EVENTSTORE_SECOND_URL="http://$second" EVENTSTORE_COMPOSE_PROJECT="$project" \
-  go test -tags eventstorelive -timeout 12m -run '^TestReplicatedWriterAcceptance$' -count=1 -v .
+if [[ -n ${RUNNER_TEMP:-} ]]; then
+  mkdir -p "$RUNNER_TEMP/go-test-events"
+  events="$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/event-store-XXXXXX")"
+  EVENTSTORE_FIRST_URL="http://$first" EVENTSTORE_SECOND_URL="http://$second" EVENTSTORE_COMPOSE_PROJECT="$project" \
+    go test -json -tags eventstorelive -timeout 12m -run '^TestReplicatedWriterAcceptance$' -count=1 . | tee "$events"
+else
+  EVENTSTORE_FIRST_URL="http://$first" EVENTSTORE_SECOND_URL="http://$second" EVENTSTORE_COMPOSE_PROJECT="$project" \
+    go test -tags eventstorelive -timeout 12m -run '^TestReplicatedWriterAcceptance$' -count=1 -v .
+fi

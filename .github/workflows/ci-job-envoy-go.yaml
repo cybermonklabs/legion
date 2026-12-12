@@ -811,6 +811,14 @@ jobs:
       - name: Test the replicated event store
         working-directory: packages/envoy
         run: bash cmd/event-store/testdata/run-live.sh
+      - name: Check the job kept go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-check
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
