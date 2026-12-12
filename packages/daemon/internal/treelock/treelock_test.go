@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -22,7 +23,7 @@ func TestTakeRefusesRepeatableRead(t *testing.T) {
 	t.Parallel()
 	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
 	ctx := context.Background()
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +39,7 @@ func TestRequireTreesRules(t *testing.T) {
 	t.Parallel()
 	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
 	ctx := context.Background()
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func TestASharedHolderIsRefusedTheExclusiveBarrier(t *testing.T) {
 	t.Parallel()
 	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
 	ctx := context.Background()
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func TestAScopeThatMovesWhileItsKeysAreTakenRaises(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1208003, hashtext('tree/' || $1))`, "A"); err != nil {
 		t.Fatal(err)
 	}
-	waiter, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	waiter, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,7 @@ func TestTreeKeysAreTakenInOneOrder(t *testing.T) {
 		done := make(chan error, 2)
 		for _, roots := range [][]string{{"A", "B"}, {"B", "A"}} {
 			go func(roots []string) {
-				tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+				tx, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 				if err != nil {
 					ready <- struct{}{}
 					done <- err
@@ -180,7 +181,7 @@ func TestASavepointRolledBackForgetsItsTreeKeys(t *testing.T) {
 	pool.UseProject("project")
 	ctx := context.Background()
 	innerFailure := errors.New("roll back the joined write")
-	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		before := treelock.HeldOf(ctx).Mark()
 		err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := treelock.Take(ctx, tx, treelock.ForTrees("A")); err != nil {
@@ -214,7 +215,7 @@ func TestTwoProjectsShareNoBarrierButExclusivesStillExclude(t *testing.T) {
 	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	shared, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	shared, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +225,7 @@ func TestTwoProjectsShareNoBarrierButExclusivesStillExclude(t *testing.T) {
 	if err := treelock.Take(a, shared, treelock.None()); err != nil {
 		t.Fatal(err)
 	}
-	first, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	first, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +235,7 @@ func TestTwoProjectsShareNoBarrierButExclusivesStillExclude(t *testing.T) {
 	if err := treelock.Take(b, first, treelock.Exclusive()); err != nil {
 		t.Fatalf("exclusive in another project while A is shared: %v", err)
 	}
-	second, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	second, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +323,7 @@ func TestProjectReadRefusesASharedScope(t *testing.T) {
 	t.Parallel()
 	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
 	ctx := context.Background()
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +353,7 @@ func TestAnUnrecordedIssueOrPullRequestRaises(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+			tx, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -377,7 +378,7 @@ func TestARepeatedIssueScopeUsesTheHeldTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,5 +426,56 @@ func TestRequireTreesWithoutHeldProjectRefusesWithoutTakingALock(t *testing.T) {
 	}
 	if got := count(); got != 2 {
 		t.Fatalf("empty-project control took %d advisory locks, want 2", got)
+	}
+}
+
+// A take on a transaction whose connection does not count in facts is refused, whatever its
+// scope, before it sends anything: the transaction holds no advisory lock afterwards and is not
+// aborted. The same take on a transaction counted in facts goes through.
+func TestATakeOnAConnectionNotCountedInFactsIsRefusedBeforeItSends(t *testing.T) {
+	t.Parallel()
+	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
+	for _, tc := range []struct {
+		name  string
+		scope treelock.Scope
+	}{
+		{"shared", treelock.None()},
+		{"exclusive", treelock.Exclusive()},
+		{"scope", treelock.ForTrees("A")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, class := range []pg.Class{pg.ClassAPI, pg.ClassUnmarked} {
+				ctx := context.Background()
+				tx, err := pool.BeginTx(pg.InClass(ctx, class), pgx.TxOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				held := treelock.WithHeld(ctx, testpg.Project, pgx.ReadCommitted)
+				if err := treelock.Take(held, tx, tc.scope); !errors.Is(err, treelock.ErrNotFacts) {
+					t.Errorf("%s take on a %s transaction: %v, want ErrNotFacts", tc.name, class, err)
+				}
+				var locks int
+				if err := tx.QueryRow(ctx, `select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory'`).Scan(&locks); err != nil {
+					t.Fatalf("read the refused transaction's locks (it must not be aborted): %v", err)
+				}
+				if locks != 0 {
+					t.Errorf("%s take refused on a %s transaction left %d advisory locks, want none", tc.name, class, locks)
+				}
+				treelock.HeldOf(held).End()
+				_ = tx.Rollback(ctx)
+			}
+			ctx := context.Background()
+			tx, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			held := treelock.WithHeld(ctx, testpg.Project, pgx.ReadCommitted)
+			defer treelock.HeldOf(held).End()
+			if err := treelock.Take(held, tx, tc.scope); err != nil {
+				t.Fatalf("control: %s take on a transaction counted in facts: %v", tc.name, err)
+			}
+		})
 	}
 }

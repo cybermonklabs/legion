@@ -2002,7 +2002,7 @@ func migratedPool(t *testing.T) *pgxpool.Pool {
 // countedFixturePool is pool through the daemon's counted hand-out (testpg.Counted), so a fact this
 // package's tests apply takes the fact lock on a connection counted in facts.
 func countedFixturePool(pool store.TxPool) store.TxPool {
-	return testpg.Counted(pool)
+	return testpg.ForProject(pool, testpg.Project)
 }
 
 type lockedBuffer = testlog.Buffer
