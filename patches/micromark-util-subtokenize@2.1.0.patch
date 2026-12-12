@@ -1,0 +1,288 @@
+diff --git a/dev/index.js b/dev/index.js
+index 986ff0a3e493aa0b48b742aa1202499ba2298236..4c42f298b419ab29dd56acc7328f5cfa6a7e0fdc 100644
+--- a/dev/index.js
++++ b/dev/index.js
+@@ -3,7 +3,6 @@
+  */
+ 
+ import {ok as assert} from 'devlop'
+-import {splice} from 'micromark-util-chunked'
+ import {codes, types} from 'micromark-util-symbol'
+ import {SpliceBuffer} from './lib/splice-buffer.js'
+ 
+@@ -20,8 +19,8 @@ export {SpliceBuffer} from './lib/splice-buffer.js'
+  */
+ // eslint-disable-next-line complexity
+ export function subtokenize(eventsArray) {
+-  /** @type {Record<string, number>} */
+-  const jumps = {}
++  /** @type {Map<number, number>} */
++  const jumps = new Map()
+   let index = -1
+   /** @type {Event} */
+   let event
+@@ -37,11 +36,16 @@ export function subtokenize(eventsArray) {
+   let subevents
+   /** @type {boolean | undefined} */
+   let more
+-  const events = new SpliceBuffer(eventsArray)
++  // The buffer edits `eventsArray` itself rather than a copy of it that is copied back at the
++  // end: each pass over a document of many events otherwise copied all of them in and out.
++  const events = new SpliceBuffer()
++  events.left = eventsArray
+ 
+   while (++index < events.length) {
+-    while (index in jumps) {
+-      index = jumps[index]
++    while (jumps.has(index)) {
++      const next = jumps.get(index)
++      assert(next !== undefined, 'expected a jump')
++      index = next
+     }
+ 
+     event = events.get(index)
+@@ -84,8 +88,10 @@ export function subtokenize(eventsArray) {
+     // Enter.
+     if (event[0] === 'enter') {
+       if (event[1].contentType) {
+-        Object.assign(jumps, subcontent(events, index))
+-        index = jumps[index]
++        subcontent(events, index, jumps)
++        const next = jumps.get(index)
++        assert(next !== undefined, 'expected a jump past the subcontent')
++        index = next
+         more = true
+       }
+     }
+@@ -131,8 +137,8 @@ export function subtokenize(eventsArray) {
+     }
+   }
+ 
+-  // The changes to the `events` buffer must be copied back into the eventsArray
+-  splice(eventsArray, 0, Number.POSITIVE_INFINITY, events.slice(0))
++  // Every event goes back to the buffer's left side, which is `eventsArray`.
++  events.setCursor(Number.POSITIVE_INFINITY)
+   return !more
+ }
+ 
+@@ -143,10 +149,12 @@ export function subtokenize(eventsArray) {
+  *   Events.
+  * @param {number} eventIndex
+  *   Index.
+- * @returns {Record<string, number>}
+- *   Gaps.
++ * @param {Map<number, number>} gaps
++ *   Where the caller's walk jumps from and to: the gaps of this content are added.
++ * @returns {undefined}
++ *   Nothing.
+  */
+-function subcontent(events, eventIndex) {
++function subcontent(events, eventIndex, gaps) {
+   const token = events.get(eventIndex)[1]
+   const context = events.get(eventIndex)[2]
+   let startPosition = eventIndex - 1
+@@ -167,8 +175,6 @@ function subcontent(events, eventIndex) {
+   const childEvents = tokenizer.events
+   /** @type {Array<[number, number]>} */
+   const jumps = []
+-  /** @type {Record<string, number>} */
+-  const gaps = {}
+   /** @type {Array<Chunk>} */
+   let stream
+   /** @type {Token | undefined} */
+@@ -260,25 +266,44 @@ function subcontent(events, eventIndex) {
+     breaks.pop()
+   }
+ 
+-  // Now splice the events from the subtokenizer into the current events,
+-  // moving back to front so that splice indices aren’t affected.
+-  index = breaks.length
+-
+-  while (index--) {
+-    const slice = childEvents.slice(breaks[index], breaks[index + 1])
+-    const start = startPositions.pop()
+-    assert(start !== undefined, 'expected a start position when splicing')
+-    jumps.push([start, start + slice.length - 1])
+-    events.splice(start, 2, slice)
++  // Now put the events from the subtokenizer in place of each linked token's enter and exit:
++  // the last `breaks.length` tokens take a part each, in order. The stretch from the first of
++  // them to the exit of the last is rebuilt once, at the end of the buffer's left side: each
++  // part, then the events that stood between its token and the next, as they stood. That is the
++  // list a splice for each token, back to front, left; those splices made and moved small lists
++  // for each token, which a container's flow of many lines (a quote of HTML lines) paid on every
++  // line.
++  const offset = startPositions.length - breaks.length
++  assert(offset >= 0, 'expected a start position when splicing')
++
++  if (breaks.length > 0) {
++    const first = startPositions[offset]
++    const last = startPositions[startPositions.length - 1]
++    events.setCursor(last + 2)
++    const left = events.left
++    const stretch = left.splice(first, last + 2 - first)
++    index = -1
++
++    while (++index < breaks.length) {
++      const start = startPositions[offset + index]
++      const end =
++        index + 1 < breaks.length ? breaks[index + 1] : childEvents.length
++      jumps.push([start, start + end - breaks[index] - 1])
++      let at = breaks[index] - 1
++      while (++at < end) left.push(childEvents[at])
++
++      if (index + 1 < breaks.length) {
++        at = start + 2 - first - 1
++        const next = startPositions[offset + index + 1] - first
++        while (++at < next) left.push(stretch[at])
++      }
++    }
+   }
+ 
+-  jumps.reverse()
+   index = -1
+ 
+   while (++index < jumps.length) {
+-    gaps[adjust + jumps[index][0]] = adjust + jumps[index][1]
++    gaps.set(adjust + jumps[index][0], adjust + jumps[index][1])
+     adjust += jumps[index][1] - jumps[index][0] - 1
+   }
+-
+-  return gaps
+ }
+diff --git a/index.js b/index.js
+index f046dc30416d45494071dc5d1a75faa9982e1c58..cc0805d3a432982f75c5d4ea8039b80e8a67361f 100644
+--- a/index.js
++++ b/index.js
+@@ -2,7 +2,6 @@
+  * @import {Chunk, Event, Token} from 'micromark-util-types'
+  */
+ 
+-import { splice } from 'micromark-util-chunked';
+ import { SpliceBuffer } from './lib/splice-buffer.js';
+ 
+ // Hidden API exposed for testing.
+@@ -18,8 +17,8 @@ export { SpliceBuffer } from './lib/splice-buffer.js';
+  */
+ // eslint-disable-next-line complexity
+ export function subtokenize(eventsArray) {
+-  /** @type {Record<string, number>} */
+-  const jumps = {};
++  /** @type {Map<number, number>} */
++  const jumps = new Map();
+   let index = -1;
+   /** @type {Event} */
+   let event;
+@@ -35,10 +34,13 @@ export function subtokenize(eventsArray) {
+   let subevents;
+   /** @type {boolean | undefined} */
+   let more;
+-  const events = new SpliceBuffer(eventsArray);
++  // The buffer edits `eventsArray` itself rather than a copy of it that is copied back at the
++  // end: each pass over a document of many events otherwise copied all of them in and out.
++  const events = new SpliceBuffer();
++  events.left = eventsArray;
+   while (++index < events.length) {
+-    while (index in jumps) {
+-      index = jumps[index];
++    while (jumps.has(index)) {
++      index = jumps.get(index);
+     }
+     event = events.get(index);
+ 
+@@ -66,8 +68,8 @@ export function subtokenize(eventsArray) {
+     // Enter.
+     if (event[0] === 'enter') {
+       if (event[1].contentType) {
+-        Object.assign(jumps, subcontent(events, index));
+-        index = jumps[index];
++        subcontent(events, index, jumps);
++        index = jumps.get(index);
+         more = true;
+       }
+     }
+@@ -105,8 +107,8 @@ export function subtokenize(eventsArray) {
+     }
+   }
+ 
+-  // The changes to the `events` buffer must be copied back into the eventsArray
+-  splice(eventsArray, 0, Number.POSITIVE_INFINITY, events.slice(0));
++  // Every event goes back to the buffer's left side, which is `eventsArray`.
++  events.setCursor(Number.POSITIVE_INFINITY);
+   return !more;
+ }
+ 
+@@ -117,10 +119,12 @@ export function subtokenize(eventsArray) {
+  *   Events.
+  * @param {number} eventIndex
+  *   Index.
+- * @returns {Record<string, number>}
+- *   Gaps.
++ * @param {Map<number, number>} gaps
++ *   Where the caller's walk jumps from and to: the gaps of this content are added.
++ * @returns {undefined}
++ *   Nothing.
+  */
+-function subcontent(events, eventIndex) {
++function subcontent(events, eventIndex, gaps) {
+   const token = events.get(eventIndex)[1];
+   const context = events.get(eventIndex)[2];
+   let startPosition = eventIndex - 1;
+@@ -136,8 +140,6 @@ function subcontent(events, eventIndex) {
+   const childEvents = tokenizer.events;
+   /** @type {Array<[number, number]>} */
+   const jumps = [];
+-  /** @type {Record<string, number>} */
+-  const gaps = {};
+   /** @type {Array<Chunk>} */
+   let stream;
+   /** @type {Token | undefined} */
+@@ -209,20 +211,37 @@ function subcontent(events, eventIndex) {
+     breaks.pop();
+   }
+ 
+-  // Now splice the events from the subtokenizer into the current events,
+-  // moving back to front so that splice indices aren’t affected.
+-  index = breaks.length;
+-  while (index--) {
+-    const slice = childEvents.slice(breaks[index], breaks[index + 1]);
+-    const start = startPositions.pop();
+-    jumps.push([start, start + slice.length - 1]);
+-    events.splice(start, 2, slice);
++  // Now put the events from the subtokenizer in place of each linked token's enter and exit:
++  // the last `breaks.length` tokens take a part each, in order. The stretch from the first of
++  // them to the exit of the last is rebuilt once, at the end of the buffer's left side: each
++  // part, then the events that stood between its token and the next, as they stood. That is the
++  // list a splice for each token, back to front, left; those splices made and moved small lists
++  // for each token, which a container's flow of many lines (a quote of HTML lines) paid on every
++  // line.
++  const offset = startPositions.length - breaks.length;
++  if (breaks.length > 0) {
++    const first = startPositions[offset];
++    const last = startPositions[startPositions.length - 1];
++    events.setCursor(last + 2);
++    const left = events.left;
++    const stretch = left.splice(first, last + 2 - first);
++    index = -1;
++    while (++index < breaks.length) {
++      const start = startPositions[offset + index];
++      const end = index + 1 < breaks.length ? breaks[index + 1] : childEvents.length;
++      jumps.push([start, start + end - breaks[index] - 1]);
++      let at = breaks[index] - 1;
++      while (++at < end) left.push(childEvents[at]);
++      if (index + 1 < breaks.length) {
++        at = start + 2 - first - 1;
++        const next = startPositions[offset + index + 1] - first;
++        while (++at < next) left.push(stretch[at]);
++      }
++    }
+   }
+-  jumps.reverse();
+   index = -1;
+   while (++index < jumps.length) {
+-    gaps[adjust + jumps[index][0]] = adjust + jumps[index][1];
++    gaps.set(adjust + jumps[index][0], adjust + jumps[index][1]);
+     adjust += jumps[index][1] - jumps[index][0] - 1;
+   }
+-  return gaps;
+ }
+\ No newline at end of file

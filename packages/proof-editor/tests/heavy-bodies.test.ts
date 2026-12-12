@@ -91,8 +91,23 @@ const calloutLabel = ":::callout[";
 /** The address the text package's closing-run rows put before each run (`refs_test.go`). */
 const dashboardIssue = "https://dispatch.example/issues/CORE-1";
 
+const quotedDeclarationLines = Math.floor((1 << 20) / "> <!a\n".length);
+
 /** The shapes, at the body cap unless a larger draft or document exercises the cost. */
 const shapes: HeavyShape[] = [
+  {
+    name: "174,762 quoted declaration lines",
+    grow: (size) => `${"> <!a\n".repeat(size)}\nb>`,
+    full: quotedDeclarationLines,
+    expectDoc: (doc) => {
+      expect(doc.childCount).toBe(2);
+      expect(doc.firstChild?.type.name).toBe("blockquote");
+      expect(doc.firstChild?.firstChild?.firstChild?.attrs.value).toBe(
+        "<!a\n".repeat(quotedDeclarationLines).trimEnd()
+      );
+      expect(doc.lastChild?.textContent).toBe("b>");
+    },
+  },
   {
     name: "a plain list of 8,000 items",
     grow: (size) => "- x\n".repeat(size),
