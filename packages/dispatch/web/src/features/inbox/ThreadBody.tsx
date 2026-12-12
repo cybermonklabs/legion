@@ -744,8 +744,8 @@ function AgentThreadBody({
       (outcome === "pending" || outcome === "unconfirmed" || outcome === "refused")
     ) {
       // The status ends at this session's latest attempt: no later attempt is this session's.
-      // An attempt that recorded no session, such as one kept for a role, names the message's
-      // own address (`targetPart`), not this session.
+      // An attempt that recorded no session names the message's own address (`targetPart`): for
+      // one kept for a role, the role, not this session.
       const deliveries = message.deliveries ?? [];
       note = (
         <DeliveryStatus

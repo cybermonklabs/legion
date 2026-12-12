@@ -68,7 +68,7 @@ import {
 import { dispatchPrompt } from "../src/codex/codex-message-id"
 import { sharedCodexRecordFile } from "../src/codex/codex-session-record"
 import { CODEX_ADMISSION_REFUSAL, codexCommandRefusal } from "../src/codex/codex-user-turns"
-import { rolloutRows } from "./codex-rollout-rows"
+import { completedTurns } from "./codex-rollout-rows"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const USAGE = "usage: codex-shared-admission.ts trusted|untrusted|control [--force-ready]"
@@ -835,9 +835,7 @@ ${bundle}`,
 
   const transcriptPath = await until("the thread's rollout", () => rollouts(session)[0])
   await until("the thread's first turn to end", () =>
-    rolloutRows(transcriptPath).some((row) => row.payload?.type === "task_complete")
-      ? true
-      : undefined,
+    completedTurns(transcriptPath) > 0 ? true : undefined,
   )
   // The thread runs in the shared app server: the plugin server's parent is the app server
   // Codex's daemon manages, not the client.

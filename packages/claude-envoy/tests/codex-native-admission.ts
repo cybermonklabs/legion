@@ -19,7 +19,6 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import type { RenderInboundResult } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import type { Subprocess } from "bun"
 import { z } from "zod"
 import {
@@ -41,7 +40,7 @@ import {
 import { CODEX_ADMISSION_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { processStarted } from "../src/session-identity"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
-import { rolloutRows } from "./codex-rollout-rows"
+import { admissionDecisions, completedTurns, userCopies } from "./codex-rollout-rows"
 
 const codex = z.string().min(1).parse(process.env["LEGION_TEST_CODEX"])
 const built = z.string().min(1).parse(process.env["LEGION_TEST_CODEX_PLUGIN"])
@@ -288,9 +287,7 @@ async function start(rig: Rig, sessionId?: string) {
     for (const file of new Bun.Glob(`**/*${sessionId}.jsonl`).scanSync(
       join(rig.codexHome, "sessions"),
     )) {
-      completedBefore += rolloutRows(join(rig.codexHome, "sessions", file)).filter(
-        (row) => row.payload?.type === "task_complete",
-      ).length
+      completedBefore += completedTurns(join(rig.codexHome, "sessions", file))
     }
   }
   const { child } = spawnHost(rig, [...(sessionId ? ["resume", sessionId] : []), "native-control"])
@@ -306,9 +303,7 @@ async function start(rig: Rig, sessionId?: string) {
     transcriptPath: record.transcript_path ?? "",
   }
   await until(() => {
-    const completed = rolloutRows(options.transcriptPath).filter(
-      (row) => row.payload?.type === "task_complete",
-    ).length
+    const completed = completedTurns(options.transcriptPath)
     return posts > beforeStart && completed > completedBefore ? true : undefined
   }, "native control turn completion")
   return { child, record, options }
@@ -320,21 +315,6 @@ async function queue(rig: Rig, session: string, message: string): Promise<void> 
     session,
     message,
   )
-}
-function decisions(rig: Rig): { marked: boolean; blocked: boolean }[] {
-  return existsSync(rig.decisions)
-    ? completeLines(readFileSync(rig.decisions, "utf8")).map((line) => JSON.parse(line))
-    : []
-}
-function userCopies(path: string, messageId: string): number {
-  return rolloutRows(path).filter(
-    (row) =>
-      row.type === "response_item" &&
-      row.payload?.role === "user" &&
-      row.payload?.content?.some((part: { text?: string }) =>
-        part.text?.startsWith(dispatchPrompt(messageId, "")),
-      ),
-  ).length
 }
 
 /** The router the plugin's MCP server builds, with the server's own admission decision for the
@@ -468,10 +448,7 @@ async function startCapability(rig: Rig, capability: string, profiled = false) {
   )
   const sessionId = z.string().parse(/rollout-.*-([0-9a-f-]{36})\.jsonl$/.exec(transcript)?.[1])
   await until(
-    () =>
-      rolloutRows(transcript).some((row) => row.payload?.type === "task_complete")
-        ? true
-        : undefined,
+    () => (completedTurns(transcript) > 0 ? true : undefined),
     `the ${capability} control host's first turn`,
   )
   return { child, transcript, sessionId }
@@ -485,7 +462,10 @@ async function nativeProof(): Promise<void> {
   await queue(duplicate, first.record.session_id, dispatchPrompt(id, "native-proof"))
   await queue(duplicate, first.record.session_id, dispatchPrompt(id, "native-proof"))
   await until(
-    () => (decisions(duplicate).filter((row) => row.marked).length === 2 ? true : undefined),
+    () =>
+      admissionDecisions(duplicate.decisions).filter((row) => row.marked).length === 2
+        ? true
+        : undefined,
     "both queued copies reach the real hook",
   )
   await until(
@@ -497,9 +477,9 @@ async function nativeProof(): Promise<void> {
         : undefined,
     "one native write and one model request",
   )
-  assert.equal(userCopies(first.options.transcriptPath, id), 1)
+  assert.equal(userCopies(first.options.transcriptPath, dispatchPrompt(id, "")), 1)
   assert.deepEqual(
-    decisions(duplicate)
+    admissionDecisions(duplicate.decisions)
       .filter((row) => row.marked)
       .map((row) => row.blocked)
       .sort(),
@@ -532,20 +512,23 @@ async function nativeProof(): Promise<void> {
   await queue(withoutHook, unguarded.record.session_id, dispatchPrompt(unguardedId, "native-proof"))
   await queue(withoutHook, unguarded.record.session_id, dispatchPrompt(unguardedId, "native-proof"))
   await until(
-    () => (userCopies(unguarded.options.transcriptPath, unguardedId) === 2 ? true : undefined),
+    () =>
+      userCopies(unguarded.options.transcriptPath, dispatchPrompt(unguardedId, "")) === 2
+        ? true
+        : undefined,
     "both queued copies become native user rows without admission",
   )
-  assert.equal(userCopies(unguarded.options.transcriptPath, unguardedId), 2)
-  assert.deepEqual(decisions(withoutHook), [])
+  assert.equal(userCopies(unguarded.options.transcriptPath, dispatchPrompt(unguardedId, "")), 2)
+  assert.deepEqual(admissionDecisions(withoutHook.decisions), [])
   console.log(
     JSON.stringify({
       case: "duplicate-native-queue-without-hook",
       version,
-      nativeUserRows: userCopies(unguarded.options.transcriptPath, unguardedId),
+      nativeUserRows: userCopies(unguarded.options.transcriptPath, dispatchPrompt(unguardedId, "")),
       modelPosts:
         requests.filter((request) => request.thread_id === unguarded.record.session_id).length -
         beforeUnguarded,
-      hookExecutions: decisions(withoutHook).length,
+      hookExecutions: admissionDecisions(withoutHook.decisions).length,
     }),
   )
   unguarded.child.kill("SIGKILL")
@@ -577,7 +560,7 @@ async function nativeProof(): Promise<void> {
   } finally {
     db.close()
   }
-  assert.equal(userCopies(original.options.transcriptPath, messageId), 0)
+  assert.equal(userCopies(original.options.transcriptPath, dispatchPrompt(messageId, "")), 0)
   original.child.kill("SIGKILL")
   await original.child.exited
   try {
@@ -588,7 +571,7 @@ async function nativeProof(): Promise<void> {
   rmSync(killed.gate)
   // The person types nothing after the stop: the host is resumed idle, so no `SessionStart` hook
   // runs and no prompt reaches it. Everything below is the plugin's own recovery.
-  const decisionsBeforeResume = decisions(killed).length
+  const decisionsBeforeResume = admissionDecisions(killed.decisions).length
   // `resume --last` names no session in its own arguments, so the plugin can only bind the
   // session by the transcript the host holds open.
   const { child: resumedChild } = spawnHost(killed, ["resume", "--last"])
@@ -651,7 +634,11 @@ async function nativeProof(): Promise<void> {
       throw new Error(text)
     },
   })
-  assert.equal(decisions(killed).length, decisionsBeforeResume, "no hook ran on the resumed host")
+  assert.equal(
+    admissionDecisions(killed.decisions).length,
+    decisionsBeforeResume,
+    "no hook ran on the resumed host",
+  )
   await router.recover?.()
   await until(
     () =>
@@ -664,7 +651,7 @@ async function nativeProof(): Promise<void> {
   )
   await router.recover?.()
   assert.equal(receipts, 1)
-  assert.equal(userCopies(resumedOptions.transcriptPath, messageId), 1)
+  assert.equal(userCopies(resumedOptions.transcriptPath, dispatchPrompt(messageId, "")), 1)
   console.log(
     JSON.stringify({
       case: "killed-after-claim-before-row",
@@ -736,7 +723,7 @@ async function nativeProof(): Promise<void> {
     }
     const { child, transcript, sessionId } = await startCapability(rig, capability, profiled)
     // The host ran a prompt and this plugin's admission hook did not run for it.
-    assert.equal(decisions(rig).length, 0)
+    assert.equal(admissionDecisions(rig.decisions).length, 0)
     let enqueued = 0
     let accepts = 0
     const replies: { readonly body?: string; readonly error?: string }[] = []
@@ -795,7 +782,7 @@ async function nativeProof(): Promise<void> {
     assert.equal(accepts, 0, "readiness must be checked before the first accept")
     assert.equal(enqueued, 0)
     assert.deepEqual(replies, [{ error: CODEX_ADMISSION_REFUSAL }])
-    assert.equal(userCopies(transcript, messageId), 0)
+    assert.equal(userCopies(transcript, dispatchPrompt(messageId, "")), 0)
     assert.deepEqual(state.receiptAttempts(), [])
     // Reservations left by an older plugin settle visibly too, without another native handoff.
     await state.handle(`${messageId}#2`)
@@ -852,7 +839,7 @@ async function nativeProof(): Promise<void> {
     )
     const { child } = spawnHost(rig, [...flags, "--profile", "off", "native-control"])
     await until(
-      () => (decisions(rig).length === 1 ? true : undefined),
+      () => (admissionDecisions(rig.decisions).length === 1 ? true : undefined),
       `the ${precedence} host executes its admission hook`,
     )
     assert.equal(child.exitCode, null)
@@ -861,7 +848,7 @@ async function nativeProof(): Promise<void> {
         case: `native-profile-${precedence}-override`,
         version,
         hostAlive: child.exitCode === null,
-        hookExecutions: decisions(rig).length,
+        hookExecutions: admissionDecisions(rig.decisions).length,
         resolvedAdmission: true,
       }),
     )
@@ -891,7 +878,7 @@ async function nativeProof(): Promise<void> {
     return found?.transcript_path ?? undefined
   }, "the bypassed host's own session record")
   await until(
-    () => (decisions(bypassed).some((row) => row.marked) ? true : undefined),
+    () => (admissionDecisions(bypassed.decisions).some((row) => row.marked) ? true : undefined),
     "the untrusted hook runs on the bypassed host",
   )
   await until(
@@ -920,9 +907,9 @@ async function nativeProof(): Promise<void> {
       case: "native-hook-untrusted-bypassed",
       version,
       hostAlive: bypassChild.exitCode === null,
-      hookExecutions: decisions(bypassed).filter((row) => row.marked).length,
+      hookExecutions: admissionDecisions(bypassed.decisions).filter((row) => row.marked).length,
       resolvedWithoutBypass: false,
-      nativeUserRows: userCopies(bypassTranscript, bypassId),
+      nativeUserRows: userCopies(bypassTranscript, dispatchPrompt(bypassId, "")),
     }),
   )
   bypassChild.kill("SIGKILL")

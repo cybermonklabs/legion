@@ -647,7 +647,7 @@ export async function sendFromBrowser(
   const path = `/api/v1/agents/${session}/messages`;
   const isMessagePost = (request: BrowserRequest) =>
     request.method() === "POST" && new URL(request.url()).pathname === path;
-  // What the page does during this step, kept for a Send that gets no answer to its POST.
+  // What the page does during this step, kept for a Send whose click or response wait fails.
   let postRequests = 0;
   const postFailures: string[] = [];
   const responseStatuses: number[] = [];
@@ -682,8 +682,8 @@ export async function sendFromBrowser(
       send.click(),
     ]);
     if (waited.status === "rejected" || clicked.status === "rejected") {
-      const clickError = clicked.status === "rejected" ? String(clicked.reason) : null;
-      const waitError = waited.status === "rejected" ? String(waited.reason) : null;
+      const click = clicked.status === "rejected" ? String(clicked.reason) : "succeeded";
+      const responseWait = waited.status === "rejected" ? String(waited.reason) : "succeeded";
       // The composer as the failure left it. Each element is counted first: a Playwright read of
       // an element that is there answers at once, and one of a missing element waits out a whole
       // action timeout.
@@ -695,7 +695,13 @@ export async function sendFromBrowser(
             ? { visible: await send.isVisible(), enabled: await send.isEnabled() }
             : { count: buttons };
         const areas = await textarea.count();
-        state.textarea = areas === 1 ? { value: await textarea.inputValue() } : { count: areas };
+        // Whether the composer still holds the Send's text, and its length, never the text:
+        // each record is printed.
+        const value = areas === 1 ? await textarea.inputValue() : undefined;
+        state.textarea =
+          value === undefined
+            ? { count: areas }
+            : { matchesBody: value === body, length: value.length };
       } catch (error) {
         state.stateError = String(error);
       }
@@ -713,9 +719,8 @@ export async function sendFromBrowser(
         host,
         session,
         path,
-        click: clickError ?? "succeeded",
-        responseWait: waitError ?? "succeeded",
-        postRequested: postRequests > 0,
+        click,
+        responseWait,
         postRequests,
         postFailures,
         responseStatuses,
@@ -727,7 +732,7 @@ export async function sendFromBrowser(
       });
       throw new Error(
         `the browser Send of ${host} session ${session} failed (record browser-send-failed): ` +
-          `click ${clickError ?? "succeeded"}; wait for the POST's response ${waitError ?? "succeeded"}`
+          `click ${click}; wait for the POST's response ${responseWait}`
       );
     }
     const response = waited.value;
