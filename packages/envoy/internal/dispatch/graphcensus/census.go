@@ -2,14 +2,13 @@ package graphcensus
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -466,7 +465,7 @@ func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, sizing bool, hooks 
 				}
 			}
 		}
-		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		tx, err := store.SnapshotOn(ctx, conn)
 		if err != nil {
 			return nil, "", fmt.Errorf("open the census snapshot: %w", err)
 		}
@@ -480,13 +479,12 @@ func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, sizing bool, hooks 
 		if !held || hooks.lockOff {
 			return tx, history, nil
 		}
-		_, err = tx.Exec(ctx, `lock table `+history+` in access share mode`)
+		err = store.LockForSnapshot(ctx, tx, history)
 		if err == nil {
 			return tx, history, nil
 		}
 		_ = tx.Rollback(ctx)
-		var refused *pgconn.PgError
-		if attempt > 0 || !errors.As(err, &refused) || refused.Code != "42P01" {
+		if attempt > 0 || !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 			return nil, "", fmt.Errorf("lock %s for the census snapshot: %w", history, err)
 		}
 	}
