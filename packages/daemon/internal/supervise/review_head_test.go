@@ -469,10 +469,8 @@ func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
 			if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
 				t.Fatalf("%s's new process was sent %q", role, prompts[1].Message)
 			}
-			text := UpdateTask(role, "round", "settings", epoch, deployment.CommitsInPhase)
-			if !strings.Contains(text, "You create no commit, so you push nothing.") ||
-				strings.Contains(text, "Push every commit") || strings.Contains(text, "commit and push what it made") {
-				t.Fatalf("%s's update task asks for a write: %s", role, text)
+			if !createsNoCommit(role, deployment.CommitsInPhase) {
+				t.Fatalf("%s's update policy permits commits, want no commit", role)
 			}
 		})
 	}

@@ -731,7 +731,7 @@ func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 // head (record.PullRequest.MergeForward), naming the phase issue stands at, the pull request by its
 // repository and number, the ask's why, and token, the claim of the worker on role's step it is
 // for, where that claim is not role's own token (claimNamed): what mergeForward, tellRole and
-// queueAsk queue. The ask and the hold, which state the reason (record.MergeForwardMessage.Message),
+// queueAsk queue. The ask and the hold, which state the reason (record.MergeForwardMessage.MessageOf),
 // name the checks the record's ask names (record.MergeForward.Checks: the required checks with no
 // pass on the head, for required-check-not-green), so an ask sent again and a hold at a later start
 // name what the first ask named, and an ask a release before the checks made names none. A
@@ -1204,7 +1204,7 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // commit the role did not push is on no remote that GitHub could be asked about.
 //
 // It answers false where it does not refuse.
-func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {
+func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest, reviews bool) (mergedForwardFence, bool) {
 	switch reported {
 	case phase.Planning, phase.Testing, phase.Reviewing, phase.Step, phase.Retro:
 	default:
@@ -1215,7 +1215,7 @@ func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Ph
 	}
 	asked := pr.MergeForward
 	fence := mergedForwardFence{Issue: issue.Key, Role: role, Reported: reported, Number: pr.Number, Head: pr.HeadSHA, Base: asked.Base,
-		Reviews: (plan.Deployment{}).ReviewsRecordedHead(role)}
+		Reviews: reviews}
 	if commit == "" {
 		fence.Landed = asked.Landed
 		if fence.Landed == "" && len(asked.Earlier) > 0 {
@@ -1244,11 +1244,7 @@ func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Ph
 // worker): the fence tells it to make the merge (mergedForwardFence.Own) in place of the wait.
 func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reported phase.Phase, commit string,
 	pr *record.PullRequest) (mergedForwardFence, bool, error) {
-	fence, fenced := mergedForwardRefusal(issue, role, reported, commit, pr)
-	if fenced {
-		// The engine's deployment says which roles review, the ones it defines among them.
-		fence.Reviews = e.cfg.Deployment.ReviewsRecordedHead(role)
-	}
+	fence, fenced := mergedForwardRefusal(issue, role, reported, commit, pr, e.cfg.Deployment.ReviewsRecordedHead(role))
 	if !fenced || !fence.Wait {
 		return fence, fenced, nil
 	}

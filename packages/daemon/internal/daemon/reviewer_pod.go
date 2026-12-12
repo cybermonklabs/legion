@@ -19,7 +19,6 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -44,9 +43,6 @@ type reviewRolePods struct {
 }
 
 func newReviewRolePods(rt runtime.Runtime, contracts sandbox.Contracts, reviews func(claim.Role) bool, log *slog.Logger) *reviewRolePods {
-	if reviews == nil {
-		reviews = (stepplan.Deployment{}).ReviewsRecordedHead
-	}
 	p := &reviewRolePods{contracts: contracts, reviews: reviews, log: log, waiting: map[string]string{}}
 	if sandboxRuntime, ok := rt.(*sandbox.Runtime); ok {
 		p.pods = sandboxRuntime.IssuePodContract
@@ -76,7 +72,7 @@ func (p *reviewRolePods) lacks(c supervise.Claim) (sandbox.PodContract, runtime.
 // note records the pod. The outbox reports this routine wait at debug level. A pod that has the
 // capability clears the record.
 func (p *reviewRolePods) waits(c supervise.Claim) error {
-	if p == nil {
+	if p == nil || !p.reviews(c.Role) {
 		return nil
 	}
 	pod, reason, lacks := p.lacks(c)

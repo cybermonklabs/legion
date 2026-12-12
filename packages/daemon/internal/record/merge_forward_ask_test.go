@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // In merging the merge is the merger's, so the daemon asks the merger to merge the base forward,
@@ -99,7 +100,7 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the row of %s, %s, does not decode: %v", tc.name, row.Payload, err)
 			}
-			said := read.(MergeForwardMessage).Message("LEGION-208", "sjawhar/legion")
+			said := read.(MergeForwardMessage).MessageOf("LEGION-208", "sjawhar/legion", (plan.Deployment{}).ReviewsRecordedHead(tc.message.Role))
 			if !strings.Contains(said, "conflicts") {
 				t.Errorf("%s reads %q, want it to say that the head conflicts with its base", tc.name, said)
 			}
@@ -128,7 +129,7 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 	if _, err := NewOutboxRow("LEGION-208", unnamed, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatalf("a row of required-check-not-green that names no check is refused: %v", err)
 	}
-	said := unnamed.Message("LEGION-208", "sjawhar/legion")
+	said := unnamed.MessageOf("LEGION-208", "sjawhar/legion", (plan.Deployment{}).ReviewsRecordedHead(unnamed.Role))
 	if !strings.Contains(said, "conflicts") {
 		t.Errorf("the ask with no checks reads %q, want it to say that the head conflicts with its base", said)
 	}

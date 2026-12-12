@@ -128,19 +128,17 @@ func TestAReadThroughTheReviewerCountsItsLocalWorkspaceEdits(t *testing.T) {
 	}
 }
 
-// A deployment review role is read as the built-in reviewer is: one whose plugin contract is not
-// recorded may still run a shim from an earlier own-clone deployment, so its shim's clean answer is
-// checked by the launcher of the pod its process runs in, which reads the issue workspace and is
-// sent the merged heads the read is given. The review role's own shim is asked once.
-func TestAReadThroughCustomReviewRolesFindsUnpushedSharedWork(t *testing.T) {
+// A deployment review role already reads the shared workspace, even when its plugin contract is
+// unrecorded. Its clean shim answer returns directly, without consulting the launcher.
+func TestACustomReviewRolesCleanWorkspaceReadNeedsNoFallback(t *testing.T) {
 	t.Parallel()
-	sharedHead, cloneHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	launcherHead, shimHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
 	heads := []string{strings.Repeat("b", 40)}
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		t.Run(string(role), func(t *testing.T) {
 			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 			deployment.Roles[string(role)] = plan.RoleDef{Name: string(role), Type: plan.TypeReview}
-			g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: sharedHead, Changed: true}),
+			g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: launcherHead, Changed: true}),
 				withOptions(func(o *Options) {
 					o.ReviewRole = deployment.ReviewsRecordedHead
 					o.DeploymentApps = appauth.DeploymentApps{role: appauth.Review}
@@ -153,71 +151,57 @@ func TestAReadThroughCustomReviewRolesFindsUnpushedSharedWork(t *testing.T) {
 			g.store.mu.Lock()
 			g.store.claims = []supervise.Claim{{Token: token, Project: testProject, Tree: testTree, Issue: testTree, Role: role, Locator: &loc}}
 			g.store.mu.Unlock()
-			clone := fake.NewConn()
-			clone.SetWorkspaceWork(runtime.WorkspaceWork{Head: cloneHead})
-			g.conns.Register(token, clone)
+			shim := fake.NewConn()
+			shim.SetWorkspaceWork(runtime.WorkspaceWork{Head: shimHead})
+			g.conns.Register(token, shim)
 			work, err := g.r.WorkspaceWork(g.ctx, testTree, token, heads)
-			if err != nil || !work.HoldsWork() || !work.Changed || work.Head != sharedHead || work.PodUID != loc.Sandbox.PodUID {
-				t.Fatalf("%s's workspace read = %+v, %v, want the writer's unpushed work in pod %s", role, work, err, loc.Sandbox.PodUID)
+			if err != nil || work.HoldsWork() || work.Head != shimHead || work.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("%s's workspace read = %+v, %v, want its clean shim answer in pod %s", role, work, err, loc.Sandbox.PodUID)
 			}
-			if got := clone.WorkspaceWorkReads(); len(got) != 1 || !slices.Equal(got[0].MergedHeads, heads) {
+			if got := shim.WorkspaceWorkReads(); len(got) != 1 || !slices.Equal(got[0].MergedHeads, heads) {
 				t.Fatalf("%s's shim was asked %+v, want one read that carries the merged heads %q", role, got, heads)
 			}
-			if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, heads) {
-				t.Fatalf("%s's pod's launcher was sent %+v, want one read that carries the merged heads %q", role, sent, heads)
+			if sent := g.workspaceReadsSent(); len(sent) != 0 {
+				t.Fatalf("%s's pod's launcher was sent %+v, want no fallback read", role, sent)
 			}
 		})
 	}
 }
 
-// The fallback of a deployment review role whose clean answer is checked asks no review role's
-// shim, its own included again, as it asks no reviewer's: only the shim of a role that is no review
-// role reads the issue workspace there. The reading role's shim is asked once, the other review
-// role's not at all.
-func TestACustomReviewFallbackSkipsEveryReviewRolesShim(t *testing.T) {
+// A legacy built-in reviewer's clean answer needs another reader of the shared workspace.
+// A deployment review role's shim is a valid fallback because it never used a private clone.
+func TestAReviewerFallbackCanReadThroughACustomReviewRolesShim(t *testing.T) {
 	t.Parallel()
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-	for _, role := range []string{"critic", "security-reviewer"} {
-		deployment.Roles[role] = plan.RoleDef{Name: role, Type: plan.TypeReview}
-	}
+	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.ReviewRole = deployment.ReviewsRecordedHead
-		o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review, "security-reviewer": appauth.Review}
+		o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
 	}), withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
-	tester := g.spawn(workerSpec(t))
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	critic, err := claim.NewToken(testProject, testTree, "critic")
 	if err != nil {
 		t.Fatal(err)
 	}
-	security, err := claim.NewToken(testProject, testTree, "security-reviewer")
-	if err != nil {
-		t.Fatal(err)
-	}
 	criticLoc := g.spawn(testSpec(t, critic, "critic", testTree))
-	securityLoc := g.spawn(testSpec(t, security, "security-reviewer", testTree))
-	recordClaims(t, g, tester, criticLoc, securityLoc)
+	recordClaims(t, g, reviewer, criticLoc)
 	head := strings.Repeat("a", 40)
 	shared := fake.NewConn()
 	shared.SetWorkspaceWork(runtime.WorkspaceWork{Head: head, Changed: true})
-	g.conns.Register(workerToken, shared)
-	reviews := map[claim.Token]*fake.Conn{critic: fake.NewConn(), security: fake.NewConn()}
-	for token, review := range reviews {
-		review.SetWorkspaceWork(runtime.WorkspaceWork{Head: strings.Repeat("c", 40)})
-		g.conns.Register(token, review)
-	}
+	g.conns.Register(critic, shared)
+	legacy := fake.NewConn()
+	legacy.SetWorkspaceWork(runtime.WorkspaceWork{Head: strings.Repeat("c", 40)})
+	g.conns.Register(otherToken, legacy)
 	heads := []string{strings.Repeat("b", 40)}
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, security, heads)
-	if err != nil || work.Head != head || !work.Changed || work.PodUID != tester.Sandbox.PodUID {
-		t.Fatalf("the custom review fallback = %+v, %v, want the shared work in pod %s", work, err, tester.Sandbox.PodUID)
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, otherToken, heads)
+	if err != nil || work.Head != head || !work.Changed || work.PodUID != reviewer.Sandbox.PodUID {
+		t.Fatalf("the reviewer fallback = %+v, %v, want the custom review role's shared work in pod %s", work, err, reviewer.Sandbox.PodUID)
 	}
-	if got := reviews[security].WorkspaceWorkReads(); len(got) != 1 {
-		t.Fatalf("the reading review role's shim was asked %+v, want one read", got)
-	}
-	if got := reviews[critic].WorkspaceWorkReads(); len(got) != 0 {
-		t.Fatalf("the other review role's shim was asked %+v, want none", got)
+	if got := legacy.WorkspaceWorkReads(); len(got) != 1 {
+		t.Fatalf("the built-in reviewer's shim was asked %+v, want one read", got)
 	}
 	if got := shared.WorkspaceWorkReads(); len(got) != 1 || !slices.Equal(got[0].MergedHeads, heads) {
-		t.Fatalf("the shared shim's reads = %+v, want one with the merged heads %q", got, heads)
+		t.Fatalf("the custom review shim's reads = %+v, want one with the merged heads %q", got, heads)
 	}
 }
 

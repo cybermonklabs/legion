@@ -387,7 +387,7 @@ func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) 
 	t.Parallel()
 	pool := plannerStartedWhileTheSecondMergeIsAsked(t)
 	issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
-	fence, fenced := mergedForwardRefusal(issue, claim.RolePlanner, phase.Planning, conflictHead, &pr)
+	fence, fenced := mergedForwardRefusal(issue, claim.RolePlanner, phase.Planning, conflictHead, &pr, readsAfter(7*time.Minute).cfg.Deployment.ReviewsRecordedHead(claim.RolePlanner))
 	if !fenced || fence.Role != claim.RolePlanner || !fence.Wait || fence.Head != forwardHead || fence.Base != "main" ||
 		fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the planner's completion at %s is %+v (fenced %t), want the planner told to wait for the open merge of main onto %s, the head that replaced %s",
@@ -458,10 +458,54 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 	if worker, held := heldWorker(issue, pr); held {
 		t.Errorf("on the closed pull request the held rule names the %s, want nobody: no landing can come", worker)
 	}
-	fence, fenced := mergedForwardRefusal(issue, claim.RolePlanner, phase.Planning, conflictHead, &pr)
+	fence, fenced := mergedForwardRefusal(issue, claim.RolePlanner, phase.Planning, conflictHead, &pr, readsAfter(8*time.Minute).cfg.Deployment.ReviewsRecordedHead(claim.RolePlanner))
 	if !fenced || fence.Wait || fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the planner's completion at %s on the closed pull request is %+v (fenced %t), want it refused and told to work at %s, not to wait",
 			conflictHead, fence, fenced, forwardHead)
+	}
+}
+
+// The completion route's fence takes review policy from the engine's deployment, including its
+// review roles, rather than inferring it from the built-in role name.
+func TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		role    claim.Role
+		typ     string
+		reviews bool
+	}{
+		{role: "critic", typ: "review", reviews: true},
+		{role: "checker", typ: "testing"},
+	} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			t.Parallel()
+			pool := seedConflictIssue(t, phase.Step, "in_progress", record.PullRequest{MergeForward: &record.MergeForward{
+				Head: conflictHead, Base: "main", Phase: phase.Step, Landed: forwardHead,
+			}})
+			issue := storedIssue(t, pool, "LEGION-208")
+			seedStepsAt(t, pool, issue.Key, issue.Generation, 2, map[string]string{string(tc.role): tc.typ}, "implementer", string(tc.role))
+			issue = storedIssue(t, pool, issue.Key)
+			pr := recordedPR(t, pool, issue.Key)
+			pr.HeadSHA = forwardHead
+			engine := withDeployment(readsAfter(7 * time.Minute))
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, issue, tc.role, phase.Step, conflictHead, &pr)
+				if err != nil {
+					return err
+				}
+				if !refused || fence.Reviews != tc.reviews || fence.Role != tc.role || fence.Reported != phase.Step ||
+					fence.Replaced != conflictHead || fence.Landed != forwardHead || fence.Head != forwardHead || fence.Wait || fence.Own != "" {
+					t.Errorf("%s's completion fence = %+v, refused %t; want a refusal of %s at %s with Reviews=%t and no open-merge wait",
+						tc.role, fence, refused, conflictHead, forwardHead, tc.reviews)
+				}
+				if fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, issue, tc.role, phase.Step, forwardHead, &pr); err != nil {
+					return err
+				} else if refused || fence != (mergedForwardFence{}) {
+					t.Errorf("%s's completion at the new head = %+v, refused %t; want no refusal", tc.role, fence, refused)
+				}
+				return nil
+			})
+		})
 	}
 }
 

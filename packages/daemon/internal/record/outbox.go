@@ -3475,7 +3475,7 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 	return ""
 }
 
-// Message is what the runner publishes for issue to Role, where repo is the repository the record
+// MessageOf is what the runner publishes for issue to Role, where repo is the repository the record
 // holds the pull request under (PullRequest.Repo). It starts with the issue key, as every message
 // of this lane does, and names the pull request as `owner/name#n`. The sentences are short and
 // plain, one instruction to a sentence, because an agent reads them (ASD-STE100).
@@ -3523,17 +3523,10 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // to merge and push nothing for that ask, with no handoff and no completion for the message: the
 // daemon asks the role whose merge it is where the next step needs it.
 //
-// Message reads the built-in reviewer alone as a review role. MessageOf takes which roles review
-// from its caller, which reads the deployment.
-func (p MergeForwardMessage) Message(issue, repo string) string {
-	return p.MessageOf(issue, repo, p.Role == claim.RoleReviewer)
-}
-
-// MessageOf is Message where reviews says whether p.Role is a review role: the reviewer, or a
-// review role the deployment defines (supervise.RoleReviewsRecordedHead, which the daemon's
-// delivery reads, since this package holds no deployment). A review role's hold says that the
-// daemon starts its process again at the new head, and its landed and review read the recorded
-// head (readMerge), as the reviewer's do.
+// reviews says whether p.Role is a review role: the reviewer, or a review role the deployment
+// defines (supervise.RoleReviewsRecordedHead, which the daemon's delivery reads, since this package
+// holds no deployment). A review role's hold says that the daemon starts its process again at the
+// new head, and its landed and review read the recorded head (readMerge), as the reviewer's do.
 func (p MergeForwardMessage) MessageOf(issue, repo string, reviews bool) string {
 	pull := fmt.Sprintf("pull request %s#%d", repo, p.PullRequest)
 	switch p.Step {
@@ -3605,7 +3598,7 @@ func (p MergeForwardMessage) MessageOf(issue, repo string, reviews bool) string 
 }
 
 // tells is the worker of the phase a review names that the reviewer tells what it decided beside
-// the architect (Message): the role phase.RoleFor gives that phase, the planner, the tester, the
+// the architect (MessageOf): the role phase.RoleFor gives that phase, the planner, the tester, the
 // implementer in retro or the merger, and "" where that is the architect, in accepting, or the
 // reviewer itself. It is "" for every other step, which tells nobody.
 func (p MergeForwardMessage) tells() claim.Role {
@@ -3619,7 +3612,7 @@ func (p MergeForwardMessage) tells() claim.Role {
 }
 
 // readMerge is how the landed and the review tell their role to read what a landed merge forward
-// changed (Message): for a merge of the base, `git show --remerge-diff` for how the merge resolved
+// changed (MessageOf): for a merge of the base, `git show --remerge-diff` for how the merge resolved
 // the conflict (cybermonklabs/legion#4979), and `git diff --stat` against the merge's first parent
 // for the files the base brought in; for any other new head, `git diff` from the old head to the
 // new, whose diff holds the base's own changes too. A review role (reviews, MessageOf) also checks
@@ -3642,7 +3635,7 @@ func (p MergeForwardMessage) readMerge(reviews bool) string {
 // MergedHeadApproval tells the merger to merge the pull request at head once the repository's
 // required checks pass, with no new review. The head is the one a merge of the base forward left,
 // named as its message names it ("head <sha>", or "the new head your merge leaves" in the ask).
-// The merger's merge-forward ask and landed message (MergeForwardMessage.Message) and its task at
+// The merger's merge-forward ask and landed message (MergeForwardMessage.MessageOf) and its task at
 // a head a merge forward left (workflow's startReport) state that rule with it and nowhere else.
 func MergedHeadApproval(head string) string {
 	return " Merge the pull request at " + head + ", or put it in the merge queue there, once the checks that the repository requires pass." +
