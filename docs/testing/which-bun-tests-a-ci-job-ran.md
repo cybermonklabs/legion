@@ -1,8 +1,9 @@
 # Which bun tests a CI job ran
 
 - A native bun test step of `ci.yaml`'s run runs its bun test under `.github/scripts/bun_test_run.py`, such as `.github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch` or `.github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib` at the root (`ci-job-test.yaml`).
-  A package's suite that runs as a Bazel `bun_test` target, such as `//packages/pi-shared:bun_test`, does not use that wrapper or keep the record this page describes.
-  Its record is the Bazel leg's `bazel-bep-<job>-<unit>-<leg>` artifact, with each target's `test.xml` and `test.log` and the leg's `test-results.jsonl` execution records, which [Which tests a CI job ran](which-tests-a-ci-job-ran.md) describes.
+  A package's suite that runs as a Bazel `bun_test` target, such as `//packages/pi-shared:bun_test`, does not use that wrapper.
+  Its record is its Bazel leg's `bazel-bep-<job>-<unit>-<leg>` artifact, which the Bazel `bun_test` bullet below describes.
+  [Which tests a CI job ran](which-tests-a-ci-job-ran.md) describes that artifact's `test-results.jsonl` execution records.
   The wrapper adds bun's JUnit reporter (`--reporter=junit --reporter-outfile`) and writes the record of the run under `$RUNNER_TEMP/bun-test-reports/`, at the path of the working directory then the name it is given (`scripts-dispatch.xml` for a step at the root):
   the report, `<report>.run` before bun starts, `<report>.t` for a `-t` pattern, and `<report>.exit` once bun has ended, with bun's exit status and error count.
   At status 0 the count is zero, because bun 1.4.4 exits non-zero when its summary counts an error.
@@ -37,6 +38,10 @@
   a job it does not re-run is listed again under a new id with no artifact, and the artifact keeps the id of the attempt that ran the job.
   The artifact is kept for the repository's retention, 90 days, and is public, as the log is.
 
+- A Bazel `bun_test` target (`bazel/bun/defs.bzl`) runs bun under `bazel/bun/runner.sh`, which adds bun's JUnit reporter with Bazel's `XML_OUTPUT_FILE` as its outfile, so the target's `test.xml` is bun's report.
+  `.github/actions/bazel-test` uploads each leg it runs as the artifact `bazel-bep-<job>-<unit>-<leg>`: the Build Event Protocol file `bep.json`, the leg's `targets.txt`, its `test-results.jsonl` execution records, and each target's testlogs directory, which holds its `test.xml` and `test.log`.
+  The artifact names no check run, and a later attempt that re-runs the leg replaces it, so it holds the last attempt that ran the leg.
+
 - `.github/scripts/check-workflow-files.sh`'s rule 10 (`.github/scripts/bun_test_steps.py`) refuses a bare `bun test` or `bun run test…` in a form the rule reads.
   If a step uses `harness-pool.sh start` to start the wrapper, a later step must run `harness-pool.sh wait`.
   The job must use the upload action after its last bun test ends.
@@ -47,10 +52,52 @@
   So the reader calls a skipped test whose name the run's `<report>.t` does not find `unselected`:
   it did not run in that step, which says nothing about its code.
 
-- `.github/scripts/bun_test_reports.py <run id>` prints one JSON line per test of the run:
-  its job and the attempt that ran it, its file from the repository's root, its name with its describe blocks (`outer > inner > name`, as the console prints it), its status (pass, fail, skip, todo, unselected), bun's seconds and its line.
+- `.github/scripts/bun_test_reports.py <run id>` prints one JSON line per test of the run, from both kinds of artifact:
+  its job and the attempt that ran it, its report, its file from the repository's root, its name with its describe blocks (`outer > inner > name`, as the console prints it), its status (pass, fail, skip, todo, unselected), bun's seconds and its line.
   Where a record is not whole it prints an `unknown` line and exits 1; its docstring lists every such line.
-  `--store DIR` keeps what it downloads.
+  A directory of a job's artifact that the reader cannot list gets an `unknown` line of its own under that job, since the runs it may hold are unknown.
+  A store the reader cannot make, list or, in a live read, write gets a run-level `unknown` line that names it, and the reader reads what it can of the rest.
+  `--store DIR` keeps what it downloads, and `--store DIR --offline` reads only what `DIR` holds.
+  The store also keeps `artifacts.json`, a map of known artifact names to their ids and any download or unpack refusal.
+  The reader publishes that inventory atomically on the store's filesystem.
+  A live read publishes the inventory before the initial job list.
+  If the first snapshot stops between these writes, an offline read has no usable job list and exits 1; after the job-list write, known pending artifacts remain `unknown`.
+  Offline reads report a refused or missing known artifact as `unknown` and exit 1, even if another artifact holds every required file.
+  A pending artifact from a stopped read is `unknown` with `has not been unpacked`; a known artifact whose cached directory is absent is `unknown` with `is missing from the store`.
+  Both live and offline reads refuse malformed or unreadable `artifacts.json` with a run-level `unknown` line and exit 1, rather than ignoring it.
+  Successful cached files remain usable when the live artifact listing marks them expired or omits them.
+  This includes stores without `artifacts.json` and successful inventory records with an unknown id.
+  A live read replaces a cached artifact when its known id changes; a failed replacement never falls back to the old reports.
+  A prior refusal, absent cached files, or an expired artifact that was never cached remains `unknown`.
+  Stores without `artifacts.json` cannot recover the names of artifacts an older reader failed to save.
+
+- For a Bazel leg, the reader takes each `testResult` event of a `bun_test` target from `bep.json`, and the `test.xml` that result names, which the action keeps under the artifact's `testlogs/`.
+  A `bun_test` target is one named `bun_test` or `bun_test_<lane>`, the names `defs.bzl` gives that macro's targets: the build events give every target of the Bun macros the kind `sh_test rule`, and hold none of the runner's arguments.
+  A target of such a name is no `bun_test` target, and the reader leaves it out, when its package's `BUILD.bazel` gives that name, as a literal string, to a call of another function and to no `bun_test` call, as `.github/scripts/BUILD.bazel` gives `bun_test_reports_test` to a `harness_test`.
+  Before looking for a BUILD file, the reader accepts only the empty root package or a canonical relative POSIX package: no leading slash, empty component, `.` or `..` component, backslash or NUL.
+  A target with an invalid package label stays `unknown`, both during selective extraction and when reading an offline store; a BUILD file cannot hide it as a non-Bun target.
+  The reader reads that report with `.github/scripts/bun_test_record.py`'s `read_report`, as it reads a wrapper's, so a nested test keeps its describe blocks in its name.
+  A test's file is from the directory bun ran in: the `directory` of the target's `bun_test` call in its package's `BUILD.bazel`, else the package.
+  The reader reads that call from the checkout it runs in, or from the one `--root DIR` names, so read a run from a checkout whose `BUILD.bazel` files hold the run's `bun_test` calls.
+  The line's `report` names the artifact and the target, such as `bazel-bep-contracts-contracts-1 //packages/contracts:bun_test`.
+  The line's job is the job of the run whose name begins with the job the artifact names and whose start and end hold the start of the leg's Bazel command.
+  Where the artifact's name begins with the callers of two jobs (a called workflow's job is named `<caller> / <job>`), it names the longer caller: `bazel-bep-test-fixtures-test-fixtures-1` names `test-fixtures`, not `test`.
+  Where more than one job matches (two jobs of one called workflow, or two legs of a matrix, that ran at once), the job list cannot say which ran the leg, and the artifact's name already names it.
+  The reader then prints the tests with a null `job_id`, `job` set to the caller the jobs share, and no `unknown` line, since the record is whole.
+  Where no job matches, it prints the tests with a null job and adds an `unknown` line, as for a wrapper's artifact named for no job.
+  A result Bazel reused from its cache (`cachedLocally`, or `executionInfo.cachedRemotely`, in its `testResult` event) keeps the `test.xml` of an earlier run: none of its tests ran in this job.
+  Each row read from it carries `"execution": "reused-local"` or `"reused-remote"`, as `test-results.jsonl` names it, and `--require-file` counts only rows without `execution`.
+
+- A Bazel leg's record is unknown when a `bun_test` result names no `test.xml` or one the artifact does not hold, or when its `test.xml` is not bun's report (Bazel writes a `test.xml` of its own for a target whose bun wrote none).
+  It is also unknown when a `bazel test` holds no result for a `bun_test` target that the leg's `targets.txt` or `bep.json` names, or when Bazel's status for the target is neither PASSED nor FLAKY and its report shows no failure that explains it.
+  An artifact that holds no `bep.json` is unknown too, except for a leg that took no target, whose `targets.txt` is empty.
+  So is one whose `bep.json` does not parse or has no `started` event, whatever its `targets.txt` holds.
+  So is a `bep.json` with no `buildFinished` event (Bazel was stopped before its build ended) when the artifact holds no `targets.txt` to name the targets Bazel had not reached.
+  Each gives an `unknown` line and exit 1.
+
+- `--require-file PATH`, which may be repeated, names a test file, from the repository's root, whose tests the caller needs (`--require-file packages/contracts/src/dispatch-tools.test.ts`).
+  A named file that no record of the run holds an entry of gives an `unknown` line and exit 1, so a missing report, or a report without that file's entries, is never read as a pass.
+  Without it, a read that prints no line exits 0, which shows nothing about a file it does not name.
 
 - On a cancel or a step's `timeout-minutes` the runner signals the step's shell alone, so the wrapper and bun run on until the job ends.
   A step's timeout ends that step as failed, not the job as cancelled (`.github/scripts/ci-tools-proof.sh` reads such a step as `outcome=failure`), so the reader's line for a cancelled job does not see it.
@@ -59,11 +106,19 @@
 
 - A run's own tests can write into its artifact, so the reader treats it as untrusted input.
   It matches a `.t` only as a literal substring and refuses a report with more than 100 nested `<testsuite>` levels under clause 2.
-  It names an artifact above 64 MiB without downloading it if GitHub lists its size above that bound.
-  It names an artifact without unpacking any member if its members unpack to more than 64 MiB or it holds more than 10,000 zip members.
+  It refuses a compressed artifact above 64 MiB, whether GitHub lists that size or the downloaded zip exceeds it.
+  Before extracting any member it refuses an archive with more than 10,000 zip members.
+  It bounds the sum of extracted file sizes to 64 MiB per artifact.
+  For a wrapper artifact this includes every member.
+  For a Bazel artifact it first extracts the bounded `bep.json` and `targets.txt`, then only the reports that the results of targets named `bun_test` or `bun_test_<lane>` name, and any `<report>.t` pattern sidecars, using the report reader's testlogs-path and sidecar rules.
+  It chooses those reports by the target's name alone, never by a BUILD file under `--root`, so a store kept under one `--root` reads the same under another.
+  The bound includes those metadata files, all selected reports and their pattern sidecars together.
+  Unrelated Go logs, Go reports and other test outputs are neither extracted nor read.
 
 - What the record cannot see: a step that never started (an earlier step failed, or its `if:` was false) writes nothing, and nothing of it is printed.
   A file that did not load, a file or describe whose hook threw, or a crashed worker can leave tests out of the report.
   The run is unknown, and the log holds what bun printed.
   Rule 10 does not require the wrapper for forms its docstring lists as unread or for workflows outside `ci.yaml`'s run.
   Such a bun test keeps a record only if its step runs it under the wrapper anyway.
+  A Bazel leg whose job ended before its upload leaves no artifact, so the reader cannot see the leg at all.
+  A Bazel result keeps no error count of bun's, so where another test of the target failed too, a file that did not load shows only as a required file with no entry.
