@@ -99,7 +99,16 @@ func TestHeldLowerRoute(t *testing.T) {
 							t.Fatalf("lower did not lower %s: %+v", store, readings[store])
 						}
 					}
+					agents := readings[agentsStream]
+					if agents.CurrentMaxBytes != c.agentsCurrent(agentsRow) || agents.TargetMaxBytes != agentsRow {
+						t.Fatalf("%s's lower reading does not match initial max_bytes %d and declared max_bytes %d: %+v",
+							agentsStream, c.agentsCurrent(agentsRow), agentsRow, agents)
+					}
 					consumers := readings[consumersStream]
+					if consumers.CurrentMaxBytes != c.consumersCurrent(consumersRow) || consumers.TargetMaxBytes != consumersRow {
+						t.Fatalf("%s's lower reading does not match initial max_bytes %d and declared max_bytes %d: %+v",
+							consumersStream, c.consumersCurrent(consumersRow), consumersRow, consumers)
+					}
 					t.Logf("fit measurement of %s: %d bytes, %d messages, barrier key present %t; lowered to %d with a reserve of %d bytes",
 						consumersStream, consumers.Bytes, consumers.Msgs, consumers.BarrierPresent, consumers.TargetMaxBytes, consumers.ReserveBytes)
 					if consumers.Bytes+consumers.ReserveBytes != uint64(consumersRow) || consumers.ReserveBytes != 3*record || consumers.BarrierPresent {
