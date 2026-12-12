@@ -26,13 +26,19 @@
 #     for, and added to the service step's services; its smoke images, built where a test of the
 #     part inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE and not otherwise, the
 #     held-port image on the listener image, a failed build refused by name, and each variable
-#     passed to the ordinary run; and the usage errors.
+#     passed to the ordinary run; gh_read_test's real Runner.Worker case, run where the part holds
+#     that target and not otherwise, a failure refused by name; the PostgreSQL 18 client, installed
+#     where the part holds api_group2_test and not otherwise, a failed install refused by name; the
+#     contract-order stamp, where a target of the part links it and not otherwise: HEAD's history
+#     fetched with origin/main left alone, the two options in the frozen runtime.bazelrc, and a
+#     failed fetch refused by name; and the usage errors.
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
 # $TMPDIR (mktemp -d honours it): ci-leg.sh and the three scripts it runs (leg-evidence.sh,
 # edited-migrations-base.sh and the fetch-depth-if-shallow.sh that one runs) beside a ci.yaml,
-# ci-images.yaml and ci-tools.yaml of fixed text, and a tools directory.
+# ci-images.yaml and ci-tools.yaml of fixed text, and a tools directory; gh-read.test.sh and
+# install-postgresql-client.sh there are stand-ins too.
 # The stand-in answers `bazel-cache verdict` with the real reader when the harness has one: the
 # harness_test target passes the built //tools/bazelci/cmd/bazel-cache in CI_LEG_TEST_BAZEL_CACHE,
 # so under Bazel the FLAKY control is the real reader's judgment of the captured shape. Run directly,
@@ -108,9 +114,11 @@ JSON
 #   run //tools/bazelci/cmd/bazel-cache -- daily ...
 #         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default);
 #   query --query_file=FILE
-#         logs the query and prints, of the `<variable> <label>` lines of $STUB_INHERITS (the
-#         tests that inherit each variable), each label of the variable the query asks about
-#         that the query's set names.
+#         logs the query and answers from the `<word> <label> [<answer>]` lines of
+#         $STUB_INHERITS: for each line whose word the query asks about (`\b<word>\b`) and whose
+#         label the query's set names, it prints the answer, the label where the line gives none.
+#         A word is a variable the tests inherit, or STABLE_DAEMON_CONTRACT_ORDER, whose answer
+#         is the target that links it (a wrapper's inner).
 cat > "$work/bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -190,9 +198,9 @@ case "$command" in
     done
     query=$(< "$file")
     printf 'query %s\n' "$query" >> "$STUB_LOG"
-    while read -r variable label; do
+    while read -r word label answer; do
       case "$query" in
-        *"\\b$variable\\b"*) if grep -qF "\"$label\"" <<<"$query"; then echo "$label"; fi ;;
+        *"\\b$word\\b"*) if grep -qF "\"$label\"" <<<"$query"; then echo "${answer:-$label}"; fi ;;
       esac
     done <<<"${STUB_INHERITS:-}"
     ;;
@@ -215,7 +223,8 @@ esac
 STUB
 # The stand-in Git: logs each call to $STUB_GIT_LOG and answers what edited-migrations-base.sh asks
 # on a pull_request or schedule event (a shallow checkout, its fetch, which exits
-# $STUB_GIT_FETCH_EXIT, and HEAD's first parent, $STUB_FIRST_PARENT) and ci-leg.sh's update-ref.
+# $STUB_GIT_FETCH_EXIT, and HEAD's first parent, $STUB_FIRST_PARENT), ci-leg.sh's update-ref, and
+# prepare's fetch of HEAD's history, which exits $STUB_GIT_FETCH_EXIT too.
 cat > "$work/bin/git" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -235,6 +244,20 @@ set -euo pipefail
 printf '%s %s\n' "$(basename "$PWD")" "$*" >> "$STUB_GO_LOG"
 STUB
 chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go"
+# The stand-ins for the two scripts beside ci-leg.sh that prepare runs: gh-read.test.sh
+# (--runner-worker) and install-postgresql-client.sh. Each logs its name and arguments to
+# $STUB_SCRIPT_LOG, one line, and exits 1 when its name is $STUB_FAILING_SCRIPT, else 0.
+for name in gh-read.test.sh install-postgresql-client.sh; do
+  cat > "$root/.github/scripts/$name" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$(basename "$0")${*:+ $*}" >> "$STUB_SCRIPT_LOG"
+if [ "$(basename "$0")" = "${STUB_FAILING_SCRIPT:-}" ]; then
+  echo "stand-in $(basename "$0"): failed" >&2
+  exit 1
+fi
+STUB
+done
 
 # new_case <what it tests>: a fresh runner temporary directory, $temp, holding the targets
 # artifact's directory, a pull-request event, and no stand-in setting left from the case before.
@@ -243,8 +266,8 @@ new_case() {
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
-    STUB_INHERITS STUB_FAILING_BUILD STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH CI_LEG_SERVICES_JSON \
-    LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
+    STUB_INHERITS STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
+    CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -268,20 +291,21 @@ select_leg() {
 # leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins and
 # neither image variable but what the script exports; stdout in $out, stderr in $err, exit status
 # in $status, and the calls so far of Bazel in $calls, of Docker in $docker_calls, of Git in
-# $git_calls and of Go in $go_calls.
+# $git_calls, of Go in $go_calls and of the two stand-in scripts in $script_calls.
 leg() {
   status=0
   out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
     PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
-    STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_FIRST_PARENT="$first_parent" \
-    STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
+    STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
+    STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
   calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
   docker_calls=$(cat "$temp/docker.log" 2> /dev/null || true)
   git_calls=$(cat "$temp/git.log" 2> /dev/null || true)
   go_calls=$(cat "$temp/go.log" 2> /dev/null || true)
+  script_calls=$(cat "$temp/scripts.log" 2> /dev/null || true)
 }
 
 manifest_sha() {
@@ -655,28 +679,37 @@ smoke_test=//packages/envoy/internal/smoke:smoke_test
 held_port_test=//packages/envoy/infra/host:host_pulumilive_test
 smoke_tag=legion-envoy-smoke:$head_sha
 held_port_tag=legion-envoy-smoke-heldport:$head_sha
-# inherits_all: STUB_INHERITS's line for each of the three variables prepare asks about.
+merge_order_test=//packages/daemon/internal/api:api_merge_order_test
+group2_test=//packages/envoy/internal/dispatch/api:api_group2_test
+# inherits_all: STUB_INHERITS's line for each of the three variables prepare asks about, and the
+# contract order, which the merge-order wrapper's inner links.
 inherits_all="DISPATCH_PG_STAT_DATABASE_URL $pg_stat_test
 ENVOY_SMOKE_IMAGE $smoke_test
-ENVOY_SMOKE_HELD_PORT_IMAGE $held_port_test"
+ENVOY_SMOKE_HELD_PORT_IMAGE $held_port_test
+STABLE_DAEMON_CONTRACT_ORDER $merge_order_test ${merge_order_test}_inner"
 
-new_case "prepare publishes @bun_checkout, and starts no second Postgres and builds no image for a part none of whose tests inherits their variables"
+new_case "prepare publishes @bun_checkout, and does nothing more for a part that needs none of what it readies"
 select_leg test-arm64 1 '["//:pass_test", "//:reports_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "publishes through Bazel, then asks which of the part's tests inherit each variable, and runs no other Bazel command" \
+check "publishes through Bazel, then asks which of the part's tests inherit each variable and which targets link the contract order, and runs no other Bazel command" \
   "$(is "$calls" "run --config=ci //bazel/tools:publish_bun_checkout
-query --query_file=$temp/ci-leg-inherit.query --output=label
+query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bDISPATCH_PG_STAT_DATABASE_URL\\b\", set(\"//:pass_test\" \"//:reports_test\"))
-query --query_file=$temp/ci-leg-inherit.query --output=label
+query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bENVOY_SMOKE_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
-query --query_file=$temp/ci-leg-inherit.query --output=label
-query attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))")"
+query --query_file=$temp/ci-leg-part.query --output=label
+query attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
+query --query_file=$temp/ci-leg-part.query --output=label
+query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))")"
 check "runs no Docker command" "$(is "$docker_calls" "")"
 check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
 check "downloads no Go module for a part with no label under //tools" "$(is "$go_calls" "")"
+check "runs neither the Runner.Worker case nor the client's install" "$(is "$script_calls" "")"
+check "fetches no history, and writes no stamp option or record" \
+  "$(is "$git_calls $(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" "  ")"
 
 new_case "prepare downloads the workspace's Go modules in tools for a part with a label under //tools"
 select_leg test-arm64 1 '["//:pass_test", "//tools/moves/registry:registry_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
@@ -774,6 +807,64 @@ check "a failed held-port image exits 1" "$(is "$status" 1)"
 check "names it" \
   "$(contains "$err" "building the image ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag (//packages/envoy/infra/host/heldportwrapper:heldport_image) failed")"
 check "records only the listener image" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $held_port_test")"
+
+new_case "prepare stamps the leg's runs where a target of the part links the contract order, leaving origin/main alone"
+select_leg test-arm64 1 "[\"//:pass_test\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "says which target it stamps for: the wrapper's inner" "$(has "$out" "  ${merge_order_test}_inner")"
+check "fetches HEAD's whole history without its files, and moves no ref" \
+  "$(is "$git_calls" "rev-parse --is-shallow-repository
+fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
+check "writes daemon-go's merge-order options for the service step" \
+  "$(is "$(cat "$temp/runtime.bazelrc.d/stamp.bazelrc")" "test:ci --stamp=true
+test:ci --workspace_status_command=bazel/go/contract-order-status.sh")"
+check "records the target" "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner")"
+leg service test-arm64 1
+check "the service step exits 0" "$(is "$status" 0)"
+check "the frozen runtime.bazelrc holds both options" \
+  "$(is "$(grep -c -x -e 'test:ci --stamp=true' -e 'test:ci --workspace_status_command=bazel/go/contract-order-status.sh' "$temp/runtime.bazelrc")" 2)"
+rm -f "$temp/bazel.log"
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+check "the ordinary run reads that file" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+
+new_case "a failed fetch of HEAD's history fails the leg by name"
+select_leg test-arm64 1 "[\"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_GIT_FETCH_EXIT=128
+leg prepare test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the fetch and the target" \
+  "$(contains "$err" "fetching the history of $head_sha failed, so bazel/go/contract-order-status.sh cannot read the contract order for ${merge_order_test}_inner")"
+check "writes no stamp option" "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo yes || echo no)" no)"
+
+new_case "prepare installs the PostgreSQL 18 client where the part holds api_group2_test"
+select_leg test-arm64 1 "[\"//:pass_test\", \"$group2_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "runs install-postgresql-client.sh once, and no Runner.Worker case" "$(is "$script_calls" "install-postgresql-client.sh")"
+check "says why" "$(contains "$out" "the part holds $group2_test, so it installs the PostgreSQL 18 client")"
+rm -f "$temp/scripts.log"
+export STUB_FAILING_SCRIPT=install-postgresql-client.sh
+leg prepare test-arm64 1
+check "a failed install exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "installing the PostgreSQL 18 client failed, so api_group2_test's restore test cannot dump the service")"
+
+new_case "prepare runs gh_read_test's real Runner.Worker case first where the part holds that target"
+select_leg test-arm64 1 '["//.github/scripts:gh_read_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "runs gh-read.test.sh --runner-worker once, and no client install" "$(is "$script_calls" "gh-read.test.sh --runner-worker")"
+rm -f "$temp/scripts.log" "$temp/bazel.log"
+export STUB_FAILING_SCRIPT=gh-read.test.sh
+leg prepare test-arm64 1
+check "a failed case exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "gh-read.test.sh --runner-worker failed: gh-read.sh did not read this job's start off its Runner.Worker")"
+check "runs no Bazel command after it, as it runs first" "$(is "$calls" "")"
 
 new_case "a job, leg or argument count it does not know is a usage error"
 select_leg test-arm64 1 '[]'

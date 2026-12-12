@@ -34,7 +34,8 @@ _WORKFLOW_CHECK_MODULES = [
 
 # Job test-arm64: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It
 # judges real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so
-# Bazel runs it alone. Its real Runner.Worker case passes over under Bazel.
+# Bazel runs it alone. Its real Runner.Worker case passes over under Bazel, whose server is no child
+# of the step: ci-leg.sh prepare runs that case on its step's shell in the leg that holds this target.
 harness_test(
     name = "gh_read_test",
     src = "gh-read.test.sh",
@@ -130,11 +131,13 @@ harness_test(
 
 # Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
 # refusal of the targets job's selection by name, the change base in the checkout (through
-# edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh), the Go modules, the
-# second Postgres and the smoke images prepare readies, the frozen runtime.bazelrc, the ordinary
-# run, the scheduled daily pair and the leg verdict. Stand-in Bazel, Docker, Git and Go answer
-# every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the real
-# reader, so the FLAKY control is that reader's judgment of the captured flaky shape.
+# edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh), what prepare readies
+# from the part (the Go modules, the second Postgres, the smoke images, gh_read_test's Runner.Worker
+# case, the PostgreSQL 18 client and the contract-order stamp), the frozen runtime.bazelrc, the
+# ordinary run, the scheduled daily pair and the leg verdict. Stand-in Bazel, Docker, Git and Go,
+# and stand-in gh-read.test.sh and install-postgresql-client.sh, answer every command of theirs but
+# `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the real reader, so the FLAKY control
+# is that reader's judgment of the captured flaky shape.
 harness_test(
     name = "ci_leg_test",
     src = "ci-leg.test.sh",
