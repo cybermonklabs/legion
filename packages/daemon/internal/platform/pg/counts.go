@@ -74,11 +74,11 @@ func (c *classCounter) snapshot() ClassCount {
 // classCounters holds one counter for each class of ClassTable.
 type classCounters [len(ClassTable)]classCounter
 
-// of is class's counter. A class the table does not name counts as unmarked.
-func (c *classCounters) of(class Class) *classCounter {
+// of returns class's counter and the class it actually counts under.
+func (c *classCounters) of(class Class) (*classCounter, Class) {
 	for i, spec := range ClassTable {
 		if spec.Name == class {
-			return &c[i]
+			return &c[i], spec.Name
 		}
 	}
 	return c.of(ClassUnmarked)

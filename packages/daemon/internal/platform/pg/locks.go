@@ -34,6 +34,10 @@ func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	var sql string
 	switch key {
 	case KeyApplyFact:
+		counted, ok := q.(*storeTx)
+		if !ok || counted.handout == nil || counted.handout.class != ClassFacts {
+			return fmt.Errorf("pg: fact lock requires a connection counted in facts")
+		}
 		sql = takeApplyFact
 	case KeyIntakeGiveUpNotice:
 		sql = takeGiveUp

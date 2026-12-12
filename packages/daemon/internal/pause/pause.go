@@ -293,7 +293,7 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		pause store.Pause
 		asked []store.PauseStopClaim
 	)
-	err = store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
 			return err

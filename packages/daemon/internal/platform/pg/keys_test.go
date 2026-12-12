@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -24,6 +25,12 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = second.Close(context.Background()) })
+	raw, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := Wrap(raw)
+	t.Cleanup(counted.Close)
 	// Evaluate the registry expression and the pre-registry expression independently.
 	expression := func(statement, function string) string {
 		t.Helper()
@@ -96,7 +103,13 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 	}
 	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
-			tx, err := first.Begin(ctx)
+			var tx pgx.Tx
+			var err error
+			if row.key == KeyApplyFact {
+				tx, err = counted.BeginRaw(Track(ctx, ClassFacts), pgx.TxOptions{})
+			} else {
+				tx, err = first.Begin(ctx)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -338,3 +338,77 @@ func testClassWait(t *testing.T) {
 		}
 	}
 }
+
+type blockedOneShot struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockedOneShot) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == "select 1" {
+		close(b.entered)
+		<-b.release
+	}
+	return ctx
+}
+
+func (*blockedOneShot) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestOneShotStatementsDoNotMarkTheirCaller(t *testing.T) {
+	t.Parallel()
+	for _, query := range []bool{true, false} {
+		name := "exec"
+		if query {
+			name = "query row"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tracer := &blockedOneShot{entered: make(chan struct{}), release: make(chan struct{})}
+			config, err := pgxpool.ParseConfig(testdb.Database(t, "legion_one_shot"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.MaxConns = 2
+			config.ConnConfig.Tracer = tracer
+			raw, err := pgxpool.NewWithConfig(context.Background(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool := Wrap(raw)
+			t.Cleanup(pool.Close)
+			ctx, cancel := context.WithTimeout(Track(context.Background(), ClassAPI), 10*time.Second)
+			defer cancel()
+			unblock := sync.OnceFunc(func() { close(tracer.release) })
+			defer unblock()
+			done := make(chan error, 1)
+			go func() {
+				if query {
+					var n int
+					done <- pool.QueryRowText(ctx, "select 1").Scan(&n)
+				} else {
+					_, err := pool.ExecText(ctx, "select 1")
+					done <- err
+				}
+			}()
+			select {
+			case <-tracer.entered:
+			case <-ctx.Done():
+				t.Fatalf("one-shot statement did not start: %v", ctx.Err())
+			}
+			if poolguard.HoldsPooledConnection(ctx) {
+				t.Fatal("the one-shot statement marked its caller while it was in flight")
+			}
+			if _, err := pool.ExecText(ctx, "select 2"); err != nil {
+				t.Fatalf("a second one-shot on the caller's context: %v", err)
+			}
+			unblock()
+			if err := <-done; err != nil {
+				t.Fatalf("the first one-shot: %v", err)
+			}
+			counts := pool.ClassCounts()[ClassAPI]
+			if counts.InUse != 0 || counts.Wait.Count != 2 {
+				t.Fatalf("API counts after two one-shots = %#v, want no held connections and two waits", counts)
+			}
+		})
+	}
+}

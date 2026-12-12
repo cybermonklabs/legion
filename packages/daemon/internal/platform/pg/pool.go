@@ -208,7 +208,10 @@ func (r *trackedRows) Values() ([]any, error) {
 // QueryRowText holds a connection until the returned row is scanned.
 // A refusal is returned from Scan.
 func (p *Pool) QueryRowText(ctx context.Context, sql string, args ...any) pgx.Row {
-	conn, unmark, err := p.Acquire(ctx)
+	if err := p.guard(ctx); err != nil {
+		return errRow{err: err}
+	}
+	conn, unmark, err := p.Acquire(poolguard.ForConcurrentWorker(ctx))
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -229,7 +232,10 @@ func (r *singleRow) Scan(dest ...any) error {
 
 // ExecText runs a statement and returns its connection before returning.
 func (p *Pool) ExecText(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	conn, unmark, err := p.Acquire(ctx)
+	if err := p.guard(ctx); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	conn, unmark, err := p.Acquire(poolguard.ForConcurrentWorker(ctx))
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -243,25 +249,34 @@ func (p *Pool) ExecText(ctx context.Context, sql string, args ...any) (pgconn.Co
 // histogram. A request refused by the nested-acquire guard records no wait. The caller returns or
 // closes the connection before invoking release, which is never nil on success and safe to call
 // more than once.
-func (p *Pool) Acquire(ctx context.Context) (conn *pgxpool.Conn, release func(), err error) {
-	if err = p.guard(ctx); err != nil {
+func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, func(), error) {
+	conn, handed, err := p.acquire(ctx)
+	if err != nil {
 		return nil, nil, err
 	}
-	counter := p.counts.of(ClassOf(ctx))
+	return conn, handed.release, nil
+}
+
+// acquire is the one pooled hand-out, shared by Acquire and BeginRaw.
+func (p *Pool) acquire(ctx context.Context) (*pgxpool.Conn, *handout, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, nil, err
+	}
+	counter, class := p.counts.of(ClassOf(ctx))
 	asked := time.Now()
-	conn, err = p.pool.Acquire(ctx)
+	conn, err := p.pool.Acquire(ctx)
 	counter.observe(time.Since(asked))
 	if err != nil {
 		return nil, nil, err
 	}
 	counter.inUse.Add(1)
-	h := &handout{counter: counter, unmark: poolguard.Hold(ctx)}
-	return conn, h.release, nil
+	return conn, &handout{counter: counter, class: class, unmark: poolguard.Hold(ctx)}, nil
 }
 
 // handout is one connection Acquire handed out, until its release.
 type handout struct {
 	counter  *classCounter
+	class    Class
 	unmark   func()
 	released atomic.Bool
 }
@@ -311,7 +326,7 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 	var writing context.Context
 	var failed error
 	for range p.maxConns + 1 {
-		conn, unmark, err := p.Acquire(waiting)
+		conn, handed, err := p.acquire(waiting)
 		if err != nil {
 			if failed != nil {
 				return nil, fmt.Errorf("store: no other connection after a BEGIN failed on a closed one: %w", errors.Join(err, failed))
@@ -326,13 +341,13 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 		}
 		tx, err := conn.BeginTx(writing, options)
 		if err == nil {
-			return &storeTx{Tx: tx, conn: conn, unmark: unmark, handedOut: handedOut}, nil
+			return &storeTx{Tx: tx, conn: conn, handout: handed, handedOut: handedOut}, nil
 		}
 		closed := conn.Conn().IsClosed()
 		// pgxpool destroys a connection given back closed, and pools again one that a non-fatal
 		// error left open.
 		conn.Release()
-		unmark()
+		handed.release()
 		if !closed || writing.Err() != nil {
 			return nil, err
 		}
@@ -363,7 +378,7 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 type storeTx struct {
 	pgx.Tx
 	conn      *pgxpool.Conn
-	unmark    func()
+	handout   *handout
 	handedOut time.Time
 }
 
@@ -372,7 +387,7 @@ func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &storeTx{Tx: savepoint}, nil
+	return &storeTx{Tx: savepoint, handout: t.handout}, nil
 }
 
 func (t *storeTx) release() {
@@ -382,7 +397,7 @@ func (t *storeTx) release() {
 	conn := t.conn
 	t.conn = nil
 	conn.Release()
-	t.unmark()
+	t.handout.release()
 }
 
 func (t *storeTx) Commit(ctx context.Context) error {

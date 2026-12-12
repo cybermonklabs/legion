@@ -33,6 +33,13 @@ func TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard(t *testi
 		}
 		t.Fatalf("second acquire = %v, want ErrNestedAcquire", err)
 	}
+	var n int
+	if err := pool.QueryRowText(ctx, "select 1").Scan(&n); !errors.Is(err, poolguard.ErrNestedAcquire) {
+		t.Fatalf("query row while holding a connection = %v, want ErrNestedAcquire", err)
+	}
+	if _, err := pool.ExecText(ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
+		t.Fatalf("exec while holding a connection = %v, want ErrNestedAcquire", err)
+	}
 
 	pkgs, err := packages.Load(&packages.Config{
 		Dir:  testcheckout.In(t, "../../.."),
