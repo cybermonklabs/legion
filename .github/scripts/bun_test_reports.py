@@ -96,11 +96,13 @@ These are every such line:
     - a bazel-bep-* artifact is missing or expired with no usable cached files, cannot be downloaded
       or unpacked, exceeds a bound above, has not been unpacked, or is known but missing from the
       offline store; holds no bep.json, but for a leg that took no target (its targets.txt is empty),
-      or one that does not parse or has no started event; or holds a bep.json with no buildFinished
-      event (Bazel was stopped before its build ended) and no targets.txt it can read, which would
-      name the targets Bazel had not reached;
-    - a bazel-bep-* artifact's tests match no job of the run: they are printed with a null
-      job_id, job and attempt;
+      or one that does not parse or has no started event; holds no bep.json this reader can look up
+      (a directory it may not search); or holds a bep.json with no buildFinished event (Bazel was
+      stopped before its build ended) and no targets.txt it can read, which would name the targets
+      Bazel had not reached;
+    - a bazel-bep-* artifact's tests match no job of the run, or the run's job list holds no job's
+      start to match them by (a store an older reader kept): they are printed with a null job_id,
+      job and attempt;
     - a required file has no entry in any record (a row of a reused Bazel result is none).
 
 A job with no step of that name runs no bun test under the wrapper (rule 10 of
@@ -194,11 +196,10 @@ def stamp(text) -> float:
 def run_jobs(repo: str, run: str) -> list:
     """Every job of every attempt of the run, with the attempt that ran it, its start and end, and
     its steps' names and conclusions, one attempt at a time and 30 jobs a page: for run
-    45993859209's second attempt (2026-11-27), pages of 100 jobs, with or without filter=all,
-    answered HTTP 502 on every try, and pages of 50 answered; for run 46179591750's 122 jobs
-    (2026-11-28), a page of 50 took 2.6 to 9.0 s, within about 2 s of the 11 s at which pages of 100
-    were answered HTTP 502, and each page of 30 answered in 0.9 to 5.5 s
-    (dispatch-browser-run-reads.sh's head)."""
+    45993859209's second attempt, pages of 100 jobs, with or without filter=all, answered HTTP 502
+    on every try, and pages of 50 answered; for run 46179591750's 122 jobs, a page of 50 took 2.6
+    to 9.0 s, within about 2 s of the 11 s at which pages of 100 were answered HTTP 502, and each
+    page of 30 answered in 0.9 to 5.5 s (dispatch-browser-run-reads.sh's head)."""
     attempts = gh(repo, f"actions/runs/{run}")["run_attempt"]
     jobs = {}
     for attempt in range(1, attempts + 1):
@@ -383,7 +384,9 @@ def read_bep(path: Path, bun):
     patterns expanded to or Bazel configured, and each bun_test testResult event as (label, (run,
     shard, attempt), status, {output name: URI}, execution()). The reason it cannot be read instead."""
     try:
-        lines = path.read_text().splitlines()
+        # One event a line, so split at "\n" alone: str.splitlines also splits at U+0085, U+2028 and
+        # U+2029, which a JSON string (a progress event's stderr) may hold raw.
+        lines = path.read_text().split("\n")
     except (OSError, UnicodeDecodeError) as error:
         return None, f"holds a {BEP} that cannot be read: {error}"
     leg = {"command": None, "start": None, "finished": False, "bun": set(), "results": []}
@@ -399,6 +402,8 @@ def read_bep(path: Path, bun):
                 started = event["started"]
                 leg["command"] = started.get("command")
                 if "startTimeMillis" in started:
+                    # OverflowError where no float holds the seconds: an integer of hundreds of
+                    # digits, or JSON's Infinity.
                     leg["start"] = int(started["startTimeMillis"]) / 1000
                 elif "startTime" in started:
                     leg["start"] = stamp(started["startTime"])
@@ -417,7 +422,7 @@ def read_bep(path: Path, bun):
                 leg["bun"].add(label)
                 leg["results"].append((label, tuple(ident["testResult"].get(k, 1) for k in ("run", "shard", "attempt")),
                                        result.get("status", "NO_STATUS"), outputs, execution(result)))
-        except (ValueError, RecursionError, KeyError, TypeError, AttributeError) as error:
+        except (ValueError, OverflowError, RecursionError, KeyError, TypeError, AttributeError) as error:
             return None, f"holds a {BEP} that does not parse at line {number}: {type(error).__name__}: {error}"
     return leg, None
 
@@ -564,7 +569,12 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
     bun = functools.partial(is_bun_target, root)
 
     listed = leg_targets(where)
-    if not (where / BEP).is_file():
+    found, error = held(where / BEP)
+    if error is not None:
+        yield leg_unknown(f"holds no {BEP} this reader can look up ({error}), so the bun_test targets its leg ran are "
+                          "unknown")
+        return
+    if not found:
         if listed != []:
             yield leg_unknown(f"holds no {BEP}, so the bun_test targets its leg ran are unknown (a leg that took "
                               f"no target uploads an empty {TARGETS} alone)")
@@ -597,10 +607,23 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
         head = {"job_id": None, "job": caller(matched[0]), "attempt": attempts.pop() if len(attempts) == 1 else None}
     else:
         head = {"job_id": None, "job": None, "attempt": None}
-        when = ("its bep.json gives no start" if leg["start"] is None else
-                datetime.fromtimestamp(leg["start"], timezone.utc).isoformat(timespec="milliseconds"))
-        yield leg_unknown(f"holds a bun_test target, and no job of the run whose name begins with the job it names "
-                          f"ran when its Bazel command started ({when}), so its tests are printed with no job")
+        if not any(job.get("started_at") is not None for job in jobs):
+            # load_jobs accepts a job list with no job's start and end (a store an older reader kept),
+            # which says nothing of when a job ran.
+            yield leg_unknown("holds a bun_test target, and the run's job list holds no job's start, so the job that "
+                              "ran its leg is unknown and its tests are printed with no job")
+        else:
+            if leg["start"] is None:
+                when = "its bep.json gives no start"
+            else:
+                try:
+                    when = datetime.fromtimestamp(leg["start"], timezone.utc).isoformat(timespec="milliseconds")
+                except (ValueError, OverflowError, OSError):
+                    # A start outside the years 1 to 9999, which no datetime holds.
+                    when = f"{leg['start']} s from the epoch, outside the years 1 to 9999"
+            yield leg_unknown(f"holds a bun_test target, and no job of the run whose name begins with the job it "
+                              f"names ran when its Bazel command started ({when}), so its tests are printed with no "
+                              "job")
     resulted = set()
     for label, (ran, shard, attempt), status, outputs, provenance in leg["results"]:
         resulted.add(label)

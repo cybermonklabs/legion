@@ -88,7 +88,8 @@
 
 - A Bazel leg's record is unknown when a `bun_test` result names no `test.xml` or one the artifact does not hold, or when its `test.xml` is not bun's report (Bazel writes a `test.xml` of its own for a target whose bun wrote none).
   It is also unknown when a `bazel test` holds no result for a `bun_test` target that the leg's `targets.txt` or `bep.json` names, or when Bazel's status for the target is neither PASSED nor FLAKY and its report shows no failure that explains it.
-  An artifact that holds no `bep.json`, or one that does not parse or has no `started` event, is unknown too, except for a leg that took no target, whose `targets.txt` is empty.
+  An artifact that holds no `bep.json` is unknown too, except for a leg that took no target, whose `targets.txt` is empty.
+  So is one whose `bep.json` does not parse or has no `started` event, whatever its `targets.txt` holds.
   So is a `bep.json` with no `buildFinished` event (Bazel was stopped before its build ended) when the artifact holds no `targets.txt` to name the targets Bazel had not reached.
   Each gives an `unknown` line and exit 1.
 

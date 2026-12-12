@@ -273,6 +273,22 @@ check "non-UTF-8 exit: exits 1, naming clause 1 with no traceback" \
 check "after a non-UTF-8 exit status, the reader still prints the next job's test" \
   "$(contains "$out" '"job_id": 102, .*"status": "pass"')"
 
+echo "case: clause 1: a run marker of the longest name the filesystem allows, whose exit status file name is longer, does not stop the reader"
+# A run's marker can have the longest name the filesystem allows: the marker and its report exist,
+# and the lookup of its exit status file beside them, whose name is longer than that limit, raises.
+# That stays an unknown line of clause 1 for that run, and the reader still prints its test and the
+# next job's.
+long_marker_store="$work/s-long-marker"
+two_job_store "$long_marker_store"
+long_report="$(printf 'a%.0s' $(seq 247)).xml"
+long_marker_dir="$long_marker_store/bun-test-reports-101/packages/ok"
+mv "$long_marker_dir/test.xml" "$long_marker_dir/$long_report"
+mv "$long_marker_dir/test.xml.run" "$long_marker_dir/$long_report.run"
+rm "$long_marker_dir/test.xml.exit"
+read_store "$long_marker_store"
+check "a marker of the longest name, whose exit status file lookup fails: exits 1, naming clause 1, beside its test and the next job's" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 101, "job": "pkg / pkg", "attempt": 1, "report": "packages/ok/a\{247\}\.xml", "unknown": "clause 1: its exit status file a\{247\}\.xml\.exit cannot be looked up: '):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"report": "packages/ok/a\{247\}\.xml", .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:1:true:false:true:true)"
+
 echo "case: a signal sent to the wrapper itself is passed to bun, and bun's status is still written"
 temp="$work/t-term"
 start_slow "$temp"
@@ -1329,6 +1345,53 @@ read_bazel "$work/s-bazel-go"
 check "a leg of no bun_test target, though Bazel was stopped: exits 0, printing nothing" \
   "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
 
+echo "case: a bep.json whose startTimeMillis no float holds is UNKNOWN, and the leg after it still reads"
+# int(startTimeMillis) / 1000 raises OverflowError for an integer whose seconds are beyond a float's
+# range. That stays the leg's unknown line, and the reader still prints the leg after it, a copy of
+# the leg as bazel_store writes it.
+overflow_store="$work/s-bazel-overflow"
+bazel_store "$overflow_store" //scripts/bz:bun_test=PASSED
+cp -r "$overflow_store/bazel-bep-bz-bz-1" "$overflow_store/bazel-bep-bz-bz-2"
+bep "$overflow_store/bazel-bep-bz-bz-1" "$(printf '1%0399d' 0)" //scripts/bz:bun_test=PASSED
+read_bazel "$overflow_store"
+check "a startTimeMillis of 400 digits: exits 1, naming the leg, with no traceback, beside the next leg's row" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds a bep.json that does not parse at line 1: OverflowError: '):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-2 //scripts/bz:bun_test", "status": "pass"}')"
+
+echo "case: a bazel-bep artifact whose directory the reader may not search is UNKNOWN, and the leg after it still reads"
+# The lookup of bep.json in a directory the reader may not search raises PermissionError. That stays
+# the leg's unknown line, and the reader still prints the leg after it. Root searches the directory
+# anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  locked_store="$work/s-bazel-locked"
+  bazel_store "$locked_store" //scripts/bz:bun_test=PASSED
+  cp -r "$locked_store/bazel-bep-bz-bz-1" "$locked_store/bazel-bep-bz-bz-2"
+  chmod 000 "$locked_store/bazel-bep-bz-bz-1"
+  read_bazel "$locked_store"
+  chmod 700 "$locked_store/bazel-bep-bz-bz-1"
+  check "an artifact directory of mode 000: exits 1, naming the leg, with no traceback, beside the next leg's row" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds no bep.json this reader can look up (\[Errno 13\] Permission denied: '):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-2 //scripts/bz:bun_test", "status": "pass"}')"
+fi
+
+echo "case: a bep.json event whose string holds U+0085, U+2028 or U+2029 raw is one event, and the leg reads whole"
+# A JSON string may hold these three raw (a progress event's stderr), and str.splitlines splits a
+# line at each. The file holds one event a line, so each event still parses.
+separator_store="$work/s-bazel-separators"
+bazel_store "$separator_store" //scripts/bz:bun_test=PASSED
+"$python" - "$separator_store/bazel-bep-bz-bz-1/bep.json" <<'EOF'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as bep:
+    lines = bep.read().split("\n")
+progress = {"id": {"progress": {"opaqueCount": 1}}, "progress": {"stderr": "one\u0085two\u2028three\u2029four\n"}}
+lines.insert(1, json.dumps(progress, ensure_ascii=False))
+with open(sys.argv[1], "w", encoding="utf-8") as bep:
+    bep.write("\n".join(lines))
+EOF
+read_bazel "$separator_store"
+check "a progress event whose stderr holds the three raw: exits 0 with no unknown line, printing the leg's row" \
+  "$(is "$status:$(unknowns):$(row 'c passes')" '0:0:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+
 echo "case: a bazel-bep artifact's leg is matched to the one job that ran then; two that ran then share it, and none is UNKNOWN"
 BZ_START=$(epoch_ms 2026-11-27T11:00:00+00:00) bazel_store "$work/s-bazel-late" //packages/bz:bun_test=FAILED
 read_bazel "$work/s-bazel-late"
@@ -1347,6 +1410,32 @@ check "two jobs of bz ran when the leg started: exits 0 with no unknown line, it
   "$(is "$status:$(unknowns):$(grep -c '^{"job_id": null, "job": "bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "file"' <<<"$out")" 0:0:5)"
 check "and the required files it holds read, the one it lacks UNKNOWN" \
   "$(read_bazel "$work/s-bazel-two" --require-file packages/bz/src/a.test.ts --require-file scripts/bz/c.test.ts; is "$status:$(unknowns):$(contains "$out" 'required file scripts/bz/c.test.ts')" 1:1:true)"
+
+echo "case: a bazel-bep artifact's leg read with a job list that holds no job's start is UNKNOWN for that reason"
+# load_jobs accepts a store's jobs.json with no job's start and end (one an older reader kept), and
+# then no leg can be matched to a job: the leg's unknown line says the job list holds no start, not
+# that no job ran when the leg started.
+bazel_store "$work/s-bazel-untimed" //packages/bz:bun_test=FAILED
+"$python" - "$work/s-bazel-untimed/jobs.json" <<'EOF'
+import json, sys
+jobs = json.load(open(sys.argv[1]))
+json.dump([{k: v for k, v in job.items() if k not in ("started_at", "completed_at")} for job in jobs], open(sys.argv[1], "w"))
+EOF
+read_bazel "$work/s-bazel-untimed"
+check "a job list with no job's start: exits 1, saying so, and prints the leg's tests with no job" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds a bun_test target, and the run.s job list holds no job.s start, so the job that ran its leg is unknown and its tests are printed with no job"}$'):$(grep -c '^{"job_id": null, "job": null, "attempt": null, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "file"' <<<"$out")" 1:1:true:5)"
+
+echo "case: a bep.json whose start is past year 9999 is UNKNOWN, and the leg's tests and the leg after it still print"
+# No datetime holds a start past year 9999, so naming it as a date raises. The leg's unknown line
+# names it in seconds instead, and the reader still prints the leg's tests, with no job, and the leg
+# after it, a copy of the leg as bazel_store writes it.
+far_store="$work/s-bazel-far"
+bazel_store "$far_store" //scripts/bz:bun_test=PASSED
+cp -r "$far_store/bazel-bep-bz-bz-1" "$far_store/bazel-bep-bz-bz-2"
+bep "$far_store/bazel-bep-bz-bz-1" 99999999999999999 //scripts/bz:bun_test=PASSED
+read_bazel "$far_store"
+check "a startTimeMillis of 99999999999999999: exits 1, naming the start in seconds, with no traceback, beside the leg's row with no job and the next leg's row" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds a bun_test target, and no job of the run whose name begins with the job it names ran when its Bazel command started (100000000000000.0 s from the epoch, outside the years 1 to 9999), so its tests are printed with no job"}$'):$(contains "$out" Traceback):$(row 'c passes' | tr '\n' ';')" '1:1:true:false:{"attempt": null, "file": "scripts/bz/c.test.ts", "job_id": null, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"};{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-2 //scripts/bz:bun_test", "status": "pass"};')"
 
 echo "case: a bazel-bep artifact's leg is matched to the longest caller its name begins with, not to a caller that begins that one"
 bazel_store "$work/s-bazel-prefix" //packages/bz:bun_test=FAILED
@@ -1667,6 +1756,16 @@ answer "actions/runs/8/artifacts?per_page=100" '{"artifacts": [{"id": 12, "name"
 read_run_of 8 --root "$ws"
 check "an expired bazel-bep artifact: exits 1, naming it" \
   "$(is "$status:$(contains "$out" '^{"run": "8", "unknown": "the artifact bazel-bep-bz-bz-1 is expired, so the bun_test targets its leg ran are unknown"}$')" 1:true)"
+
+echo "case: a downloaded bep.json whose startTimeMillis no float holds is UNKNOWN, and the leg after it is still downloaded and read"
+# A live read reads a Bazel leg's bep.json as it downloads the leg, to unpack the reports it names:
+# the overflow stays the leg's unknown line there too, and the next leg is still downloaded.
+zipped "$overflow_store/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/14/zip)"
+zipped "$overflow_store/bazel-bep-bz-bz-2" "$(answer_file actions/artifacts/15/zip)"
+answer "actions/runs/8/artifacts?per_page=100" '{"artifacts": [{"id": 14, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}, {"id": 15, "name": "bazel-bep-bz-bz-2", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 8 --root "$ws"
+check "a downloaded startTimeMillis of 400 digits: exits 1, naming the leg, with no traceback, beside the next leg's row" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": "8", "unknown": "the artifact bazel-bep-bz-bz-1 holds a bep.json that does not parse at line 1: OverflowError: '):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-2 //scripts/bz:bun_test", "status": "pass"}')"
 
 echo "case: a job list that cannot be read, or a gh that cannot start, makes the whole run UNKNOWN"
 rm -f "$(answer_file "actions/runs/7/attempts/2/jobs?per_page=30")"
