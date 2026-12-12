@@ -1197,6 +1197,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"EventStore()":        natsgrant.EventStore(),
 		"Topology()":          natsgrant.Topology(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),

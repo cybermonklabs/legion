@@ -318,7 +318,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, event-store, topology, operator or probe")
 }
 
 // The leader step-down service's entries are of their own kind, stepdown, each with no machine id

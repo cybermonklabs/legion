@@ -456,6 +456,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 }
 
 func TestTheAuthServiceAnswersEventStoreItsGrant(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"event-store-token": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
