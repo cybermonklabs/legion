@@ -30,10 +30,10 @@ import (
 // ignores a field it does not know, a record refuses one and any other protocol, and a context
 // value and a budget record one and any other v. The encoder writes each field in table order as
 // ECMAScript's JSON.stringify writes it, and refuses what the decoder refuses. Where a field is one
-// of native's shapes (the catch-up gap, the transfer registration, the stored-read page, the
-// context commit answer), native's type and codec read and write it. Two values of a context's
-// records are bytes rather than JSON, and have codecs of their own here: a topic text
-// (DecodeCatchupTopicText) and the authority parts (DecodeCatchupAuthorityParts).
+// of native's shapes (the catch-up gap, the stored-read page, the context commit answer), native's
+// type and codec read and write it. Two values of a context's records are bytes rather than JSON,
+// and have codecs of their own here: a topic text (DecodeCatchupTopicText) and the authority parts
+// (DecodeCatchupAuthorityParts).
 
 // catchupKind is the JSON type and rule of one field (CatchupFieldType in the TypeScript).
 type catchupKind int
@@ -57,7 +57,6 @@ const (
 	catchupObject
 	catchupList
 	catchupGap
-	catchupTransfer
 	catchupPage
 	catchupCommit
 )
@@ -443,12 +442,6 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 			return catchupFail(what, "%v", err)
 		}
 		out.Set(reflect.ValueOf(gap))
-	case catchupTransfer:
-		transfer, err := native.DecodeTransferRegistration(raw)
-		if err != nil {
-			return catchupFail(what, "%v", err)
-		}
-		out.Set(reflect.ValueOf(&transfer))
 	case catchupPage:
 		page, err := decodeCatchupPage(what, raw)
 		if err != nil {
@@ -865,9 +858,6 @@ func appendCatchupValue(dst []byte, field catchupField, v reflect.Value) ([]byte
 			return nil, err
 		}
 		return append(strconv.AppendUint(append(dst, `,"first_seq":`...), gap.FirstSeq, 10), '}'), nil
-	case catchupTransfer:
-		encoded, err := native.EncodeTransferRegistration(v.Interface().(native.TransferRegistration))
-		return append(dst, encoded...), err
 	case catchupPage:
 		encoded, err := native.EncodeStoredReadPage(v.Interface().(native.StoredReadPage))
 		return append(dst, encoded...), err

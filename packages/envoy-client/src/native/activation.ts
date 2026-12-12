@@ -1,4 +1,4 @@
-import type { CatchupTailResult, NativeFrame } from "@legion/contracts";
+import { type CatchupTailResult, type NativeFrame, registrationStream } from "@legion/contracts";
 import type { RegistrationPair } from "./positions";
 
 /**
@@ -30,18 +30,11 @@ export interface RegistrationInForce extends RegistrationPair {
   readonly mailboxStreamId: string;
 }
 
-/**
- * Whether `markerStreamId`, a registration marker's `Envoy-Source-Stream-Id`, hashes to
- * `registrationStream`, the commit answer's `registration_stream`. The contracts declare no digest
- * that turns a stream identity into the `registration_stream` form, and the library defines no
- * wire form of its own, so this half of the match waits on that declaration and holds for every
- * pair until then: the marker is matched by its sequence alone.
- */
 export function markerStreamIsRegistrations(
-  _markerStreamId: string,
-  _registrationStream: string
+  markerStreamId: string,
+  committedRegistrationStream: string
 ): boolean {
-  return true;
+  return registrationStream(markerStreamId) === committedRegistrationStream;
 }
 
 /** A restore the context's `stream_replaced` path crossed: the identity the stream was replaced

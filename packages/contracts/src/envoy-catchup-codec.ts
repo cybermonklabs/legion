@@ -57,10 +57,6 @@ import {
   type StoredReadPage,
 } from "./envoy-native-frames";
 import {
-  decodeEnvoyTransferRegistration,
-  type EnvoyTransferRegistration,
-} from "./envoy-native-records";
-import {
   ENVOY_SESSION_MAILBOX_PREFIX,
   isContextId,
   isNativeSessionId,
@@ -156,7 +152,7 @@ export interface CatchupRegisterResult {
   readonly mailbox_stream_id: string;
   readonly accounted_seq: number;
   readonly accounted_at?: string;
-  readonly transfer?: EnvoyTransferRegistration;
+  readonly transfer?: CatchupHeadTransfer;
 }
 
 export type CatchupRegisterAnswer = CatchupAnswer<CatchupRegisterResult>;
@@ -277,7 +273,7 @@ export interface CatchupContextRecord extends CatchupAuthority {
   readonly mailbox_stream_id: string;
   readonly tail_seq: number;
   readonly tail_at: string;
-  readonly transfer?: EnvoyTransferRegistration;
+  readonly transfer?: CatchupHeadTransfer;
   readonly term?: number;
   readonly named_seq?: number;
 }
@@ -483,8 +479,8 @@ function fail(what: string, reason: string): never {
  * Whether `subject` is a followed subject: under `notifications.`, of at most
  * CATCHUP_LIMITS.topic_bytes, its tokens non-empty with `*` and `>` only as whole tokens and `>`
  * only last, with no white space as Go's `unicode.IsSpace` reads it or control character. The rule
- * a transfer's followed subjects keep (`decodeEnvoyTransfer`), restated here because its module
- * does not export it.
+ * a transfer's topic key holds its subject to (`decodeEnvoyTransferTopic`), restated here because
+ * its module does not export it.
  */
 function isTopic(subject: string): boolean {
   if (!subject.startsWith("notifications.") || utf8Bytes(subject) > CATCHUP_LIMITS.topic_bytes) {
@@ -666,14 +662,6 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown): unkn
       const gap = decodeCatchupGap(JSON.stringify(value));
       if (gap === undefined) fail(what, "not a catch-up gap or null");
       return gap;
-    }
-    case "transfer": {
-      const text = JSON.stringify(asObject(what, value));
-      try {
-        return decodeEnvoyTransferRegistration(text);
-      } catch (error) {
-        return fail(what, (error as Error).message);
-      }
     }
     case "page":
       return decodePage(what, value);
@@ -904,13 +892,6 @@ function encodeValue(type: CatchupFieldType, value: unknown): string {
       if (value === null) return "null";
       const gap = value as CatchupGap;
       return `{"kind":${jsonText(gap.kind)},"first_seq":${jsonNumber(Number(gap.first_seq))}}`;
-    }
-    case "transfer": {
-      const transfer = value as EnvoyTransferRegistration;
-      const followed = transfer.followed.map(
-        (f) => `{"subject":${jsonText(f.subject)},"after":${jsonNumber(f.after)}}`
-      );
-      return `{"transfer_id":${jsonText(transfer.transfer_id)},"start":${jsonNumber(transfer.start)},"floor_unknown":${String(transfer.floor_unknown)},"followed":[${followed.join(",")}]}`;
     }
     case "page":
       return encodeStoredReadPage(value as StoredReadPage);

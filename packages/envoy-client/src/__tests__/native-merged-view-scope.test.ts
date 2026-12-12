@@ -105,6 +105,12 @@ const N8 = scoped(GAP, ALPHA, BRAVO);
 const EXCLUDE = "sess-merged-exclude";
 const X9 = scoped(EXCLUDE, ALPHA, BRAVO);
 const N9 = scoped(EXCLUDE, ALPHA);
+const FRAME_GAP = "sess-merged-frame-gap";
+const X10 = scoped(FRAME_GAP, BRAVO);
+const N10 = scoped(FRAME_GAP, ALPHA, BRAVO);
+const LOST_GAP = "sess-merged-lost-gap";
+const X11 = scoped(LOST_GAP, BRAVO);
+const N11 = scoped(LOST_GAP, ALPHA, BRAVO);
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -121,9 +127,32 @@ function direct(sid: string, project: string, label: string, source: bigint): Co
 
 describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => {
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [W1, O1, N1, O2, N2, O3, N3, L1, L2, X5, O5, N5, O6, N6, O7, N7, O8, N8, X9, N9].map(
-      (each) => each.user
-    ),
+    sessions: [
+      W1,
+      O1,
+      N1,
+      O2,
+      N2,
+      O3,
+      N3,
+      L1,
+      L2,
+      X5,
+      O5,
+      N5,
+      O6,
+      N6,
+      O7,
+      N7,
+      O8,
+      N8,
+      X9,
+      N9,
+      X10,
+      N10,
+      X11,
+      N11,
+    ].map((each) => each.user),
   });
   const periods = nativePeriods();
   const sessions: NativeSession[] = [];
@@ -646,6 +675,106 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
       expect(watch.writes[0]?.accounted_at).toBeUndefined();
     } finally {
       watch.stop();
+    }
+  });
+
+  test("a frame retention gap is reported before the first qualifying merged-view copy and waits on the host retry path without advancing its position", async () => {
+    const copy = await storeCopy(
+      cluster,
+      harness,
+      X10.user,
+      direct(FRAME_GAP, BRAVO, "first-after-retention", 1n)
+    );
+    catchup.watermark(FRAME_GAP, N10.user.ctx, { accounted_seq: 0 });
+    const watch = await watchPosition(harness, N10.user);
+    const n = run();
+    n.host.authorityUnavailable(true);
+    try {
+      await begin(N10, n);
+      const key = `session ${sessionMailboxSubject(FRAME_GAP, X10.user.ctx)} ${await cluster.mailboxStreamId()} retention ${copy.seq}`;
+      const waiting = await until("the first host answer", () =>
+        n.host.events().find((event) => event.step === "answered")
+      );
+      expect(waiting).toMatchObject({ item: "gap", key, outcome: "wait" });
+      await requestsAnswered(n.clock, periods);
+      expect(called(n.host, FRAME_GAP)).toEqual([]);
+      await until("the registration write observed", () =>
+        watch.writes.some((write) => write.outcome === "registered")
+      );
+      for (const write of watch.writes) {
+        expect(write).toMatchObject({ outcome: "registered", read_seq: 0, mailbox_seq: 0 });
+      }
+      await until("the host retry armed", () =>
+        n.clock.pending().some((timer) => timer.ms === periods.hostRetryMs)
+      );
+      n.clock.advance(periods.hostRetryMs);
+      await until(
+        "the gap retried while the host is away",
+        () => n.host.events().filter((event) => event.step === "answered").length === 2
+      );
+      expect(called(n.host, FRAME_GAP)).toEqual([]);
+      await until("the next host retry armed", () =>
+        n.clock.pending().some((timer) => timer.ms === periods.hostRetryMs)
+      );
+      n.host.authorityUnavailable(false);
+      n.clock.advance(periods.hostRetryMs);
+      const handled = await until("the copy's handled write", () =>
+        watch.writes.find((write) => write.outcome === "handled")
+      );
+      const gapped = await until("the gap's write", () =>
+        watch.writes.find((write) => write.outcome === "gap")
+      );
+      expect(gapped).toMatchObject({ read_seq: 0, mailbox_seq: 0, source_seq: 0 });
+      expect(watch.writes.indexOf(gapped)).toBeLessThan(watch.writes.indexOf(handled));
+      expect(handled).toMatchObject({ read_seq: copy.seq, mailbox_seq: 0, source_seq: 1 });
+      expect(
+        n.host
+          .events()
+          .filter((event) => event.step === "effect")
+          .map((event) => [event.item, event.key])
+      ).toEqual([
+        ["gap", key],
+        ["copy", copy.digest],
+      ]);
+    } finally {
+      n.host.authorityUnavailable(false);
+      watch.stop();
+    }
+  });
+
+  test("a lost first gap-carrying frame is repaired by the next merged read reporting retention before its copy", async () => {
+    const copy = await storeCopy(
+      cluster,
+      harness,
+      X11.user,
+      direct(LOST_GAP, BRAVO, "lost-gap-frame", 1n)
+    );
+    catchup.watermark(LOST_GAP, N11.user.ctx, { accounted_seq: 0 });
+    catchup.dropFrame(0);
+    catchup.delay("catchup");
+    const n = run();
+    try {
+      const session = await begin(N11, n);
+      await until("the repaired copy handled", () =>
+        called(n.host, LOST_GAP).includes(copy.digest)
+      );
+      const reads = catchup.requestsOf("catchup", N11.user);
+      expect(reads.length).toBeGreaterThanOrEqual(2);
+      expect(reads[0]?.request).toMatchObject({ read_seq: 0 });
+      expect(reads[1]?.request).toMatchObject({ read_seq: 0 });
+      expect(session.counters().frames.broken_chain).toBeGreaterThan(0);
+      const key = `session ${sessionMailboxSubject(LOST_GAP, X11.user.ctx)} ${await cluster.mailboxStreamId()} retention ${copy.seq}`;
+      expect(
+        n.host
+          .events()
+          .filter((event) => event.step === "effect")
+          .map((event) => [event.item, event.key])
+      ).toEqual([
+        ["gap", key],
+        ["copy", copy.digest],
+      ]);
+    } finally {
+      catchup.release("catchup");
     }
   });
 

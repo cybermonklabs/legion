@@ -53,7 +53,7 @@ Each package below belongs to one of them or is shared by several, and its line 
 
 - `packages/contracts/ARCHITECTURE.md`: the shapes the TypeScript and the Go code share, and the Go generated from them.
 
-- `packages/envoy-client/ARCHITECTURE.md`: the HTTP layer, the `dispatch` command and the message renderer that every agent host shares.
+- `packages/envoy-client/ARCHITECTURE.md`: the native NATS session library, listener client, `dispatch` command and message renderer that every agent host shares.
 
 - `packages/cipher-client/ARCHITECTURE.md`: the TypeScript client of the secrets broker's token exchange.
 

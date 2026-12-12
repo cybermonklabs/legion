@@ -12,11 +12,11 @@
     },
     {
       "name": "an activation",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186}]}}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false}}}"
     },
     {
       "name": "an activation of an unknown floor",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":true,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186}]}}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":true}}}"
     },
     {
       "name": "too_many_topics",
@@ -146,11 +146,11 @@
     },
     {
       "name": "a transfer with a field it does not know",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186}],\"later\":1}}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false,\"later\":1}}}"
     },
     {
-      "name": "a transfer whose subject's interval begins before its start",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.a\",\"after\":1}]}}}"
+      "name": "a transfer with no floor_unknown",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186}}}"
     },
     {
       "name": "transfer_pending with no retry interval",

@@ -9,6 +9,7 @@ import {
   predecessorProgressKeySubject,
   presenceKeySubject,
 } from "./envoy-native-records";
+import { roleSessionSubject } from "./envoy-native-roles";
 import {
   AGENT_INPUT_CUT_SUBJECT,
   agentInputSubject,
@@ -40,7 +41,6 @@ import {
   sessionServiceSubject,
   transferKeySubject,
 } from "./envoy-native-subjects";
-import { roleSessionSubject } from "./envoy-native-roles";
 import { RANDOM_ID_HEX_LENGTH } from "./envoy-native-text";
 import {
   agentSubject,

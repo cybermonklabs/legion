@@ -1085,13 +1085,30 @@ class Session implements NativeSession {
             this.keeper?.apply({ type: "duplicate" });
           }
           break;
-        case "deliver":
+        case "deliver": {
+          const { frame } = decision.frame;
+          const gap = frame.gap_before;
+          if (gap?.first_seq !== undefined) {
+            this.queue.push({
+              kind: "gap",
+              report: {
+                session: this.session,
+                mailbox: "session",
+                subject: frame.subject,
+                mailboxStreamId: frame.mailbox_stream_id,
+                kind: "retention",
+                firstSeq: gap.first_seq,
+                reload: "session_mail",
+              },
+            });
+          }
           this.queue.push({
             kind: "frame",
             accepted: decision.frame,
             activated: decision.activated,
           });
           break;
+        }
         case "role":
           this.actRoles(this.roles.receive(decision.frame, decision.bytes));
           break;
@@ -1539,9 +1556,6 @@ class Session implements NativeSession {
       this.passMarker(accepted, activated);
       return "done";
     }
-    // A copy carries no gap: the contracts' frame decoder refuses gap headers on a copy. A
-    // catch-up read's retention gap comes in its answer, which `checkAttempt` reports after the
-    // read's copies, and a stored gap marker is a frame of its own (`isAcceptedGap` above).
     const verified = this.verifyCopy(accepted);
     if ("refused" in verified) return this.refuse(accepted, verified.refused);
     const answer = await this.show(accepted, verified.origin);

@@ -7,6 +7,8 @@ body: |-
   `Envelope.Validate` already refused them, so a copy whose summary is blank and that has no
   payload no longer reads as an envelope in TypeScript while it has no text to read.
   `fixtures/envelope-blank-fields.json` holds both readers to the same verdicts.
+  The token-answer decoder keeps its raw profile name and version limits independent of transfer
+  states, which now store profile-version digests.
 time: 2026-12-12T18:30:34Z
 custom:
     Issue: pr9105

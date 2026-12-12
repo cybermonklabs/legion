@@ -9,11 +9,18 @@ It has no release of its own: the plugins inline it in their bundles.
 
 - `src/transport.ts`: the listener client (`createEnvoyClient`), which sends and reads the listener's `/v1` JSON contracts, and the role reads every host shares (`roleHeldBy`, `mayActOnRoleRecord`).
 
-- `src/delivery.ts`: `renderInbound`, the one renderer of an inbound Envoy envelope.
+- `src/delivery.ts`: `renderInbound`, the shared renderer of an inbound Envoy envelope, with named steps for the envelope read, Dispatch frame, event card, card record and bounded encoding.
 
 - `src/consumer-delivery.ts`: the relay protocol of consumer delivery, `received` at decode and `done` once the host wrote the frame; `src/delivery-ledger.ts`: the ledger that keeps a session from being shown a frame twice.
 
 - `src/nats-connection.ts`: the NATS connection options every session plugin dials with (`connectNats`).
+
+- `src/native.ts`: the native session API, whose implementation in `src/native/` connects directly to NATS in the session account.
+  `session.ts` drives frame acceptance, catch-up, host delivery and position writes; `frame-acceptance.ts` decides which frames the context may read, and `activation.ts` binds activation to its registration.
+  `positions.ts` confirms reads at the stream's leader before using them and writes receipts by compare-and-set; `receipts.ts` sends held-role receipts through the role service.
+  `inbox.ts` and `catchup-client.ts` keep attempts on the context's permitted reply subjects.
+  `publish.ts`, `session-end.ts` and `scope.ts` implement sends, session retirement and context changes.
+  Native periods and clocks are injected, and wire forms come only from `@legion/contracts`.
 
 - `src/dispatch-http.ts`: the Dispatch HTTP client (`DispatchClient`).
 
@@ -28,6 +35,9 @@ It has no release of its own: the plugins inline it in their bundles.
 ## Dependencies
 
 - It depends on `@legion/contracts`, whose Dispatch tool specs the `dispatch` command is built from, and on `@legion/cipher-client`.
+
+- NATS connections use nats.js v3's `@nats-io/transport-node` and `@nats-io/nats-core`; JetStream operations use `@nats-io/jetstream`.
+  `@nats-io/kv` is a test-only dependency: a native session writes its permitted keys through their subjects rather than opening the store account's bucket.
 
 - Since every surface of the `dispatch` command comes from a spec, a new Dispatch tool or field needs no edit to `src/dispatch-command.ts`: its shape is a change to `packages/contracts`.
 

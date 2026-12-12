@@ -19,6 +19,7 @@ import {
   ENVOY_POSITIONS_BUCKET,
   ENVOY_SESSION_MAILBOX_PREFIX,
   type EnvoyContextCommitAnswer,
+  type EnvoyNativePosition,
   encodeCatchup,
   envoyNativePositionKey,
   formatNatsTimeStamp,
@@ -71,23 +72,8 @@ import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
  *   approve-only flag, which a context record does not hold), and it is direct mail to the
  *   session or topic mail whose source is before the registration's cut on a topic the
  *   registration accepted; no marker of another mailbox is in the view;
- * - the first read after a registration whose answer named no `accounted_at` carries a
- *   `retention` gap in its answer, with `first_seq` the tail and 1, when it returns no copy above
- *   the registration's `accounted_seq`; when it does return one, the gap stays owed, since its
- *   place is that copy's frame and the contracts' frame decoder refuses gap headers on a copy;
  * - it holds one outstanding read per context: a second gets `unavailable` with a one-second
  *   retry until the first is answered, its answer is dropped or its answer is delayed;
- * - it answers a registration, a follow, an unfollow and a retirement, each a change, through the
- *   contracts' codec with the contracts' commit answer, whose `registration_stream` is the fixture
- *   digest of the identity its registration markers name (`REGISTRATION_STREAM_ID`), a
- *   registration's watermark the pair it captured, and a follow's, an unfollow's and a
- *   retirement's the registration in force's pair and watermark; a retry of a change (its change
- *   id again) gets the answer the first got, until a test ages the record of a follow or an
- *   unfollow out (`ageOutChanges`), after which a retry is applied as a new change. It stores each
- *   new registration's marker in the context's mailbox before it answers, as fan-out applies the
- *   registration, unless made with `markRegistrations: false` or told `leaveUnmarked` for the
- *   context's next one, where a test stores it with `storeRegistrationMarker` where its case puts
- *   it;
  * - it holds each context's head in force (`TailState`), which a registration makes a
  *   registration and a retirement a retirement, and a test sets with `tailState`. A follow, an
  *   unfollow or a retirement whose head holds no registration is refused and stores nothing:
@@ -129,8 +115,7 @@ import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
  * registration's cut is the sequence ENVOY_NOTIFICATIONS would give its record); no topic limit,
  * context cap, transfer key or profile check; no eligibility interval, and a follow or an unfollow
  * changes the topics the context follows (`follows`) and not the merged view, which reads the
- * topics its registration accepted; no retention gap but the first read's (a test hands the next
- * read's answer one with `answerGap`), and no page bound but the one a test sets with
+ * topics its registration accepted; no page bound but the one a test sets with
  * `boundNextRead`. Every reservation is counted, and a test refuses one with `refuse`. A merged
  * view under another identity is a `stream_replaced` gap from its first copy. A request of a verb
  * it does not serve (`read`), or one that does not decode, is recorded and not answered.
@@ -455,8 +440,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       readonly cut: number;
     }
   >();
-  /** The contexts whose next read owes the retention gap of a registration answered with no
-   *  `accounted_at`. */
+  /** A sent frame can be lost, so only the context's durable watermark clears a retention gap. */
   const owedGaps = new Set<string>();
   /** The contexts whose next new registration gets no marker from the stand-in. */
   const unmarked = new Set<string>();
@@ -489,19 +473,20 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     return { at, ...(await mailboxesState(jsm)) };
   }
 
-  /** Mailbox `subject`'s floor in a merged view: its context's recorded `mailbox_seq` when its
-   *  position names `identity`, else 0. */
-  async function floorOf(subject: string, identity: string): Promise<number> {
+  async function positionOf(
+    subject: string,
+    identity: string
+  ): Promise<EnvoyNativePosition | undefined> {
     const mailbox = parseSessionMailboxSubject(subject);
-    if (mailbox === undefined) return 0;
+    if (mailbox === undefined) return undefined;
     positions ??= await new Kvm(connection).open(ENVOY_POSITIONS_BUCKET);
     const entry = await positions.get(envoyNativePositionKey(mailbox.sid, mailbox.ctx));
-    if (entry === null || entry.operation !== "PUT") return 0;
+    if (entry === null || entry.operation !== "PUT") return undefined;
     try {
       const position = decodeEnvoyNativePosition(entry.string());
-      return position.mailbox_stream_id === identity ? position.mailbox_seq : 0;
+      return position.mailbox_stream_id === identity ? position : undefined;
     } catch {
-      return 0;
+      return undefined;
     }
   }
 
@@ -536,7 +521,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       }
       let floor = floors.get(item.subject);
       if (floor === undefined) {
-        floor = await floorOf(item.subject, identity);
+        floor = (await positionOf(item.subject, identity))?.mailbox_seq ?? 0;
         floors.set(item.subject, floor);
       }
       if (item.seq <= floor) continue;
@@ -588,6 +573,15 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         ? -1
         : droppedIndex(droppedFrame, items.length);
     if (items.length > 0) droppedFrame = undefined;
+    const position = owedGaps.has(context)
+      ? await positionOf(sessionMailboxSubject(sid, ctx), identity)
+      : undefined;
+    if (position?.accounted_at !== undefined) owedGaps.delete(context);
+    const watermark = position?.accounted_seq ?? inForce.get(context)?.result.accounted_seq ?? 0;
+    let retentionGap =
+      owedGaps.has(context) &&
+      answerGap === undefined &&
+      !(merged && request.mailbox_stream_id !== identity);
     const live = sessionLiveSubject(sid, ctx);
     let last = cursor;
     for (const [index, item] of items.entries()) {
@@ -606,6 +600,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         readStreamId: identity,
         requestId: request.request_id,
         lastSequence: BigInt(last),
+        retentionGap: retentionGap && item.seq > watermark && !item.header.has(MARKER_HEADER),
       });
       if (!frame.ok) {
         throw new Error(
@@ -613,6 +608,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         );
       }
       last = item.seq;
+      if (item.seq > watermark && !item.header.has(MARKER_HEADER)) retentionGap = false;
       if (index !== drop) connection.publish(live, item.data, { headers: msgHeaders(frame.value) });
     }
     let gap: CatchupGap | null = null;
@@ -621,17 +617,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       answerGap = undefined;
     } else if (merged && request.mailbox_stream_id !== identity) {
       gap = { kind: "stream_replaced", first_seq: BigInt(items[0]?.seq ?? tail + 1) };
-    } else if (owedGaps.has(context)) {
-      const watermark = inForce.get(context)?.result.accounted_seq ?? 0;
-      const copyAbove = items.some(
-        (item) => item.seq > watermark && !item.header.has(MARKER_HEADER)
-      );
-      // A copy above the watermark is where the gap belongs, and the contracts' frame decoder
-      // refuses gap headers on a copy: the gap stays owed.
-      if (!copyAbove) {
-        gap = { kind: "retention", first_seq: BigInt(tail + 1) };
-        owedGaps.delete(context);
-      }
+    } else if (retentionGap) {
+      gap = { kind: "retention", first_seq: BigInt(last + 1) };
     }
     return {
       mailbox_stream_id: identity,

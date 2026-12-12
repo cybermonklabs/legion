@@ -26,6 +26,7 @@ import {
   type NativeHeaders,
   parseSessionMailboxSubject,
   ROLE_PREDECESSOR_HEADER,
+  registrationStream,
   roleMailboxSubject,
   roleSubject,
   type SESSION_GAP_KINDS,
@@ -184,6 +185,7 @@ export function catchupFrame(
     readonly mailbox?: string;
     readonly identity?: string;
     readonly requestId?: string;
+    readonly retentionGap?: boolean;
   } = {}
 ): NativeHeaders {
   return built(
@@ -198,6 +200,7 @@ export function catchupFrame(
       readStreamId: options.identity ?? IDENTITY_I,
       requestId: options.requestId ?? REQUEST_A,
       lastSequence: last,
+      retentionGap: options.retentionGap === true,
     })
   );
 }
@@ -246,16 +249,8 @@ export function live(headers: NativeHeaders | undefined, payload = envelope(0n))
     : { subject: LIVE_SUBJECT, headers, payload };
 }
 
-/**
- * The identity of ENVOY_NOTIFICATIONS a registration record lands under, which its marker names in
- * `Envoy-Source-Stream-Id`, and that identity's `registration_stream`: a fixture pair, the source
- * stream and `registration_stream` of every native vector of the contracts'
- * fixtures/envoy-native/position.json, whose description names the second as the SHA-256 of the
- * first. The contracts declare no digest of their own for it, so the rig computes none.
- */
 export const REGISTRATION_STREAM_ID = "n7Kd2pQwZr9xLmTa";
-export const REGISTRATION_STREAM =
-  "2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6";
+export const REGISTRATION_STREAM = registrationStream(REGISTRATION_STREAM_ID);
 
 /** The registration the frames' context is registered under, which its marker names. */
 const REGISTRATION = { registration_seq: 1, registration_stream: REGISTRATION_STREAM } as const;
@@ -265,13 +260,14 @@ const ACTIVATION_REQUEST = "8".repeat(32);
 /** The headers fan-out stores on the own mailbox's marker of registration `registrationSeq`. */
 export function registrationMarkerHeaders(
   registrationSeq: bigint,
-  identity = IDENTITY_I
+  identity = IDENTITY_I,
+  sourceStreamId = REGISTRATION_STREAM_ID
 ): NativeHeaders {
   return buildFanoutMarkerHeader({
     kind: "registration",
     mailboxSubject: OWN_MAILBOX,
     mailboxStreamId: identity,
-    sourceStreamId: REGISTRATION_STREAM_ID,
+    sourceStreamId,
     sourceSeq: registrationSeq,
     fencePartition: 0n,
     fenceSeq: 0n,

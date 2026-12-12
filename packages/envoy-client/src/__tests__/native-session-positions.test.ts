@@ -28,6 +28,7 @@ import {
   type NativeSessionUser,
   nativeCluster,
   nativeClusterEnabled,
+  storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { drivenClock } from "../../test/native/driven-clock";
@@ -86,6 +87,7 @@ const READ_AGAIN = sessionUser("sess-positions-read-again");
 const HELD = sessionUser("sess-positions-held");
 const CONFIRM = sessionUser("sess-positions-confirm");
 const PAIRS = sessionUser("sess-positions-pairs");
+const INCARNATION = sessionUser("sess-positions-incarnation");
 
 describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
   const cluster = nativeCluster(clusterDirectory, {
@@ -103,6 +105,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       HELD,
       CONFIRM,
       PAIRS,
+      INCARNATION,
     ],
   });
   const periods = nativePeriods();
@@ -622,6 +625,73 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     });
     expect(errors).toEqual([]);
     keeper.close();
+  });
+
+  test("a registration marker from another ENVOY_NOTIFICATIONS incarnation with the same sequence keeps the merged position until the own stream marker activates it", async () => {
+    catchup.leaveUnmarked(INCARNATION.sid, INCARNATION.ctx);
+    const { host } = await begin(INCARNATION);
+    await until(
+      "the first merged read sent",
+      () => catchup.requestsOf("catchup", INCARNATION).length > 0
+    );
+    const registration = catchup.registered(INCARNATION.sid, INCARNATION.ctx)[0];
+    if (registration === undefined) throw new Error("the context has no registration");
+    const mailbox = sessionMailboxSubject(INCARNATION.sid, INCARNATION.ctx);
+    const foreign = await storeFanoutMarker(harness, {
+      kind: "registration",
+      mailboxSubject: mailbox,
+      sourceStreamId: "another-notifications-incarnation",
+      sourceSeq: BigInt(registration.commit.registration_seq),
+    });
+    await positionWhen(
+      harness,
+      INCARNATION,
+      "the foreign marker passed",
+      (position) => position.read_seq === foreign
+    );
+    const rebuilt = await storeFanoutMarker(harness, {
+      kind: "rebuild_complete",
+      mailboxSubject: mailbox,
+      recoveryId: `recovery-${randomId128()}`,
+    });
+    const merged = await positionWhen(
+      harness,
+      INCARNATION,
+      "the later marker passed in the merged view",
+      (position) => position.read_seq === rebuilt
+    );
+    expect(merged).toMatchObject({
+      mailbox_seq: 0,
+      registration_seq: registration.commit.registration_seq,
+      registration_stream: registration.commit.registration_stream,
+    });
+    const own = await catchup.storeRegistrationMarker(INCARNATION.sid, INCARNATION.ctx);
+    await positionWhen(
+      harness,
+      INCARNATION,
+      "the own stream marker passed",
+      (position) => position.read_seq === own
+    );
+    const afterOwn = await storeFanoutMarker(harness, {
+      kind: "rebuild_complete",
+      mailboxSubject: mailbox,
+      recoveryId: `recovery-${randomId128()}`,
+    });
+    await positionWhen(
+      harness,
+      INCARNATION,
+      "the marker after activation moved the own mailbox position",
+      (position) => position.mailbox_seq === afterOwn && position.read_seq === afterOwn
+    );
+    const copy = await storeCopy(cluster, harness, INCARNATION, { label: "after-activation" });
+    const activated = await positionWhen(
+      harness,
+      INCARNATION,
+      "the live copy after activation",
+      (position) => position.mailbox_seq === copy.seq
+    );
+    expect(activated.read_seq).toBe(copy.seq);
+    expect(shown(host, INCARNATION.sid)).toEqual([copy.digest]);
   });
 
   test("a registration again after retired writes `registered` with its answer's registration_seq and watermark and read_seq 0, keeping mailbox_seq and the source; the next handled copy moves read_seq with mailbox_seq", async () => {

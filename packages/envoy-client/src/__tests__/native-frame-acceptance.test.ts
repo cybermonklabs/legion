@@ -344,10 +344,7 @@ describe("the mailbox stream's identity", () => {
     expect(counted(m)).toEqual({ before_activation: 2 });
   });
 
-  // The activation marker is the one whose `Envoy-Source-Seq` equals the registration in force's
-  // `registration_seq`. Its `Envoy-Source-Stream-Id` must also hash to `registration_stream`; the
-  // contracts declare no digest for that yet, so no row here can hold the library to it.
-  test("only the marker of the registration in force activates the context: a registration marker of another registration_seq is an item of the merged view that activates nothing", () => {
+  test("only the marker of the registration in force activates the context: both registration_seq and registration_stream must match", () => {
     const m = machine();
     m.connected();
     m.tailSent(TAIL_0);
@@ -360,10 +357,13 @@ describe("the mailbox stream's identity", () => {
       "deliver catchup 11",
     ]);
     expect(m.activated()).toBe(false);
-    expect(said(m.receive(catchup(registrationMarkerHeaders(2n), 12n, 11n)))).toEqual([
-      "deliver catchup 12",
+    const foreign = registrationMarkerHeaders(2n, IDENTITY_I, "another-incarnation");
+    expect(said(m.receive(catchup(foreign, 12n, 11n)))).toEqual(["deliver catchup 12"]);
+    expect(m.activated()).toBe(false);
+    expect(said(m.receive(catchup(registrationMarkerHeaders(2n), 13n, 12n)))).toEqual([
+      "deliver catchup 13",
     ]);
-    expect(said(m.catchupAnswered(REQUEST_A, answer(12)))).toEqual([]);
+    expect(said(m.catchupAnswered(REQUEST_A, answer(13)))).toEqual([]);
     expect(m.activated()).toBe(true);
   });
 
