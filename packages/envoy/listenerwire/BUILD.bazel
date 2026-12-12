@@ -25,6 +25,7 @@ go_test(
         "catchup_live_test.go",
         "clients_test.go",
         "deps_test.go",
+        "envelope_blank_fields_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
         "health_test.go",
@@ -33,6 +34,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//packages/contracts:fixtures/envelope-blank-fields.json",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
         "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
     ],

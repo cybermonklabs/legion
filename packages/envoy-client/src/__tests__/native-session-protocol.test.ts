@@ -36,7 +36,9 @@ import { rolePlaceholderReads } from "../../test/native/role-placeholder-reads";
 import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
 import {
   clusterHooks,
+  copyEnvelope,
   copyHeaders,
+  envelopeBody,
   fence,
   PROJECT,
   readPosition,
@@ -57,8 +59,9 @@ import { type AgentStreamControl, headerEntries, type NativeSession } from "../n
 // order, the position moving after each; a frame of another stream, a forbidden header, an
 // injected PubAck and an answer of another type or request id are dropped and counted, and so is
 // a frame from another session's mailbox; the agent-stream controls; the heartbeat's repair of a
-// lost republish; agent-input copies, refused before the position passes them; and the tail check
-// answered retired or unknown and the registration answered transfer_pending. Run it alone:
+// lost republish; agent-input copies and copies whose body holds no envelope, refused before the
+// position passes them; and the tail check answered retired or unknown and the registration
+// answered transfer_pending. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-protocol.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -71,6 +74,8 @@ const CONTROLS = sessionUser("sess-protocol-controls");
 const REPAIR = sessionUser("sess-protocol-repair");
 const INPUT = sessionUser("sess-protocol-input");
 const ROLE_INPUT = sessionUser("sess-protocol-role-input");
+const ENVELOPE = sessionUser("sess-protocol-envelope");
+const ROLE_ENVELOPE = sessionUser("sess-protocol-role-envelope");
 const RETIRED = sessionUser("sess-protocol-retired");
 const UNKNOWN = sessionUser("sess-protocol-unknown");
 const PENDING = sessionUser("sess-protocol-pending");
@@ -116,6 +121,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       REPAIR,
       INPUT,
       ROLE_INPUT,
+      ENVELOPE,
+      ROLE_ENVELOPE,
       RETIRED,
       UNKNOWN,
       PENDING,
@@ -193,7 +200,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     // The host's handling of the third copy waits until the test lets it go on.
     const third = Promise.withResolvers<void>();
     let thirdCalled = false;
-    const label = (copy: NativeCopy) => JSON.parse(new TextDecoder().decode(copy.envelope)).label;
+    const label = (copy: NativeCopy) =>
+      JSON.parse(new TextDecoder().decode(copy.envelope)).payload_summary;
     const host: NativeHost = {
       handle: async (copy) => {
         if (label(copy) === "third") {
@@ -435,12 +443,19 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     const peer = await storeCopy(cluster, harness, INPUT, {
       label: "peer",
       originSubject: agentSubject(PROJECT, INPUT.sid),
-      envelope: new TextEncoder().encode(
-        JSON.stringify({ kind: "instruction", origin_subject: family(INPUT.sid) })
-      ),
+      envelope: envelopeBody(agentSubject(PROJECT, INPUT.sid), "sess-peer", {
+        payload_summary: "an instruction",
+        payload: JSON.stringify({ kind: "instruction", origin_subject: family(INPUT.sid) }),
+      }),
     });
     const planted = [
-      { label: "other session", originSubject: family("sess-someone-else"), case: "other_session" },
+      {
+        label: "other session",
+        originSubject: family("sess-someone-else"),
+        case: "other_session",
+        // Origin is checked before the body, which is not even UTF-8.
+        envelope: new Uint8Array([0xff]),
+      },
       {
         label: "project mismatch",
         originSubject: family(INPUT.sid),
@@ -557,14 +572,15 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       sender: "sender-session",
       publicationId: randomId128(),
       originProject: PROJECT,
-      envelope: new TextEncoder().encode('{"label":"role family"}'),
+      // The role origin refusal wins over this malformed body.
+      envelope: new TextEncoder().encode("not JSON"),
     });
     const ordinary = await stand_.storeCopy({
       originSubject: roleSubject(PROJECT, ROLE),
       sender: "sender-session",
       publicationId: randomId128(),
       originProject: PROJECT,
-      envelope: new TextEncoder().encode('{"label":"role mail"}'),
+      envelope: copyEnvelope(roleSubject(PROJECT, ROLE), "role mail"),
     });
     stand_.setPosition(planted.predecessor);
     session.holdRole({
@@ -597,6 +613,170 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     expect(stand_.position).toBe(ordinary.sequence);
     expect(catchup.requestsOf("deadletter", ROLE_INPUT)).toEqual([]);
     expect(session.counters().refused.role_mailbox).toBe(1);
+  });
+
+  // A copy of format 1, which every envelope without a `format` field is, is parsed strictly: a
+  // one-line message (neither payload nor payload_ref) is its summary alone, so one whose summary
+  // is only white space has no text to read, and the listener's `Envelope.Validate` refuses it.
+  test("a copy whose body holds no envelope, a summary that is only white space with no payload or a body that is no JSON, reaches no host and is dead-lettered as envelope_refused before the position passes it, and a one-line copy reaches the host", async () => {
+    const stand = hostStandIn({ directory: hostDirectory() });
+    const recorder = recording(stand);
+    const topic = agentSubject(PROJECT, ENVELOPE.sid);
+    const line = await storeCopy(cluster, harness, ENVELOPE, { label: "a one-line message" });
+    const refused = [
+      {
+        copy: await storeCopy(cluster, harness, ENVELOPE, {
+          label: "blank summary",
+          envelope: copyEnvelope(topic, " \t\n\u3000"),
+        }),
+        detail: expect.stringContaining("payload_summary"),
+      },
+      {
+        copy: await storeCopy(cluster, harness, ENVELOPE, {
+          label: "no JSON",
+          envelope: new TextEncoder().encode("a message that is no JSON"),
+        }),
+        detail: expect.stringContaining("JSON"),
+      },
+    ];
+    const last = await storeCopy(cluster, harness, ENVELOPE, { label: "last" });
+    catchup.hold("deadletter");
+    const watch = await watchPosition(harness, ENVELOPE);
+    try {
+      const session = await startSession({
+        cluster,
+        user: ENVELOPE,
+        clock: drivenClock(START_MS),
+        host: recorder.host,
+        periods,
+      });
+      sessions.push(session);
+      await until("the first dead letter sent", () => {
+        if (recorder.copies.some((copy) => copy.publicationDigest !== line.digest)) {
+          throw new Error("a refused envelope reached the host");
+        }
+        return catchup.requestsOf("deadletter", ENVELOPE).length === 1;
+      });
+      expect(shown(stand, ENVELOPE.sid)).toEqual([line.digest]);
+      // The position waits on the dead letter: it holds the one-line copy, not the refused one.
+      const waiting = await until("the position while the dead letter waits", () =>
+        readPosition(harness, ENVELOPE)
+      );
+      expect(waiting.position).toMatchObject({ mailbox_seq: line.seq, outcome: "handled" });
+      expect(watch.writes.filter((write) => write.outcome === "refused")).toEqual([]);
+      catchup.release("deadletter");
+      await until("the last copy handled", () => shown(stand, ENVELOPE.sid).length === 2);
+      expect(shown(stand, ENVELOPE.sid)).toEqual([line.digest, last.digest]);
+      expect(
+        recorder.copies.map(
+          (copy) => JSON.parse(new TextDecoder().decode(copy.envelope)).payload_summary
+        )
+      ).toEqual(["a one-line message", "last"]);
+      expect(catchup.requestsOf("deadletter", ENVELOPE).map((record) => record.request)).toEqual(
+        refused.map(({ copy, detail }) => ({
+          request_id: expect.any(String),
+          mailbox_seq: copy.seq,
+          reason: "envelope_refused",
+          detail,
+        }))
+      );
+      expect(session.counters().envelopeRefused).toBe(2);
+      const position = await until("the last copy's write", () =>
+        watch.writes.find((write) => write.mailbox_seq === last.seq)
+      );
+      expect(position.outcome).toBe("handled");
+      expect(
+        watch.writes
+          .filter((write) => write.outcome === "refused")
+          .map((write) => write.mailbox_seq)
+      ).toEqual(refused.map(({ copy }) => copy.seq));
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("a held role's copy whose summary is only white space and that has no payload reaches no host callback and goes to the role service as an envelope_refused refusal receipt, never as a catch-up dead letter, ahead of the next copy's receipt", async () => {
+    const stand = hostStandIn({ directory: hostDirectory() });
+    const recorder = recording(stand);
+    const stand_ = roles as RoleStandIn;
+    stand_.setLease({
+      kind: "held",
+      sid: ROLE_ENVELOPE.sid,
+      ctx: ROLE_ENVELOPE.ctx,
+      generation: 1n,
+      epoch: 1n,
+    });
+    const session = await startSession({
+      cluster,
+      user: ROLE_ENVELOPE,
+      clock: drivenClock(START_MS),
+      host: recorder.host,
+      periods,
+      roleReads: rolePlaceholderReads(ROLE_ENVELOPE.sid, [stand_]),
+    });
+    sessions.push(session);
+    await until(
+      "the context's first read",
+      () => catchup.requestsOf("catchup", ROLE_ENVELOPE).length > 0
+    );
+    const topic = roleSubject(PROJECT, ROLE);
+    const blank = await stand_.storeCopy({
+      originSubject: topic,
+      sender: "sender-session",
+      publicationId: randomId128(),
+      originProject: PROJECT,
+      envelope: copyEnvelope(topic, "   "),
+    });
+    const ordinary = await stand_.storeCopy({
+      originSubject: topic,
+      sender: "sender-session",
+      publicationId: randomId128(),
+      originProject: PROJECT,
+      envelope: copyEnvelope(topic, "role mail"),
+    });
+    stand_.setPosition(blank.predecessor);
+    const before = stand_.receipts.length;
+    session.holdRole({
+      project: PROJECT,
+      role: ROLE,
+      pair: { holder_generation: 1n, holder_epoch: 1n },
+    });
+    await stand_.sendFrame(blank.sequence);
+    await stand_.sendFrame(ordinary.sequence);
+    await until(
+      "the refused role copy routed",
+      () =>
+        stand_.receipts.length > before ||
+        catchup.requestsOf("deadletter", ROLE_ENVELOPE).length > 0 ||
+        recorder.copies.length > 0
+    );
+    expect(catchup.requestsOf("deadletter", ROLE_ENVELOPE)).toEqual([]);
+    await until("the role mail handled", () => recorder.copies.length >= 1);
+    expect(recorder.copies[0]?.mailbox.sequence).toBe(ordinary.sequence);
+    await until("both receipts committed", () => session.counters().receipts.completed === 2);
+    expect(stand_.receipts.slice(before).map((receipt) => receipt.request)).toEqual([
+      {
+        role: ROLE,
+        project: PROJECT,
+        receipt_seq: blank.sequence,
+        holder_generation: 1n,
+        holder_epoch: 1n,
+        refusal: {
+          reason: "envelope_refused",
+          detail: expect.stringContaining("payload_summary"),
+        },
+      },
+      {
+        role: ROLE,
+        project: PROJECT,
+        receipt_seq: ordinary.sequence,
+        holder_generation: 1n,
+        holder_epoch: 1n,
+      },
+    ]);
+    expect(stand_.position).toBe(ordinary.sequence);
+    expect(catchup.requestsOf("deadletter", ROLE_ENVELOPE)).toEqual([]);
+    expect(session.counters().envelopeRefused).toBe(1);
   });
 
   test("a tail check answering retired or unknown registers the context again with the host's follows and reports one gap of each kind", async () => {

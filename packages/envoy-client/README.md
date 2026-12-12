@@ -491,6 +491,11 @@ for, hands each accepted copy and gap to its host in delivery order, writes the 
 position and presence keys (`PositionKeeper`, `putPresence`), and checks the tail on each
 heartbeat. A role the context holds (`holdRole`) has its frames released by the role's committed
 position, and each copy's receipt sent to the role service (`RoleReceipts`).
+A copy the host must never see reaches no host: an agent-input copy the origin rule refuses
+(`agent_input_refused`), and a copy whose body holds no envelope the contracts' `EnvelopeSchema`
+takes (`envelope_refused`), a one-line message whose `payload_summary` is only white space among
+them. Such a copy is dead-lettered through catch-up, and its position passes it only once the dead
+letter is durable; a held role's goes to the role service as a refusal receipt instead.
 `prepareSend(subject, body)` reads a send's body once and draws its
 publication id; each `publish()` of it stores one message in ENVOY_NOTIFICATIONS under that id,
 reserving through the sender budget first where the deployment sets a rate, and settling the

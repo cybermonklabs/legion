@@ -3,27 +3,27 @@ import {
   type CatchupRefusalReason,
   type CatchupSettleOutcome,
   type Envelope,
-  EnvelopeSchema,
   NATS_MSG_ID_HEADER,
 } from "@legion/contracts";
 import { type MsgHdrs, headers as natsHeaders } from "@nats-io/nats-core";
 import { natsFailureReason } from "../errors";
 import { type CatchupClient, type CatchupOutcome, isRetryRefusal } from "./catchup-client";
 import { after, type NativeClock, type NativePeriods } from "./clock";
+import { readEnvelope } from "./envelope";
 import { type RandomBytes, type RandomId128, randomId128 } from "./ids";
 import type { ContextInbox, InboxOutcome } from "./inbox";
 import { type PubAck, pubAckAnswer } from "./kv-record";
-import { wireText } from "./wire-text";
 
 /**
  * A session context's sends: each one message published straight into ENVOY_NOTIFICATIONS
  * through the session account's import, on the context's own connection, as a request on the
  * context inbox whose answer is the stream's acknowledgement. Nothing relays it.
  *
- * - A send is prepared once (`NativeSends.prepare`), and its body is read there: an empty body,
- *   and one no recipient can read (bytes that are no UTF-8, no JSON, or no envelope the contracts'
- *   `EnvelopeSchema` takes), fail to the sender before anything is reserved or published, so no
- *   empty message reaches a recipient. A body that passes gets its publication id, 128 random bits
+ * - A send is prepared once (`NativeSends.prepare`), and its body is read there: an empty body
+ *   (`empty`), and one no recipient can read (`envelope`: bytes that are no UTF-8, no JSON, or no
+ *   envelope the contracts' `EnvelopeSchema` takes, which refuses a `payload_summary` that is only
+ *   white space), fail to the sender before anything is reserved or published, so no empty
+ *   message reaches a recipient. A body that passes gets its publication id, 128 random bits
  *   drawn once (`randomId128`) and published as the message's `Nats-Msg-Id`. The caller names no
  *   id and draws none: every `publish()` of the prepared send, a retry after a lost
  *   acknowledgement among them, goes under that one id, so the stream stores the message once.
@@ -59,9 +59,11 @@ export type SenderBudget = "rated" | "unrated";
 
 /** Why a body cannot be sent, found before anything is reserved or published. */
 export type NativeBodyRefusal =
+  /** A body of no bytes. */
   | { readonly reason: "empty" }
-  /** No recipient could read it: what it is not. */
-  | { readonly reason: "undeliverable"; readonly detail: string };
+  /** A body that holds no envelope a recipient can read, a blank `payload_summary` among them:
+   *  what it is not. */
+  | { readonly reason: "envelope"; readonly detail: string };
 
 /** Why a publish left nothing of the send stored. */
 export type NativeSendRefusal =
@@ -175,26 +177,8 @@ function readBody(
   body: Uint8Array
 ): { readonly envelope: Envelope } | { readonly refusal: NativeBodyRefusal } {
   if (body.length === 0) return { refusal: { reason: "empty" } };
-  let text: string;
-  try {
-    text = wireText(body);
-  } catch {
-    return { refusal: { reason: "undeliverable", detail: "the body is no UTF-8" } };
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return { refusal: { reason: "undeliverable", detail: "the body is no JSON" } };
-  }
-  const parsed = EnvelopeSchema.safeParse(value);
-  if (!parsed.success) {
-    const [issue] = parsed.error.issues;
-    const where =
-      issue === undefined || issue.path.length === 0 ? "" : ` at ${issue.path.join(".")}`;
-    return { refusal: { reason: "undeliverable", detail: `the body is no envelope${where}` } };
-  }
-  return { envelope: parsed.data };
+  const read = readEnvelope(body);
+  return "envelope" in read ? read : { refusal: { reason: "envelope", detail: read.not } };
 }
 
 /** A refusal nats.js made before sending: too large where it names the max payload. */

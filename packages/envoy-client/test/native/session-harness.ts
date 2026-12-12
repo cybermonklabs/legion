@@ -171,6 +171,7 @@ export interface CopyOptions {
   /** A retry's nonce, so the same publication is stored again under a new message id. */
   readonly nonce?: string;
   readonly sourceSeq?: bigint;
+  /** The copy's body: `copyEnvelope` of its origin subject and label unless given. */
   readonly envelope?: Uint8Array;
 }
 
@@ -201,6 +202,25 @@ export async function copyHeaders(
   return { headers, digest: publicationDigest("sender-session", publicationId, originSubject) };
 }
 
+/**
+ * The body of a copy the rig stores: a one-line message on `topic` (neither `payload` nor
+ * `payload_ref`) whose summary is `label`, an envelope `EnvelopeSchema` takes, so a session hands
+ * the copy to its host. The same topic and label give the same bytes.
+ */
+export function copyEnvelope(topic: string, label: string): Uint8Array {
+  const envelope: Envelope = {
+    event_id: `evt-${label}`,
+    source: "agent",
+    source_event_id: `src-${label}`,
+    topic,
+    dedupe_key: `rig.${label}`,
+    issued_at: START_MS,
+    payload_summary: label,
+    trace_id: `trace-${label}`,
+  };
+  return new TextEncoder().encode(JSON.stringify(envelope));
+}
+
 /** Stores a session copy on `user`'s mailbox as fan-out does. */
 export async function storeCopy(
   cluster: NativeCluster,
@@ -214,7 +234,8 @@ export async function storeCopy(
     .getMessage(ENVOY_MAILBOXES_STREAM, { last_by_subj: mailbox })
     .catch(() => null);
   const envelope =
-    options.envelope ?? new TextEncoder().encode(JSON.stringify({ label: options.label }));
+    options.envelope ??
+    copyEnvelope(options.originSubject ?? agentSubject(PROJECT, user.sid), options.label);
   const { headers, digest } = await copyHeaders(cluster, user, options);
   const ack = await publishFanout(harness, mailbox, envelope, headers);
   if (ack.duplicate) throw new Error(`copy ${options.label} was answered as a duplicate`);

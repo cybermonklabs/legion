@@ -27,6 +27,7 @@ import {
 } from "../../test/native/role-stand-in";
 import {
   clusterHooks,
+  copyEnvelope,
   PROJECT,
   readPosition,
   START_MS,
@@ -199,7 +200,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
       sender: "sender-session",
       publicationId,
       originProject: PROJECT,
-      envelope: new TextEncoder().encode(JSON.stringify({ label })),
+      envelope: copyEnvelope(originSubject, label),
     });
     const digest = publicationDigest(
       "sender-session",

@@ -1,7 +1,18 @@
 import { z } from "zod";
+import { goBlankPattern } from "./go-blank";
 
-const isSubject = (value: unknown): value is string =>
-  typeof value === "string" && value.length > 0;
+/**
+ * A text field the envelope requires to say something. `listenerwire.Envelope.Validate`, which
+ * `scripts/gen-go.ts` writes from each `minLength: 1` of `schemas/envelope.schema.json`, refuses
+ * such a field when `strings.TrimSpace` empties it, so this refuses a value that is empty or only
+ * white space as Go reads white space (`goBlankPattern`), not as `trim` reads it. A copy whose
+ * summary is blank and that has no payload would otherwise reach its recipient with no text.
+ * `fixtures/envelope-blank-fields.json` holds both readers to the same verdicts.
+ */
+const textField = () =>
+  z.string().refine((text) => !goBlankPattern.test(text), {
+    error: "is empty or only white space",
+  });
 
 /**
  * What a message says about the reply it wants, as the envelope carries it: the JSON literal
@@ -27,7 +38,7 @@ export type ExpectsReply = (typeof EXPECTS_REPLY_VALUES)[number];
  * `internal/intake` and `internal/daemon`), so a reader that refuses an unknown key fails its row.
  */
 export const EnvelopeSchema = z.object({
-  event_id: z.string().min(1),
+  event_id: textField(),
   source: z.enum([
     "agent",
     "human",
@@ -38,10 +49,10 @@ export const EnvelopeSchema = z.object({
     "ghostwispr",
     "dispatch",
   ]),
-  source_event_id: z.string().min(1),
+  source_event_id: textField(),
   source_session: z.string().optional(),
-  topic: z.custom<string>(isSubject, { message: "topic must be a non-empty subject" }),
-  dedupe_key: z.string().min(1),
+  topic: textField(),
+  dedupe_key: textField(),
   issued_at: z.number().int(),
   expires_at: z.number().int().optional(),
   /**
@@ -73,22 +84,22 @@ export const EnvelopeSchema = z.object({
    * identity, and reads it to find the message when another session takes the role, so the role's
    * next holder receives it. A reader that does not know the field ignores it.
    */
-  role: z.string().min(1).optional(),
-  payload_summary: z.string().min(1),
+  role: textField().optional(),
+  payload_summary: textField(),
   payload: z.string().optional(),
   payload_ref: z.string().optional(),
-  trace_id: z.string().min(1),
+  trace_id: textField(),
   sender: z
     .object({
-      session_id: z.string().min(1),
+      session_id: textField(),
       machine: z.string().optional(),
       cwd: z.string().optional(),
       title: z.string().optional(),
       roles: z.array(z.string()).optional(),
     })
     .optional(),
-  in_reply_to: z.string().min(1).optional(),
-  supersedes: z.string().min(1).optional(),
+  in_reply_to: textField().optional(),
+  supersedes: textField().optional(),
   urgency: z.enum(["low", "med", "high", "blocking"]).optional(),
   expects_reply: z.literal(EXPECTS_REPLY_VALUES).optional(),
 });

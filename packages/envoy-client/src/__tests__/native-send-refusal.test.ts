@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { agentSubject } from "@legion/contracts";
+import { agentSubject, type Envelope } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
@@ -136,20 +136,20 @@ describe.skipIf(!nativeClusterEnabled)("a native send that cannot be delivered",
     expect(refusals).toEqual({
       "an invalid byte": {
         type: "refused",
-        refusal: { reason: "undeliverable", detail: "the body is no UTF-8" },
+        refusal: { reason: "envelope", detail: "the body is no UTF-8" },
       },
       "a leading byte-order mark": {
         type: "refused",
-        refusal: { reason: "undeliverable", detail: "the body is no JSON" },
+        refusal: { reason: "envelope", detail: "the body is no JSON" },
       },
       "no JSON": {
         type: "refused",
-        refusal: { reason: "undeliverable", detail: "the body is no JSON" },
+        refusal: { reason: "envelope", detail: "the body is no JSON" },
       },
       "no envelope": {
         type: "refused",
         refusal: {
-          reason: "undeliverable",
+          reason: "envelope",
           detail: expect.stringMatching(/^the body is no envelope/),
         },
       },
@@ -157,6 +157,51 @@ describe.skipIf(!nativeClusterEnabled)("a native send that cannot be delivered",
     expect(reserves()).toBe(before);
     await fence(current, subject);
     expect(await notificationsOn(harness, subject)).toHaveLength(1);
+  });
+
+  // A one-line message has no payload: its summary is its whole text. A summary that is only white
+  // space, as Go's `unicode.IsSpace` reads it, leaves such a message with no text to read, and the
+  // listener's `Envelope.Validate` refuses it as a reader would.
+  test("a send whose summary is only white space and that has no payload fails to its sender as `envelope` before anything is reserved or published, and a one-line send with a summary is stored", async () => {
+    const current = await sender();
+    const subject = recipientSubject();
+    const blanks: Record<string, string> = {
+      spaces: "   ",
+      "tabs and newlines": "\t\n\t\r\n",
+      "a next line (U+0085), which Go reads as white space and trim does not": "\u0085",
+      "an ideographic space (U+3000)": "\u3000",
+    };
+    const before = reserves();
+    const refusals: Record<string, PreparedSendResult> = {};
+    for (const [name, summary] of Object.entries(blanks)) {
+      refusals[name] = current.prepareSend(
+        subject,
+        envelopeBody(subject, SENDER.sid, { payload_summary: summary })
+      );
+    }
+    const refused: PreparedSendResult = {
+      type: "refused",
+      refusal: { reason: "envelope", detail: "the body is no envelope at payload_summary" },
+    };
+    expect(refusals).toEqual(
+      Object.fromEntries(Object.keys(blanks).map((name) => [name, refused]))
+    );
+    expect(reserves()).toBe(before);
+
+    const line = current.prepareSend(
+      subject,
+      envelopeBody(subject, SENDER.sid, { payload_summary: "a one-line message" })
+    );
+    if (line.type !== "prepared") throw new Error("the one-line send was refused");
+    expect(await settled("the one-line send", line.send.publish())).toMatchObject({
+      type: "stored",
+    });
+    expect(reserves()).toBe(before + 1);
+    const stored = await notificationsOn(harness, subject);
+    expect(stored).toHaveLength(1);
+    const envelope = JSON.parse(new TextDecoder().decode(stored[0]?.data)) as Envelope;
+    expect(envelope.payload_summary).toBe("a one-line message");
+    expect("payload" in envelope || "payload_ref" in envelope).toBe(false);
   });
 
   test("a send above the source admission limit gets the too-large refusal the stream gives, nothing is stored, and its reservation settles `refused` naming its instance and is given back", async () => {

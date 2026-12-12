@@ -29,6 +29,7 @@ import { hostStandIn, shown } from "../../test/native/host-stand-in";
 import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
 import {
   clusterHooks,
+  copyEnvelope,
   copyHeaders,
   fence,
   observe,
@@ -260,7 +261,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
       role: auditor,
       pair: { holder_generation: 1n, holder_epoch: 1n },
     });
-    const payload = new TextEncoder().encode('{"label":"forged"}');
+    const payload = copyEnvelope(roleOrigin, "forged");
     harness.publish(live, payload, { headers: msgHeaders(taken.value) });
     harness.publish(live, payload, {
       headers: msgHeaders(caughtUp.filter(([name]) => name !== FRAME_HEADER)),
@@ -373,14 +374,14 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
       sender: "sender-session",
       publicationId: ids[0],
       originProject: PROJECT,
-      envelope: new TextEncoder().encode('{"label":"20"}'),
+      envelope: copyEnvelope(origin, "20"),
     });
     const later = await roles.storeCopy({
       originSubject: origin,
       sender: "sender-session",
       publicationId: ids[1],
       originProject: PROJECT,
-      envelope: new TextEncoder().encode('{"label":"30"}'),
+      envelope: copyEnvelope(origin, "30"),
     });
     expect(later.predecessor).toBe(earlier.sequence);
     committed = earlier.predecessor;

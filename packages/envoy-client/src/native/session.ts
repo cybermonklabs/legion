@@ -1,6 +1,5 @@
 import {
   AGENT_INPUT_REFUSAL_CASES,
-  AGENT_INPUT_REFUSED,
   AGENT_STREAM_PROTOCOL,
   type AgentInputRefusalCase,
   type AgentStreamControlMessage,
@@ -15,6 +14,7 @@ import {
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   parseSessionMailboxSubject,
+  type RoleReceiptRequestRefusal,
   roleMailboxSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -45,6 +45,7 @@ import {
 } from "./catchup-client";
 import { NATIVE_TIMER_MAX_MS, type NativeClock, type NativePeriods } from "./clock";
 import { zeroCounts } from "./counts";
+import { envelopeRefusal, readEnvelope } from "./envelope";
 import {
   type AcceptedCopy,
   type AcceptedFrame,
@@ -126,9 +127,11 @@ import { wireText } from "./wire-text";
  *    no frame brought, or an answer was lost or refused with a retry; at most one attempt is
  *    outstanding.
  * 7. Hand each accepted frame to the host in delivery order, one at a time: a copy with its
- *    verified origin, after which its position is written; an agent-input copy the origin rule
- *    refuses is dead-lettered through catch-up and its position written as `refused` only once
- *    the dead letter is durable; a gap with its report; a replay with no position move. A marker
+ *    verified origin, after which its position is written; a copy the host must never see, an
+ *    agent-input copy the origin rule refuses or one whose body holds no envelope `EnvelopeSchema`
+ *    takes (`envelope_refused`), is dead-lettered through catch-up and its position written as
+ *    `refused` only once the dead letter is durable; a gap with its report; a replay with no
+ *    position move. A marker
  *    of the context's own mailbox carries nothing for the host: no host call, and its position
  *    passes it as `accounted`. Once every frame a read brought is handled, a read that accounted
  *    for the mailbox through its tail moves the position as `accounted`: a merged read that
@@ -141,8 +144,8 @@ import { wireText } from "./wire-text";
  * `roleReads` for each hold and again after a replaced stream, and asks the caller's ordered role
  * catch-up read when a frame waits on its predecessor. Each role copy it releases goes to the host
  * in the same order as every other item, and then its receipt to the role service through
- * `RoleReceipts`: a handled receipt, or a refusal receipt for an agent-input copy the origin rule
- * refuses (never a catch-up dead letter). Each role gap goes to the host as a gap, and moves no
+ * `RoleReceipts`: a handled receipt, or a refusal receipt for a copy the host must never see, as
+ * above (never a catch-up dead letter). Each role gap goes to the host as a gap, and moves no
  * position and sends no receipt. Each reconnect starts the recovery of every receipt whose answer
  * was outstanding.
  *
@@ -201,6 +204,8 @@ export interface NativeSessionCounters {
   readonly control: Readonly<Record<AgentStreamControlDropReason, number>>;
   /** The agent-input copies refused, by case. */
   readonly refused: Readonly<Record<AgentInputRefusalCase, number>>;
+  /** The copies refused because their body holds no envelope `EnvelopeSchema` takes. */
+  readonly envelopeRefused: number;
   /** Dead letters the catch-up service answered `copy_not_found`: the copy was gone. */
   readonly deadLettersNotFound: number;
   /** The role adapter's drops. */
@@ -388,6 +393,7 @@ class Session implements NativeSession {
   private readonly firstRegistration = Promise.withResolvers<void>();
   private readonly controlDrops = zeroCounts(AGENT_STREAM_CONTROL_DROP_REASONS);
   private readonly refusedCases = zeroCounts(AGENT_INPUT_REFUSAL_CASES);
+  private envelopeRefused = 0;
   private deadLettersNotFound = 0;
   private presenceFailures = 0;
   /** The presence each put writes, made once at the start (`presenceEntry`). */
@@ -422,6 +428,7 @@ class Session implements NativeSession {
       inbox: this.inbox?.counters() ?? zeroCounts(INBOX_DROP_REASONS),
       control: { ...this.controlDrops },
       refused: { ...this.refusedCases },
+      envelopeRefused: this.envelopeRefused,
       deadLettersNotFound: this.deadLettersNotFound,
       roles: this.roles.counters(),
       receipts: this.receipts?.counters() ?? zeroCounts(ROLE_RECEIPT_COUNTERS),
@@ -1272,8 +1279,8 @@ class Session implements NativeSession {
     // A copy carries no gap: the contracts' frame decoder refuses gap headers on a copy. A
     // catch-up read's retention gap comes in its answer, which `checkAttempt` reports after the
     // read's copies, and a stored gap marker is a frame of its own (`isAcceptedGap` above).
-    const verified = copyOrigin(accepted);
-    if ("refused" in verified) return this.refuse(accepted, verified.refused.case);
+    const verified = this.verifyCopy(accepted);
+    if ("refused" in verified) return this.refuse(accepted, verified.refused);
     const answer = await this.show(accepted, verified.origin);
     if (answer === "wait") return "wait";
     const event = this.copyEvent(accepted, answer === "applied" ? "handled" : "repeat");
@@ -1283,23 +1290,44 @@ class Session implements NativeSession {
 
   /**
    * A held role's copy: shown to the host with its verified origin, then its handled receipt
-   * queued under `hold`. An agent-input copy the origin rule refuses reaches no host callback; its
-   * refusal receipt takes the copy's place in the receipt order, since only the role service moves
-   * a role mailbox's position past a refused copy.
+   * queued under `hold`. A copy the host must never see (`verifyCopy`) reaches no host callback;
+   * its refusal receipt takes the copy's place in the receipt order, since only the role service
+   * moves a role mailbox's position past a refused copy.
    */
   private async handleRoleCopy(accepted: AcceptedCopy, hold: RoleHold): Promise<Handled> {
     const receipts = this.receipts as RoleReceipts;
     const { sequence } = accepted.frame;
-    const verified = copyOrigin(accepted);
+    const verified = this.verifyCopy(accepted);
     if ("refused" in verified) {
-      const { reason, case: refusalCase } = verified.refused;
-      this.refusedCases[refusalCase] += 1;
-      receipts.enqueue(hold, sequence, { reason, detail: refusalCase });
+      receipts.enqueue(hold, sequence, verified.refused);
       return "done";
     }
     if ((await this.show(accepted, verified.origin)) === "wait") return "wait";
     receipts.enqueue(hold, sequence);
     return "done";
+  }
+
+  /**
+   * The verified origin of a copy, or the permanent refusal that takes the copy's place, counted:
+   * an agent-input copy the origin rule refuses (`agent_input_refused` with its case), then a body
+   * that holds no envelope the contracts' `EnvelopeSchema` takes (`readEnvelope`), in the order Go's
+   * native client reads a copy. A body of format 1, which every envelope without a `format` field
+   * is, is parsed strictly, so a copy whose `payload_summary` is blank and that has no payload,
+   * which holds no text to read, is refused rather than shown.
+   */
+  private verifyCopy(
+    accepted: AcceptedCopy
+  ): { readonly origin: NativeOrigin } | { readonly refused: RoleReceiptRequestRefusal } {
+    const verified = copyOrigin(accepted);
+    if ("refused" in verified) {
+      const { reason, case: refusalCase } = verified.refused;
+      this.refusedCases[refusalCase] += 1;
+      return { refused: { reason, detail: refusalCase } };
+    }
+    const read = readEnvelope(accepted.payload);
+    if ("envelope" in read) return verified;
+    this.envelopeRefused += 1;
+    return { refused: envelopeRefusal(read.error) };
   }
 
   /** Hands the host one accepted copy, keyed by the receiving session and its digest. */
@@ -1360,16 +1388,15 @@ class Session implements NativeSession {
     });
   }
 
-  /** An agent-input copy the origin rule refuses: no host call; dead-lettered through catch-up,
+  /** A copy the host must never see (`verifyCopy`): no host call; dead-lettered through catch-up,
    *  and its position moved as `refused` once the dead letter is durable. A replay of one is
    *  refused again and moves nothing. */
   private async refuse(
     accepted: AcceptedCopy,
-    refusalCase: AgentInputRefusalCase
+    refusal: RoleReceiptRequestRefusal
   ): Promise<Handled> {
-    this.refusedCases[refusalCase] += 1;
     if (accepted.replay) return "done";
-    const stored = await this.deadLetter(accepted.frame.sequence, refusalCase);
+    const stored = await this.deadLetter(accepted.frame.sequence, refusal);
     if (stored) {
       const event = this.copyEvent(accepted, "refused");
       if (event !== undefined) await (this.keeper as PositionKeeper).commit(event);
@@ -1382,10 +1409,10 @@ class Session implements NativeSession {
    * request again after a retry refusal's interval or a lost answer. True once it is durable;
    * false when the copy was gone (`copy_not_found`) or the session stopped.
    */
-  private async deadLetter(seq: bigint, refusalCase: AgentInputRefusalCase): Promise<boolean> {
+  private async deadLetter(seq: bigint, refusal: RoleReceiptRequestRefusal): Promise<boolean> {
     const client = this.client as CatchupClient;
     const requestId = client.newRequestId();
-    const body = { mailbox_seq: Number(seq), reason: AGENT_INPUT_REFUSED, detail: refusalCase };
+    const body = { mailbox_seq: Number(seq), ...refusal };
     for (;;) {
       if (this.stopped) return false;
       const outcome = await client.send("deadletter", requestId, body);

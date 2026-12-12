@@ -1,0 +1,25 @@
+import { expect, test } from "bun:test";
+import { CATCHUP_LIMITS, decodeCatchup, encodeCatchup } from "@legion/contracts";
+import { envelopeRefusal, readEnvelope } from "../native/envelope";
+
+// Replacing a reader's error with a generic reason hides the field or parse failure; leaving a
+// control, lone surrogate or a partial UTF-8 character makes the dead-letter intake refuse it.
+test("a refused envelope keeps the reader's error as a bounded, well-formed dead-letter detail", () => {
+  const read = readEnvelope(new TextEncoder().encode('{"payload_summary":"   "}'));
+  expect("error" in read).toBe(true);
+  if (!("error" in read)) throw new Error("the malformed envelope had no reader error");
+  const refusal = envelopeRefusal(read.error);
+  expect(refusal.reason).toBe("envelope_refused");
+  expect(refusal.detail).toContain("event_id");
+
+  const cleaned = envelopeRefusal(new Error("a\n\r\t\u0000\u0085b\ud800é😀"));
+  expect(cleaned).toEqual({ reason: "envelope_refused", detail: "ab\uFFFDé😀" });
+  const bounded = envelopeRefusal(
+    new Error(`${"é".repeat(CATCHUP_LIMITS.detail_bytes / 2 - 1)}😀x`)
+  );
+  expect(bounded.detail).toBe("é".repeat(CATCHUP_LIMITS.detail_bytes / 2 - 1));
+  const body = { request_id: "0".repeat(32), mailbox_seq: 1, ...bounded };
+  expect(
+    decodeCatchup("CatchupDeadLetterRequest", encodeCatchup("CatchupDeadLetterRequest", body))
+  ).toEqual(body);
+});

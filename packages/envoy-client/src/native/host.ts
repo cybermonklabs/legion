@@ -39,6 +39,8 @@ export interface NativeCopy {
   readonly session: string;
   readonly publicationDigest: string;
   readonly origin: NativeOrigin;
+  /** The copy's body, as stored: an envelope the contracts' `EnvelopeSchema` takes, since a copy
+   *  whose body is none is refused before any host sees it. */
   readonly envelope: Uint8Array;
   readonly mailbox: NativeMailboxPlace;
   readonly replay: boolean;

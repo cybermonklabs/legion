@@ -30,9 +30,11 @@ import { catchupFrame } from "../../test/native/frame-builders";
 import { answered, type HostCrashPoint, hostStandIn, shown } from "../../test/native/host-stand-in";
 import {
   clusterHooks,
+  copyEnvelope,
   copyHeaders,
   positionWhen,
   readPosition,
+  requestsAnswered,
   SOURCE_STREAM,
   START_MS,
   type StoredCopy,
@@ -209,7 +211,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
 
   test("distinct publications of one event are each delivered", async () => {
     const host = hostStandIn({ directory: hostDirectory() });
-    const envelope = new TextEncoder().encode('{"event":"one event"}');
+    const envelope = copyEnvelope(agentSubject("INFRA", DISTINCT.sid), "one event");
     const a = await storeCopy(cluster, harness, DISTINCT, { label: "a", envelope });
     const b = await storeCopy(cluster, harness, DISTINCT, { label: "b", envelope });
     await begin(DISTINCT, host);
@@ -320,6 +322,9 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
         many.push(await storeCopy(cluster, harness, user, { label: `count ${i}` }));
       await begin(user, host, { clock, periods: slow });
       await positionAt(user, many[many.length - 1]?.seq ?? 0);
+      // A request still out when the clock jumps would count as lost, and its retry would wait on
+      // a timer this row never reaches.
+      await requestsAnswered(clock, slow);
       // The oldest age at which the record must still hold the entry.
       clock.advance(host.retentionMs);
       const retry = await storeCopy(cluster, harness, user, {
@@ -357,10 +362,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     });
     harness.publish(
       sessionLiveSubject(REPLAY.sid, REPLAY.ctx),
-      new TextEncoder().encode('{"label":"replayed"}'),
-      {
-        headers: msgHeaders([...frame, [CATCHUP_REPLAY_HEADER, "operator-1"]]),
-      }
+      copyEnvelope(agentSubject("INFRA", REPLAY.sid), "replayed"),
+      { headers: msgHeaders([...frame, [CATCHUP_REPLAY_HEADER, "operator-1"]]) }
     );
     await until("the replay handled", () => seen.length === 2);
     expect(seen[1]).toMatchObject({ replay: true, publicationDigest: replayed.digest });
