@@ -9,8 +9,11 @@ body: >-
   queue, whose share and the rate are unchanged. Each claim records the newest run of its issue in
   which the daemon knew a process of it alive (store migration `20261212100326_claim_process_run`,
   whose header holds its way back), so a first start keeps its class across a refused launch, a
-  daemon restart and a kept place. The `supervise: wake ran` line names the queue `new`, and the
-  join line names the three queues' lengths (`newQueue`, `messageQueue`, `otherQueue`).
+  daemon restart and a kept place. The upgrade stamps a claim only where the store records a turn
+  of it in its issue's current run (a confirmed task, a task it was interrupted in, or a confirmed
+  entry handshake), so a claim whose process ended in the run before it confirmed one goes out
+  once as a first start after the upgrade. The `supervise: wake ran` line names the queue `new`,
+  and the join line names the three queues' lengths (`newQueue`, `messageQueue`, `otherQueue`).
 time: 2026-12-12T10:31:57Z
 custom:
     Issue: INFRA-9073

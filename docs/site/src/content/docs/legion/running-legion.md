@@ -1234,8 +1234,12 @@ What each part is for:
   first start at its next attempt, and a refused restart stays a restart. The daemon keeps on each
   claim the newest run of its issue in which it knew a process of the claim alive
   (`claims.process_run`), so a first start keeps its class across a daemon restart and a kept
-  place. A first start waits in the new queue whatever mark its claim carries, and a mark that comes
-  while it waits leaves it there; a stale-plugin relaunch and a catch-up are never first starts. Of
+  place. The release that adds that column stamps it on a claim only where the store records a
+  turn of the claim in its issue's current run (a confirmed task, a task it was interrupted in, or
+  a confirmed entry handshake), so a claim whose process ended in the run before it confirmed one
+  goes out once as a first start after the upgrade. A first start waits in the new queue whatever
+  mark its claim carries, and a mark that comes while it waits leaves it there; a stale-plugin
+  relaunch and a catch-up are never first starts. Of
   the restarts, the first queue holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
