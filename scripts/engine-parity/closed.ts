@@ -60,6 +60,7 @@ const FIXED: Record<string, string> = {
   "the base refuses to write": "writing refused at the base",
   "the candidate refuses to write": "writing refused at the candidate",
   "the candidate cannot take the tree": "tree refused at the candidate",
+  "broker extract text differs": "broker extract changed",
 };
 
 /** The field names of the source facts the dumps write (dump_test.go's api files): the Go

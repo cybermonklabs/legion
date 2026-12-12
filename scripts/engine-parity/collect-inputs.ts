@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { attentionCases } from "./attention-corpus.ts";
 import type { JSONNode } from "./engine.ts";
-import { jsonlWriter } from "./jsonl.ts";
+import { jsonlWriter, records } from "./jsonl.ts";
 import { goStringLiterals, jsonInputs, tsStringLiterals } from "./literals.ts";
 import { firstSetTrees, linkTrees, twoMarkTrees } from "./probe-trees.ts";
 import { REQUIRED_TEXTS, requiredTrees } from "./required-inputs.ts";
@@ -211,6 +211,9 @@ function collectInventories(put: (input: Input) => void) {
   }
   for (const { name, md } of REQUIRED_TEXTS) {
     put({ id: `probe:required:${name}`, source: "probe:required", md });
+  }
+  for (const input of records<Input>(join(import.meta.dir, "fixtures/spec-extract.jsonl"))) {
+    put(input);
   }
   const unicode = readJSON(join(fixtures, "inline-unicode-boundaries.json")) as {
     fixtures: { name: string; input: JSONNode; seed: string; text: string; range: number[] }[];
