@@ -18,11 +18,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnatsstream"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -60,6 +62,7 @@ func startRevisionsRig(t *testing.T, replacements ...string) *revisionsRig {
 		testnats.GrantedUser{Public: dispatchPublic, Grant: dispatchGrant(replacements...)},
 		testnats.GrantedUser{Public: hostPublic, Grant: testnats.HostGrant(t, revisionsMachine)},
 	)
+	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(conn.Close)
 	admin, err := conn.JetStream(testnats.MaxWait(t))
@@ -109,7 +112,7 @@ func (rig *revisionsRig) startDispatch(t *testing.T, selected string, settings m
 		"DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER": revisionsRebindAfter.String(),
 	}
 	maps.Copy(env, settings)
-	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: rig.nats.URL(), Env: env})
+	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: rig.nats.URL(), SkipProvision: true, Env: env})
 	process := rig.process
 	t.Cleanup(func() {
 		if t.Failed() {
