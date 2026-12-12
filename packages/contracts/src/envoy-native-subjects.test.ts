@@ -243,3 +243,27 @@ test("readNativeOrigin gives each copy its origin, or its agent_input_refused ca
     expect<unknown>({ name: row.name, got }).toEqual({ name: row.name, got: want });
   }
 });
+
+// The Go builders take a fence partition as a uint64 (native.CopyFenceSubject and
+// native.MailboxFenceSubject), and buildFanoutMarkerHeader and buildFanoutCopyHeader here write the
+// mailbox fence of any bigint partition up to 2^64 - 1. These are the subjects the Go builders write
+// for 2^53 and 2^64 - 1; 2^64 - 1 is no number JavaScript holds exactly, so it goes in as a bigint.
+for (const [partition, copyFence, mailboxFence] of [
+  [
+    9007199254740992,
+    "notifications.envoy.fanout.owner.9007199254740992",
+    "notifications.envoy.mailbox.fence.9007199254740992",
+  ],
+  [
+    18446744073709551615n as unknown as number,
+    "notifications.envoy.fanout.owner.18446744073709551615",
+    "notifications.envoy.mailbox.fence.18446744073709551615",
+  ],
+] as const) {
+  test(`copyFenceSubject(${partition}) is the Go builder's subject`, () => {
+    expect(copyFenceSubject(partition)).toBe(copyFence);
+  });
+  test(`mailboxFenceSubject(${partition}) is the Go builder's subject`, () => {
+    expect(mailboxFenceSubject(partition)).toBe(mailboxFence);
+  });
+}
