@@ -2,8 +2,7 @@ import { type MouseEventHandler, type ReactNode, useId } from "react";
 import { Button, type ButtonVariant } from "./Button";
 import { useSurface } from "./surface";
 
-/** The `Button` variant each look draws: the sheet's own recipes (`recipes.ts`), refused or not,
- *  since `Button` paints `aria-disabled` and `disabled` alike. */
+/** The shared `Button` variant each look draws, whether available, busy, held or refused. */
 const LOOKS = {
   primary: "primary",
   secondary: "secondary",

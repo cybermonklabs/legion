@@ -40,7 +40,6 @@ describe("button recipes and DOM parity", () => {
     expect(BUTTON_BASE_CLASS).toContain("min-h-[var(--size-control-fine)]");
     expect(BUTTON_BASE_CLASS).toContain("pointer-coarse:min-h-[var(--size-control-coarse)]");
     expect(BUTTON_BASE_CLASS).toContain(FOCUS_RING_CLASS);
-    expect(BUTTON_BASE_CLASS).toContain("aria-disabled:opacity-60 aria-disabled:cursor-default");
     expect(BUTTON_BASE_CLASS).toContain("disabled:opacity-60 disabled:cursor-default");
   });
 

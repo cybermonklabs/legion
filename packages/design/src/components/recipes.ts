@@ -9,7 +9,7 @@ export const FOCUS_RING_INSET_CLASS =
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 
-export const BUTTON_BASE_CLASS = `inline-flex items-center justify-center gap-2 rounded-control type-body font-medium select-none cursor-pointer min-h-[var(--size-control-fine)] pointer-coarse:min-h-[var(--size-control-coarse)] aria-disabled:opacity-60 aria-disabled:cursor-default disabled:opacity-60 disabled:cursor-default ${FOCUS_RING_CLASS}`;
+export const BUTTON_BASE_CLASS = `inline-flex items-center justify-center gap-2 rounded-control type-body font-medium select-none cursor-pointer min-h-[var(--size-control-fine)] pointer-coarse:min-h-[var(--size-control-coarse)] aria-disabled:cursor-default disabled:opacity-60 disabled:cursor-default ${FOCUS_RING_CLASS}`;
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary: `bg-primary text-on-primary border ${borderTransparent}`,

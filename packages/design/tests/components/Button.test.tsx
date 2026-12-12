@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { Button, type ButtonProps } from "@legion/design/components/Button";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { buttonClassName } from "@legion/design/components/recipes";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -164,6 +165,69 @@ test("held exposes the reason alongside existing descriptions and keeps focus wi
     view.unmount();
   }
 });
+
+test.each([
+  ["held", true, null, 0],
+  ["refused", false, "Select a sample first.", 3],
+  ["held and refused", true, "Select a sample first.", 3],
+] as const)(
+  "%s submit buttons keep refusal callbacks distinct from actions and resume when released",
+  async (_state, held, refusal, refusedPresses) => {
+    const user = userEvent.setup();
+    const press = mock();
+    const refusedPress = mock();
+    const submit = mock();
+    function Form({ held, refusal }: { held: boolean; refusal: string | null }) {
+      return (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            submit();
+          }}
+        >
+          {refusal !== null && <p id="save-refusal">{refusal}</p>}
+          <RefusableButton
+            held={held}
+            onPress={press}
+            onRefusedPress={refusedPress}
+            refusal={refusal}
+            refusalShownBy="save-refusal"
+            type="submit"
+          >
+            Save
+          </RefusableButton>
+        </form>
+      );
+    }
+    const view = render(<Form held={held} refusal={refusal} />);
+    try {
+      const button = screen.getByRole("button", { name: "Save" });
+      await user.tab();
+      expect(button).toHaveFocus();
+      expect(button).not.toBeDisabled();
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      if (refusal !== null) expect(button).toHaveAccessibleDescription(refusal);
+      await user.click(button);
+      await user.keyboard("{Enter} ");
+      expect(button).toHaveFocus();
+      expect(press).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+      expect(refusedPress).toHaveBeenCalledTimes(refusedPresses);
+
+      view.rerender(<Form held={false} refusal={null} />);
+      expect(screen.getByRole("button", { name: "Save" })).toBe(button);
+      expect(button).toHaveFocus();
+      expect(button).not.toHaveAttribute("aria-disabled");
+      expect(button).not.toHaveAccessibleDescription();
+      await user.click(button);
+      expect(press).toHaveBeenCalledTimes(1);
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(refusedPress).toHaveBeenCalledTimes(refusedPresses);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("disabled remains a native opt-out from the Tab order", async () => {
   const user = userEvent.setup();
