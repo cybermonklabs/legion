@@ -228,7 +228,7 @@ func outboxRows(t *testing.T, pool *store.Pool) int {
 // is a database of its own.
 func isolatedOutboxPool(t *testing.T) *store.Pool {
 	t.Helper()
-	return store.NewPool(testpg.ClonePool(t, "legion_outbox_test"))
+	return testpg.ForProject(testpg.ClonePool(t, "legion_outbox_test"), testpg.Project).(*store.Pool)
 }
 
 func outboxSuffix(t *testing.T) string {

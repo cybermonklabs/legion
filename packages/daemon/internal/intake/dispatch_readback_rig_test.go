@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The rig of the read-back tests: the daemon reads each delivered
@@ -303,7 +304,7 @@ func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	pool := &refusingClearPool{TxPool: store.NewPool(raw)}
+	pool := &refusingClearPool{TxPool: testpg.ForProject(raw, testpg.Project)}
 	return &readBack{t: t, raw: raw, pool: pool, logs: logs, feed: feed, facts: &factsHandler{},
 		run: consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
 			remade: &remadeFailures{}, dropped: newDroppedSettlements()}}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -906,7 +907,7 @@ func TestACheckLooksReadOfTheLatestPauseOpensReadOnlyAndReadsNoID(t *testing.T) 
 		t.Fatalf("open the recording pool: %v", err)
 	}
 	t.Cleanup(traced.Close)
-	runner := &outbox{pool: store.NewPool(traced), dispatchProject: "LEGION", records: record.NewStore(), project: "legion",
+	runner := &outbox{pool: testpg.ForProject(traced, testpg.Project).(*store.Pool), dispatchProject: "LEGION", records: record.NewStore(), project: "legion",
 		log: quietLogger(), now: func() time.Time { return now }}
 	row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound))
 	err = runner.lookBoundAfterPause(ctx, row, 1, check)
