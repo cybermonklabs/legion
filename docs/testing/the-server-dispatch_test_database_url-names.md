@@ -12,7 +12,8 @@ scripts/test-postgres.sh -- go test ./internal/dispatch/api -run '^TestName$' -c
 
 The launcher takes the image, service environment, options and both URLs from the API race workflow and the settings from CI's list.
 It refuses unsupported service fields, options and environment names instead of silently ignoring changes.
-It sets CPU and memory limits on the local server, checks the settings with CI's read-back, and passes the command's exit status through.
+It sets CPU and memory limits on the local server, checks the settings with CI's read-back, and passes the command's exit status through unless cleanup fails.
+The CI password is a public throwaway value passed on Docker's command line.
 The limit is 4 CPUs, matching the API race runner, and 7 GiB of memory.
 `docker stats --no-stream` sampled a complete API package run at 2.76 GiB over 824 samples and a 20-minute timed-out run at 3.23 GiB over 412 samples.
 The 7 GiB limit is 2.17 times the higher sampled peak; the completed run had test failures and one skip, not a passing suite.
@@ -21,9 +22,12 @@ Each run publishes a private loopback port and labels its container with `legion
 An independent reaper waits for startup to finish and removes containers bearing that exact label with their anonymous volumes when the launcher exits, including on SIGKILL.
 The reaper is in a separate process group, so a second interrupt does not stop its removal.
 A signal sent only to the launcher can wait for its foreground command to return; terminating the launcher does not terminate that command.
+If the reaper dies, the launcher reports failure and attempts the same label-scoped cleanup.
 If Docker itself cannot complete removal, the script reports it.
-To investigate leftovers, list `docker ps -a --filter label=legion.test-postgres.pid`, inspect the full label and check that its launcher PID is gone before removing the exact container with `docker rm -f -v <container-id>`.
+To investigate leftovers, list `docker ps -a --filter label=legion.test-postgres.pid`, inspect the full label and check that its launcher PID is gone in the launcher's own PID namespace before removing the exact container with `docker rm -f -v <container-id>`.
+That PID is not reliable from a different PID namespace.
 Do not remove a live run or a container merely because its name matches a substring.
+Do not use `pkill -f test-postgres`: it can kill both the launcher and its reaper and leave the container behind.
 
 A server started another way is not the same test.
 Two tests of `internal/dispatch/api` that pass on CI's server fail on one whose settings differ in one place each:

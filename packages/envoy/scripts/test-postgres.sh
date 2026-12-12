@@ -189,15 +189,32 @@ readonly name owner
 # interrupt its Docker client. Closing the pipe, including on SIGKILL, requests cleanup.
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
+  local result=$? reaper_status=0 ids
   trap '' HUP INT TERM
   if [ -n "${reaper_in:-}" ]; then
     exec {reaper_in}>&-
-    wait "$reaper_pid" || true
+    wait "$reaper_pid" || reaper_status=$?
+    if [ "$reaper_status" -ne 0 ]; then
+      say "the Docker reaper failed (status $reaper_status); cleaning up $owner"
+      [ "$result" -ne 0 ] || result=1
+    fi
+    if ! ids=$(docker ps -aq --filter "label=$owner"); then
+      say "cannot list $owner; inspect with: docker ps -a --filter label=$owner"
+      [ "$result" -ne 0 ] || result=1
+    elif [ -n "$ids" ]; then
+      # Docker IDs cannot contain whitespace.
+      # shellcheck disable=SC2086
+      if ! docker rm -f -v $ids >&2; then
+        say "could not remove $name; inspect with: docker ps -a --filter label=$owner"
+        [ "$result" -ne 0 ] || result=1
+      fi
+    fi
   fi
+  exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
-trap 'exit 130' INT
+trap 'say "interrupted; waiting for Docker startup and cleanup"; exit 130' INT
 trap 'exit 143' TERM
 
 not_started() {

@@ -23,6 +23,19 @@ state=${FAKE_STATE:?}
 case $1 in
   run)
     printf '%s\n' "$@" >"$state/run"
+    printf '%s\n' "$PPID" >"$state/reaper"
+    mkdir -p "$state/containers"
+    printf '%s\n' 'legion.test-postgres.pid=another-owner' >"$state/containers/sentinel-labelled"
+    : >"$state/containers/sentinel-unlabelled"
+    name=""
+    label=""
+    args=("$@")
+    for ((i = 0; i < ${#args[@]}; i++)); do
+      case ${args[i]} in
+        --name) name=${args[i+1]} ;;
+        --label) label=${args[i+1]} ;;
+      esac
+    done
     printf '%s\n' "${POSTGRES_PASSWORD-unset}" >"$state/password"
     printf '%s\n' "${POSTGRES_PASSWORD-unset}" >"$state/client-password"
     for arg in "$@"; do
@@ -31,10 +44,14 @@ case $1 in
     if [ "${FAKE_CONFLICT:-no}" = yes ]; then
       : >"$state/exists"
       : >"$state/foreign"
+      printf '%s\n' 'legion.test-postgres.pid=foreign-owner' >"$state/containers/$name"
       echo "docker: name conflict" >&2
       exit 125
     fi
-    [ "${FAKE_RUN_CREATES:-yes}" = no ] || : >"$state/exists"
+    if [ "${FAKE_RUN_CREATES:-yes}" != no ]; then
+      : >"$state/exists"
+      printf '%s\n' "$label" >"$state/containers/$name"
+    fi
     if [ -n "${FAKE_RUN_STATUS:-}" ]; then
       echo "docker: Error response from daemon: the fake start failed" >&2
       exit "$FAKE_RUN_STATUS"
@@ -68,9 +85,22 @@ case $1 in
     done
     ;;
   ps)
-    if [ -e "$state/exists" ] && [ ! -e "$state/foreign" ]; then
-      sed -n '/^--name$/{n;p;q;}' "$state/run"
+    shift
+    [ "${1:-}" = -aq ] || { echo "fake docker: unsupported ps: $*" >&2; exit 2; }
+    shift
+    filter=""
+    if [ "$#" -ne 0 ]; then
+      [ "$#" -eq 2 ] && [ "$1" = --filter ] && [[ $2 == label=*=* ]] || {
+        echo "fake docker: unsupported filter: $*" >&2; exit 2;
+      }
+      filter=${2#label=}
     fi
+    for container in "$state"/containers/*; do
+      [ -f "$container" ] || continue
+      if [ -z "$filter" ] || grep -qxF -- "$filter" "$container"; then
+        basename "$container"
+      fi
+    done
     ;;
   logs) echo "fake server: its last log line" ;;
   rm)
@@ -89,10 +119,17 @@ PY
       echo "Error response from daemon: the fake removal failed" >&2
       exit "$FAKE_RM_STATUS"
     fi
-    if [ -e "$state/exists" ]; then
-      rm -f "$state/exists"
-      printf '%s\n' "${*: -1}"
-    fi
+    shift
+    [ "${1:-}" = -f ] && [ "${2:-}" = -v ] || exit 2
+    shift 2
+    for id in "$@"; do
+      [ -f "$state/containers/$id" ] || { echo "No such container: $id" >&2; exit 1; }
+      rm -f "$state/containers/$id"
+      if [ "$id" = "$(sed -n '/^--name$/{n;p;q;}' "$state/run")" ]; then
+        rm -f "$state/exists"
+      fi
+      printf '%s\n' "$id"
+    done
     ;;
   *) echo "fake docker: unexpected command: $*" >&2; exit 2 ;;
 esac
@@ -144,8 +181,18 @@ run_case() {
   rm -rf "$state" "$seen"
   mkdir "$state"
   status=0
-  env -u POSTGRES_PASSWORD PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_STATE="$state" SEEN="$seen" \
+  timeout --kill-after=5s 45s env -u POSTGRES_PASSWORD PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_STATE="$state" SEEN="$seen" \
     "${assignments[@]}" "${default_signals[@]}" bash "$launcher" -- "$@" >"$out" 2>"$err" || status=$?
+  if [ -f "$state/run" ]; then
+    local owner
+    owner=$(sed -n '/^--label$/{n;p;q;}' "$state/run")
+    if [[ ! $owner =~ ^legion\.test-postgres\.pid=[0-9]+-[0-9a-f]{32}$ ]] \
+      || ! grep -qxF "ps -aq --filter label=$owner" "$calls" \
+      || [ ! -f "$state/containers/sentinel-labelled" ] \
+      || [ ! -f "$state/containers/sentinel-unlabelled" ]; then
+      fail "run uses its exact ownership label and preserves other containers"
+    fi
+  fi
 }
 
 # The container the run started, by the --name it gave docker run.
@@ -366,11 +413,11 @@ fi
 
 run_case "$script" FAKE_RM_STATUS=1 -- bash -c "$record"
 name=$(started_name)
-if [ "$status" -ne 0 ] || [ -z "$(call_at "command ran")" ] || [ -z "$(call_at "rm -f -v $name")" ] \
+if [ "$status" -ne 1 ] || [ -z "$(call_at "command ran")" ] || [ -z "$(call_at "rm -f -v $name")" ] \
   || ! grep -qF "test-postgres: could not remove $name" "$err" || ! grep -qF "inspect with: docker ps -a --filter label=legion.test-postgres.pid=" "$err"; then
-  fail "a removal that fails: reported with the command that removes the container, the command's status kept"
+  fail "a removal that fails: reported and launcher fails"
 else
-  pass "a removal that fails: reported with the command that removes the container, the command's status kept"
+  pass "a removal that fails: reported and launcher fails"
 fi
 # The fake removal resets signals, like the Docker client. Signal the launcher's group while the
 # removal is paused; the no-signal control must also see a completed removal.
@@ -428,12 +475,11 @@ try:
     child_pid = int(child.read_text())
     os.kill(proc.pid, signal.SIGKILL)
     proc.wait(timeout=30)
-    os.kill(child_pid, signal.SIGKILL)
-    child_pid = None
     while (state / "exists").exists():
         if time.monotonic() > deadline:
             raise RuntimeError("kill: reaper did not remove the container")
         time.sleep(0.05)
+    os.kill(child_pid, 0)  # The command is still alive when removal completes.
     if "rm -f -v " not in calls.read_text():
         raise RuntimeError("kill: no removal recorded")
 finally:
@@ -447,6 +493,50 @@ then
   pass "group signals and launcher SIGKILL cannot bypass cleanup"
 else
   fail "group signals and launcher SIGKILL cannot bypass cleanup"
+fi
+
+# Killing the reaper alone must not leave the server or report a successful launch.
+if python3 - "$script" "$temporary_dir" <<'PY'
+import os, pathlib, signal, subprocess, sys, time
+script, root = sys.argv[1:]
+root = pathlib.Path(root)
+case = root / "reaper-kill"
+case.mkdir()
+state = case / "state"
+state.mkdir()
+calls = case / "calls"
+child = case / "child"
+gate = case / "gate"
+env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+           FAKE_STATE=str(state), FAKE_CALLS=str(calls))
+command = ('import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); '
+           'gate=pathlib.Path(sys.argv[2]); '
+           'exec("while not gate.exists():\\n time.sleep(0.05)")')
+proc = subprocess.Popen(["bash", script, "--", "python3", "-c", command, str(child), str(gate)],
+                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                        start_new_session=True)
+try:
+    deadline = time.monotonic() + 30
+    while not child.exists() or not (state / "exists").exists() or not (state / "reaper").exists():
+        if proc.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError("reaper kill: container and command did not start")
+        time.sleep(0.05)
+    os.kill(int((state / "reaper").read_text()), signal.SIGKILL)
+    gate.touch()
+    _, err = proc.communicate(timeout=30)
+    if proc.returncode == 0 or (state / "exists").exists() or b"reaper" not in err.lower():
+        raise RuntimeError(f"reaper kill: exit={proc.returncode}, container remains="
+                           f"{(state / 'exists').exists()}, stderr={err.decode()}")
+finally:
+    gate.touch()
+    if proc.poll() is None:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+PY
+then
+  pass "a killed reaper makes the launcher fail and cleans up"
+else
+  fail "a killed reaper makes the launcher fail and cleans up"
 fi
 
 
