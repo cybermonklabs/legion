@@ -23,12 +23,20 @@ export interface TrackedTimerGroup {
 
 export interface TrackedFetch {
   readonly at: number;
+  /** The synchronous fetch call's return boundary, not the response's completion. Resource
+   *  Timing starts inside [at, returnedAt]; null means the call has not returned. */
+  returnedAt: number | null;
   readonly order: number;
   readonly method: string;
   readonly path: string;
   readonly duringAct: boolean;
   readonly timerId: number | null;
   readonly stack: string;
+}
+
+export interface RecordedActGet {
+  readonly path: string;
+  readonly startTime: number;
 }
 
 export interface ScheduledReadSnapshot {
@@ -159,18 +167,25 @@ export function installScheduledReadTracker(isolated?: unknown): void {
     const rawUrl =
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const url = new URL(rawUrl, scope.location.href);
+    let entry: TrackedFetch | undefined;
     if (url.pathname.startsWith("/api/")) {
-      fetches.push({
+      entry = {
         at: scope.performance.now(),
+        returnedAt: null,
         order: nextEventOrder++,
         method: (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase(),
         path: `${url.pathname}${url.search}`,
         duringAct: actStartedAt !== null,
         timerId: activeTimer?.id ?? null,
         stack: new Error().stack ?? "",
-      });
+      };
+      fetches.push(entry);
     }
-    return nativeFetch(input, init);
+    try {
+      return nativeFetch(input, init);
+    } finally {
+      if (entry !== undefined) entry.returnedAt = scope.performance.now();
+    }
   }) as typeof scope.fetch;
 
   scope.__dispatchScheduledReads = {
@@ -194,7 +209,7 @@ export function installScheduledReadTracker(isolated?: unknown): void {
     },
     read: () => ({
       actStartedAt,
-      fetches: [...fetches],
+      fetches: fetches.map((entry) => ({ ...entry })),
       timers: timers.map((timer) => ({ ...timer })),
       groups: groups.map((group) => ({ ...group, timerIds: [...group.timerIds] })),
       establishedGroupIds: [...establishedGroupIds],
@@ -202,26 +217,36 @@ export function installScheduledReadTracker(isolated?: unknown): void {
   };
 }
 
-/** Matches every network GET to its fetch record. Reply permits only an established pre-act
- *  useCatchUp group. Details may permit the single group it opens, after its required initial
- *  steps read. Restarts, incomplete groups, duplicate timer use and missing transport still fail.
- *  Records remain in the snapshot and result; none are silently discarded or excused by URL. */
-export function attributeActGets(
-  recordedGets: readonly string[],
-  initialGets: readonly string[],
-  snapshot: ScheduledReadSnapshot,
-  stepsPath: string,
-  options: { readonly allowActOpenedCatchUpGroup?: boolean } = {}
-): {
+export interface ActGetAttribution {
   readonly actCaused: readonly TrackedFetch[];
   readonly actCausedRestarts: readonly TrackedTimerGroup[];
   readonly independentlyScheduled: readonly (TrackedFetch & {
     readonly producer: "history-catch-up";
     readonly groupId: number;
   })[];
+  readonly matchedGets: readonly {
+    readonly recorded: RecordedActGet;
+    readonly fetch: TrackedFetch;
+  }[];
+  readonly unmatched: readonly TrackedFetch[];
   readonly unknown: readonly { readonly path: string; readonly reason: string }[];
-} {
-  const remaining = snapshot.fetches.filter((entry) => entry.duringAct && entry.method === "GET");
+}
+
+/** Classifies every tracked GET occurrence, whether or not its answer has completed. Reply
+ *  permits only an established pre-act useCatchUp group. Details may permit the single group
+ *  it opens, after its required initial steps read. Restarts, incomplete groups and duplicate
+ *  timer use still fail. A network GET joins only one same-path synchronous fetch call interval;
+ *  ambiguous, duplicate or unmatched resources fail rather than borrow another occurrence. */
+export function attributeActGets(
+  recordedGets: readonly RecordedActGet[],
+  initialGets: readonly string[],
+  snapshot: ScheduledReadSnapshot,
+  stepsPath: string,
+  options: { readonly allowActOpenedCatchUpGroup?: boolean } = {}
+): ActGetAttribution {
+  const occurrences = snapshot.fetches
+    .filter((entry) => entry.duringAct && entry.method === "GET")
+    .sort((left, right) => left.order - right.order);
   const timers = new Map(snapshot.timers.map((timer) => [timer.id, timer]));
   const groups = new Map(snapshot.groups.map((group) => [group.id, group]));
   const established = new Set(snapshot.establishedGroupIds);
@@ -235,19 +260,10 @@ export function attributeActGets(
   const openedGroup = requiresActOpenedCatchUpGroup ? postActGroups[0] : undefined;
   const usedTimers = new Set<number>();
   const actCaused: TrackedFetch[] = [];
-  const independentlyScheduled: (TrackedFetch & {
-    readonly producer: "history-catch-up";
-    readonly groupId: number;
-  })[] = [];
-  const unknown: { readonly path: string; readonly reason: string }[] = [];
-  for (const path of recordedGets) {
-    const index = remaining.findIndex((entry) => entry.path === path);
-    if (index === -1) {
-      unknown.push({ path, reason: "no matching window.fetch provenance during the act window" });
-      continue;
-    }
-    const entry = remaining.splice(index, 1)[0];
-    if (entry === undefined) throw new Error("The matching fetch record disappeared");
+  const independentlyScheduled: ActGetAttribution["independentlyScheduled"][number][] = [];
+  const unknown: ActGetAttribution["unknown"][number][] = [];
+  for (const entry of occurrences) {
+    const path = entry.path;
     if (entry.timerId === null) {
       if (
         options.allowActOpenedCatchUpGroup === true &&
@@ -303,12 +319,44 @@ export function attributeActGets(
       });
     }
   }
-  for (const entry of remaining) {
-    unknown.push({
-      path: entry.path,
-      reason: "fetch provenance has no matching recorded network GET",
-    });
+  // Fetch records establish provenance before Resource Timing can report an answer. Its start
+  // is captured synchronously inside fetch(), so only containment in that exact call interval
+  // can join a completed resource. Neither response order nor temporal proximity is identity.
+  const candidates = recordedGets.map((recorded) =>
+    occurrences.filter(
+      (entry) =>
+        entry.path === recorded.path &&
+        entry.returnedAt !== null &&
+        entry.at <= recorded.startTime &&
+        recorded.startTime <= entry.returnedAt
+    )
+  );
+  const claims = new Map<TrackedFetch, number>();
+  for (const matches of candidates) {
+    if (matches.length !== 1) continue;
+    const entry = matches[0];
+    if (entry !== undefined) claims.set(entry, (claims.get(entry) ?? 0) + 1);
   }
+  const matchedGets: ActGetAttribution["matchedGets"][number][] = [];
+  for (const [index, recorded] of recordedGets.entries()) {
+    const matches = candidates[index] ?? [];
+    const entry = matches[0];
+    if (matches.length === 1 && entry !== undefined && claims.get(entry) === 1) {
+      matchedGets.push({ recorded, fetch: entry });
+    } else {
+      unknown.push({
+        path: recorded.path,
+        reason:
+          matches.length === 0
+            ? "no matching window.fetch call interval during the act window"
+            : matches.length > 1
+              ? "ambiguous window.fetch call intervals for this network GET"
+              : "multiple recorded network GETs match one window.fetch occurrence",
+      });
+    }
+  }
+  const matchedFetches = new Set(matchedGets.map(({ fetch }) => fetch));
+  const unmatched = occurrences.filter((entry) => !matchedFetches.has(entry));
   // A restart also fails when an in-flight fetch or the scheduler coalesced its immediate read.
   const actCausedRestarts = postActGroups.filter((group) => group.id !== openedGroup?.id);
   if (
@@ -320,5 +368,5 @@ export function attributeActGets(
       path: stepsPath,
       reason: "Details registered no complete act-opened history catch-up group",
     });
-  return { actCaused, actCausedRestarts, independentlyScheduled, unknown };
+  return { actCaused, actCausedRestarts, independentlyScheduled, matchedGets, unmatched, unknown };
 }

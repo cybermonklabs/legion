@@ -1,6 +1,10 @@
 import type { Page } from "@playwright/test";
 
-import { attributeActGets, type ScheduledReadSnapshot } from "./act-read-attribution";
+import {
+  type ActGetAttribution,
+  attributeActGets,
+  type ScheduledReadSnapshot,
+} from "./act-read-attribution";
 import { type ActArm, type ActSnapshot, type ActVerdict, judgeActTiming } from "./act-timing";
 
 export interface DetailsDeclaration {
@@ -351,14 +355,21 @@ export function watchDetailsOpening(page: Page, declaration: DetailsDeclaration)
   }, declaration);
 }
 
+const PASSED_OVER_INDEPENDENT = {
+  judged: false,
+  passedOver: "independently scheduled history catch-up",
+} as const;
+
 /** One request the press's opening sent, as `judgeDetailsOpening` reads it. */
 export interface DetailsRequest {
   readonly path: string;
   readonly sentAt: number;
   readonly answeredAt: number | null;
+  /** No completed native Resource Timing answer was recorded. */
+  readonly pending: boolean;
   /** Every caused or unknown occurrence is judged; only a proved independent producer is exempt. */
   readonly judged: boolean;
-  readonly passedOver?: "independently scheduled history catch-up";
+  readonly passedOver?: typeof PASSED_OVER_INDEPENDENT.passedOver;
   readonly provenance?: unknown;
   /** Diagnostic only: the latest answered request of the opening before this send, or `click`
    *  if none had answered. Chronological proximity does not establish a dependency. */
@@ -377,15 +388,8 @@ export interface DetailsReading {
   readonly rows: ActVerdict["rows"];
   readonly history: ActVerdict["rows"] | null;
   readonly content?: ActVerdict;
-  readonly attribution?: DetailsAttribution;
+  readonly attribution?: ActGetAttribution;
   readonly errors: readonly string[];
-}
-
-export interface DetailsAttribution {
-  readonly actCaused: readonly unknown[];
-  readonly independentlyScheduled: readonly unknown[];
-  readonly actCausedRestarts: readonly unknown[];
-  readonly unknown: readonly { readonly path: string; readonly reason: string }[];
 }
 
 /** Keeps the original click-relative acknowledgment and per-occurrence send bounds.
@@ -450,35 +454,33 @@ export function judgeDetailsOpening(
     .filter((resource) => resource.startTime >= pressed)
     .sort((left, right) => left.startTime - right.startTime);
   const attribution = attributeActGets(
-    sent
-      .filter((entry) => entry.path.startsWith("/api/") && entry.initiator === "fetch")
-      .map(({ path }) => path),
+    sent.filter((entry) => entry.path.startsWith("/api/") && entry.initiator === "fetch"),
     [...before],
     record.scheduled,
     record.declaration.stepsPath,
     { allowActOpenedCatchUpGroup: true }
   );
-  const unmatched = record.scheduled.fetches.filter(
-    (entry) => entry.duringAct && entry.method === "GET"
+  const provenanceByResource = new Map(
+    attribution.matchedGets.map(({ recorded, fetch }) => [recorded, fetch])
   );
+  const independentOrders = new Set(attribution.independentlyScheduled.map(({ order }) => order));
   const opening: DetailsResource[] = [];
+  const independentAnswers: DetailsResource[] = [];
   const requests = sent.map((resource): DetailsRequest => {
     const answeredAt = resource.responseEnd > 0 ? resource.responseEnd : null;
-    const index =
-      resource.initiator === "fetch" && resource.path.startsWith("/api/")
-        ? unmatched.findIndex((entry) => entry.path === resource.path)
-        : -1;
-    const provenance = index < 0 ? undefined : unmatched.splice(index, 1)[0];
-    const independent =
-      provenance !== undefined &&
-      attribution.independentlyScheduled.some((entry) => entry.order === provenance.order);
-    const base = { answeredAt, path: resource.path, sentAt: resource.startTime, provenance };
-    if (independent)
-      return {
-        ...base,
-        judged: false,
-        passedOver: "independently scheduled history catch-up",
-      };
+    const provenance = provenanceByResource.get(resource);
+    const independent = provenance !== undefined && independentOrders.has(provenance.order);
+    const base = {
+      answeredAt,
+      pending: answeredAt === null,
+      path: resource.path,
+      sentAt: resource.startTime,
+      provenance,
+    };
+    if (independent) {
+      independentAnswers.push(resource);
+      return { ...base, ...PASSED_OVER_INDEPENDENT };
+    }
     if (!resource.path.startsWith("/api/") || resource.initiator !== "fetch")
       errors.push(`unknown resource producer: ${resource.initiator} ${resource.path}`);
     const answer = opening
@@ -497,16 +499,21 @@ export function judgeDetailsOpening(
     if (answeredAt === null) errors.push(`${resource.path} has no completed answer`);
     return { ...base, after, afterDelay, delay, judged: true };
   });
-  for (const fetch of unmatched) {
-    const delay = fetch.at - pressed;
-    requests.push({
+  for (const fetch of attribution.unmatched) {
+    const independent = independentOrders.has(fetch.order);
+    const base = {
       path: fetch.path,
       sentAt: fetch.at,
       answeredAt: null,
-      judged: true,
-      delay,
+      pending: true,
       provenance: fetch,
-    });
+    };
+    if (independent) {
+      requests.push({ ...base, ...PASSED_OVER_INDEPENDENT });
+      continue;
+    }
+    const delay = fetch.at - pressed;
+    requests.push({ ...base, judged: true, delay });
     if (delay > DETAILS_ACK_LIMIT_MS) errors.push(`${fetch.path} was sent ${delay} ms after click`);
     errors.push(`${fetch.path} has no completed Resource Timing answer`);
   }
@@ -516,8 +523,32 @@ export function judgeDetailsOpening(
   if (attribution.actCausedRestarts.length > 0)
     errors.push("Details restarted its history catch-up producer");
 
+  // The shared judge answers a target with the first same-path entry, and entries arrive in
+  // completion order, so a proved independent catch-up answer that ends first would stand in for
+  // the act's own read. Content is judged without each such answer, withheld only as its own
+  // native entry, which both observers record alike; a missing or repeated entry fails instead.
+  const withheld = new Set<ActSnapshot["resources"][number]>();
+  for (const answer of independentAnswers) {
+    const same = (entry: ActSnapshot["resources"][number]) =>
+      entry.path === answer.path &&
+      entry.startTime === answer.startTime &&
+      entry.responseEnd === answer.responseEnd;
+    const entries = record.timing.resources.filter(same);
+    const recorded = record.resources.filter(same).length;
+    const native = entries[0];
+    if (entries.length === 1 && recorded === 1 && native !== undefined) withheld.add(native);
+    else
+      errors.push(
+        `content cannot withhold the independent ${answer.path} answer: ` +
+          `${entries.length} timing entries and ${recorded} resources match it`
+      );
+  }
+  const actOwned: ActSnapshot = {
+    ...record.timing,
+    resources: record.timing.resources.filter((entry) => !withheld.has(entry)),
+  };
   // Mutation/rAF samples cannot establish the paint of a newly inserted row.
-  const content = judgeActTiming(record.timing, DETAILS_ACK_LIMIT_MS, { contentOnly: true });
+  const content = judgeActTiming(actOwned, DETAILS_ACK_LIMIT_MS, { contentOnly: true });
   errors.push(...content.errors);
   const historyDrawn = record.frames.some((frame) => frame.at >= pressed && frame.historyDrawn);
   if (!historyDrawn) errors.push("Details never drew its history's entries");

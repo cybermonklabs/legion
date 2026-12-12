@@ -147,6 +147,7 @@ export function useMarginSheet(): MarginSheetModel {
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   const [sheetThreadKey, setSheetThreadKey] = useState<string>();
   const [showResolved, setShowResolved] = useState(false);
+  const onToggleResolved = useCallback(() => setShowResolved((current) => !current), []);
   // Threads whose reply holds a send of its own, out or refused, in the held-send store: each
   // stays in the list it was in (`useMarginItems`'s `held`), whoever resolves it meanwhile.
   const heldReplies = useHeldSendsUnder(MARGIN_REPLY_SEND_KEY);
@@ -721,7 +722,7 @@ export function useMarginSheet(): MarginSheetModel {
       onRetryAnsweredAsk: retryAnsweredAsk,
       onRetryComments: retryComments,
       onRetryIssue: () => void issue.refetch(),
-      onToggleResolved: () => setShowResolved((current) => !current),
+      onToggleResolved,
       onToggleThread,
     },
     composer: shownComposer,

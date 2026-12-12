@@ -555,6 +555,13 @@ A predeclared handoff-body rule binds each fixed field target to its actual orde
 Unknown IDs, repeated ownership, unanswered batches and missing or wrong-target body paint fail.
 Prepress-held dependencies retain their original response provenance and do not exempt later same-URL occurrences.
 `installScheduledReadTracker` and `attributeActGets` attribute individual API GET occurrences, allowing only the proved independent catch-up producer, including the one group opened by Details.
+Attribution classifies every tracked occurrence before joining completed resources, so a proved independent timer read with no answer entry remains explicitly pending (`pending: true`, `answeredAt: null`) with its original timer and event order.
+Pending caused or unknown reads still require a completed answer and keep the original click's 200 ms send bound.
+The tracker records each synchronous fetch call's start and return boundary; the return boundary is not an answer timestamp.
+A native API fetch resource joins an occurrence only when its path and `startTime` identify exactly one call interval and no other resource claims that occurrence.
+Completion order, the nearest answer and URL equality alone never select a join.
+Ambiguous, duplicate and unmatched resources remain errors; no earlier response fills a pending read.
+A fetch record with `returnedAt: null` cannot join a resource, and no timestamp is guessed for it.
 Every native resource remains in the record; an unmatched producer fails, including a font, script, image or non-fetch transport.
 The latest earlier answer and its gap to each send are diagnostic only and do not reset the click's deadline.
 Each run attaches the original declarations, resolved batch paths, raw responses and resources, producer provenance, target presence/visibility facts, registered tokens and native paint timestamps.

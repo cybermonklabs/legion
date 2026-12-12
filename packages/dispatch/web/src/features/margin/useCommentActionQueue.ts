@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 import {
   api,
@@ -92,7 +92,7 @@ export function useCommentActionQueue<TContext = undefined>({
   const inFlight = useRef<CommentActionInput | undefined>(undefined);
   const queued = useRef(new Map<string, CommentAction>());
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
+  const syncQueuedIds = useCallback(() => setQueuedIds(new Set(queued.current.keys())), []);
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
     // The card that offered the action shows its refusal (`CommentActionFailure`).
     inline: true,
@@ -121,35 +121,49 @@ export function useCommentActionQueue<TContext = undefined>({
       start({ id, kind });
     },
   });
+  const { error, isError, isPending, method, mutate, retry, variables } = action;
   /** Makes `press` under the guard, with `input` the action in flight: a new press of `input`, or
    *  the card's Retry of the newest press (`retry`), which goes under that press's key where the
    *  reader stopped it. */
-  function start(input: CommentActionInput, press = () => action.mutate(input)): boolean {
-    return actionGuard.guard(() => {
-      inFlight.current = input;
-      press();
-    });
-  }
+  const start = useCallback(
+    (input: CommentActionInput, press = () => mutate(input)): boolean =>
+      actionGuard.guard(() => {
+        inFlight.current = input;
+        press();
+      }),
+    [actionGuard, mutate]
+  );
 
-  const activeId = action.isPending ? action.variables?.id : undefined;
-  const pendingActionIds =
-    activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
-
-  return {
-    actionFailure:
-      action.isError && action.variables !== undefined
-        ? actionFailure(action.variables.id, action)
+  const activeId = isPending ? variables?.id : undefined;
+  const pendingActionIds = useMemo(
+    () => (activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds])),
+    [activeId, queuedIds]
+  );
+  const failedAction = useMemo(
+    () =>
+      isError && variables !== undefined
+        ? actionFailure(variables.id, { error, method })
         : undefined,
-    mutateItem: (input: CommentActionInput) => {
+    [error, isError, method, variables]
+  );
+  const mutateItem = useCallback(
+    (input: CommentActionInput) => {
       if (start(input)) return;
       const current = inFlight.current;
       if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
       queued.current.set(input.id, input.kind);
       syncQueuedIds();
     },
+    [start, syncQueuedIds]
+  );
+  const retryItem = useCallback(() => {
+    if (variables !== undefined) start(variables, retry);
+  }, [retry, start, variables]);
+
+  return {
+    actionFailure: failedAction,
+    mutateItem,
     pendingActionIds,
-    retryItem: () => {
-      if (action.variables !== undefined) start(action.variables, action.retry);
-    },
+    retryItem,
   };
 }

@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 
-import { attributeActGets, installScheduledReadTracker } from "../act-read-attribution";
+import {
+  attributeActGets,
+  installScheduledReadTracker,
+  type RecordedActGet,
+} from "../act-read-attribution";
 
 const STEPS = "/api/v1/issues/CORE-1/steps";
 const DELAYS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
@@ -11,7 +15,7 @@ function isolatedPage(initialGets: readonly string[] = [STEPS]) {
   let now = 0;
   let nextHandle = 1;
   let recording = false;
-  const requests: string[] = [];
+  const requests: RecordedActGet[] = [];
   const callbacks = new Map<number, () => void>();
   const microtasks: (() => void)[] = [];
   const scope = {
@@ -29,7 +33,11 @@ function isolatedPage(initialGets: readonly string[] = [STEPS]) {
         typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const method = init?.method ?? (input instanceof Request ? input.method : "GET");
       const url = new URL(address, "https://dispatch.example");
-      if (recording && method === "GET") requests.push(`${url.pathname}${url.search}`);
+      // Give each synchronous call its own Resource Timing start inside its call interval.
+      now += 0.25;
+      if (recording && method === "GET")
+        requests.push({ path: `${url.pathname}${url.search}`, startTime: now });
+      now += 0.25;
       return Promise.resolve(new Response("{}"));
     },
   } as unknown as Window & typeof globalThis;
@@ -45,6 +53,7 @@ function isolatedPage(initialGets: readonly string[] = [STEPS]) {
   if (initialGets.includes(STEPS)) read();
   return {
     scope,
+    requests,
     read,
     endTurn,
     schedule: (delays: readonly number[] = DELAYS) =>
@@ -231,7 +240,9 @@ test("a network GET without a matching fetch producer remains unknown", () => {
   page.endTurn();
   page.begin();
   // An XHR or any other untracked transport has no matching synchronous producer record.
-  expect(attributeActGets([STEPS], [STEPS], page.snapshot(), STEPS).unknown).toHaveLength(1);
+  expect(
+    attributeActGets([{ path: STEPS, startTime: 2_000 }], [STEPS], page.snapshot(), STEPS).unknown
+  ).toHaveLength(1);
 });
 
 test("an established callback cannot excuse a different endpoint", () => {
@@ -244,7 +255,7 @@ test("an established callback cannot excuse a different endpoint", () => {
   page.endTurn();
   page.begin();
   page.fire(handles[0]);
-  const result = attributeActGets([other], [STEPS, other], page.snapshot(), STEPS);
+  const result = attributeActGets(page.requests, [STEPS, other], page.snapshot(), STEPS);
   expect(result.independentlyScheduled).toEqual([]);
   expect(result.unknown).toMatchObject([{ path: other }]);
 });
@@ -399,5 +410,118 @@ test("Details rejects a partial mounted catch-up group even before any timer fir
   expect(result.independentlyScheduled).toEqual([]);
   expect(result.unknown).toEqual([
     { path: STEPS, reason: "Details registered no complete act-opened history catch-up group" },
+  ]);
+});
+
+test("Details classifies its pending timer occurrence without borrowing the initial answer", () => {
+  const page = isolatedPage([]);
+  page.begin();
+  page.read();
+  const initial = page.requests[0];
+  if (initial === undefined) throw new Error("The initial steps GET was not recorded");
+  const handles = page.schedule();
+  page.endTurn();
+  page.fire(handles[0], 3_000);
+  const result = attributeActGets([initial], [], page.snapshot(), STEPS, {
+    allowActOpenedCatchUpGroup: true,
+  });
+  expect(result.actCaused).toMatchObject([{ path: STEPS, timerId: null }]);
+  expect(result.independentlyScheduled).toMatchObject([
+    { path: STEPS, timerId: 1, producer: "history-catch-up", groupId: 1 },
+  ]);
+  expect(result.matchedGets).toMatchObject([{ recorded: initial, fetch: { timerId: null } }]);
+  expect(result.unmatched).toMatchObject([{ at: 3_000, path: STEPS, timerId: 1 }]);
+  expect(result.unknown).toEqual([]);
+});
+
+test("a pending caused occurrence keeps its classification without a recorded answer", () => {
+  const page = isolatedPage([]);
+  page.begin();
+  page.read();
+  const result = attributeActGets([], [], page.snapshot(), STEPS);
+  expect(result.actCaused).toMatchObject([{ path: STEPS, timerId: null }]);
+  expect(result.independentlyScheduled).toEqual([]);
+  expect(result.matchedGets).toEqual([]);
+  expect(result.unmatched).toEqual(result.actCaused);
+  expect(result.unknown).toEqual([]);
+});
+
+test("reversed completion delivery joins the actual synchronous fetch occurrences", () => {
+  const page = isolatedPage([]);
+  page.begin();
+  page.read();
+  const handles = page.schedule();
+  page.endTurn();
+  page.fire(handles[0], 3_000);
+  const result = attributeActGets([...page.requests].reverse(), [], page.snapshot(), STEPS, {
+    allowActOpenedCatchUpGroup: true,
+  });
+  expect(result.matchedGets.map(({ fetch }) => fetch.timerId)).toEqual([1, null]);
+  expect(result.unmatched).toEqual([]);
+  expect(result.unknown).toEqual([]);
+});
+
+test("a shared clock boundary is ambiguous rather than a guessed same-URL occurrence", () => {
+  const page = isolatedPage([]);
+  page.begin();
+  page.read();
+  page.read();
+  const snapshot = page.snapshot();
+  const first = snapshot.fetches[0];
+  if (first === undefined || first.returnedAt === null)
+    throw new Error("The first synchronous fetch call did not return");
+  const result = attributeActGets(
+    [{ path: STEPS, startTime: first.returnedAt }],
+    [],
+    snapshot,
+    STEPS
+  );
+  expect(result.matchedGets).toEqual([]);
+  expect(result.unmatched).toHaveLength(2);
+  expect(result.unknown).toEqual([
+    { path: STEPS, reason: "ambiguous window.fetch call intervals for this network GET" },
+  ]);
+});
+
+test("duplicate native entries cannot both claim one fetch occurrence", () => {
+  const page = isolatedPage([]);
+  page.begin();
+  page.read();
+  const first = page.requests[0];
+  if (first === undefined) throw new Error("The steps GET was not recorded");
+  const result = attributeActGets([first, { ...first }], [], page.snapshot(), STEPS);
+  expect(result.matchedGets).toEqual([]);
+  expect(result.unmatched).toHaveLength(1);
+  expect(result.unknown).toEqual([
+    {
+      path: STEPS,
+      reason: "multiple recorded network GETs match one window.fetch occurrence",
+    },
+    {
+      path: STEPS,
+      reason: "multiple recorded network GETs match one window.fetch occurrence",
+    },
+  ]);
+});
+
+test("a same-URL native start outside the call interval cannot claim a nearby fetch", () => {
+  const page = isolatedPage([]);
+  page.begin();
+  page.read();
+  const snapshot = page.snapshot();
+  const fetch = snapshot.fetches[0];
+  if (fetch === undefined || fetch.returnedAt === null)
+    throw new Error("The synchronous fetch call did not return");
+  const result = attributeActGets(
+    [{ path: STEPS, startTime: fetch.returnedAt + 1 }],
+    [],
+    snapshot,
+    STEPS
+  );
+  expect(result.actCaused).toEqual([fetch]);
+  expect(result.matchedGets).toEqual([]);
+  expect(result.unmatched).toEqual([fetch]);
+  expect(result.unknown).toEqual([
+    { path: STEPS, reason: "no matching window.fetch call interval during the act window" },
   ]);
 });

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { runInNewContext } from "node:vm";
-import type { Page } from "@playwright/test";
+import type { JSHandle, Page } from "@playwright/test";
 import { Window as IsolatedWindow } from "happy-dom";
 
 import { installScheduledReadTracker } from "../act-read-attribution";
@@ -81,6 +81,7 @@ function record(resources: readonly DetailsResource[]): DetailsRecord {
       establishedGroupIds: [],
       fetches: resources.map((read, order) => ({
         at: read.startTime,
+        returnedAt: read.startTime,
         order,
         path: read.path,
         method: "GET",
@@ -112,6 +113,22 @@ function record(resources: readonly DetailsResource[]): DetailsRecord {
       })),
     },
   };
+}
+
+async function judgeProbe(
+  probe: JSHandle<{ read(): DetailsRecord }>,
+  sample: DetailsRecord,
+  reads: readonly DetailsResource[] = sample.resources
+) {
+  return judgeDetailsOpening(
+    {
+      ...sample,
+      resources: reads,
+      timing: { ...sample.timing, resources: reads },
+      scheduled: await probe.evaluate((watch) => watch.read().scheduled),
+    },
+    new Set()
+  );
 }
 
 /** The real page instruments and serialized watch, with native callbacks driven by the row. */
@@ -495,6 +512,7 @@ test("a still-pending caused occurrence remains a failed original-click reading"
   const sample = record([resource(LOG, 10, 50)]);
   const pending = {
     at: CLICK + 201,
+    returnedAt: CLICK + 201,
     order: 10,
     path: HANDOFFS,
     method: "GET",
@@ -511,6 +529,15 @@ test("a still-pending caused occurrence remains a failed original-click reading"
   );
   expect(reading.errors).toContain(`${HANDOFFS} was sent 201 ms after click`);
   expect(reading.errors).toContain(`${HANDOFFS} has no completed Resource Timing answer`);
+  expect(reading.requests[1]).toMatchObject({
+    path: HANDOFFS,
+    answeredAt: null,
+    pending: true,
+    judged: true,
+    delay: 201,
+    provenance: pending,
+  });
+  expect(reading.attribution?.actCaused).toContainEqual(pending);
 });
 
 test.each([
@@ -541,16 +568,7 @@ test("only the intact scheduled steps occurrence is passed over by the Details c
     page.fire(timer, CLICK + 2_010);
     const sample = record([resource(STEPS, 10, 50)]);
     const reads = [resource(STEPS, 10, 50), resource(STEPS, 2_010, 2_050)];
-    const read = async () =>
-      judgeDetailsOpening(
-        {
-          ...sample,
-          resources: reads,
-          timing: { ...sample.timing, resources: reads },
-          scheduled: await probe.evaluate((watch) => watch.read().scheduled),
-        },
-        new Set()
-      );
+    const read = () => judgeProbe(probe, sample, reads);
     const independent = await read();
     expect(independent.requests).toMatchObject([
       { path: STEPS, judged: true, delay: 10 },
@@ -662,3 +680,156 @@ test.each(["upload", "pin"] as const)(
     }
   }
 );
+
+test.each([false, true])(
+  "a pending independent occurrence cannot lend its exemption or answer to a later same-URL read (completed: %s)",
+  async (completed) => {
+    const page = isolatedOpening();
+    const probe = await watchDetailsOpening(page.page, page.declaration);
+    try {
+      page.press();
+      await page.fetch(STEPS, CLICK + 10);
+      const timer = page.scheduleCatchUp();
+      page.fire(timer, CLICK + 2_010);
+      const sample = record([resource(STEPS, 10, 50)]);
+      const reads = [...sample.resources];
+      const read = () => judgeProbe(probe, sample, reads);
+      const pending = await read();
+      expect(pending.requests).toMatchObject([
+        {
+          path: STEPS,
+          sentAt: CLICK + 10,
+          answeredAt: CLICK + 50,
+          pending: false,
+          judged: true,
+          delay: 10,
+          provenance: { order: 0, timerId: null },
+        },
+        {
+          path: STEPS,
+          sentAt: CLICK + 2_010,
+          answeredAt: null,
+          pending: true,
+          judged: false,
+          passedOver: "independently scheduled history catch-up",
+          provenance: { order: 1, timerId: 1, at: CLICK + 2_010 },
+        },
+      ]);
+      expect(pending.attribution?.actCaused).toMatchObject([{ order: 0, timerId: null }]);
+      expect(pending.attribution?.independentlyScheduled).toMatchObject([
+        { order: 1, timerId: 1, producer: "history-catch-up", groupId: 1 },
+      ]);
+      expect(pending.attribution?.unknown).toEqual([]);
+      expect(pending.errors).toEqual([]);
+
+      await page.fetch(STEPS, CLICK + 2_200);
+      if (completed) reads.push(resource(STEPS, 2_200, 2_250));
+      const later = await read();
+      expect(later.requests).toHaveLength(3);
+      expect(later.requests.find(({ sentAt }) => sentAt === CLICK + 2_010)).toMatchObject({
+        answeredAt: null,
+        pending: true,
+        judged: false,
+        passedOver: "independently scheduled history catch-up",
+        provenance: { order: 1, timerId: 1 },
+      });
+      expect(later.requests.find(({ sentAt }) => sentAt === CLICK + 2_200)).toMatchObject({
+        path: STEPS,
+        answeredAt: completed ? CLICK + 2_250 : null,
+        pending: !completed,
+        judged: true,
+        delay: 2_200,
+        provenance: { order: 2, timerId: null },
+      });
+      expect(later.attribution?.independentlyScheduled).toHaveLength(1);
+      expect(later.errors).toEqual([
+        `${STEPS} was sent 2200 ms after click`,
+        ...(completed ? [] : [`${STEPS} has no completed Resource Timing answer`]),
+        `unknown GET producer: ${STEPS}: an extra steps read has no catch-up timer provenance`,
+      ]);
+    } finally {
+      await probe.evaluate((watch) => watch.stop());
+      await page.close();
+    }
+  }
+);
+
+test("reordered same-URL answers keep each occurrence's own completion", async () => {
+  const page = isolatedOpening();
+  const probe = await watchDetailsOpening(page.page, page.declaration);
+  try {
+    page.press();
+    await page.fetch(STEPS, CLICK + 10);
+    const timer = page.scheduleCatchUp();
+    page.fire(timer, CLICK + 2_010);
+    const sample = record([resource(STEPS, 10, 2_500)]);
+    const reads = [resource(STEPS, 2_010, 2_050), ...sample.resources];
+    const reading = await judgeProbe(probe, sample, reads);
+    expect(reading.requests).toMatchObject([
+      {
+        sentAt: CLICK + 10,
+        answeredAt: CLICK + 2_500,
+        pending: false,
+        judged: true,
+        provenance: { order: 0, timerId: null },
+      },
+      {
+        sentAt: CLICK + 2_010,
+        answeredAt: CLICK + 2_050,
+        pending: false,
+        judged: false,
+        provenance: { order: 1, timerId: 1 },
+      },
+    ]);
+    expect(reading.errors).toEqual([]);
+  } finally {
+    await probe.evaluate((watch) => watch.stop());
+    await page.close();
+  }
+});
+
+test("ambiguous same-URL native timing stays visible and fails without borrowing either fetch", async () => {
+  const page = isolatedOpening();
+  const probe = await watchDetailsOpening(page.page, page.declaration);
+  try {
+    page.press();
+    // Coarsened browser clocks can give successive synchronous calls the same boundaries.
+    await page.fetch(LOG, CLICK + 10);
+    await page.fetch(LOG, CLICK + 10);
+    page.scheduleCatchUp();
+    const sample = record([resource(LOG, 10, 50)]);
+    const reading = await judgeProbe(probe, sample);
+    expect(reading.requests).toMatchObject([
+      {
+        path: LOG,
+        answeredAt: CLICK + 50,
+        pending: false,
+        judged: true,
+        provenance: undefined,
+      },
+      {
+        path: LOG,
+        answeredAt: null,
+        pending: true,
+        judged: true,
+        provenance: { order: 0, timerId: null },
+      },
+      {
+        path: LOG,
+        answeredAt: null,
+        pending: true,
+        judged: true,
+        provenance: { order: 1, timerId: null },
+      },
+    ]);
+    expect(reading.attribution?.matchedGets).toEqual([]);
+    expect(reading.errors).toEqual([
+      `${LOG} has no completed Resource Timing answer`,
+      `${LOG} has no completed Resource Timing answer`,
+      `unknown GET producer: ${LOG}: ambiguous window.fetch call intervals for this network GET`,
+    ]);
+  } finally {
+    await probe.evaluate((watch) => watch.stop());
+    await page.close();
+  }
+});

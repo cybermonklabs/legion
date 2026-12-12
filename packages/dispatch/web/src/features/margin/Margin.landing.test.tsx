@@ -1,8 +1,16 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the reader's wheel and the margin's own scroll events, which user-event has no form for
-import { act, fireEvent, type RenderResult, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  // biome-ignore lint/style/noRestrictedImports: the reader's wheel and the margin's own scroll events, which user-event has no form for
+  fireEvent,
+  type RenderResult,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -18,6 +26,7 @@ import {
   type MarginDrawerPage,
   type MarginFill,
   useFillMarginSlot,
+  useMarginDrawer,
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -25,7 +34,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { Margin } from "./Margin";
-import { MarginProvider } from "./margin-context";
+import { MarginProvider, useMargin } from "./margin-context";
 import {
   anchoredAsk,
   CommentLink,
@@ -253,6 +262,80 @@ function Details({
     </MarginSlotProvider>
   );
 }
+
+test("Details keeps a reply draft across its open flip and still draws query and context updates", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const resolved = { ...secondComment, resolved: true };
+  const queryClient = landingClient([comment, resolved]);
+  function Controls(): ReactNode {
+    const drawer = useMarginDrawer();
+    const { setHoveredItemId } = useMargin();
+    return (
+      <>
+        <button onClick={() => drawer?.setOpen(!drawer.open)} type="button">
+          Toggle Details
+        </button>
+        <button onClick={() => setHoveredItemId(comment.id)} type="button">
+          Highlight comment
+        </button>
+      </>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Details fills>
+            <Controls />
+            <Margin />
+          </Details>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const card = await screen.findByTestId(`margin-comment-${comment.id}`);
+    const details = screen.getByTestId("desktop-margin-shell");
+    expect(details).toHaveAttribute("hidden");
+    await user.click(screen.getByRole("button", { name: "Toggle Details" }));
+    expect(details).not.toHaveAttribute("hidden");
+    await user.click(within(card).getByRole("button", { expanded: false }));
+    expect(card).toHaveAttribute("aria-current", "true");
+    expect(card).toHaveAttribute("aria-expanded", "true");
+    const reply = within(card).getByRole("textbox", { name: "Reply" });
+    await user.click(reply);
+    await user.paste("Keep this reply through Details");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(details).toHaveAttribute("hidden");
+
+    act(() => {
+      queryClient.setQueryData(
+        ["comments", issue.key],
+        [{ ...comment, body: "The updated comment." }, resolved]
+      );
+    });
+    await waitFor(() => expect(card).toHaveTextContent("The updated comment."));
+    expect(details).toHaveAttribute("hidden");
+    await user.click(screen.getByRole("button", { name: "Toggle Details" }));
+    expect(details).not.toHaveAttribute("hidden");
+    expect(within(card).getByRole("textbox", { name: "Reply" })).toHaveValue(
+      "Keep this reply through Details"
+    );
+
+    await user.click(screen.getByRole("button", { name: "Highlight comment" }));
+    expect(card).toHaveAttribute("data-hovered", "true");
+    const toggle = screen.getByRole("button", { name: "Resolved (1)" });
+    expect(screen.queryByTestId(`margin-comment-${resolved.id}`)).not.toBeInTheDocument();
+    await user.click(toggle);
+    expect(await screen.findByTestId(`margin-comment-${resolved.id}`)).toBeVisible();
+    await user.click(toggle);
+    expect(screen.queryByTestId(`margin-comment-${resolved.id}`)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
 
 // R20: on the new issue page a comment's own route, and `?comment=` on an
 // issue's address, open the outline on the comment's node, focused. The margin in Details marks

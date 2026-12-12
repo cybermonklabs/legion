@@ -11,6 +11,8 @@ export function maxMarginWidth(): number {
   return Math.max(MIN_MARGIN_WIDTH, Math.floor(window.innerWidth * 0.6));
 }
 
-export function clampMarginWidth(width: number): number {
-  return Math.min(Math.max(width, MIN_MARGIN_WIDTH), maxMarginWidth());
+/** Clamp against the optional, already-read `maxWidth`; otherwise read the live viewport for
+ *  resizing or fallback drawing. */
+export function clampMarginWidth(width: number, maxWidth = maxMarginWidth()): number {
+  return Math.min(Math.max(width, MIN_MARGIN_WIDTH), maxWidth);
 }

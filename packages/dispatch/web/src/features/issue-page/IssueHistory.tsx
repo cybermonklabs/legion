@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -18,7 +19,7 @@ import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-cla
 import { dateKey } from "../activity/activity-model";
 import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
-import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
+import { eventItemId, isPinnedEvent } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
@@ -200,7 +201,12 @@ function HistoryEntries({
   // The bodies of the handoffs it draws, read only while Details is open, for the entries within
   // one screen of its view, once the history has landed (`useHandoffBodies`).
   const bodies = useHandoffBodies(issueKey, open);
-  const issueState = stateForIssue(state, issueKey);
+  const dismissed = state?.[issueKey]?.dismissed;
+  const pinned = useCallback(
+    (eventId: number) =>
+      dismissed !== undefined && dismissed !== null && isPinnedEvent(dismissed, eventId),
+    [dismissed]
+  );
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
   const refusesCheck = events.some(
     (event) => event.type === "block.invalid" && event.payload.block_type === "check"
@@ -471,11 +477,14 @@ function HistoryEntries({
   useEffect(() => {
     if (readsOn) readOlderPage();
   });
-  const togglePin = (eventId: number) =>
-    writePin(queryClient, issueKey, (dismissed) => ({
-      id: eventItemId({ id: eventId }),
-      op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
-    }));
+  const togglePin = useCallback(
+    (eventId: number) =>
+      writePin(queryClient, issueKey, (dismissed) => ({
+        id: eventItemId({ id: eventId }),
+        op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
+      })),
+    [issueKey, queryClient]
+  );
   // The history's anchor, which keeps the reader's place in Details (`ViewportAnchor` below).
   const anchor = useRef<ViewportAnchor>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -826,7 +835,7 @@ function HistoryEntries({
                         item={item?.id}
                         key={drawnId}
                         onPin={togglePin}
-                        pinned={(id) => isPinnedEvent(issueState.dismissed ?? [], id)}
+                        pinned={pinned}
                       />
                     );
                   })}

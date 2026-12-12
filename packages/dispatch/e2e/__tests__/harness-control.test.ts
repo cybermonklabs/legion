@@ -555,10 +555,19 @@ test(
     const [first, second] = await Promise.all([restartProcesses(), restartProcesses()]);
     expect(first).toHaveLength(1);
     expect(second).toHaveLength(1);
-    expect(first[0]?.oldPid).toBe(before.pid);
-    expect(second[0]?.oldPid).toBe(first[0]?.newPid);
+    // The two requests are independent fetches. The control server runs restarts one at a time
+    // in the order it handles them, which need not be the order they were sent, so the array
+    // order of Promise.all says nothing about which ran first. The earlier restart is the
+    // receipt that starts from the PID serving before both; the later one starts from its
+    // replacement, and only once that replacement is healthy.
+    const [earlier, later] =
+      first[0].oldPid === before.pid ? [first[0], second[0]] : [second[0], first[0]];
+    expect(earlier.oldPid).toBe(before.pid);
+    expect(later.oldPid).toBe(earlier.newPid);
+    expect(new Set([before.pid, earlier.newPid, later.newPid]).size).toBe(3);
+    expect(earlier.healthyAt).toBeLessThanOrEqual(later.restartStartedAt);
     const after = await infoFrom(stack.env.DISPATCH_E2E_PORT, "a");
-    expect(second[0]?.newPid).toBe(after.pid);
+    expect(later.newPid).toBe(after.pid);
     for (const receipt of [...first, ...second]) {
       expect(receipt.newPid).not.toBe(receipt.oldPid);
       expect(processAlive(receipt.oldPid)).toBe(false);

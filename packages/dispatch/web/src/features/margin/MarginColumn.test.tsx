@@ -57,6 +57,7 @@ test("the fallback holds the desktop column's place at the width the margin draw
     [undefined, "384px"],
     [408, "408px"],
     [200, "280px"],
+    [1000, "864px"],
   ] as const) {
     const place = drawnFallback(DESKTOP_WIDTH, ISSUE_PATH, { width });
     expect(place, `a width of ${width}`).not.toBeNull();
