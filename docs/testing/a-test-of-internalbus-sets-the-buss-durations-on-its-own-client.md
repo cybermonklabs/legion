@@ -66,18 +66,10 @@ A test that needs nats.go to redial soon gives `WithReconnectWait` the package's
 Some rows give their own client 5 ms or 10 ms instead (`keeper_test.go`, `stream_cap_reconnect_test.go`, `stream_flap_request_test.go`, `stream_generation_test.go`).
 Each of those values is set on that one client, and no verdict of those rows reads how long a reconnect took.
 
-The retained native synchronous-publish retry pause applies only to `TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline`.
-In nats.go v1.55.0, legacy `js.go` `PublishMsg` keeps `DefaultPubRetryWait` at 250 ms and `DefaultPubRetryAttempts` at 2.
-The first deliberately failing publish returns before `PublishMsg`.
-Later publishes seeking success carry a context and no numeric TTL.
-That branch waits on `ctx.Done()` or `time.After(o.rwait)`, not the numeric-TTL subtraction branch that can return `ErrTimeout`.
-After two retries, a no-responders result becomes `ErrNoStreamResponse`, and the outer shared wait publishes again.
-
-This pause paces attempts rather than ending a publish at a timeout.
-The later acknowledgement fake stays held before the shared give-up, but it does not own this SDK timer.
-No verdict reads elapsed time.
-The row keeps the native defaults without a `RetryWait` client setting or a shorter pause.
-This exception covers neither a numeric TTL, such as `AckWait`, nor asynchronous retry, core publishing or another caller.
+Synchronous stored publishes pass `nats.RetryAttempts(0)` after the caller's options on every send.
+The SDK's default `PublishMsg` retry loop therefore does not run on that path.
+The bus owns resends through `sentAgainWhileNoStream`, including the stream and assignment reads and `pause(noStreamPause(...))`.
+The SDK retry defaults do not describe those waits or supply an exception for them.
 
 The connect timeout (`Options.Timeout`) defaults to `connectTimeout` (5 s) on a bus connection, or nats.go's `DefaultTimeout` (2 s) on a raw connection.
 It runs on the real clock and can end a dial or handshake on correct code.
