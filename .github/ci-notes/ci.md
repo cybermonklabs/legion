@@ -51,13 +51,13 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
     setup-bazel puts the head's Bazel alone in bazelisk's cache and holds any other download to
     the head's digest (`BAZELISK_VERIFY_SHA256`), so bazelisk's download of the base's Bazel would
     fail that check, the query with it, and every Bazel upgrade would end in `selector_failed`.
-  - `workflow`: a merge group changing any file under `.github/workflows/` (in its own entry or
-    in one ahead of it), or a pull-request-like run changing `.github/workflows/ci.yaml`: runs
-    every job whole with no Bazel step.
+  - `workflow`: a change to `.github/workflows/ci.yaml`, which every job reads (on a merge group,
+    in its own entry or in one ahead of it): runs every job whole with no Bazel step.
   - `query`: the one mode that sets Bazel up, and runs `bazel/affected.sh <base> <head>`, which
     uses bazel-diff to hash both the base and the head commits in the first job (storing nothing
-    between runs) and prints the reached test targets. On a pull-request-like run, a job whose own
-    called workflow changed also runs whole. The step that sets Bazel up and the one that runs
+    between runs) and prints the reached test targets. A job whose own called workflow (the file
+    it calls, or one that file calls) changed also runs whole; a changed workflow that no job runs
+    makes no job whole. The step that sets Bazel up and the one that runs
     bazel-diff start in this mode alone: their `if:` reads the plan's `query` output, and the
     scope step's every-job and two-builds outputs too, so a run that selects every job or the
     two-build job alone never starts them, whatever the plan wrote. Each runs under
@@ -819,8 +819,8 @@ a group that passes has checked every entry it lands.
 A group of several entries thus selects the union of its entries' targets: bazel-diff from main's
 commit under the group to the group's head reaches every test target that any entry's change
 reaches, a job whose step files any entry changed runs whole, and the plan's workflow rule, which
-diffs from the same commit, runs every job whole when any entry changed a file under
-.github/workflows/.
+diffs from the same commit, runs every job whole when any entry changed
+.github/workflows/ci.yaml, and otherwise runs whole each job whose own workflow any entry changed.
 The cost: a group of several entries runs the union of its entries' jobs and checks, more than its
 own entry selects; with the setting on, every group must pass anyway, so that union buys nothing
 there. Once the group ahead has merged, main's tip is that group's head, and the base moves up to
@@ -850,8 +850,8 @@ branch. The changes job's event-fields artifact records that `base_sha` as a fie
 and nothing selects by it.
 `bazel/bazel-select.test.sh` runs the base step's script, the plan and the answer over a group
 built on the head of the group ahead, whose payload names that head as its base_sha: the plan
-measures from main's commit, the target the entry ahead reached runs, and a workflow file the
-entry ahead changed runs every job whole.
+measures from main's commit, the target the entry ahead reached runs, and the plan names the
+workflow file the entry ahead changed, release.yaml, which no job runs, and so runs no job whole.
 
 The lint job's Gazelle check compares the full checked-out tree with Gazelle's output on both
 pull requests and merge groups, without reading a changed-package list
@@ -1721,6 +1721,10 @@ Each job's display name is `unit <workflow>/<unit>`.
 The canonical check name is `<ci.yaml caller> / unit <workflow>/<unit>`, without a `[n]` leg count.
 Here `<workflow>/<unit>` names the proof subject, not necessarily a declared `BAZEL_UNIT`.
 
+`.github/ci/stable-proofs.json` declares each named test proof with its check `name`, selector `unit`, and explicit Bazel `targets`, each mapped to the testcases it must report passed.
+The optional `refuse_name_filters` and `refuse_test_env` fields declare its command-line policy.
+`plan --proof <id>` and `evaluate --proof <id>` take the proof's check name and unit from that declaration.
+
 OpenAPI has no Bazel unit.
 The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`.
 `.github/scripts/ci_unit_results.py` decides each result as a step of that job.
@@ -1730,7 +1734,11 @@ Neither posts a check run: the job's own check is the result, in the suite of it
 | Check | It passes only when | Source command or targets |
 | --- | --- | --- |
 | `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
-| `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case of `COMPONENT_CASES` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
+| `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case required of it in `.github/ci/stable-proofs.json` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
+
+The component proof reads assertion-bearing tests, not a substitute selector.
+Both targets must already be in the selector's plan.
+It requires exact subtests, so a parent-only result cannot stand in for the two credential forms or the other-secret mounts.
 
 OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
 The producer's overall result is not native evidence.
@@ -1753,7 +1761,7 @@ A selector that failed cannot prove a unit either.
 A native receipt from another run or attempt is refused.
 So are unfinished commands and receipts whose commands do not together check both API versions.
 
-`absent`: the unit was not selected, or the selection omitted a required component target.
+`absent`: the unit was not selected, or the selection omitted a required target of the proof.
 The component job is skipped when its plan is absent.
 A skipped check carries no pass, and it fails nothing.
 
@@ -1761,14 +1769,26 @@ A plan step reports `planned` or `absent` without judging execution, and succeed
 A failed selector, unreadable plan or repeated leg returns `refused` and fails the producer job.
 
 The planned legs come from the selector's answer (`bazel_units` and the files of `bazel-reached`), never from whichever legs finished.
-Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test` uploads: its `targets.txt`, the BEP file and each target's `test.xml`.
+Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test` uploads: its `targets.txt`, `provenance.json`, the BEP file and each target's native report.
 The evaluator reads each from a directory of that artifact's name, and refuses a planned leg that has none, so one artifact never proves two planned legs.
 How the action downloads them, and why one planned leg downloads by name, is the comment above `.github/actions/ci-unit-result/action.yml#download-leg`.
+`provenance.json` records the producing job, unit and leg, the GitHub head, run id and run attempt.
+The evaluator compares that identity with the expected job, unit, leg, head, run and attempt, and refuses evidence from another head, run or attempt.
+A leg's provenance names the attempt that produced it, so re-running only a unit proof's consumer refuses an earlier attempt's artifact.
+For the component proof, re-run `envoy-infra-build-share` together with `unit envoy-infra-build/component-inputs`, or the whole run.
 A successful whole-unit leg with an empty `targets.txt` and no BEP contributes no targets.
 An empty non-whole leg, an empty leg with BEP, or a unit whose legs are all empty cannot prove a unit.
 A target's result counts as the same pass whether Bazel executed it or reused it, and the result keeps which.
 
-The component proof's guarantee is its case list: every case of `COMPONENT_CASES` must pass, so a test-name filter can drop only tests outside the list.
+For each required target, the evaluator reads that target's own native report: rules_go's `test.xml` or Playwright's `test.outputs/playwright-report.json`.
+Bazel writes a `test.xml` for every result, so the evaluator reads the Playwright report when both reports are listed.
+A target with neither report is refused.
+A Playwright case's name is the report's suite titles and the spec's title joined with ` > `, the same spelling `tools/bazelci/cmd/bazel-cache/playwright.go` uses.
+A row counts as passed when it holds at least one test and every test/project has `expectedStatus` equal to `passed`, aggregate `status` of `expected` or `flaky`, and a nonempty `results` array whose final attempt has actual `status` equal to `passed`.
+A failed attempt followed by a passing retry remains supported.
+Every declared case must be reported passed, and a required target planned but omitted from execution is refused.
+
+The component proof's guarantee is its case list in `.github/ci/stable-proofs.json`: every required case must pass, so a test-name filter can drop only tests outside the list.
 Its command-line check closes only the filter spellings it names.
 They are `--test_filter`, a `--test_arg` whose flag is `test.run` or `test.skip` after its leading dashes, and a `--test_env` of `TESTBRIDGE_TEST_ONLY` alone or with a nonempty value, which rules_go's wrapper turns into `-test.run`.
 A go_test's `args` attribute, where `bazel/go/defs.bzl#go_test_part` passes `-test.run` or `-test.skip`, never reaches the command line, so that check cannot see it.
@@ -1778,13 +1798,15 @@ Further logical-unit aggregation uses the same evaluator's `plan --unit <caller>
 The composite action exposes it through `unit: <caller>/<unit>`.
 Provide the selector answer with `--changes` and `--reached`, and execution artifacts with `--evidence`.
 Provide the result of the unit's producing job, `needs.<job>.result`, with `--result`, the action's `result` input.
+Provide the expected GitHub head with `--head`; `--run-id` and `--run-attempt` name the run and attempt, defaulting to `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`.
 This interface evaluates every selected leg without adding the named proofs' command or assertion requirements.
+The generic `--unit` aggregate reads no declarations, so a missing or invalid declarations file does not affect it.
 It proves test units only: each nonempty leg must contain a successful Bazel `test` invocation, not a `build` invocation.
 The action's `state` output reports the plan state in plan mode and the evaluation state in evaluate mode.
 Evaluate mode succeeds only for `proven`.
 
 What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
-A new test of the component's packages is outside the proof until its name is added to `.github/scripts/ci_unit_results.py#COMPONENT_CASES`.
+A new test of the component's packages is outside the proof until its name is added to the appropriate target of `.github/ci/stable-proofs.json#component-inputs`.
 A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects both targets, until its entry there is changed.
 A change to the test files of only one of the two packages selects only that package's target, so the change's own run skips the proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.
 The refusal names the list and its file.
@@ -1993,9 +2015,9 @@ Adapters keep regular-file stdout and stderr capture.
 Git and artifact reads keep pipes, with a one-second `os/exec` pipe-copy limit so a descendant that left the session cannot hold the read open indefinitely.
 The 3-second cleanup bound allows a large session to exit after SIGKILL; together with the pipe limit it stays below the tool runner's 10-second abandonment grace.
 Each ShellCheck and sqruff container runs under a random name of its own, and after cancellation the adapter removes only that container and its anonymous volumes by that name with `docker rm -f -v`, since killing the Docker client alone cannot stop a daemon-owned container; a create the daemon handles after that request leaves a created container that never started.
-The removal request has a one-second deadline, followed by the same command cleanup bounds.
-Even if both clients exhaust their session and pipe waits, cancellation takes at most nine seconds, below the ten-second abandonment grace.
-Removal failures are logged separately from the row's cancellation cause.
+Cancellation first joins the original Docker client's command cleanup; the removal request then uses the time remaining until five seconds after cancellation is observed, not a fresh five seconds after client cleanup.
+The removal client's existing three-second session cleanup and one-second pipe wait bring the configured waits to nine seconds, below the ten-second abandonment grace; this accounting does not prove daemon completion, and an expired removal request remains an error.
+Removal failures are joined with the original cancellation error and logged separately from the row's cancellation cause.
 
 Outside CI, normal deferred Git worktree removals can finish beyond 3 seconds while the report's context remains live.
 The report's 14-minute deadline, any earlier job deadline or root cancellation (including SIGINT, SIGTERM and non-ignored Unix SIGHUP) starts one shared 3-second removal grace; teardown that starts after cancellation gets that same grace.
