@@ -49,7 +49,7 @@ func newRefusalFieldRig(t *testing.T, edge bool) *refusalFieldRig {
 	answer := sessionAnswer(refusalFieldReader, "outside@example.com", caller.JKT())
 	answer.Projects = []string{"INFRA"}
 	broker.Says(token, answer)
-	auth := listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), edgeProjects: served, logger: logging.NewWithWriter("refusal-fields", rig.logs)}
+	auth := listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), edgeProjects: served, privateProjects: allPublicView(), logger: logging.NewWithWriter("refusal-fields", rig.logs)}
 	return &refusalFieldRig{handoffRig: rig, handler: apiAuth(auth, rig.mux), caller: caller, token: token}
 }
 
