@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Package `rolegeneration` keeps a role's holder generation in one Cloud Storage object outside the
+  NATS store, which a recovery raises before the role service serves again. Its body is JSON of
+  five fields: `generation`, from 1 to 2^53-1, `recovery_id`, `state`, `from` and `stamp`. Every
+  update is a compare-and-set on the object's Cloud Storage generation, a 412 makes the writer read
+  again and decide again, and a body it cannot read whole is refused.
+  `envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id>` raises
+  the generation by one, changes nothing where the object's `recovery_id` is already `<id>`, and
+  prints the generation, never the Cloud Storage one. With `--create-at <n>` it only creates, with
+  `ifGenerationMatch=0`: where an object exists it leaves it as it is and prints its generation.
+  `envoy-infra roles generation show --object gs://<bucket>/<name>` prints one flat JSON object of
+  the body's five fields and `object_generation`, the object's Cloud Storage generation as a
+  decimal string, which is never stored. Both commands take Application Default Credentials and
+  need neither NATS nor the role service.
+time: 2026-12-12T11:15:39Z
+custom:
+    Issue: pr9233

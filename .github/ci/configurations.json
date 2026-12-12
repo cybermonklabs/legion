@@ -1371,6 +1371,7 @@
             "//packages/envoy/internal/oidc:oidc_test",
             "//packages/envoy/internal/dispatch/delivery/...",
             "//packages/envoy/internal/dispatch/store/...",
+            "//packages/envoy/rolegeneration/...",
             "-//packages/envoy/internal/dispatch/store:all",
             "-//packages/envoy/internal/dispatch/delivery:delivery_alone_test",
             "-//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test"

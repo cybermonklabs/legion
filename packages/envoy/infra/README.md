@@ -28,9 +28,12 @@ More than 1 needs a clustered NATS: a single server, which is what `aws:NatsServ
 
 The command, `envoy-infra`, writes a NATS user's nkey seed into a secret store and checks the seed
 stored there ([NATS seeds](#nats-seeds)), prints what the AWS components register for a program
-that needs it outside Pulumi ([`envoy-infra render`](#envoy-infra-render)), and checks a
-clustered hub's routes after its route authorization's rollout (`envoy-infra routes`,
-[docs/nats-hub.md](docs/nats-hub.md#route-authorization)).
+that needs it outside Pulumi ([`envoy-infra render`](#envoy-infra-render)), checks a clustered
+hub's routes after its route authorization's rollout (`envoy-infra routes`,
+[docs/nats-hub.md](docs/nats-hub.md#route-authorization)), applies and checks the hub's declared
+JetStream stores and consumers ([`envoy-infra topology`](#envoy-infra-topology)), and raises and
+reads a role's holder generation in its Cloud Storage object
+([`envoy-infra roles generation`](#envoy-infra-roles-generation)).
 
 ## Install
 
@@ -97,13 +100,17 @@ with your cloud credentials, so check the archive's provenance before you instal
 amd64:
 
 ```sh
-gh release download envoy-infra-v<version> --repo cybermonklabs/legion --pattern envoy-infra-linux-amd64.tar.gz
+gh release download envoy-infra-v<version> --repo cybermonklabs/legion --pattern envoy-infra-linux-amd64.tar.gz --pattern SHA256SUMS
+grep '  envoy-infra-linux-amd64.tar.gz$' SHA256SUMS | sha256sum -c -
 gh attestation verify envoy-infra-linux-amd64.tar.gz --repo cybermonklabs/legion \
   --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-infra.yaml@refs/heads/main \
   --source-ref refs/heads/main --deny-self-hosted-runners
 tar -xzf envoy-infra-linux-amd64.tar.gz
 envoy-infra-linux-amd64/envoy-infra --version
 ```
+
+`sha256sum -c` checks the archive against its line of `SHA256SUMS` before the provenance check and
+the extraction, and fails on any other digest or when no line names the archive.
 
 `--cert-identity` pins the signer to this repository's `release-envoy-infra.yaml` read from `main`,
 `--source-ref` to a run started on `main`, and `--deny-self-hosted-runners` to a GitHub-hosted
@@ -4716,6 +4723,126 @@ Exit `0` means apply succeeded or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
 Exit `2` means a usage error, including both credential flags, neither credential flag or an
 invalid consumer-name mode.
+
+## `envoy-infra roles generation`
+
+`envoy-infra roles generation` raises and reads a role's holder generation, which package `rolegeneration` keeps in one Cloud Storage object outside the NATS store.
+A recovery raises it before the role service serves again, and a NATS store restored from a backup cannot roll it back.
+
+```sh
+envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]
+envoy-infra roles generation show --object gs://<bucket>/<name>
+```
+
+Both commands require `--object`, the object's `gs://<bucket>/<name>`, with a bucket and an object name, which may hold more slashes.
+`advance` also requires `--recovery-id`.
+Neither flag has a default.
+
+`advance` raises the generation by one for the recovery `--recovery-id` names, and prints the generation the object then holds, a decimal on one line.
+That is the logical count, never the object's Cloud Storage generation.
+It reads the object first: where the object's `recovery_id` is already `--recovery-id`, it changes nothing and prints the current generation, so a recovery that runs it again makes no second step.
+Otherwise it writes the generation plus 1, `--recovery-id`, state `moving`, and `from` and `stamp` null.
+With no object it exits 1 and says to give `--create-at <n>`: only `--create-at` creates.
+It refuses an object already at 9007199254740991 (2^53-1) and writes nothing.
+
+`--create-at <n>` makes `advance` only create.
+Where no object exists, it writes generation `<n>`, `--recovery-id` and state `moving` with `ifGenerationMatch=0` and no read before it, and prints `<n>`.
+Where an object exists, Cloud Storage answers that write with 412 and leaves the object as it is; `advance` then reads the object and prints its generation, whatever its `recovery_id`, and never turns the 412 into an advance.
+So a repeated create never advances the generation.
+`<n>` is a decimal from 1 to 9007199254740991; any other value is a usage error.
+
+`show` prints the object as one JSON object on one line: the body's five fields at the top level, `from` and `stamp` null when unset, and `object_generation`, the object's Cloud Storage generation as a decimal string.
+It is a string because a JSON reader that keeps numbers as doubles would round a Cloud Storage generation above 2^53.
+`object_generation` is never written to the object.
+
+```json
+{"generation":2,"recovery_id":"<id>","state":"moving","from":null,"stamp":null,"object_generation":"1765000000000000"}
+```
+
+Both commands take Application Default Credentials, as the Cloud Storage client finds them, and print no part of them.
+`STORAGE_EMULATOR_HOST`, which the client honours, points them at a fake instead.
+Neither command opens a NATS connection or reaches the role service, so a recovery runs them with neither up.
+
+A usage error prints the error and the usage, and echoes no word or value given; `--help` prints the usage and exits 0.
+Exit `0` means the command printed its line.
+Exit `1` means a refusal (no object for `advance` without `--create-at`, an object at the highest generation), an unreadable body, a failed request, a credential the client cannot use among them, or a failed print.
+Exit `2` means a usage error: a word other than `generation`, a subcommand other than `advance` or `show`, a flag the subcommand does not take or a value it cannot parse, a word after the flags, a missing `--object` or `--recovery-id`, an `--object` that is not `gs://<bucket>/<name>`, or a `--create-at` outside 1 to 9007199254740991.
+
+### The generation object
+
+The object's body is compact JSON with exactly five keys, in this order:
+
+| Key | Value |
+| --- | --- |
+| `generation` | The holder generation, an integer from 1 to 9007199254740991 (2^53-1), the largest integer a JSON reader that keeps numbers as doubles reads exactly. It only rises. |
+| `recovery_id` | The recovery that wrote the generation, a non-empty string, which makes an advance idempotent. |
+| `state` | `moving`, which an advance or a create writes, while the role service has not finished its move to the generation; `serving`, which the role service writes once it has. |
+| `from` | The generation a move copied from: null until a move sets it, and 0 when the move had no source. |
+| `stamp` | The stamp the role service wrote when its move ended, a string, or null until then. |
+
+Every update is a compare-and-set on the object's Cloud Storage generation, which never repeats.
+`advance` reads the body and that number, then writes with `ifGenerationMatch` set to the number, so its write lands only on the copy it was decided from.
+A 412 means another writer changed the object since: `advance` reads it again and decides again, until a write lands, the object's `recovery_id` is `--recovery-id`, or the command is interrupted.
+A create is a write with `ifGenerationMatch=0`.
+Neither command writes a lower generation.
+
+Both commands read the body whole and refuse, with exit 1, a body that is not exactly this, and neither writes over it: anything but valid UTF-8 holding one JSON object with exactly the five keys, each once, then only white space; a `generation` that is not an integer literal of digits alone from 1 to 9007199254740991; a `from` that is neither null nor such a literal from 0 to 9007199254740991; an empty `recovery_id`; a `state` other than `moving` or `serving`; a `stamp` that is neither null nor a string; and a body over 64 KiB.
+
+### How the commands are proved
+
+`rolegeneration`'s tests run against `rolegeneration/rolegenerationtest`, a fake of the two Cloud Storage JSON API calls the package makes, a media read and a multipart upload under `ifGenerationMatch`, which applies the condition as Cloud Storage does and logs each request.
+They check the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale update makes an advance read again, that `CreateAt` only creates, and that an unreadable body is refused and never written over.
+CI runs them under the race detector in `envoy-go-race / envoy-go-race (packages share 2)`.
+
+The command's tests, `cmd/envoy-infra/generation_test.go`, run in `envoy-infra-build / envoy-infra-build-share` against the same fake, through `STORAGE_EMULATOR_HOST`.
+They check the usage errors of a missing or malformed flag, made before any request; that `show` prints its six keys with an `object_generation` above 2^53 exactly, and that `advance` stores no `object_generation`; that the built binary creates, advances and shows the object with no `NATS_URL` or `NATS_URLS` while nothing connects where a NATS client given no address dials; and that both commands exit 1 on a credentials file the client cannot use, naming its type and printing no part of it.
+
+`TestGenerationObjectOnARealBucket` runs the package against real Cloud Storage.
+It skips unless `GENERATION_TEST_OBJECT` names an object, so it skips in CI.
+Run it alone, in a Kubernetes Job in namespace `builds`, with that Job's Application Default Credentials and `GENERATION_TEST_OBJECT` naming a new rehearsal object, which must not exist yet; the test leaves it in place.
+`-v` prints its log:
+
+```sh
+GENERATION_TEST_OBJECT=gs://<bucket>/<name> go -C packages/envoy test -count=1 -v -run '^TestGenerationObjectOnARealBucket$' ./rolegeneration
+```
+
+It creates the object at generation 1 with `CreateAt`, then lands another writer's update between `Advance`'s read and its write.
+It checks that `Advance` made exactly a read, an upload with `ifGenerationMatch` set to the created object generation that Cloud Storage answered 412, a second read, and an upload matching the other writer's object generation answered 200, and that the object then holds generation 3, which the package and an independent client read alike.
+Then it writes a `serving` body at generation 7 with the independent client, and checks that `Create` on it fails with a 412, that `CreateAt` sends one upload with `ifGenerationMatch=0`, answered 412, and one read, and answers 7, and that neither changed the object's bytes or object generation.
+It logs the object, the bytes and object generation it ends with, and any answer the client retried by itself.
+
+### The released command
+
+`scripts/generation-release-check.sh` proves a published release of the command against Cloud Storage.
+It runs in a Kubernetes Job in namespace `builds`, after `release-envoy-infra.yaml` has published a release that contains the change, and never in CI.
+It reaches Cloud Storage with the Job's Application Default Credentials and GitHub with no token.
+Its three inputs, all required, come from the environment: `GENERATION_TEST_RELEASE`, the release's tag, `envoy-infra-v<version>`; `GENERATION_TEST_OBJECT`, a new object `gs://<bucket>/<name>` for this run; and `GENERATION_TEST_MERGE_COMMIT`, the full 40-hex commit the release must contain.
+
+Before it extracts anything, it fetches the tag's history without trees, with no token, takes the tag's commit from it, and checks that the merge commit is an ancestor of that commit.
+It downloads this machine's archive and `SHA256SUMS` with `gh release download`, and checks the archive's SHA-256 against its one line of `SHA256SUMS`.
+Then it verifies the archive's provenance with the constraints of [The command](#the-command), plus `--source-digest` set to the tag's commit.
+`gh attestation verify` fetches attestations only with a token, so the script fetches the archive's attestation bundles itself, with no token, from the public endpoint `https://api.github.com/repos/cybermonklabs/legion/attestations/sha256:<digest>`, and verifies the archive against them with `--bundle`.
+It extracts the binary alone, requires `--version` to print the tag's version, and builds nothing from source.
+
+The object must not exist yet.
+gcloud, not the command, reads the object for each comparison: its generation, then the bytes of exactly that generation.
+The sequence:
+
+1. `advance --object <object> --recovery-id A --create-at 1` exits 0 and prints `1`.
+
+2. `advance --object <object> --recovery-id B` exits 0 and prints `2`.
+
+3. `show --object <object>` prints one JSON object of exactly the six keys: `generation` 2, `recovery_id` `B`, `state` `moving`, `from` and `stamp` null, and `object_generation` a decimal string.
+   The bytes gcloud then reads hold exactly the five fields, equal to `show`'s, and `object_generation` equals the generation gcloud read.
+
+4. `advance --object <object> --recovery-id B` again exits 0 and prints `2`, and a second `show` passes the same checks; gcloud reads the same generation and identical bytes (`cmp`), and `object_generation` still equals that generation.
+
+5. `advance --object <object> --create-at 1 --recovery-id C` exits 0 and prints `2`; gcloud reads the same generation and bytes, and a last `show` still reports `recovery_id` `B` and that generation.
+
+It prints an evidence block: the merge commit, the tag and its commit, the archive's SHA-256, the verified certificates, the binary's version, the object, every command with its exit status, stdout and stderr, each read's generation and bytes, and each comparison's result.
+It prints no credential and no token.
+It exits 0 when every step held, 1 with `generation-release-check: FAIL: <reason>` when one did not, and 2 on a missing or malformed input, a missing tool or a platform with no archive.
+Its header lists the negative controls, the faults its checks catch.
 
 ## The listener's sender limit
 
