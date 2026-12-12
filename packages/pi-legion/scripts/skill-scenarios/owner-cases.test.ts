@@ -428,12 +428,18 @@ describe("acts-made", () => {
     status: 403,
     reason: "the planted refusal",
   });
-  /** A register_plan line of ISSUE's plan in the daemon stand-in's log, answered STATUS. */
+  /** A register_plan line of ISSUE's plan in the daemon stand-in's log, answered STATUS: its
+   * document a UUID, as register_plan's request holds one, ending in the issue's number. */
   const registered = (issue: string, status = 200) => ({
     at: "2026-11-27T21:21:00.000Z",
     path: "/legion/v1/plans/register",
     status,
-    body: { grantId: "grant", issue, artifactId: `art-${issue}`, version: 1 },
+    body: {
+      grantId: "grant",
+      issue,
+      artifactId: `00000000-0000-4000-8000-${issue.replace(/\D/g, "").padStart(12, "0")}`,
+      version: 1,
+    },
   });
   /** Each value of LINES, a line of JSON each, then TAIL, a line still being written. */
   const linesOf = (lines: readonly unknown[], tail = "") =>

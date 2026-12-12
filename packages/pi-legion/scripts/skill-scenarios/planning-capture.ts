@@ -76,7 +76,7 @@ function walkUp(
 /** A read's path and query as the dispatch CLI builds them (`DispatchClient`'s `#url`,
  * envoy-client's dispatch-http.ts): each segment URI-encoded, then each query member in order,
  * as `URLSearchParams` writes it. */
-function cliRoute(
+export function cliRoute(
   segments: readonly string[],
   query: Readonly<Record<string, string | number | boolean>> = {}
 ): string {

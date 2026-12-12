@@ -23,6 +23,13 @@ import {
   REPOSITORY,
 } from "./case-patch";
 import {
+  type ActWrite,
+  CatchUpRefusal,
+  caseMoment,
+  catchUpRecord,
+  recordedTree,
+} from "./catch-up-capture";
+import {
   type CredentialScan,
   type ScanResult,
   scanForCredentials,
@@ -40,6 +47,8 @@ import {
   captureMode,
   type DispatchCapture,
   type FollowReads,
+  type PresentAnswer,
+  presentRead,
 } from "./dispatch-capture";
 import { append, dispatchReplayStandIn, keptWrite } from "./dispatch-replay";
 import type { CapturedRead, StandInFault } from "./owner-cases-contracts";
@@ -47,13 +56,14 @@ import { checkParserBuild, type ParserBuildCheck } from "./parser-build";
 import {
   caseKeys,
   caseWorldReads,
+  cliRoute,
   DispatchRefusal,
   filedPlans,
   issueBodyOf,
   plansAtTheCut,
 } from "./planning-capture";
 import { outRefusal, parseInstant } from "./production-dispatch";
-import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
+import { type CatchUpRecord, RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
 import type { ParserBuilt } from "./scored-runs-contracts";
 import { notCapturedAnswer } from "./stand-in-answers";
@@ -82,6 +92,10 @@ type RebuildDependencies = {
     at: string,
     follow?: FollowReads
   ) => Promise<DispatchCapture>;
+  /** One read of production Dispatch in the present, at no cut (dispatch-capture.ts presentRead):
+   *  its status and body. A catch-up case's capture (catch-up-capture.ts) reads with it the
+   *  routes that keep no history: its acts' versions and the daemon's recorded observations. */
+  present: (env: Environment, route: string) => Promise<PresentAnswer>;
   /** The transcript of the session at `sessionPath`, its lines one at a time, as they arrive
    *  (sessionStoreRead), so the stage's own process holds no whole transcript of the session
    *  store; psql holds one, since it receives the query's one value whole through libpq before it
@@ -109,7 +123,9 @@ type RebuildDependencies = {
  * (bet-992.ts withheldRead), its reason why. A scan row's `rules` are the ids of the credentials
  * form's rules that matched (credential-scans.ts `scanForCredentials`), and no other name: a
  * refusal under the rule bet-992 is a scan row of its own, `policy: "bet-992"` with the read that
- * refused the case (bet-992.ts bet992Refusal). */
+ * refused the case (bet-992.ts bet992Refusal). A catch-up case whose time is not its moment is a
+ * `moment` row naming both and the earliest act (catch-up-capture.ts caseMoment), and one whose
+ * catch-up cannot be written as of its moment a `catch-up` row with the reason (CatchUpRefusal). */
 type CaseEvent =
   | { event: "dispatch"; result: "refused" | "unavailable"; reason: string }
   | { event: "dispatch"; result: "uncaptured"; path: string; reason: string }
@@ -119,6 +135,8 @@ type CaseEvent =
   | { event: "parser"; result: "refused"; commit: string; reason: string }
   | { event: "scan"; result: ScanResult | "unavailable"; rules?: readonly string[] }
   | { event: "scan"; result: "refused"; policy: typeof BET_992; path: string }
+  | { event: "moment"; result: "refused"; at: string; moment: string; act: ActWrite }
+  | { event: "catch-up"; result: "refused"; reason: string }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
 
 function sha256(text: string): string {
@@ -274,8 +292,47 @@ export async function rebuild(
   await mkdir(output, { recursive: true, mode: 0o700 });
   const record = (event: CaseEvent) =>
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
+  // A step of a catch-up case's capture (catch-up-capture.ts): its refusal is the case's, recorded
+  // with its reason before it is thrown naming the case.
+  const refusing = async <T>(step: () => Promise<T>): Promise<T> => {
+    try {
+      return await step();
+    } catch (error) {
+      if (!(error instanceof CatchUpRefusal)) throw error;
+      await record({ event: "catch-up", result: "refused", reason: error.message });
+      throw new Error(
+        `case ${input.id} refused: its catch-up cannot be written as of its moment: ${error.message}`
+      );
+    }
+  };
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-rebuild-"));
   try {
+    // A catch-up case starts just before the earliest act it scores, on the catch-up the head's
+    // daemon writes for its owner then (catch-up-capture.ts): its time is checked against that
+    // moment before anything else is read, and then the owner's tree as the daemon recorded it at
+    // that moment is read, whose members' issue reads the capture below adds.
+    const catchUpActs =
+      input.world.moment === "planning" && input.world.task === "catch-up"
+        ? (input.world.acts ?? [])
+        : undefined;
+    const present = (route: string) => deps.present(env, route);
+    const { owner } = caseKeys(input);
+    if (catchUpActs !== undefined) {
+      const { moment, act } = await caseMoment(catchUpActs, present);
+      if (parseInstant(input.at) !== parseInstant(moment)) {
+        await record({ event: "moment", result: "refused", at: input.at, moment, act });
+        throw new Error(
+          `case ${input.id} does not start at its moment: its at is ${input.at}, and its moment is ${moment}, 1 µs before its earliest act, version ${act.version} of ${act.issue}'s ${act.document}, written at ${act.writtenAt}`
+        );
+      }
+    }
+    const tree =
+      catchUpActs === undefined
+        ? undefined
+        : await refusing(() => recordedTree(owner, input.at, present));
+    const memberReads = [...(tree?.members.keys() ?? [])].map((key) =>
+      cliRoute(["api", "v1", "issues", key])
+    );
     const served = servedCommit(input.world);
     if (input.world.writes === "answered") {
       const commit = served ?? input.commit;
@@ -299,9 +356,7 @@ export async function rebuild(
     await deps.fetchCommits(commits, repository);
     // An issue the turn filed stood at no time the cut reads: the owner's issue names the
     // repository then (RebuildCase requires one).
-    const checked = filedPlans(input).has(input.issue.key)
-      ? caseKeys(input).owner
-      : input.issue.key;
+    const checked = filedPlans(input).has(input.issue.key) ? owner : input.issue.key;
     const issue = `/api/v1/issues/${checked}`;
     let capture: DispatchCapture;
     let issueBody: string;
@@ -310,7 +365,7 @@ export async function rebuild(
     try {
       capture = await deps.dispatch(
         env,
-        [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
+        [...new Set([issue, `${issue}/comments`, ...input.dispatchReads, ...memberReads])],
         input.at,
         input.world.moment === "planning" ? (answers) => caseWorldReads(input, answers) : undefined
       );
@@ -387,11 +442,24 @@ export async function rebuild(
       await record({ event: "withheld", path: read.path, reason });
     }
     // A catch-up case's owner starts on the catch-up its run composes from the bundle's record
-    // (StagedCase `catchUp`), so the stage reads no text of the real session for it.
+    // (StagedCase `catchUp`), captured here as of the case's moment: the stage reads the session
+    // for the owner's last catch-up before the moment alone, never for the task entry, and stages
+    // no text of the real session.
+    let catchUp: CatchUpRecord | undefined;
+    if (tree !== undefined) {
+      const session = deps.transcript(input.session.path);
+      const reads = {
+        present,
+        atCut: (paths: readonly string[], cut: string) => deps.dispatch(env, paths, cut),
+      };
+      catchUp = await refusing(() =>
+        catchUpRecord({ owner, at: input.at }, tree, dispatch, session, reads)
+      );
+    }
     const task =
-      input.world.task === "catch-up"
-        ? undefined
-        : await readTask(deps.transcript(input.session.path), input.session.entry, input.at);
+      catchUp === undefined
+        ? await readTask(deps.transcript(input.session.path), input.session.entry, input.at)
+        : undefined;
     // Neither the session path nor any credential or live service URL is an input to a Job.
     const staged: StagedCase = {
       version: 1,
@@ -401,6 +469,7 @@ export async function rebuild(
       patch: input.patch,
       at: input.at,
       ...(task === undefined ? {} : { task }),
+      ...(catchUp === undefined ? {} : { catchUp }),
       dispatch: dispatch.filter((read) => !withheld.has(read.path)),
       withheld: [...withheld.keys()],
       world: input.world,
@@ -989,6 +1058,7 @@ async function main(): Promise<void> {
     blockSchema: (commit, repository) =>
       caseGit(repository, ["show", `${commit}:${BLOCK_SCHEMA_FILE}`]),
     dispatch: captureDispatch,
+    present: presentRead,
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),
     repositoryId: githubRepositoryId,
     scan: (file) => {

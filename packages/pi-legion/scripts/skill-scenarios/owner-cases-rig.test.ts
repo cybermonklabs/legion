@@ -267,8 +267,9 @@ const QUOTED = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10].map((index) => CAPTURED[index]);
 
 /** infra6680's staged bundle (rebuild-case.ts StagedCase) at COMMIT, its world's fields WORLD over
  * a planning case's whose owner starts on its catch-up, from the record CATCH_UP, whose writes are
- * answered, and whose served commit is its entry's. A world whose task is another holds the real
- * session's stored task, TASK, in place of the record. */
+ * answered, and whose served commit is its entry's; a catch-up world names the act of each of its
+ * planned issues, a first plan. A world whose task is another holds the real session's stored
+ * task, TASK, in place of the record. */
 function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
   const staged = {
     role: "architect",
@@ -282,6 +283,7 @@ function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
     served: CHILD?.served?.commit,
     ...world,
   };
+  const acts = staged.plans.map((issue) => ({ issue, document: "plan-md", version: 1 }));
   return JSON.stringify({
     version: 1,
     id: "infra6680",
@@ -290,7 +292,7 @@ function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
     at: AT,
     ...(staged.task === "catch-up" ? { catchUp: CATCH_UP } : { task: TASK }),
     dispatch: CAPTURED,
-    world: staged,
+    world: staged.task === "catch-up" ? { ...staged, acts } : staged,
   });
 }
 
@@ -3278,6 +3280,9 @@ echo exit=0 >>"$R/out.txt"
           steps: ["architect"],
           github: [],
           task: "catch-up",
+          // The act the case scores: the first plan of the planned issue (rebuild-case.ts
+          // PlanningWorld `acts`), which the run does not read.
+          acts: [{ issue: PLANNED, document: "plan-md", version: 1 }],
           owner: OWNER,
           plans: [PLANNED],
           filed: [PLANNED],

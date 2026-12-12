@@ -58,7 +58,7 @@ Keep the case JSON outside the checkout:
 }
 ```
 
-`session.entry` is the ID of the user or custom message that supplied the task, not the ID of a later assistant turn.
+`session.entry` is the ID of the user or custom message that supplied the task, not the ID of a later assistant turn; the stage of a catch-up case (below) reads no task entry, and its session need not hold one.
 The `dispatchReads` list is optional; the issue and its comments are captured by default.
 List any other Dispatch GET paths the scenario needs, including their exact queries but without `as_of`, since the tool sets the cut.
 A Job does not contact production Dispatch; requests for uncaptured paths return a local error instead of current data.
@@ -75,9 +75,11 @@ Optional `world.roles`, which only a planning case may name, lists the roles the
 A world that names `roles` names its `fact` too, which says each role, its type and the part of the issue it checks; the stage stages both with the rest of the world.
 Optional `world.task: "stored"` gives the launcher the stored task text (see the Job below); without it the launcher gets none.
 A planning case may give `world.task: "catch-up"` in its place, which no other moment takes: its owner starts on the catch-up the head's daemon writes for an owner of its tree launched at the case's moment, never on a message of the real session.
+Such a world names its acts, `world.acts`, each `{ "issue", "document", "version" }`: one for each planned issue (`world.plans`, else `[issue.key]`), the slug of the issue's plan document and the version of it that the real turn wrote, which the case scores.
+Acts on a world of any other `world.task`, a catch-up world without them, and acts that leave out a planned issue, name one twice or name another issue are refused.
 Its bundle holds no stored task (`task`, which it refuses beside `catch-up`) and holds `catchUp` instead (`rebuild-case.ts` `CatchUpRecord`): the issues of the owner's tree as the daemon recorded them at the case's moment, each `{ "key", "title", "parent", "tree", "status", "phase" }`, the root's design gate or `null`, and the owner issue's `generation`.
 The record must hold the owner's issue (`world.owner`, else `issue.key`), and a bundle of any other `world.task` holds none.
-The stage reads no session text for such a case and stages no record of it, which `run` refuses.
+The stage checks the case's time against its moment, writes the record, and reads no task entry of the session ("A catch-up case's start", below).
 
 `world.moment` `planning` is a turn in which a Legion owner plans its planned issues (`world.plans`, below), rebuilt at the turn's start, the case's time (`at`); its role is `architect`.
 A planned issue may already have a plan at the turn's start: the owner's issue of a case of split does, while a case of the twelve, B2 or B3 is the owner's turn just before it wrote the first version of its issue's plan (owner-cases, below).
@@ -393,7 +395,7 @@ This entry runs the stage's own check, `checkParserBuild`, for a commit no case 
 
 The staging command checks that both session-store file variables are set before fetching the case commit and, for a case with a pull request, the base branch's tip at the case's time (`world.pull.baseCommit`).
 It fetches those commits without GitHub credentials and checks out a scratch working tree only if a patch needs verification.
-It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, holds the case to the rule `bet-992` (above), and scans the bundle's object keys and string values with `legion leak-check text`, or, for a planning case with `world.scan`, with `legion leak-check credentials` (above).
+It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, or for a catch-up case the owner's last catch-up in the session in its place (below), holds the case to the rule `bet-992` (above), and scans the bundle's object keys and string values with `legion leak-check text`, or, for a planning case with `world.scan`, with `legion leak-check credentials` (above).
 The tool scans each key and string as written, and also scans decoded keys and string values in JSON, including JSON embedded in prose, duplicate keys, adjacent documents, and JSONL.
 This exposes embedded line breaks and `\u` escapes in Dispatch bodies and `gh` output. The scan also reads base64 bodies as UTF-8 text.
 A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text; a refusal under `world.scan` also records the ids of the rules that matched.
@@ -447,10 +449,51 @@ A turn that started before the first deploy record has no served commit, since n
 The case list document on Dispatch names each case's apply record and the reads of the image's config that gave its commit.
 The owner still works in a checkout of the case's own commit, the one its turn ran in; the stage stages the case's block schema from the served commit, and the run builds its parser there (above).
 
+### A catch-up case's start
+
+A catch-up case (`world.task: "catch-up"`, above) starts just before the real owner's first act that the case scores, the write of a plan version: its moment is the last microsecond before the earliest act of `world.acts` was written, and the case's time (`at`) must be that moment.
+So where the turn wrote the plans of several issues of its group, the case starts just before the earliest of those writes.
+Before it reads or fetches anything else, the stage reads each act's version in the present, `GET /api/v1/issues/<key>/artifacts/<slug>/versions/<n>`, a route that keeps no history, on the broker's read-only token with no cut, or in the query mode on the session's own credential, and takes its `created_at`; a version Dispatch does not answer 200 with that time stops the stage, naming the read.
+A case whose time is another instant is refused with a row that names both instants and the earliest act, for example `{"event": "moment", "result": "refused", "at": "2026-01-01T00:00:00.000001Z", "moment": "2026-01-01T00:00:00Z", "act": {"issue": "INFRA-12", "document": "plan-md", "version": 1, "writtenAt": "2026-01-01T00:00:00.000001Z"}}`, and an error that names them too.
+
+The stage then writes the case's record of the catch-up (`catchUp`, `catch-up-capture.ts`), the one the head's daemon writes for an owner of the case's tree launched at that moment, from the daemon's record as of the moment:
+
+- The tree and each issue's phase come from Dispatch's record of the daemon's observations, `GET /api/v2/projects/<project>/legion/observations`, read in the present as the versions are, page by page until the pages hold the answer's `total`; a read Dispatch does not answer 200 stops the stage, naming it.
+  The newest value of an issue's field at the moment is its newest row in `[2026-11-03T00:00:00Z, <at> + 1 µs)`: Dispatch records microseconds, so that window holds every row it recorded by the moment and none after it.
+  The root is the owner issue's newest `tree` value, and the record's issues are those whose newest `tree` value is the root, the root first and the others in key order, each at its newest `phase` value.
+  So an issue whose tree moved to another root by the moment, or was written `null` because it left the daemon's state, is not listed, nor is a planned issue the daemon recorded no tree of, and a change after the moment is not seen.
+
+- Each issue's `title`, `status` and `parent` come from its issue read at the cut, which the stage adds to the capture, so the bundle serves it too; the root's `parent` is `null`, and each issue's `tree` is the root.
+
+- The `generation` and the gate come from the owner's own newest catch-up at or before the moment in the case's session: the newest `envoy-message` entry whose card's summary is `catch-up on <owner>`, the owner's issue; that entry's time is T.
+  Of the card, Toon text, the stage reads the summary, `catch_up.generation` and `catch_up.gates`, as `gates: []` or a table of N rows, `gates[N]{<fields>}:`, each field one of the daemon's gate entry's (`record.CatchUpGate`).
+  A child owner's gate is `null`; a root owner's is `null` where the catch-up's `spec` step is unregistered, which the label's world states as unregistered, and otherwise `{ "issue": "<root>", "step": "spec", "version", "approved", "artifactId" }`: the step's `version` and `artifact`, approved where its `approved` is that version.
+
+Of the session up to the moment, the stage reads the owner's catch-ups and the owner's own `register_gate` calls (below) alone, never the task entry (`session.entry`), and stages no text of it.
+It refuses the case where the catch-up cannot be written from the record as of the moment, with a row naming the reason, for example `{"event": "catch-up", "result": "refused", "reason": "the session holds no catch-up before the moment: …"}`, and an error naming the case:
+
+- the daemon recorded no tree of the owner's issue at the moment, or a `null` one, or no tree of the root as the root itself;
+
+- the daemon recorded no phase of an issue of the tree at the moment, or a `null` one, or Dispatch's read of that issue at the cut answers no issue;
+
+- the session holds no catch-up on the owner at or before the moment;
+
+- the catch-up's card names no generation, or its gates have a form the stage does not read, anything but `gates: []` or such a table, which the stage never guesses;
+
+- a new launch of the owner after T and by the moment: Dispatch recorded the owner issue's `claim.architect` changing into `launch_uncertain`, `launching`, `shim_connected` or `registered`, states only a launch enters (the daemon's `supervise.ClaimState`), or into `ready` after a state outside those five; the launch that delivered the catch-up had reached `ready` before T, since the daemon queues an architect's catch-up at the claim's ready, but Dispatch records the daemon's state as it samples it, so that `ready` alone can be recorded after T;
+
+- the owner's own `register_gate` call, of the `legion` tool, in the session after T and by the moment, since no record shows a gate's registration;
+
+- for a root owner, a change of the approval of the root's spec, its primary document, between its documents list at T and at the moment (`GET /api/v1/issues/<root>/artifacts` read at each cut), or a read of either cut that answers no documents list;
+
+- a child owner's catch-up that states gate steps; a root's whose gates are other than one gated `spec` step; a `spec` step on a basis, an ancestor's approval or its approval request (a list form whose entry names `basis`, or `pending`); or a `spec` step whose `approved` version is not its latest: the label's world plants one version, approved or not, and no basis.
+
 ## Real owners' planning turns (owner-cases)
 
 A case of owner-cases is the turn of a real Legion owner, a root architect or a child's architect, rebuilt as a planning case (above).
 A case of the twelve, B2 or B3 is the owner's turn just before it wrote the first version of its issue's plan; a case of split is its turn just before it filed or linked children of one issue's work, while the owner's issue already had a plan (below).
+A case of the twelve, B2 or B3 is staged as a catch-up case (above), which the launcher requires of every bundle (below), so it starts at the last microsecond before the earliest plan write it scores, each planned issue's (`world.acts`): where the turn wrote the plans of several issues of its group, just before the first of them ("A catch-up case's start", above).
+No text of the real session enters an owner-cases run: the stage reads the session for the owner's last catch-up before that moment alone and stages none of its text, and the run starts the owner on the catch-up the head's daemon composes from the bundle's record (below).
 `worlds/owner-cases/cases.json` lists the cases: each names its planned issues (`plans`), the owner's issue, its tree, its kind (`root` or `child`), its set (`twelve`, `b2`, `b3` or `split`), its served commit (`served`, above), which only a case of split whose turn started before the first deploy record leaves out, and, for a case of split alone, the turn's own `blocked_by` links (`links`, below).
 A case is named by its first planned issue's key in lower case, without its hyphen (`infra5690`), and a case of B3 with `b3` after it (`infra7142b3`), since B3 rebuilds issues another set holds too: INFRA-7142 is a case of B2 as well.
 A run builds the replay's Dispatch parser at the case's served commit, the one its schema is staged from (above): the cases served `e60a475c6` (`infra5573`, `infra5908` and `infra5473`) or `15338e75e` (eight others), whose `docs` packages declare none of `SeedRendering`, `ReplacementRendering`, `refuseCICheckText` and `introducedCIChecks`, take the docs glue's form for such a package, and the other cases with a served commit, whose served commits declare all four, the form that calls them; `infra1129`, which names none, builds its parser at its own commit, `28b239592`, which declares none of the four either, and so takes the form for such a package.
