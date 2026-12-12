@@ -174,6 +174,29 @@ func (e *Engine) Write(ctx context.Context, doc json.RawMessage) (WriteResult, e
 	return WriteResult{Markdown: *got.Markdown, Blocks: got.Blocks}, nil
 }
 
+// WriteAttributes writes attributes, in their order, as the serializer writes them on the opening
+// line of a typed block named name, and answers what that line holds between its braces: each
+// value quoted and escaped by the serializer's directive handler, with no attribute added or left
+// out.
+func (e *Engine) WriteAttributes(ctx context.Context, name string, attributes []WrittenAttribute) (string, error) {
+	request, err := json.Marshal(writeAttributesRequest{Op: "writeAttributes", Name: name, Attributes: attributes})
+	if err != nil {
+		return "", err
+	}
+	text, err := e.call(ctx, request)
+	if err != nil {
+		return "", err
+	}
+	got, err := decodeAnswer(text)
+	if err != nil {
+		return "", err
+	}
+	if got.Attributes == nil {
+		return "", errors.New("mdengine: an attributes write answered no attributes")
+	}
+	return *got.Attributes, nil
+}
+
 // Close disposes of the idle isolates, and of each other one when its call ends. A call after it
 // answers ErrClosed.
 func (e *Engine) Close() {
@@ -207,16 +230,24 @@ type writeRequest struct {
 	Doc json.RawMessage `json:"doc"`
 }
 
+type writeAttributesRequest struct {
+	Op         string             `json:"op"`
+	Name       string             `json:"name"`
+	Attributes []WrittenAttribute `json:"attributes"`
+}
+
 // answer is any answer of the engine (packages/proof-editor/src/engine-host.ts, EngineAnswer).
 type answer struct {
-	Doc       json.RawMessage `json:"doc"`
-	Markdown  *string         `json:"markdown"`
-	Blocks    []BlockSpan     `json:"blocks"`
-	Syntax    *SyntaxNode     `json:"syntax"`
-	AskBlocks []AskBlock      `json:"askBlocks"`
-	Elements  int             `json:"elements"`
-	Refusal   *Refusal        `json:"refusal"`
-	Error     *ScriptError    `json:"error"`
+	Doc      json.RawMessage `json:"doc"`
+	Markdown *string         `json:"markdown"`
+	// Attributes is an attributes write's answer (WriteAttributes).
+	Attributes *string      `json:"attributes"`
+	Blocks     []BlockSpan  `json:"blocks"`
+	Syntax     *SyntaxNode  `json:"syntax"`
+	AskBlocks  []AskBlock   `json:"askBlocks"`
+	Elements   int          `json:"elements"`
+	Refusal    *Refusal     `json:"refusal"`
+	Error      *ScriptError `json:"error"`
 }
 
 // decodeAnswer reads the engine's answer, or the refusal or the error it answers.

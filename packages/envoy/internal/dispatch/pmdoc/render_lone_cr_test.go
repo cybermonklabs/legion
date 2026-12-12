@@ -140,8 +140,8 @@ func TestRenderWritesATitlesLoneCRAsItsReference(t *testing.T) {
 			t.Run(fmt.Sprintf("%s titled %q", row.name, title), func(t *testing.T) {
 				t.Parallel()
 				markdown := mustRender(t, row.doc)
-				if !strings.Contains(markdown, "&#13;") || holdsLoneCR(markdown) {
-					t.Errorf("Render() = %q, want the title's CR as &#13; and no raw lone CR", markdown)
+				if !strings.Contains(markdown, "&#xD;") || holdsLoneCR(markdown) {
+					t.Errorf("Render() = %q, want the title's CR as &#xD; and no raw lone CR", markdown)
 				}
 				for _, reader := range storedTreeReaders {
 					back, err := reader.read(markdown)

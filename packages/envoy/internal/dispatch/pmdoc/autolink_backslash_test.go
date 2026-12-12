@@ -64,7 +64,7 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 		name:     "autolink-backslash: table https://x.y/a|b",
 		template: autolinkTable,
 		link:     autolinkLink{text: "https://x.y/a|b", href: "https://x.y/a|b"},
-		writes:   [3]string{"", "", "| h |\n| --- |\n| [https://x.y/a\\|b](https://x.y/a\\|b) |\n"},
+		writes:   [3]string{"", "", "| h                                    |\n| ------------------------------------ |\n| [https://x.y/a\\|b](https://x.y/a\\|b) |\n"},
 	})
 	controls := []autolinkRow{
 		{
@@ -90,14 +90,14 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 			writes: [3]string{
 				"see [**https://x.y/a**](https://x.y/a)\n",
 				"see [**https://x.y/a**](https://x.y/a)\n",
-				"see **https://x.y/a**\n",
+				"see [**https://x.y/a**](https://x.y/a)\n",
 			},
 		},
 		{
 			name:     "an email autolink",
 			template: autolinkParagraph,
 			link:     autolinkLink{text: "a@x.y", href: "mailto:a@x.y"},
-			writes:   [3]string{"see <a@x.y>\n", "see <a@x.y>\n", "see [a@x.y](mailto:a@x.y)\n"},
+			writes:   [3]string{"see <a@x.y>\n", "see <a@x.y>\n", "see <a@x.y>\n"},
 		},
 		{
 			name:     "an address holding a space",
@@ -114,9 +114,9 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 			template: autolinkParagraph,
 			link:     autolinkLink{text: "https://x.y/a<b", href: "https://x.y/a<b"},
 			writes: [3]string{
-				"see [https://x.y/a\\<b](https://x.y/a<b)\n",
-				"see [https://x.y/a\\<b](https://x.y/a<b)\n",
-				"see [https://x.y/a<b](https://x.y/a<b)\n",
+				"see [https://x.y/a\\<b](https://x.y/a\\<b)\n",
+				"see [https://x.y/a\\<b](https://x.y/a\\<b)\n",
+				"see [https://x.y/a\\<b](https://x.y/a\\<b)\n",
 			},
 		},
 		{
@@ -133,7 +133,7 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 			name:     "an address whose scheme holds a digit",
 			template: autolinkParagraph,
 			link:     autolinkLink{text: "h2:abc", href: "h2:abc"},
-			writes:   [3]string{"see [h2\\:abc](h2\\:abc)\n", "see [h2\\:abc](h2\\:abc)\n", "see [h2:abc](h2:abc)\n"},
+			writes:   [3]string{"see [h2\\:abc](h2\\:abc)\n", "see [h2\\:abc](h2\\:abc)\n", "see [h2\\:abc](h2\\:abc)\n"},
 		},
 	}
 	for index := range rows {

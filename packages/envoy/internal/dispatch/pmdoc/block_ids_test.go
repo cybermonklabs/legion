@@ -319,7 +319,8 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 // repeated id stays on its first block and the next is minted another, as any write's ids are
 // (EnsureBlockIDs), and an element this build cannot create is rendered as it is written. Every
 // other refusal of ParseWritten it makes alike: the read-back's among them, which the relaxed
-// refusal no longer comes before.
+// refusal no longer comes before. Main refused the misread list as unreadable (ErrRenderingRefused);
+// the engine reads its rendering as another document.
 func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.T) {
 	restore, err := UseStagedBlockForTest("future", false)
 	if err != nil {
@@ -343,7 +344,7 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 		live                               *Node
 	}{
 		{name: "a block id named on two blocks", markdown: note + "\n" + note, refusal: `block id "note" would name two blocks`,
-			rendering: ":::callout{#note kind=\"note\" title=\"\"}\nA note.\n:::\n\n:::callout{#b-000002 kind=\"note\" title=\"\"}\nA note.\n:::\n",
+			rendering: ":::callout{#note kind=\"note\" title}\nA note.\n:::\n\n:::callout{#b-000002 kind=\"note\" title}\nA note.\n:::\n",
 			live:      repeated},
 		{name: "an element this build cannot create yet", markdown: future, refusal: "cannot write it yet", rendering: future, live: held},
 	} {
@@ -359,8 +360,8 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 				t.Fatalf("ParseWrittenAsReplacement = %q, %v; want %q", read.Markdown, err, test.rendering)
 			}
 			_, _, err := ParseWrittenAsReplacement(test.markdown + "\n" + misread)
-			if !errors.Is(err, ErrRenderingRefused) || strings.Contains(err.Error(), test.refusal) {
-				t.Fatalf("ParseWrittenAsReplacement beside a rendering no reader reads back = %v, want ErrRenderingRefused", err)
+			if !errors.Is(err, ErrMisreadRendering) || strings.Contains(err.Error(), test.refusal) {
+				t.Fatalf("ParseWrittenAsReplacement beside a rendering that reads back as another document = %v, want ErrMisreadRendering", err)
 			}
 		})
 	}

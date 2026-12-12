@@ -1,0 +1,227 @@
+/**
+ * Writer regressions from the Markdown side-by-side inputs. Each seed declares a tree the
+ * reader can hold. The writer must preserve that tree, its text, marks and attributes, and
+ * writing the read-back again must produce the same bytes.
+ */
+import { beforeAll, expect, test } from "bun:test";
+import type { DocumentJSON } from "../src/document-json.js";
+import { createEngineHost } from "../src/engine-host.js";
+import { serverBlockSchema } from "./block-schema-fixture.js";
+
+const host = createEngineHost(serverBlockSchema);
+beforeAll(async () => { await host.ready; });
+const policy = { softBreaks: "space", rawHtml: "refuse", typedBlocks: "strict", mintIds: false } as const;
+function read(markdown: string): DocumentJSON {
+  const answer = host.call({ op: "read", markdown, policy });
+  if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
+  return answer.doc as DocumentJSON;
+}
+function write(doc: DocumentJSON): string {
+  const answer = host.call({ op: "write", doc });
+  if (!("markdown" in answer)) throw new Error(JSON.stringify(answer));
+  return answer.markdown;
+}
+function roundTrip(markdown: string): DocumentJSON {
+  const tree = read(markdown);
+  const written = write(tree);
+  const back = read(written);
+  expect(back, `${JSON.stringify(markdown)} written as ${JSON.stringify(written)}`).toEqual(tree);
+  expect(write(back)).toBe(written);
+  return tree;
+}
+
+test("footnote labels keep their characters and resolve to the same definitions", () => {
+  // The source identifiers of call and definition must match before their references decode.
+  for (const label of ["f&amp;g", "&#10;", "&#13;", "&#9;", "&#32;&#X26;x;", "a\\\\b", "a\\]b", "a&#91;b", "&amp;amp;", "note"]) {
+    const tree = roundTrip(`x[^${label}]\n\n[^${label}]: d\n`);
+    expect(tree.content?.[0]?.content?.[1]?.type).toBe("footnote_reference");
+    expect(tree.content?.[1]?.type).toBe("footnote_definition");
+  }
+});
+
+test("whitespace-only fenced code lines in footnotes do not acquire the definition indentation", () => {
+  for (const line of ["", " ", "  ", "   ", "     ", "\t", "  \t"]) {
+    for (const quote of [false, true]) {
+      let markdown = `x[^f]\n\n[^f]: a\n\n    \`\`\`\n       code\n${line}\n    \`\`\`\n`;
+      if (quote) {
+        markdown = `x[^f]\n\n${markdown.slice(7).split("\n").map((part) => `> ${part}`).join("\n")}\n`;
+      }
+      const tree = roundTrip(markdown);
+      const definition = quote ? tree.content?.[1]?.content?.[0] : tree.content?.[1];
+      expect(definition?.content?.[1]?.content?.[0]?.text).toBe(`   code\n${line}`);
+    }
+  }
+});
+
+test("typed-block fences exceed closing colon lines inside their fenced code", () => {
+  for (const colon of ["::: ", "::::", "  :::::", "   ::::::\t"]) {
+    const fence = ":".repeat(colon.trim().length + 1);
+    const markdown = `${fence}callout{#c kind="note" title="Code"}\n\`\`\`text\na\n${colon}\nb\n\`\`\`\n${fence}\n`;
+    const tree = roundTrip(markdown);
+    expect(tree.content?.[0]?.content?.[0]?.content?.[0]?.text).toBe(`a\n${colon}\nb`);
+  }
+  roundTrip('::::callout{#o kind="note" title="Outer"}\n:::callout{#i kind="warning" title="Inner"}\nx\n:::\n::::\n');
+});
+
+test("the sole reader keeps marks around NEL", () => {
+  for (const marker of ["*", "**", "~~"]) {
+    roundTrip(`${marker}a\u0085b${marker}\n`);
+    roundTrip(`${marker}\u0085${marker}\n`);
+  }
+});
+
+/** A paragraph's text and each mark's type (and a link's address and title) over each range it
+ *  covers, touching ranges joined. */
+function readingOf(nodes: readonly DocumentJSON[]): [string, string[]] {
+  let text = "";
+  const open = new Map<string, number>();
+  const ranges: string[] = [];
+  for (const node of [...nodes, { type: "end" } as DocumentJSON]) {
+    const held = new Set((node.marks ?? []).map((mark) =>
+      mark.type === "link"
+        ? `link ${JSON.stringify([mark.attrs?.href ?? "", mark.attrs?.title ?? null])}`
+        : mark.type
+    ));
+    for (const [type, from] of open) {
+      if (!held.has(type)) {
+        ranges.push(`${type} ${from} ${text.length}`);
+        open.delete(type);
+      }
+    }
+    for (const type of held) if (!open.has(type)) open.set(type, text.length);
+    text += node.type === "text" ? (node.text ?? "") : node.type === "hardbreak" ? "\n" : "";
+  }
+  return [text, ranges.sort()];
+}
+
+test("runs after NEL beside a marker or a touching run read back with every mark", () => {
+  const strong = (text: string, marker = "*") => ({ type: "text", text, marks: [{ type: "strong", attrs: { marker } }] });
+  const emphasis = (text: string, marker = "*") => ({ type: "text", text, marks: [{ type: "emphasis", attrs: { marker } }] });
+  const plain = (text: string) => ({ type: "text", text });
+  const rows = [
+    [plain("x"), strong("Zed\u0085"), emphasis("~Mid"), plain("y")],
+    [plain("x"), emphasis("Zed\u0085"), strong("~Mid"), { type: "hardbreak" }, plain("y")],
+  ] as DocumentJSON[][];
+  for (const content of rows) {
+    const tree = { type: "doc", content: [{ type: "paragraph", content }] } as DocumentJSON;
+    const markdown = write(tree);
+    const back = read(markdown);
+    expect(readingOf(back.content?.[0]?.content ?? []), JSON.stringify(markdown)).toEqual(readingOf(content));
+    expect(write(back)).toBe(markdown);
+  }
+});
+
+test("a table in a tight item keeps the block after it out of its rows", () => {
+  for (const following of ["after", "| h2 |\n  | --- |\n  | c2 |", "2. ordered", "a\\\n  b\n  ==="]) {
+    const markdown = `* x\n\n  | h |\n  | --- |\n  | c |\n\n  ${following}\n`;
+    const expected = read(markdown);
+    const tight = structuredClone(expected);
+    const tighten = (node: DocumentJSON): void => {
+      if ((node.type === "list_item" || node.type === "bullet_list") && node.attrs) node.attrs.spread = false;
+      for (const child of node.content ?? []) tighten(child);
+    };
+    tighten(tight);
+    const written = write(tight);
+    expect(read(written), JSON.stringify(written)).toEqual(expected);
+  }
+});
+
+test("a link or image destination beginning with an angle bracket keeps the bracket", () => {
+  for (const markdown of ["[c](\\<z)\n", "![a](\\<z)\n", "[c](x<z)\n", "![a](x<z)\n"]) {
+    roundTrip(markdown);
+  }
+});
+
+test("link syntax keeps delimiter marks around vertical tabs at their boundaries", () => {
+  const link = { type: "link", attrs: { href: "https://e.x", title: null } };
+  const plain = (text: string) => ({ type: "text", text });
+  for (const type of ["strong", "emphasis", "strike_through"]) {
+    const mark = { type };
+    for (const content of [
+      [plain("x"), { ...plain("A"), marks: [link] }, { ...plain("Zed\v"), marks: [link, mark] }, { ...plain("B"), marks: [link] }, plain("y")],
+      [plain("x"), { ...plain("A"), marks: [link] }, { ...plain("Zed\v"), marks: [link, mark] }, plain("y")],
+      [plain("x"), { ...plain("\vZed"), marks: [link, mark] }, { ...plain("q"), marks: [mark] }, plain("y")],
+    ] as DocumentJSON[][]) {
+      const tree = { type: "doc", content: [{ type: "paragraph", content }] } as DocumentJSON;
+      const markdown = write(tree);
+      const back = read(markdown);
+      expect(readingOf(back.content?.[0]?.content ?? []), JSON.stringify(markdown)).toEqual(readingOf(content));
+      expect(write(back)).toBe(markdown);
+    }
+  }
+});
+
+test("code span line endings before inline HTML keep their characters inside containers", () => {
+  for (const markdown of [
+    "> A quote with `code\n> <b>\n> across` lines.\n",
+    "- An item with `code\n  </b>\n  across` lines.\n",
+    "> A quote with `code\n> <b> and more\n> across` lines.\n",
+  ]) {
+    const tree = roundTrip(markdown);
+    const paragraph = tree.content?.[0]?.type === "blockquote"
+      ? tree.content?.[0]?.content?.[0]
+      : tree.content?.[0]?.content?.[0]?.content?.[0];
+    expect(paragraph?.content?.[1]?.text).toContain("code\n");
+  }
+});
+
+test("lists in footnotes and quotes keep every list and item's spread", () => {
+  for (const markdown of [
+    "- a\n\n- b\n\n- c\n",
+    "- a\n- b\n\n- c\n",
+    "1. a\n\n2. b\n",
+    "- x\n  - a\n\n  - b\n",
+    ":::callout{#c1 kind=\"note\" title=\"T\"}\n- a\n\n- b\n:::\n",
+    "> - a\n>\n> - b\n",
+    "> :::callout{#c1 kind=\"note\" title=\"T\"}\n> - a\n>\n> - b\n> :::\n",
+    "Text[^f].\n\n[^f]: - a\n\n    - b\n",
+    "> Text[^f].\n>\n> [^f]: - a\n>\n>     - b\n",
+    "> - a\n>   - n\n>\n>\n> - b\n",
+    "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n",
+    "> - a\n>   - b\n>\n>   - c\n> - z\n",
+    "> - [^d]: d\n>\n>\n> - b\n",
+    "> - a\n>   [^d]: d\n>\n> - b\n",
+    "- x\n  - a\n\n  - \n  - b\n\n  - c\n",
+    "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n",
+    // The same count applies after a list before another block, or at its container's end.
+    "> - a\n>   - n\n>\n>\n\nafter\n",
+    "> - a\n>\n>\n> para\n",
+    "> Text[^f].\n>\n> [^f]: - a\n>\n>\n>     para\n",
+    "> - [^d]: d\n>\n>\n> para\n",
+    "> :::callout{#c1 kind=\"note\" title=\"T\"}\n> - a\n>   - n\n>\n>\n> :::\n",
+  ]) {
+    roundTrip(markdown);
+  }
+});
+
+test("a spread item's only block carries the line that spreads it", () => {
+  for (const markdown of [
+    // A typed block the item writes alone, and one holding only an empty paragraph in a tight item.
+    "-\n  :::callout{#c4 kind=\"note\" title=\"T\"}\n  p\n\n  :::\n",
+    "* :::callout{#c15 kind=\"note\" title=\"T\"}\n  :::\n",
+    // A footnote definition the item writes alone opens on the line after its label.
+    "Text[^a].\n\n* [^a]:\n      a\n",
+  ]) {
+    roundTrip(markdown);
+  }
+});
+
+test("ordered list numbers stay within nine digits", () => {
+  const item = (text: string) => ({ type: "list_item", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+  for (const [order, opening] of [[999_999_999, "999999999. a\n999999999. b\n"], [2 ** 40, "1. a\n2. b\n"], [-4, "1. a\n2. b\n"]] as const) {
+    const tree = { type: "doc", content: [{ type: "ordered_list", attrs: { order }, content: [item("a"), item("b")] }] } as DocumentJSON;
+    const markdown = write(tree);
+    expect(markdown).toBe(opening);
+    expect(read(markdown).content?.[0]?.content?.length).toBe(2);
+  }
+});
+
+test("a table cell keeps the whitespace at its edges", () => {
+  roundTrip("| h |\n| --- |\n| &#x20;x&#x20; |\n");
+});
+
+test("an email before a text opening with an address is written bare", () => {
+  for (const markdown of ["a\\_b@c.dd\\.@y.zz\n", "- a\\_b@c.dd\\.@y.zz\n", "> a\\_b@c.dd\\.@y.zz\n"]) {
+    roundTrip(markdown);
+  }
+});

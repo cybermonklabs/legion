@@ -242,12 +242,15 @@ function asWritten(nodes: readonly MarkdownNode[]): { tokens: Token[]; runs: Run
 }
 
 /** The runs of `judged` that fail, each judged with the runs of its character that touch it, which
- *  the readers read as one run: a run with U+000B or U+0085 right inside it (`isRawControl`), and a
- *  run with U+0085 right outside it that the engine cannot open or close there, of a mark whose
- *  leaves another mark shares. The engine opens a run of `*` only before a letter and closes one
- *  only after a letter, a run of `_` beside U+0085 never, and a run of `*` also after a `*`, `_` or
- *  `~` or beside another run (micromark's attention markers). Where the mark overlaps another, its
- *  run left as text could pair with that mark's run and move it, so the run is prevented. */
+ *  the reader reads as one run: a run with U+000B right inside it, whitespace that keeps it from
+ *  opening or closing, and a run with U+0085 right outside it that the reader cannot open or close
+ *  there, of a mark whose leaves another mark shares. U+0085 is neither whitespace nor punctuation
+ *  to the reader, so the run is judged as beside a letter: a run of `*` or `~` fails where the
+ *  character on its other side is not a letter either, and a run of `_` always does. The reader
+ *  opens and closes a run of `*` also after a `*`, `_` or `~` or beside another run (micromark's
+ *  attention markers). Where the mark overlaps another, its run left as text could pair with that
+ *  mark's run and move it, so the run is prevented. U+0085 right inside a run is a letter beside it
+ *  and fails nothing. */
 function failingRuns({ tokens, runs }: { tokens: Token[]; runs: Run[] }): Failure[] {
   const sameRun = (at: number, char: number): boolean =>
     tokens[at]?.kind === "run" && tokens[at].code === char;
@@ -262,7 +265,7 @@ function failingRuns({ tokens, runs }: { tokens: Token[]; runs: Run[] }): Failur
       const after = tokens[to + 1];
       const inside = opening ? after : before;
       const outside = opening ? before : after;
-      if (isRawControl(inside)) {
+      if (inside?.kind === "text" && inside.code === LINE_TABULATION) {
         failures.push({ run, opening });
       } else if (
         outside?.kind === "text" &&
@@ -524,16 +527,23 @@ interface Writing {
   readonly failures: Failure[];
 }
 
-/** The writings of `leaves` with Milkdown's nesting and with the guarded one (`guardedOrder`), the
- *  one with fewer failing runs first, Milkdown's where both have as many. */
-function writingsOf(leaves: readonly Leaf[]): [Writing, Writing] {
-  const [milkdown, guarded] = [milkdownOrder, guardedOrder(leaves)].map((nesting) => {
-    const children = build(leaves, nesting);
-    return { children, failures: failingRuns(asWritten(children)) };
-  });
-  return guarded.failures.length < milkdown.failures.length
-    ? [guarded, milkdown]
-    : [milkdown, guarded];
+/** Writings of `leaves` with Milkdown's nesting, with the guarded one (`guardedOrder`), and with
+ *  links inside the delimiter marks. A link's brackets let a delimiter open before, or close
+ *  after, its words instead of right beside a raw control character. Splitting the link around
+ *  that mark keeps the same link over the same characters. Fewer failing runs comes first;
+ *  Milkdown's order wins a tie, then the guarded order. */
+function writingsOf(leaves: readonly Leaf[]): Writing[] {
+  const guarded = guardedOrder(leaves);
+  const linksInside: Nesting = (leaf, index, open) =>
+    guarded(leaf, index, open).sort(
+      (one, other) => Number(one.node.type === "link") - Number(other.node.type === "link")
+    );
+  return [milkdownOrder, guarded, linksInside]
+    .map((nesting) => {
+      const children = build(leaves, nesting);
+      return { children, failures: failingRuns(asWritten(children)) };
+    })
+    .sort((one, other) => one.failures.length - other.failures.length);
 }
 
 /** `node`, where it is a paragraph, heading or table cell that holds U+000B or U+0085, written with

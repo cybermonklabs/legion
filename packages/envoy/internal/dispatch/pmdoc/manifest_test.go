@@ -16,7 +16,7 @@ import (
 // rendering writes that default. A tree built without the attribute validates and renders the same.
 func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
 	t.Parallel()
-	const want = ":::callout{#callout-1 kind=\"note\" title=\"\"}\nBody.\n:::\n"
+	const want = ":::callout{#callout-1 kind=\"note\" title}\nBody.\n:::\n"
 	tree, err := Parse(":::callout{#callout-1 kind=\"warning\" title=\"Read this\"}\nBody.\n:::\n")
 	if err != nil {
 		t.Fatalf("parse callout: %v", err)

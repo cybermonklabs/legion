@@ -331,12 +331,36 @@ func TestAsWrittenIsTheOldPipelineOnRealSizeDocuments(t *testing.T) {
 	for _, size := range []int{150_000, 660_000} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			doc := writtenRealSizeDoc(t, size)
-			if _, _, err := RenderWithBlockOffsets(doc); err != nil {
+			_, _, err := RenderWithBlockOffsets(doc)
+			// A table row is one line, so a line feed that addWrittenBranches puts in a cell's code
+			// has no Markdown spelling there. Main's write split the row and its stored-document
+			// judgement refused the read-back; the engine refuses the write.
+			if holdsCellCodeLineFeed(doc) {
+				if err == nil || !strings.Contains(err.Error(), "lines for a table") {
+					t.Fatalf("the corpus repeated to %d bytes, with a line feed in a table cell's code, rendered with error %v", size, err)
+				}
+			} else if err != nil {
 				t.Fatalf("the corpus repeated to %d bytes does not render: %v", size, err)
 			}
 			assertWrittenAsOracle(t, fmt.Sprintf("corpus to %d bytes", size), doc)
 		})
 	}
+}
+
+// holdsCellCodeLineFeed reports whether doc has a table cell whose code holds a line feed. Walk
+// stops at the first false, so the visitor returns false only once it has found one.
+func holdsCellCodeLineFeed(doc *Node) bool {
+	found := false
+	Walk(doc, func(node *Node) bool {
+		if node.Type == "table_cell" || node.Type == "table_header" {
+			Walk(node, func(child *Node) bool {
+				found = found || child.Type == "text" && HasMark(child, "inlineCode") && strings.Contains(child.Text, "\n")
+				return !found
+			})
+		}
+		return !found
+	})
+	return found
 }
 
 // asWritten copies only what it writes otherwise: a document it writes as it is is the document
@@ -420,7 +444,7 @@ func TestWrittenMarksDoesNotAliasABareURLsMarks(t *testing.T) {
 	const url = "https://example.com"
 	node := &Node{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url)}}}, {Type: "strong"}}}
 	want := slices.Clone(node.Marks)
-	written := writtenMarks(node, false, false)
+	written := writtenMarks(node)
 	if len(written) != 1 || written[0].Type != "strong" {
 		t.Fatalf("writtenMarks = %v, want the bare URL's link left out", written)
 	}

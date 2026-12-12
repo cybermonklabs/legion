@@ -8,7 +8,6 @@ import (
 	"math"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -97,16 +96,6 @@ func ServerAttributesInMarkdown(name string) []string {
 func typedBlock(name string) (BlockTypeSchema, bool) {
 	typ, ok := active.Load().types[name]
 	return typ, ok
-}
-
-func typedBlockNames() []string {
-	types := active.Load().schema.Types
-	names := make([]string, 0, len(types))
-	for _, typ := range types {
-		names = append(names, typ.Name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 func validateBlockSchema(value BlockSchema) error {
@@ -449,82 +438,6 @@ func minutesAttributeValue(value any) (float64, bool) {
 	return n, true
 }
 
-var minutesAttributePattern = regexp.MustCompile(`^(?:([0-9]+)h)?(?:([0-9]+)m)?$`)
-
-// parseMinutesAttributeValue is the one reader of written minutes: hours, minutes, or both,
-// without signs, spaces, fractions or days. The editor's minutes-attribute.ts uses the same grammar.
-func parseMinutesAttributeValue(name, raw string) (float64, error) {
-	if raw == "" || !minutesAttributePattern.MatchString(raw) {
-		return 0, fmt.Errorf("attribute %q must use whole hours and minutes (45m, 2h or 1h30m)", name)
-	}
-	hours, minutes, hasHours := strings.Cut(raw, "h")
-	if !hasHours {
-		minutes, hours = hours, ""
-	}
-	var total uint64
-	for index, digits := range [2]string{hours, strings.TrimSuffix(minutes, "m")} {
-		if digits == "" {
-			continue
-		}
-		scale := uint64(1)
-		if index == 0 {
-			scale = 60
-		}
-		part, err := strconv.ParseUint(digits, 10, 53)
-		if err != nil || part > (maxWholeMinutes-total)/scale {
-			return 0, fmt.Errorf("attribute %q exceeds the safe whole-minute range", name)
-		}
-		total += part * scale
-	}
-	return float64(total), nil
-}
-
-func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
-	text, ok := raw.(string)
-	if !ok {
-		return nil, fmt.Errorf("must be encoded as a string, got %T", raw)
-	}
-	switch attr.Kind {
-	case BlockAttributeString, BlockAttributeEnum, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk:
-		if err := validateAttributeValue(typeName, name, attr, text); err != nil {
-			return nil, err
-		}
-		return text, nil
-	case BlockAttributeBool:
-		value, err := strconv.ParseBool(text)
-		if err != nil {
-			return nil, fmt.Errorf("must be true or false")
-		}
-		return value, nil
-	case BlockAttributeMinutes:
-		return parseMinutesAttributeValue(name, text)
-	case BlockAttributeStringList:
-		var value []string
-		if err := json.Unmarshal([]byte(text), &value); err != nil {
-			legacy, ok := stringListWrittenWithGoEscapes(text)
-			if !ok {
-				return nil, fmt.Errorf("must be a JSON string array: %w", err)
-			}
-			value = legacy
-		}
-		if err := validateAttributeValue(typeName, name, attr, value); err != nil {
-			return nil, err
-		}
-		return value, nil
-	case BlockAttributeBlockList:
-		pointers, err := ParseBlockPointerValue(text)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrBlockPointer, err)
-		}
-		if err := parentCount(name, pointers); err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrBlockPointer, err)
-		}
-		return pointers, nil
-	default:
-		return nil, fmt.Errorf("has unknown kind %q", attr.Kind)
-	}
-}
-
 // parentCount refuses values, the references the attribute name holds, when name is
 // ParentAttribute and they are more than one: a block has one parent. Its twin is parentProblem in
 // @legion/contracts, which the proof editor calls; both are held to the rows of
@@ -534,28 +447,6 @@ func parentCount(name string, values []string) error {
 		return fmt.Errorf("holds %d references; a block has one parent, so it holds at most one", len(values))
 	}
 	return nil
-}
-
-// stringListWrittenWithGoEscapes reads a `string[]` attribute a version stored before this reader
-// read an attribute as the browser editor reads one: the writer quoted the value with Go's own
-// quoting then, so a list holding a quote was written with a backslash before the quote's
-// character reference, and the backslash is the value's own text to both parsers now, which no
-// JSON array holds. Such a value is read by taking Go's escapes out once, as that writer put them
-// in, so the document still opens and its next write stores the list as the browser editor reads
-// it. Nothing else is read this way: a value that is no JSON array after that is refused.
-func stringListWrittenWithGoEscapes(text string) ([]string, bool) {
-	if !strings.Contains(text, `\`) {
-		return nil, false
-	}
-	unquoted, err := strconv.Unquote(`"` + strings.ReplaceAll(text, `"`, `\"`) + `"`)
-	if err != nil {
-		return nil, false
-	}
-	var value []string
-	if err := json.Unmarshal([]byte(unquoted), &value); err != nil {
-		return nil, false
-	}
-	return value, true
 }
 
 func defaultAttributes(typ BlockTypeSchema) BlockValues {
@@ -668,56 +559,34 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeV
 	return values, nil
 }
 
-// renderTypedAttributes writes a typed block's directive attributes in the order its type
-// declares them (schema/blocks.json), which is the order every reader of the markdown sees. It
-// answers the values it wrote beside the line, so the one caller that wants them both - a
-// version write, which lists every typed block's attributes beside the markdown it renders -
-// encodes each value once rather than walking the tree again for them.
-func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []model.BlockAttributeValue, error) {
-	id := n.ID()
-	if id == "" {
-		return "", nil, fmt.Errorf("%w: typed block %q is missing blockId", ErrSchema, n.Type)
-	}
-	values, err := typedAttributeValues(n, typ)
-	if err != nil {
-		return "", nil, err
-	}
-	parts := make([]string, 0, len(values)+1)
-	parts = append(parts, TypedBlockIDAttribute(id))
-	for _, value := range values {
-		parts = append(parts, formatDirectiveAttribute(value.Name, value.Value))
-	}
-	return strings.Join(parts, " "), values, nil
-}
-
 // RenderTypedDirectiveAttributes writes an opener's raw attributes (ParseTypedDirectiveOpen)
-// without supplying defaults. Known names are written in manifest order and other names follow
-// in sorted order. The result goes between the opener's braces.
+// without supplying defaults, as the editor's serializer writes them on a typed block's opening
+// line. The id comes first, known names follow in manifest order and other names in sorted order.
+// The result goes between the opener's braces. An engine failure panics, since this string-only
+// interface cannot return the error and must not return a malformed opener instead.
 func RenderTypedDirectiveAttributes(blockType string, attrs BlockValues) string {
-	parts := make([]string, 0, len(attrs))
+	written := make([]writtenAttribute, 0, len(attrs))
 	if id, _ := attrs[BlockIDAttr].(string); id != "" {
-		parts = append(parts, TypedBlockIDAttribute(id))
+		written = append(written, writtenAttribute{Name: "id", Value: id})
 	}
 	typ, _ := typedBlock(blockType)
 	for _, attribute := range typ.Attributes {
 		if value, ok := attrs[attribute.Name].(string); ok {
-			parts = append(parts, formatDirectiveAttribute(attribute.Name, value))
+			written = append(written, writtenAttribute{Name: attribute.Name, Value: value})
 		}
 	}
-	if len(parts) != len(attrs) {
-		for _, name := range slices.Sorted(maps.Keys(attrs)) {
-			if name != BlockIDAttr && !typ.Attributes.Has(name) {
-				if value, ok := attrs[name].(string); ok {
-					parts = append(parts, formatDirectiveAttribute(name, value))
-				}
+	for _, name := range slices.Sorted(maps.Keys(attrs)) {
+		if name != BlockIDAttr && !typ.Attributes.Has(name) {
+			if value, ok := attrs[name].(string); ok {
+				written = append(written, writtenAttribute{Name: name, Value: value})
 			}
 		}
 	}
-	return strings.Join(parts, " ")
-}
-
-func formatDirectiveAttribute(name, value string) string {
-	return name + `="` + escapeDirectiveAttribute(value) + `"`
+	interior, err := engineWriteAttributes(blockType, written)
+	if err != nil {
+		panic(err)
+	}
+	return interior
 }
 
 // encodeTypedAttribute is the text one attribute value is written as, before escaping and
@@ -767,21 +636,6 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 	default:
 		return "", fmt.Errorf("%w: typed block %q attribute %q has unknown kind %q", ErrSchema, blockType, name, definition.Kind)
 	}
-}
-
-// escapeDirectiveAttribute writes a value's characters as the browser editor's parser reads them
-// back: that parser ends a quoted value at the first quote and decodes character references alone
-// (micromark-extension-directive), so the characters that would end the value or decode are
-// written as references and every other character, a backslash among them, is written as it is. A
-// line ending is written as a reference too, since the attributes stand on the block's one
-// opening line.
-func escapeDirectiveAttribute(value string) string {
-	value = strings.ReplaceAll(value, "&", "&amp;")
-	value = strings.ReplaceAll(value, "\"", "&#x22;")
-	value = strings.ReplaceAll(value, "<", "&lt;")
-	value = strings.ReplaceAll(value, ">", "&gt;")
-	value = strings.ReplaceAll(value, "\n", "&#xA;")
-	return strings.ReplaceAll(value, "\r", "&#xD;")
 }
 
 func stringSlice(value any) ([]string, bool) {

@@ -145,11 +145,11 @@ func readBack(doc *Node, spanCells int) (*Node, error) {
 // readBackWritten is readBack with the markdown it read back, so a caller that stores that
 // markdown shares this reading of it.
 func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
-	r, err := render(doc, spanCells)
+	markdown, _, err := renderMarkdown(doc, spanCells)
 	if err != nil {
 		return WrittenReadBack{}, err
 	}
-	return readStored(doc, r.b.String())
+	return readStored(doc, markdown)
 }
 
 // readStored reads the exact text a write stores, using the stored-markdown parser.
@@ -228,14 +228,14 @@ func refusedMisread(refused error) misread {
 // error. It answers the read-back it judged as well, which is the zero value where it made none,
 // so a write that stores that rendering shares the one parse of it (WrittenReadBack).
 func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := render(doc, maxSpanCells)
+	markdown, _, err := renderMarkdown(doc, maxSpanCells)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String())
+	reading, refused, err := storedMisread(doc, markdown)
 	return reading.read, reading.misread(), refused, err
 }
 
@@ -381,10 +381,22 @@ func selfDifference(want, got *Node, ignore skip) ownDifference {
 	}
 	own := ownDifference{}
 	own.attribute, own.attributeKey = attributeReason(want, got, ignore)
-	if isTextblock(want.Type) && !ignore.text && !inlineEqual(want.Children, got.Children) {
-		wanted, read := TextContent(want), TextContent(got)
-		own.text = fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), read, wanted)
-		own.textDiffers = differingSpan(wanted, read)
+	// The serializer keeps each touching mark's own marker, which want (asWritten) merges away; the
+	// read-back's runs that differ only in a marker merge the same way before they are compared.
+	if isTextblock(want.Type) && !ignore.text {
+		read := writtenTree(got, false, true).Children
+		if !inlineEqual(want.Children, read) {
+			wanted, readText := TextContent(want), TextContent(got)
+			if wanted != readText {
+				own.text = fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), readText, wanted)
+				own.textDiffers = differingSpan(wanted, readText)
+			} else {
+				// The text reads back as it is, so the sentence names what differs instead: a
+				// quote of the same text on both sides tells its reader nothing to act on.
+				own.textDiffers = inlineDifference(want.Children, read)
+				own.text = fmt.Sprintf("%s reads back with %s", blockName(want.Type), own.textDiffers)
+			}
+		}
 	}
 	return own
 }
@@ -400,6 +412,58 @@ func differingSpan(wanted, read string) string {
 		suffix++
 	}
 	return fmt.Sprintf("%q as %q", string(w[prefix:len(w)-suffix]), string(r[prefix:len(r)-suffix]))
+}
+
+// inlineDifference names the first inline node of want that got holds otherwise, for a textblock
+// whose text reads back as it is: a node of another kind, an attribute with another value, other
+// text, or other marks.
+func inlineDifference(want, got []*Node) string {
+	for index := range max(len(want), len(got)) {
+		switch {
+		case index >= len(want):
+			return fmt.Sprintf("a %s after its content", got[index].Type)
+		case index >= len(got):
+			return fmt.Sprintf("no %s where it holds one", want[index].Type)
+		}
+		w, g := want[index], got[index]
+		if w.Type != g.Type {
+			return fmt.Sprintf("a %s where it holds a %s", g.Type, w.Type)
+		}
+		if key, wanted, read, differs := attributeDifference(w, g, skip{}); differs {
+			return fmt.Sprintf("%s %s %q, not %q", w.Type, key, fmt.Sprint(orNone(read)), fmt.Sprint(orNone(wanted)))
+		}
+		if w.Text != g.Text {
+			return fmt.Sprintf("%s %q, not %q", w.Type, g.Text, w.Text)
+		}
+		if !sameWrittenMarks(sortedMarks(w.Marks), sortedMarks(g.Marks)) {
+			return fmt.Sprintf("%q under the marks %s, not %s", w.Text, markNames(g.Marks), markNames(w.Marks))
+		}
+		if !inlineEqual(w.Children, g.Children) {
+			return inlineDifference(w.Children, g.Children)
+		}
+	}
+	return "other inline content"
+}
+
+// markNames is marks as a reason names them: each mark's type with the attributes its markdown
+// writes, a strong or emphasis marker left out as the comparison leaves it out (sameWrittenMarks),
+// and "none" for no mark.
+func markNames(marks []Mark) string {
+	if len(marks) == 0 {
+		return "none"
+	}
+	names := make([]string, len(marks))
+	for index, mark := range sortedMarks(marks) {
+		attrs := mark.Attrs.asMap(mark.Type, false)
+		if mark.Type == "strong" || mark.Type == "emphasis" {
+			delete(attrs, "marker")
+		}
+		names[index] = mark.Type
+		if len(attrs) > 0 {
+			names[index] += fmt.Sprint(attrs)
+		}
+	}
+	return strings.Join(names, " and ")
 }
 
 // AgreeWithReadBack is doc with its document-level blocks first to last, which a write changed,

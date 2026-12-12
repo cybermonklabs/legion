@@ -1044,7 +1044,7 @@
      ]
     }
    },
-   "answer": "{\"markdown\":\"::::callout{#callout-nested-1 kind=\\\"note\\\" title=\\\"Outer\\\"}\\nOuter text.\\n\\n:::callout{#callout-nested-2 kind=\\\"warning\\\" title=\\\"Inner\\\"}\\nInner text.\\n:::\\n::::\\n\\n:::callout{#callout-nested-3 kind=\\\"note\\\" title=\\\"Code\\\"}\\n```text\\na\\n:::\\nb\\n```\\n:::\\n\\nAfter.\\n\\nA callout whose opening line is indented, holding code:\\n\\n:::callout{#ind kind=\\\"note\\\" title=\\\"T\\\"}\\n```\\nb\\n```\\n:::\\n\\nAnd one holding a callout its closing line, indented past the outer opener's column, closes:\\n\\n::::callout{#ino kind=\\\"note\\\" title=\\\"T\\\"}\\n:::callout{#inn kind=\\\"note\\\" title=\\\"T\\\"}\\na\\n:::\\n::::\\n\",\"blocks\":[{\"path\":[0],\"from\":0,\"to\":149},{\"path\":[0,0],\"from\":57,\"to\":68},{\"path\":[0,1],\"from\":70,\"to\":144},{\"path\":[0,1,0],\"from\":129,\"to\":140},{\"path\":[1],\"from\":151,\"to\":229},{\"path\":[1,0],\"from\":206,\"to\":225},{\"path\":[2],\"from\":231,\"to\":237},{\"path\":[3],\"from\":239,\"to\":294},{\"path\":[4],\"from\":296,\"to\":348},{\"path\":[4,0],\"from\":335,\"to\":344},{\"path\":[5],\"from\":350,\"to\":442},{\"path\":[6],\"from\":444,\"to\":533},{\"path\":[6,0],\"from\":484,\"to\":528},{\"path\":[6,0,0],\"from\":523,\"to\":524}]}"
+   "answer": "{\"markdown\":\"::::callout{#callout-nested-1 kind=\\\"note\\\" title=\\\"Outer\\\"}\\nOuter text.\\n\\n:::callout{#callout-nested-2 kind=\\\"warning\\\" title=\\\"Inner\\\"}\\nInner text.\\n:::\\n::::\\n\\n:::callout{#callout-nested-3 kind=\\\"note\\\" title=\\\"Code\\\"}\\n```text\\na\\n:::\\nb\\n```\\n:::\\n\\nAfter.\\n\\nA callout whose opening line is indented, holding code:\\n\\n:::callout{#ind kind=\\\"note\\\" title=\\\"T\\\"}\\n```\\nb\\n```\\n:::\\n\\nAnd one holding a callout its closing line, indented past the outer opener's column, closes:\\n\\n::::callout{#ino kind=\\\"note\\\" title=\\\"T\\\"}\\n:::callout{#inn kind=\\\"note\\\" title=\\\"T\\\"}\\na\\n:::\\n::::\\n\",\"blocks\":[{\"path\":[0],\"from\":0,\"to\":149,\"attributes\":[{\"name\":\"id\",\"value\":\"callout-nested-1\"},{\"name\":\"kind\",\"value\":\"note\"},{\"name\":\"title\",\"value\":\"Outer\"}]},{\"path\":[0,0],\"from\":57,\"to\":68},{\"path\":[0,1],\"from\":70,\"to\":144,\"attributes\":[{\"name\":\"id\",\"value\":\"callout-nested-2\"},{\"name\":\"kind\",\"value\":\"warning\"},{\"name\":\"title\",\"value\":\"Inner\"}]},{\"path\":[0,1,0],\"from\":129,\"to\":140},{\"path\":[1],\"from\":151,\"to\":229,\"attributes\":[{\"name\":\"id\",\"value\":\"callout-nested-3\"},{\"name\":\"kind\",\"value\":\"note\"},{\"name\":\"title\",\"value\":\"Code\"}]},{\"path\":[1,0],\"from\":206,\"to\":225},{\"path\":[2],\"from\":231,\"to\":237},{\"path\":[3],\"from\":239,\"to\":294},{\"path\":[4],\"from\":296,\"to\":348,\"attributes\":[{\"name\":\"id\",\"value\":\"ind\"},{\"name\":\"kind\",\"value\":\"note\"},{\"name\":\"title\",\"value\":\"T\"}]},{\"path\":[4,0],\"from\":335,\"to\":344},{\"path\":[5],\"from\":350,\"to\":442},{\"path\":[6],\"from\":444,\"to\":533,\"attributes\":[{\"name\":\"id\",\"value\":\"ino\"},{\"name\":\"kind\",\"value\":\"note\"},{\"name\":\"title\",\"value\":\"T\"}]},{\"path\":[6,0],\"from\":484,\"to\":528,\"attributes\":[{\"name\":\"id\",\"value\":\"inn\"},{\"name\":\"kind\",\"value\":\"note\"},{\"name\":\"title\",\"value\":\"T\"}]},{\"path\":[6,0,0],\"from\":523,\"to\":524}]}"
   },
   {
    "request": {
@@ -1981,6 +1981,40 @@
     }
    },
    "answer": "{\"doc\":{\"type\":\"doc\",\"content\":[{\"type\":\"table\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"left\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Left\"}]}]},{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"center\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Center\"}]}]},{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"right\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Right\"}]}]}]},{\"type\":\"table_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"left\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"marks\":[{\"type\":\"strong\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"a\"}]}]},{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"center\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"marks\":[{\"type\":\"emphasis\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"b\"}]}]},{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"right\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"marks\":[{\"type\":\"inlineCode\"}],\"text\":\"c\"}]}]}]}]},{\"type\":\"table\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Plain\"}]}]},{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Also plain\"}]}]}]},{\"type\":\"table_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"1\"}]}]},{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"2\"}]}]}]}]}]},\"blocks\":[{\"path\":[0],\"from\":0,\"to\":72},{\"path\":[0,0],\"from\":0,\"to\":25},{\"path\":[0,0,0],\"from\":0,\"to\":7},{\"path\":[0,0,1],\"from\":7,\"to\":16},{\"path\":[0,0,2],\"from\":16,\"to\":25},{\"path\":[0,1],\"from\":51,\"to\":72},{\"path\":[0,1,0],\"from\":51,\"to\":59},{\"path\":[0,1,1],\"from\":59,\"to\":65},{\"path\":[0,1,2],\"from\":65,\"to\":72},{\"path\":[1],\"from\":74,\"to\":118},{\"path\":[1,0],\"from\":74,\"to\":96},{\"path\":[1,0,0],\"from\":74,\"to\":82},{\"path\":[1,0,1],\"from\":82,\"to\":96},{\"path\":[1,1],\"from\":109,\"to\":118},{\"path\":[1,1,0],\"from\":109,\"to\":113},{\"path\":[1,1,1],\"from\":113,\"to\":118}]}"
+  },
+  {
+   "request": {
+    "op": "writeAttributes",
+    "name": "ask",
+    "attributes": [
+     {
+      "name": "id",
+      "value": "q1"
+     },
+     {
+      "name": "title",
+      "value": "a\"b}\nc"
+     },
+     {
+      "name": "unknown",
+      "value": "kept"
+     }
+    ]
+   },
+   "answer": "{\"attributes\":\"#q1 title=\\\"a&#x22;b}&#xA;c\\\" unknown=\\\"kept\\\"\"}"
+  },
+  {
+   "request": {
+    "op": "writeAttributes",
+    "name": "ask",
+    "attributes": [
+     {
+      "name": "id",
+      "value": "a b"
+     }
+    ]
+   },
+   "answer": "{\"attributes\":\"id=\\\"a b\\\"\"}"
   },
   {
    "request": {

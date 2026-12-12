@@ -72,10 +72,11 @@ func TestAnEmailAutolinkIsAMailLinkInGoAndTheEngine(t *testing.T) {
 		if len(addresses) == 0 {
 			t.Errorf("%q: Go reads no link: %s", markdown, inlineSummaries(doc))
 		}
-		// The label carries the address's other marks, so the rendering is checked for the
-		// destination; the reading back below checks the label.
+		// The writer writes an address as an email autolink, `<address>`, where its label is the
+		// address alone, and as an explicit link to its mailto: URL where the label carries other
+		// marks; the reading back below checks the label.
 		for _, address := range addresses {
-			if want := "](mailto:" + address + ")"; !strings.Contains(rendering, want) {
+			if !strings.Contains(rendering, "<"+address+">") && !strings.Contains(rendering, "](mailto:"+address+")") {
 				t.Errorf("%q: Render = %q, which does not link to %q", markdown, rendering, "mailto:"+address)
 			}
 		}

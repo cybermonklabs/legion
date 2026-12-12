@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -24,11 +23,9 @@ var updateGoldens = flag.Bool("update", false, "rewrite testdata/hard-break-befo
 // and its engine to.
 var hardBreakGridPath = filepath.Join("testdata", "hard-break-before-html-grid.json")
 
-// goldmarkBlockTags is goldmark's list of block-level names, allowedBlockTags in
-// parser/html_block.go of github.com/yuin/goldmark goldmarkBlockTagsVersion, on which its block
-// parser, which Go's reader keeps, opens a block of HTML of kind 6. goldmark does not export the
-// list, so the grid's test fails while the test binary links another version of goldmark
-// (goldmarkLinked).
+// goldmarkBlockTags is the grid's list of block-level names: the names goldmark v1.8.6 opened a
+// block of HTML of kind 6 on (allowedBlockTags in its parser/html_block.go), which the grid's rows
+// were made from and still hold.
 var goldmarkBlockTags = []string{
 	"address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center",
 	"col", "colgroup", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption",
@@ -36,30 +33,6 @@ var goldmarkBlockTags = []string{
 	"header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem", "meta",
 	"nav", "noframes", "ol", "optgroup", "option", "p", "param", "search", "section", "summary",
 	"table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul",
-}
-
-// goldmarkBlockTagsVersion is the version of goldmark that goldmarkBlockTags is copied from.
-const goldmarkBlockTagsVersion = "v1.8.6"
-
-// goldmarkLinked is the module of goldmark the test binary links, as its build information records
-// it: the version alone, or the path and version of a replacement.
-func goldmarkLinked(t *testing.T) string {
-	t.Helper()
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		t.Fatal("the test binary holds no build information, so the version of goldmark it links is unknown")
-	}
-	for _, dependency := range info.Deps {
-		if dependency.Path != "github.com/yuin/goldmark" {
-			continue
-		}
-		if replacement := dependency.Replace; replacement != nil {
-			return fmt.Sprintf("%s %s (replacing %s)", replacement.Path, replacement.Version, dependency.Version)
-		}
-		return dependency.Version
-	}
-	t.Fatal("the test binary's build information lists no github.com/yuin/goldmark")
-	return ""
 }
 
 // hardBreakGridContainers are where the grid's paragraph stands: its name, what Go writes before
@@ -512,9 +485,6 @@ func hardBreakGridHTMLs(values []string, usual func(index int) string) any {
 // -update writes it, and the test fails where it differs from what it computes.
 func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *testing.T) {
 	t.Parallel()
-	if linked := goldmarkLinked(t); linked != goldmarkBlockTagsVersion {
-		t.Fatalf("the test binary links goldmark %s, and goldmarkBlockTags is allowedBlockTags of goldmark %s: copy the list again from parser/html_block.go of the goldmark it links, and set goldmarkBlockTagsVersion to that version", linked, goldmarkBlockTagsVersion)
-	}
 	bases := make([]*Node, len(hardBreakGridContainers))
 	var grid hardBreakGrid
 	var html, hardBreak *Node

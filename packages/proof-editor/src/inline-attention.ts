@@ -48,10 +48,11 @@
  * Where the character inside a run is one, the run cannot open or close there whatever stands
  * outside, so neither side is written as a reference.
  *
- * Milkdown's strong and emphasis marks hold the marker they were typed or read with, `*` or `_`,
- * and `@milkdown/core`'s handlers write each mark with its own. Both writers' handlers here do too
- * (`heldMarker`), so touching marks of one kind held with different markers are written
- * `__Zed__**More**`, which reads back, where one marker for both would write `**Zed****More**`.
+ * A strong or emphasis is normally written with `*`, including one held with `_`, since the
+ * reader does not keep that attribute. `_` is kept where the junction or nesting rules need it,
+ * or the mark's only text is delimiter characters. Touching marks of one type over plain text are
+ * one written mark (`mergeWordMarks`), so they write `**ZedMore**`, not four joined closing and
+ * opening markers, which the reader would take as text.
  *
  * Two runs of `*` that touch, the closing run of one strong or emphasis and the opening run of the
  * next, are one run to the readers, as in `**Zed***More*`, and that one run must close the first
@@ -1111,21 +1112,68 @@ function heldMarker(option: "strong" | "emphasis"): Handle {
 /** The marker each strong and emphasis mark holds (`heldMarker`). */
 const HELD_MARKER = { strong: heldMarker("strong"), emphasis: heldMarker("emphasis") };
 
-/** The marker a strong or emphasis mark is written with, for the writer option of that name,
- *  before its handler's rules for a mark written with `_`: the one it holds (`heldMarker`), save
- *  `_` for one held with `*` whose run would otherwise join a neighbour's where the reference the
- *  joined run needs would keep a run beside U+0085 from forming (`underscoreForJoin`). */
+/** A BMP letter-like character to both classifications, not the raw controls whose runs have
+ *  their own rules. Symbols outside the BMP keep those junction rules too. */
+function wordJunction(code: number): boolean {
+  return code <= 0xffff && code !== 0x85 &&
+    engineKind(code) === "other" && goldmarkKind(code) === "other";
+}
+
+/** Whether a sibling run holds a control whose delimiters have a separate repair. */
+function holdsRawControl(node: Phrasing): boolean {
+  return node.type === "text" ? /[\v\u0085]/.test(node.value) :
+    "children" in node && (node.children as Phrasing[]).some(holdsRawControl);
+}
+
+/** Whether `_` is still an input to the delimiter rules: a delimiter-only mark, a nested mark,
+ *  or a touching mark at a junction other than two letters. */
+function needsHeldUnderscore(node: StrongOrEmphasis, parent: Parent, index: number): boolean {
+  if (parent.children.some(holdsRawControl)) return true;
+  if (isStrongOrEmphasis(parent as Phrasing) || node.children.some(isStrongOrEmphasis)) return true;
+  if (node.children.every((child) => child.type === "text") &&
+      /^[*_~\\`]+$/.test(node.children.map((child) => (child as TextNode).value).join(""))) return true;
+  return (["start", "end"] as const).some((edge) => {
+    const other = parent.children[index + (edge === "start" ? -1 : 1)];
+    if (!isStrongOrEmphasis(other)) return false;
+    const left = underscoreEdge(edge === "start" ? other : node, "end");
+    const right = underscoreEdge(edge === "start" ? node : other, "start");
+    return !wordJunction(left) || !wordJunction(right);
+  });
+}
+
+/** Touching same-type marks over plain text are one mark to the reader, whatever their stored
+ *  markers and junction. Merge those mdast siblings before their handlers run, so their closing
+ *  and opening runs never join into literal markers. Raw-control textblocks keep their nesting
+ *  repair unchanged. */
+export function mergeWordMarks(children: readonly Phrasing[]): Phrasing[] {
+  if (children.some(holdsRawControl)) return children as Phrasing[];
+  const plain = (node: Phrasing | undefined): node is StrongOrEmphasis =>
+    isStrongOrEmphasis(node) && node.children.every((child) => child.type === "text");
+  const out: Phrasing[] = [];
+  for (const node of children) {
+    const prior = out.at(-1);
+    if (plain(prior) && plain(node) && prior.type === node.type) {
+      out[out.length - 1] = { ...prior, children: [...prior.children, ...node.children] };
+    } else {
+      out.push(node);
+    }
+  }
+  return out;
+}
+
+/** The marker a strong or emphasis is written with before its handler's rules for `_`: normally
+ *  `*`, even where held with `_`; `_` where a junction or nesting needs the held marker, where
+ *  a mark holds only delimiter characters, or where the joined run's reference would strand a
+ *  run beside U+0085 (`underscoreForJoin`). */
 function writtenMarker(option: "strong" | "emphasis"): Handle {
   const held = heldMarker(option);
   return (node, parent, state, info) => {
     const marker = held(node, parent, state, info);
-    return marker === "*" &&
-      parent !== undefined &&
-      isStrongOrEmphasis(node) &&
-      (isolatesAsIsRun(node, parent, indexIn(parent, node, state), state, info) ||
-        underscoreForJoin(node, parent, state, info))
-      ? "_"
-      : marker;
+    if (parent === undefined || !isStrongOrEmphasis(node)) return "*";
+    const index = indexIn(parent, node, state);
+    if (isolatesAsIsRun(node, parent, index, state, info) ||
+        underscoreForJoin(node, parent, state, info)) return "_";
+    return marker === "_" && needsHeldUnderscore(node, parent, index) ? "_" : "*";
   };
 }
 
@@ -1161,10 +1209,14 @@ function asksForCharacterBefore(
 }
 
 /**
- * mdast-util-to-markdown's text handler, with three additions. The engine drops a byte-order mark
+ * mdast-util-to-markdown's text handler, with four additions. The engine drops a byte-order mark
  * that opens its input (micromark's preprocessing), which goldmark keeps, so one that opens the
  * document, the first text of its first line, is written as a reference, which both read as the
- * character. It writes the first or last character a mark's handler names as a reference
+ * character. A space or tab that opens or ends a table cell's words is written as a reference: the
+ * reader trims the whitespace at a cell's edges, and the writer pads cells with spaces of its own.
+ * A cell's words are its paragraph's, which the cell's handler writes inside `tableCell`
+ * (`inCellWords`).
+ * It writes the first or last character a mark's handler names as a reference
  * (`referencedEdges`). And where the text ends in a backslash that no other backslash escapes and a
  * character other than ASCII punctuation, which the strong, emphasis or strikethrough after it
  * asks for as a reference, it writes that backslash as `\\`: the phrasing writes the reference in
@@ -1175,6 +1227,12 @@ function text(node: TextNode, parent: Parent | undefined, state: State, info: In
   const index = parent === undefined ? -1 : indexIn(parent, node, state);
   if (value.startsWith("\uFEFF") && index === 0 && info.now.line === 1 && info.now.column === 1) {
     value = withReference(value, 0, 0xfeff);
+  }
+  if (inCellWords(parent, state)) {
+    if (index === 0 && /^[\t ]/.test(value)) value = withReference(value, 0, value.charCodeAt(0));
+    if (index === parent.children.length - 1 && /[\t ]$/.test(value)) {
+      value = withReferenceAtEnd(value, value.charCodeAt(value.length - 1));
+    }
   }
   const first = firstCodePoint(node.value);
   if (referencedEdges.start.has(node) && value.codePointAt(0) === first) {
@@ -1199,6 +1257,14 @@ function text(node: TextNode, parent: Parent | undefined, state: State, info: In
     asksForCharacterBefore(next, parent, state, info, value.slice(-1))
     ? `${value.slice(0, at)}\\${value.slice(at)}`
     : value;
+}
+
+/** Whether `parent` holds a table cell's words: the cell itself, or the paragraph the editor's
+ *  table cell holds, which mdast-util-gfm-table's cell handler writes right inside `tableCell`. */
+function inCellWords(parent: Parent | undefined, state: State): parent is Parent {
+  if (parent?.type === "tableCell") return true;
+  const stack = state.stack;
+  return parent?.type === "paragraph" && stack.at(-2) === "paragraph" && stack.at(-4) === "tableCell";
 }
 
 /**

@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/yuin/goldmark/util"
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 )
 
 // The mark vocabulary the reader and the writer share: which marks a text is written under, in
@@ -279,42 +279,30 @@ func BlocksOver(removed Range) Written {
 }
 
 // WrittenBy is the text inline, the inline nodes a replace writes over a quote's match in the
-// textblock, as KeptOnSpace weighs it (Written): the marks the renderer writes its first node and
-// its last one under (TextblockAt.writtenMarks), and Empty where inline holds no node. A node that
-// is not text, an image or a hard break, is written under no mark, so the delimiters of a span
-// beside it close before it; and a link written as its own text, which the renderer writes as that
-// text alone, opens no delimiter of its own.
+// textblock, as KeptOnSpace weighs it (Written): the marks the serializer writes its first node and
+// its last one under (writtenMarks), and Empty where inline holds no node. A node that is not text,
+// an image or a hard break, is written under no mark, so the delimiters of a span beside it close
+// before it; and a link the serializer writes as an autolink opens no delimiter of its own.
 func (at TextblockAt) WrittenBy(inline []*Node) Written {
 	if len(inline) == 0 {
 		return Written{Empty: true}
 	}
-	return Written{First: at.writtenMarks(inline[0]), Last: at.writtenMarks(inline[len(inline)-1])}
+	return Written{First: writtenMarks(inline[0]), Last: writtenMarks(inline[len(inline)-1])}
 }
 
-// writtenMarks is the marks the renderer writes node under in the textblock (writtenMarks), in the
-// order it writes them: with the pipes of a table cell escaped as the renderer escapes them there,
-// and a www link written bare, as its first spelling writes one after a space.
-func (at TextblockAt) writtenMarks(node *Node) []Mark {
-	cell := len(at.Ancestors) > 0 && (at.Ancestors[0].Type == "table_cell" || at.Ancestors[0].Type == "table_header")
-	return writtenMarks(node, cell, true)
-}
-
-// joinsSpan reports whether a written character the renderer writes under written joins a part of
-// mark's span beside it whose edge run the renderer writes under kept (TextblockAt.writtenMarks),
-// so the renderer writes the two inside one run of mark's delimiters: written carries mark, and the
-// marks the renderer writes outside mark (renderMarkRank) are the same over both. A mark outside
-// mark that one of them carries and the other does not is opened or closed between them, and the
-// renderer closes mark first, at the part's space, as it does beside a character without mark. It
-// writes a link outside bold and italic, and bold outside italic, so `[**X**](…)` over `said` in
-// `**Sami said bold**` is written `**Sami&#32;**[**X**](…)`, `***that***` over `this` in
-// `*keep this text*` is written `*keep&#32;****that****&#32;text*`, and `**X**` over `said` in
-// `[**Sami said bold**](…)` is written `[**Sami&#32;**](…)**X**`.
+// joinsSpan reports whether a written character the serializer writes under written joins a part
+// of mark's span beside it whose edge run it writes under kept (writtenMarks), so the two stand
+// inside one run of mark's delimiters: written carries mark, and the marks written outside mark
+// (renderMarkRank) are the same over both. A mark outside mark that one of them carries and the
+// other does not is opened or closed between them, and mark is closed first, at the part's space,
+// as it is beside a character without mark: a link stands outside bold and italic, and bold outside
+// italic, so `[**X**](…)` over `said` in `**Sami said bold**` closes the bold span after `Sami `.
 func joinsSpan(mark Mark, written, kept []Mark) bool {
 	rank := renderMarkRank(mark.Type)
 	return containsSameMark(written, mark) && carriesOutside(kept, written, rank) && carriesOutside(written, kept, rank)
 }
 
-// carriesOutside reports whether to carries each mark of from that the renderer writes outside a
+// carriesOutside reports whether to carries each mark of from that the serializer writes outside a
 // mark of rank (renderMarkRank).
 func carriesOutside(to, from []Mark, rank int) bool {
 	for _, mark := range from {
@@ -677,7 +665,7 @@ func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range, written Written) []s
 	if span.From < r.From && r.From < span.To {
 		if runs, err := inlineRange(at.Node, at.Content.From-1, span.From, r.From); err == nil && len(runs) > 0 {
 			text := TextContent(&Node{Type: "paragraph", Children: runs})
-			if edge, _ := utf8.DecodeLastRuneInString(text); unicode.IsSpace(edge) && !joinsSpan(mark, written.First, at.writtenMarks(runs[len(runs)-1])) {
+			if edge, _ := utf8.DecodeLastRuneInString(text); unicode.IsSpace(edge) && !joinsSpan(mark, written.First, writtenMarks(runs[len(runs)-1])) {
 				kept = append(kept, text)
 			}
 		}
@@ -685,7 +673,7 @@ func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range, written Written) []s
 	if span.From < r.To && r.To < span.To {
 		if runs, err := inlineRange(at.Node, at.Content.From-1, r.To, span.To); err == nil && len(runs) > 0 {
 			text := TextContent(&Node{Type: "paragraph", Children: runs})
-			if edge, _ := utf8.DecodeRuneInString(text); unicode.IsSpace(edge) && !joinsSpan(mark, written.Last, at.writtenMarks(runs[0])) {
+			if edge, _ := utf8.DecodeRuneInString(text); unicode.IsSpace(edge) && !joinsSpan(mark, written.Last, writtenMarks(runs[0])) {
 				kept = append(kept, text)
 			}
 		}
@@ -748,10 +736,9 @@ func (at TextblockAt) SpaceBeside(r Range, space string) (Range, error) {
 }
 
 // writtenAsItsText reports whether a link mark over runs is written as its own text: the runs'
-// text is an address, and the link goes there under no title, as the readers link that text on its
-// own (autolinkText) - a bare URL or an autolink, a scheme and what follows it, which goes to its
-// text; a www link, which goes to `http://` and its text; and an email address, which goes to its
-// mailto: URL. Such a link has no markup but that text, which shows where it goes.
+// text is an address the reader links on its own to where the link goes, under no title - a URL, a
+// www address or an email address. Such a link has no markup but that text, which shows where it
+// goes. The editor's reader decides it: the text, read alone, is that one link over all of it.
 func writtenAsItsText(mark Mark, runs []*Node) bool {
 	if mark.Type != "link" {
 		return false
@@ -770,26 +757,20 @@ func writtenAsItsText(mark Mark, runs []*Node) bool {
 	if text == "" {
 		return false
 	}
-	href := link.Href.Value()
-	if href == text {
-		return util.FindURLIndex([]byte(text)) == len(text)
+	read, _, err := engineRead(text, mdengine.ReadPolicy{SoftBreaks: mdengine.SoftBreaksSpace, RawHTML: mdengine.RawHTMLRefuse, TypedBlocks: mdengine.TypedBlocksNone}, false)
+	if err != nil || len(read.Children) != 1 || len(read.Children[0].Children) != 1 {
+		return false
 	}
-	if address, ok := strings.CutPrefix(href, "http://"); ok && address == text {
-		return len(text) > len("www.") && strings.EqualFold(text[:len("www.")], "www.")
+	linked := read.Children[0].Children[0]
+	if linked.Type != "text" || linked.Text != text || len(linked.Marks) != 1 || linked.Marks[0].Type != "link" {
+		return false
 	}
-	if address, ok := strings.CutPrefix(href, "mailto:"); ok && address == text {
-		// An email autolink's address, `<ada@example.com>`, or one the text links on its own.
-		if util.FindEmailIndex([]byte(text)) == len(text) {
-			return true
-		}
-		found := findEmails(nil, text, 0, len(text))
-		return len(found) == 1 && found[0].start == 0 && found[0].end == len(text)
-	}
-	return false
+	readLink, _ := linked.Marks[0].Attrs.Core.(LinkAttrs)
+	return readLink.Href.Value() == link.Href.Value() && readLink.Title.Value() == ""
 }
 
 // lineMarkdown is paragraph written at a line's start, where the finder reads a find, and "" where
-// the renderer refuses it.
+// the serializer refuses it.
 func lineMarkdown(paragraph *Node) string {
 	markdown, err := Render(&Node{Type: "doc", Children: []*Node{paragraph}})
 	if err != nil {
@@ -798,36 +779,32 @@ func lineMarkdown(paragraph *Node) string {
 	return strings.TrimSuffix(markdown, "\n")
 }
 
-// writtenMarks is the marks a node's text is written under: its visible marks, less a bare URL's
-// link, which the parser links again on its own, or an autolink's, which its angle brackets write
-// (isAngleURLLink), and less a www link's where the spelling writes it bare (wwwBare,
-// isBareWWWLink). A node that is not text is written under none.
-func writtenMarks(node *Node, escapePipes, wwwBare bool) []Mark {
+// writtenMarks is the marks the editor's serializer writes node's text under, in the order it
+// nests them (renderMarkRank): its visible marks, less a link it writes as an autolink, `<` and
+// the address, which opens no delimiter of its own. A node that is not text is written under none.
+func writtenMarks(node *Node) []Mark {
 	if node.Type != "text" {
 		return nil
 	}
 	marks := visibleMarks(node.Marks)
-	if isBareURLLink(node, marks, escapePipes) || isAngleURLLink(node, marks, escapePipes) || wwwBare && isBareWWWLink(node, marks, escapePipes) {
-		marks = withoutMark(marks, "link")
+	for _, mark := range marks {
+		// The link alone decides: a mark around it is written outside its angle brackets.
+		if mark.Type == "link" && writtenAsAutolink(&Node{Type: "text", Text: node.Text, Marks: []Mark{mark}}) {
+			return withoutMark(marks, "link")
+		}
 	}
 	return marks
 }
 
-func adjacentDelimiter(marks []Mark) byte {
-	if len(marks) == 0 {
-		return 0
+// writtenAsAutolink reports whether the serializer writes node, a text under a link, as an
+// autolink: alone in a paragraph, its writing is `<`, the address and `>`.
+func writtenAsAutolink(node *Node) bool {
+	written, err := engineWrite(&Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{node}}}})
+	if err != nil {
+		return false
 	}
-	return markDelimiter(marks[len(marks)-1])
-}
-
-func markDelimiter(mark Mark) byte {
-	switch mark.Type {
-	case "strong", "emphasis":
-		return '*'
-	case "strike_through":
-		return '~'
-	}
-	return 0
+	line := strings.TrimSuffix(written.Markdown, "\n")
+	return strings.HasPrefix(line, "<") && strings.HasSuffix(line, ">") && !strings.Contains(line, "](")
 }
 
 // visibleMarks is the rendered marks of marks in writing order: nil when there are none, else a
@@ -849,19 +826,6 @@ func visibleMarks(marks []Mark) []Mark {
 		}
 	}
 	return out
-}
-
-func sharedMarks(left, right []Mark) int {
-	limit := len(left)
-	if len(right) < limit {
-		limit = len(right)
-	}
-	for i := range limit {
-		if !sameMark(left[i], right[i]) {
-			return i
-		}
-	}
-	return limit
 }
 
 func sameMark(left, right Mark) bool {
@@ -892,38 +856,4 @@ func renderMarkRank(markType string) int {
 	default:
 		return 5
 	}
-}
-
-func openMark(mark Mark) string {
-	switch mark.Type {
-	case "link":
-		return "["
-	case "strong":
-		return "**"
-	case "emphasis":
-		return "*"
-	case "strike_through":
-		return "~~"
-	case "inlineCode":
-		return "`"
-	default:
-		return ""
-	}
-}
-
-func closeMark(mark Mark, escapePipes bool) string {
-	if mark.Type == "link" {
-		link := attrsOf[LinkAttrs](mark.Attrs.Core)
-		return "](" + escapeLinkDestination(link.Href.Value(), escapePipes) + titleSuffix(link.Title.Value(), escapePipes) + ")"
-	}
-	return openMark(mark)
-}
-func withoutSameMark(marks []Mark, mark Mark) []Mark {
-	out := make([]Mark, 0, len(marks))
-	for _, other := range marks {
-		if !sameMark(other, mark) {
-			out = append(out, other)
-		}
-	}
-	return out
 }

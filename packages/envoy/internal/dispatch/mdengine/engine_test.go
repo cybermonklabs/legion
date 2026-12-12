@@ -57,11 +57,13 @@ func startEngine(t *testing.T, config Config, schema json.RawMessage) *Engine {
 
 // request is a request of the fixture, as the methods take it.
 type request struct {
-	Op       string          `json:"op"`
-	Markdown string          `json:"markdown"`
-	Policy   ReadPolicy      `json:"policy"`
-	Syntax   bool            `json:"syntax"`
-	Doc      json.RawMessage `json:"doc"`
+	Op         string             `json:"op"`
+	Markdown   string             `json:"markdown"`
+	Policy     ReadPolicy         `json:"policy"`
+	Syntax     bool               `json:"syntax"`
+	Doc        json.RawMessage    `json:"doc"`
+	Name       string             `json:"name"`
+	Attributes []WrittenAttribute `json:"attributes"`
 }
 
 var strictPolicy = ReadPolicy{SoftBreaks: SoftBreaksSpace, RawHTML: RawHTMLRefuse, TypedBlocks: TypedBlocksStrict}
@@ -90,6 +92,12 @@ func throughMethods(ctx context.Context, engine *Engine, raw json.RawMessage, wa
 			return nil, nil, errors.Join(err, refused)
 		}
 		return result, WriteResult{Markdown: *decoded.Markdown, Blocks: decoded.Blocks}, nil
+	case "writeAttributes":
+		result, err := engine.WriteAttributes(ctx, r.Name, r.Attributes)
+		if err != nil || refused != nil {
+			return nil, nil, errors.Join(err, refused)
+		}
+		return result, *decoded.Attributes, nil
 	}
 	return nil, nil, fmt.Errorf("unknown op %q", r.Op)
 }
@@ -126,6 +134,21 @@ func TestAStrictReadOfALeafDirectiveAnswersARefusalNamingItsLine(t *testing.T) {
 	}
 	if refusal.Line != 3 || !strings.Contains(refusal.Message, "leaf directives") {
 		t.Fatalf("Read refused with %+v", refusal)
+	}
+}
+
+func TestWriteAttributesKeepsRawAttributesAndEscapesThroughTheDirectiveHandler(t *testing.T) {
+	f := readFixture(t)
+	engine := startEngine(t, Config{Instances: 1}, f.Schema)
+	got, err := engine.WriteAttributes(context.Background(), "ask", []WrittenAttribute{
+		{Name: "id", Value: "q1"}, {Name: "title", Value: "a\"b}\nc"}, {Name: "unknown", Value: "kept"},
+	})
+	if err != nil || got != `#q1 title="a&#x22;b}&#xA;c" unknown="kept"` {
+		t.Fatalf("WriteAttributes answered %q (%v)", got, err)
+	}
+	got, err = engine.WriteAttributes(context.Background(), "ask", []WrittenAttribute{{Name: "id", Value: "q1"}})
+	if err != nil || got != "#q1" {
+		t.Fatalf("WriteAttributes of an id alone answered %q (%v)", got, err)
 	}
 }
 

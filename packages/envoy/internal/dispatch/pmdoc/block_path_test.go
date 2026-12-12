@@ -163,7 +163,7 @@ func TestBlockPathOfNamesTheHeaderTheRendererDrawsOverAWideTable(t *testing.T) {
 	}}
 	doc := &Node{Type: "doc", Children: []*Node{table}}
 	EnsureBlockIDs(doc)
-	grid, _ := (&renderer{spanBudget: maxSpanCells}).tableGrid(table)
+	grid, _ := (&tableSpans{budget: maxSpanCells}).grid(table)
 	if grid[0][1] != table.Children[0].Children[1] || len(grid[0]) < 1_001 || grid[1][1_000] != body[1_000] {
 		t.Fatalf("the renderer writes the header %d cells wide, %q at column 1, want Span at column 1 spanning past column 1,000", len(grid[0]), oneLineText(grid[0][1]))
 	}
@@ -398,7 +398,7 @@ func TestTableRowsColumnIsTheIndexDeleteTableColumnTakes(t *testing.T) {
 	if due.ID == "" || due.Row != 0 || due.Column != 1 || due.Header != "Due" {
 		t.Fatalf("Due = %#v, want row 0, column 1 headed Due", due)
 	}
-	grid, _ := (&renderer{spanBudget: maxSpanCells}).tableGrid(table)
+	grid, _ := (&tableSpans{budget: maxSpanCells}).grid(table)
 	if written := slices.Index(grid[0], table.Children[0].Children[1]); written == due.Column {
 		t.Fatalf("control: the markdown writes Due at column %d too, so this table cannot tell the two indexes apart", written)
 	}
@@ -457,7 +457,10 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			spanned, wide, unspanned := strings.Index(markdown, "| Owner |  | Due | Notes |"), strings.Index(markdown, "| Wide |"), strings.Index(markdown, "| Owner | Due | Notes |")
+			// The writer pads each cell to its column's width; the drawing is the cells, not the
+			// padding, so the tables are found with each run of whitespace as one space.
+			drawn := strings.Join(strings.Fields(markdown), " ")
+			spanned, wide, unspanned := strings.Index(drawn, "| Owner | | Due | Notes |"), strings.Index(drawn, "| Wide |"), strings.Index(drawn, "| Owner | Due | Notes |")
 			if spanned < 0 || wide < spanned || unspanned < wide {
 				t.Fatalf("the renderer draws the tables at %d, %d and %d of %.300q, want the first with Owner's second column, then the spending table, then the last without it", spanned, wide, unspanned, markdown)
 			}
@@ -530,10 +533,10 @@ func TestBlockPathOfHeadersOfTheFixturesAreThoseOfTheRowsAboveThem(t *testing.T)
 // prefixColumnHeader is the header BlockPathOf named before it laid tables out whole: the grid of
 // the rows through the cell's, and the header row's grid laid out alone.
 func prefixColumnHeader(table *Node, row, column int) string {
-	rows, _ := (&renderer{spanBudget: maxSpanCells}).tableGrid(&Node{Type: table.Type, Children: table.Children[:row+1]})
+	rows, _ := (&tableSpans{budget: maxSpanCells}).grid(&Node{Type: table.Type, Children: table.Children[:row+1]})
 	at := slices.Index(rows[row], table.Children[row].Children[column])
 	headers := table.Children[0].Children
-	header, _ := (&renderer{spanBudget: maxSpanCells}).tableGrid(&Node{Type: table.Type, Children: table.Children[:1]})
+	header, _ := (&tableSpans{budget: maxSpanCells}).grid(&Node{Type: table.Type, Children: table.Children[:1]})
 	grid := header[0]
 	if at >= len(grid) {
 		return ""

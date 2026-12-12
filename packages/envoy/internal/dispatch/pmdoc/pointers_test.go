@@ -142,15 +142,17 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 		} else if err != nil {
 			t.Errorf("ParseBlockPointerValue(%q) (%s) = %v; a row of %s's own rule holds a well-formed value", row.Value, row.Why, err, name)
 		}
-		// Each row of an attribute's own rule is refused with its problem by every path; the other
-		// rows' problems are ParseBlockPointerValue's words, held above.
+		// Each row of an attribute's own rule is refused with its problem by every path, the
+		// markdown a plan task's opener carries and the tree; the other rows' problems are
+		// ParseBlockPointerValue's words, held above.
 		problem := ""
 		if row.Attribute != "" {
 			problem = row.Problem
 		}
-		_, err = parseTypedAttributeValue("plan_task", name, attr, row.Value)
+		markdown := ":::plan_task{#t1 " + name + "=\"" + escapeDirectiveAttribute(row.Value) + "\"}\nBody.\n:::\n"
+		_, err = Parse(markdown)
 		if (err == nil) != row.OK || err != nil && !strings.Contains(err.Error(), problem) {
-			t.Errorf("parseTypedAttributeValue(%s, %q) (%s) = %v, want accepted %t, a refusal saying %q", name, row.Value, row.Why, err, row.OK, problem)
+			t.Errorf("Parse(%q) (%s) = %v, want accepted %t, a refusal saying %q", markdown, row.Why, err, row.OK, problem)
 		}
 		// A tree holds the value as the array Yjs gives back.
 		items := []any{}
@@ -250,9 +252,10 @@ func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 	for _, tc := range []struct {
 		markdown string
 		want     []string
+		rendered string
 	}{
-		{":::claim{#c1 serves=\"" + first + " " + second + "\"}\nIt holds.\n:::\n", []string{first, second}},
-		{":::claim{#c1 serves=\"\"}\nIt holds.\n:::\n", []string{}},
+		{":::claim{#c1 serves=\"" + first + " " + second + "\"}\nIt holds.\n:::\n", []string{first, second}, ""},
+		{":::claim{#c1 serves=\"\"}\nIt holds.\n:::\n", []string{}, ":::claim{#c1 serves}\nIt holds.\n:::\n"},
 	} {
 		tree, err := Parse(tc.markdown)
 		if err != nil {
@@ -261,8 +264,12 @@ func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 		if got := tree.Children[0].Attrs.Block["serves"]; !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("parsed serves = %#v, want %#v", got, tc.want)
 		}
-		if rendered, err := Render(tree); err != nil || rendered != tc.markdown {
-			t.Fatalf("render = %q, %v; want %q", rendered, err, tc.markdown)
+		want := tc.markdown
+		if tc.rendered != "" {
+			want = tc.rendered
+		}
+		if rendered, err := Render(tree); err != nil || rendered != want {
+			t.Fatalf("render = %q, %v; want %q", rendered, err, want)
 		}
 		doc := crdt.New()
 		fragment := doc.GetXmlFragment("prosemirror")
@@ -282,8 +289,8 @@ func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 		if err := read.Validate(); err != nil {
 			t.Fatalf("the claim read from Yjs is outside the schema: %v", err)
 		}
-		if rendered, err := Render(read); err != nil || rendered != tc.markdown {
-			t.Fatalf("Yjs claim round-trip = %q, %v; want %q", rendered, err, tc.markdown)
+		if rendered, err := Render(read); err != nil || rendered != want {
+			t.Fatalf("Yjs claim round-trip = %q, %v; want %q", rendered, err, want)
 		}
 	}
 	const malformed = "dispatch://CORE-1/artifact/spec#b-r1"

@@ -65,7 +65,7 @@ func TestParsePreservesTaskListCheckboxState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render task list: %v", err)
 	}
-	const want = "- [x] checked\n- [ ] unchecked\n"
+	const want = "* [x] checked\n* [ ] unchecked\n"
 	if markdown != want {
 		t.Fatalf("task list round trip = %q, want %q", markdown, want)
 	}

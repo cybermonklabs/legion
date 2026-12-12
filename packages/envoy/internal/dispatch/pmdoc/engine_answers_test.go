@@ -11,10 +11,12 @@ package pmdoc
 // regeneration.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -95,17 +97,30 @@ func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.R
 	return batch
 }
 
-// engineReadings reads the browser editor's answer for each markdown, with short table body
-// rows padded as Parse pads them.
+// engineReadings reads each Markdown through the server's adapter of the editor's engine, with
+// the stored-rendering policy, including the short-table-row padding the server keeps on its tree,
+// or nil where the engine refuses it.
 func engineReadings(t *testing.T, markdowns []string) []*Node {
 	t.Helper()
-	return engineTreeReadings(t, "markdown", markdowns)
+	readings := make([]*Node, len(markdowns))
+	for index, markdown := range markdowns {
+		tree, err := ParseRendering(markdown)
+		if err != nil {
+			if errors.Is(err, ErrSchema) {
+				continue
+			}
+			t.Fatalf("engine read of %.80q: %v", markdown, err)
+		}
+		readings[index] = tree
+	}
+	return readings
 }
 
-// engineNamedReadings reads the browser editor's answer for each markdown as engineReadings does,
-// asking it as a `named-markdown` question under the name of the same index: the JSON text of
-// {"name": …, "markdown": …}, `<`, `>` and `&` written as themselves as JSON.stringify writes them,
-// so that a test of packages/proof-editor finds the markdown by that name.
+// engineNamedReadings reads each markdown through the engine as engineReadings does. While
+// gen/engine-answers.sh records questions, it records each as a `named-markdown` question under
+// the name of the same index: the JSON text of {"name": …, "markdown": …}, `<`, `>` and `&` written
+// as themselves as JSON.stringify writes them, so that a test of packages/proof-editor finds the
+// markdown by that name.
 func engineNamedReadings(t *testing.T, names, markdowns []string) []*Node {
 	t.Helper()
 	const kind = "named-markdown"
@@ -114,44 +129,38 @@ func engineNamedReadings(t *testing.T, names, markdowns []string) []*Node {
 	}
 	inputs := make([]string, len(markdowns))
 	for index, markdown := range markdowns {
-		input, err := exchangeJSON(struct {
+		var input bytes.Buffer
+		encoder := json.NewEncoder(&input)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(struct {
 			Name     string `json:"name"`
 			Markdown string `json:"markdown"`
-		}{names[index], markdown})
-		if err != nil {
+		}{names[index], markdown}); err != nil {
 			t.Fatalf("engine %s question %q: %v", kind, names[index], err)
 		}
-		inputs[index] = string(input)
+		inputs[index] = strings.TrimSuffix(input.String(), "\n")
 	}
-	return engineTreeReadings(t, kind, inputs)
+	if path := os.Getenv("PMDOC_ENGINE_QUESTIONS"); path != "" {
+		recordEngineQuestions(t, path, kind, inputs)
+	}
+	return engineReadings(t, markdowns)
 }
 
-// engineTreeReadings decodes the engine's answer of kind for each input as the document it read,
-// with short table body rows padded as Parse pads them, or nil where the engine refused it.
-func engineTreeReadings(t *testing.T, kind string, inputs []string) []*Node {
-	t.Helper()
-	answers := answerEngineQuestions(t, kind, inputs...)
-	readings := make([]*Node, len(inputs))
-	for index, answer := range answers {
-		var reading diffReading
-		if err := json.Unmarshal(answer, &reading); err != nil {
-			t.Fatalf("engine %s answer for %.80q: %v", kind, inputs[index], err)
-		}
-		readings[index] = diffTree(&reading)
-	}
-	return readings
-}
-
-// engineWritings returns the engine's answer of kind for each document's JSON, which is the
-// markdown a writer writes for it.
+// engineWritings writes each document through the server's adapter of the one serializer. kind
+// identifies which caller asked, not another writer: the live and headless entry points share it.
 func engineWritings(t *testing.T, kind string, docs []string) []string {
 	t.Helper()
-	answers := answerEngineQuestions(t, kind, docs...)
 	written := make([]string, len(docs))
-	for index, answer := range answers {
-		if err := json.Unmarshal(answer, &written[index]); err != nil {
-			t.Fatalf("engine %s answer for %.80q is no markdown: %s", kind, docs[index], answer)
+	for index, raw := range docs {
+		doc, err := FromJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("engine %s document %.80q: %v", kind, raw, err)
 		}
+		result, err := engineWrite(doc)
+		if err != nil {
+			t.Fatalf("engine %s writing of %.80q: %v", kind, raw, err)
+		}
+		written[index] = result.Markdown
 	}
 	return written
 }

@@ -1,17 +1,11 @@
 package pmdoc
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/yuin/goldmark/ast"
-	extensionast "github.com/yuin/goldmark/extension/ast"
-	"github.com/yuin/goldmark/parser"
-	gmtext "github.com/yuin/goldmark/text"
-	"github.com/yuin/goldmark/util"
 )
 
 // MaxDocumentElements is how many elements one document's markdown may make, and the markdown one
@@ -28,14 +22,6 @@ import (
 // to about 173 KiB; smaller files run denser, up to 1,421 a kibibyte for a 147-byte test fixture of
 // empty list items.
 const MaxDocumentElements = 65_536
-
-// nodeGuard is how many times MaxDocumentElements goldmark may make nodes, lines and table cells,
-// counted while it parses, before the parse stops. Markdown counts there at most about twice what
-// it weighs - a line of text counts as its line and its text, and weighs one element - so the guard
-// stops only a write at or past the limit, and goldmark builds no more of the tree than that:
-// refusing a mebibyte of any shape measured allocates at most about 130 MiB (hard breaks, which
-// count two and weigh four), where reading a mebibyte of `)_` whole allocated 2.6 GB.
-const nodeGuard = 2
 
 // ErrTooManyElements is the refusal of markdown that makes more elements than one write may
 // (MaxDocumentElements). It is not ErrSchema: the markdown is well formed, and too large to store.
@@ -55,36 +41,6 @@ func newElementCount(limit int) elementCount {
 	return elementCount{limit: limit}
 }
 
-// parseCount is one parse's share of its write's elementCount: the state the counters keep while
-// goldmark reads one source, kept in that parse's context (elementCountKey) so that none of it, the
-// goldmark tree parent points into least of all, outlives the parse on the write's budget.
-type parseCount struct {
-	write *elementCount
-	// at is where in the parsed source the count passed its limit, and -1 while it has not;
-	// stopped says the guard passed there, so goldmark stopped building the tree. last is where the
-	// latest inline node was counted, which a mark made while a textblock's delimiters pair is
-	// charged at.
-	at, last int
-	stopped  bool
-	// server is how many bytes the parsed source opens with that the server wrote ahead of the
-	// caller's markdown - parseTableRows's header - which charge nothing.
-	server int
-	// parent and children are the textblock the inline count last read and its child count then.
-	parent   ast.Node
-	children int
-}
-
-var elementCountKey = parser.NewContextKey()
-
-func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
-	if c.limit == 0 {
-		return nil
-	}
-	count := &parseCount{write: c, at: -1, server: server}
-	pc.Set(elementCountKey, count)
-	return count
-}
-
 // spend charges the write weight more elements, with reserved more counted against its limit that
 // a later charge spends, and reports whether the write is still within that limit. A count with no
 // limit, on which a parse counts nothing (countParse), charges nothing and is always within it.
@@ -102,27 +58,6 @@ func (c *elementCount) spend(weight, reserved int) bool {
 func (c *elementCount) tooMany(what, passing string, line int, advice string) error {
 	return fmt.Errorf("%w: this write's %s makes more than %d elements, %s %d; %s. Shorten the change, or split the document%s",
 		ErrTooManyElements, what, c.limit, passing, line, weights, advice)
-}
-
-func (p *parseCount) charge(n, offset int) bool {
-	if p.passed() || offset < p.server {
-		return p.passed()
-	}
-	p.write.nodes += n
-	if p.write.nodes > nodeGuard*p.write.limit {
-		p.at, p.stopped = offset, true
-		return true
-	}
-	return false
-}
-
-func (p *parseCount) passed() bool {
-	return p.at >= 0
-}
-
-func countedElements(pc parser.Context) *parseCount {
-	count, _ := pc.Get(elementCountKey).(*parseCount)
-	return count
 }
 
 // What elementWeight weighs each node of goldmark's tree, in units of an inline node's: the memory
@@ -180,77 +115,6 @@ const (
 	// render, and the stored `\)\_` held 256 MiB to read cold and 973 MiB for four reads at once.
 	escapeWeight = 1
 )
-
-func nodeWeight(node ast.Node, source []byte) int {
-	weight := elementWeight(node)
-	if text, ok := node.(*ast.Text); ok && node.Parent().Kind() != ast.KindCodeSpan {
-		weight += escapeWeight * escapes(text.Segment.Value(source))
-	}
-	return weight
-}
-
-func escapes(value []byte) int {
-	count := 0
-	for index := 0; index < len(value); index++ {
-		switch value[index] {
-		case '\\':
-			if index+1 < len(value) && util.IsPunct(value[index+1]) {
-				count++
-				index++
-			}
-		case '&':
-			if length := characterReferenceLength(value, index); length > 0 {
-				count++
-				index += length - 1
-			}
-		}
-	}
-	return count
-}
-
-func elementWeight(node ast.Node) int {
-	switch {
-	case node.Kind() == ast.KindDocument:
-		return 0
-	case node.Kind() == extensionast.KindTableCell:
-		return tableCellWeight
-	case node.Type() == ast.TypeBlock:
-		return blockWeight + impliedBlockWeight*impliedBlocks(node)
-	case node.Kind() == ast.KindText && node.(*ast.Text).HardLineBreak():
-		return inlineWeight + hardbreakWeight
-	case node.Kind() == ast.KindAutoLink:
-		return autolinkWeight
-	case node.Kind() == ast.KindRawHTML:
-		return rawHTMLWeight
-	case node.Kind() == ast.KindImage:
-		return imageWeight
-	case node.Kind() == extensionast.KindFootnoteLink:
-		return footnoteReferenceWeight
-	}
-	return inlineWeight
-}
-
-// impliedBlocks is how many blocks the Proof tree makes of block that goldmark's tree holds no node
-// for: the empty paragraph a container holding nothing, or a list item opening with another block,
-// is read as holding (emptyParagraphFirst), and the empty row of a table with no body row
-// (parseTable).
-func impliedBlocks(block ast.Node) int {
-	switch block.Kind() {
-	case ast.KindListItem:
-		if first := block.FirstChild(); first == nil || first.Kind() != ast.KindParagraph && first.Kind() != ast.KindTextBlock {
-			return 1
-		}
-	case ast.KindBlockquote, extensionast.KindFootnote, kindTypedDirective:
-		if block.FirstChild() == nil {
-			return 1
-		}
-	case extensionast.KindTable:
-		if block.ChildCount() == 1 {
-			return 1
-		}
-	}
-	return 0
-}
 
 // weighed is each weight elementWeight and nodeWeight give, as a refusal names it, in the order it
 // names them: the one list of the weights, which every refusal of a write's elements carries
@@ -334,46 +198,6 @@ func MeasureDocument(markdown string) DocumentSize {
 	return size
 }
 
-// weigh charges the write the elements root, read from source, makes, which the parse p counts
-// made, and records where they take it past its limit. root is weighed without recursion, so a tree
-// nested as deep as the guard allows costs no stack. A tree the guard stopped is not weighed, and a
-// parse that counts nothing (a nil p) weighs nothing.
-func (p *parseCount) weigh(root ast.Node, source []byte) {
-	if p == nil || p.passed() {
-		return
-	}
-	for node := root; node != nil; node = nextInTree(root, node) {
-		if p.server > 0 && nodeOffset(node) < p.server {
-			continue
-		}
-		if !p.write.spend(nodeWeight(node, source), 0) {
-			p.at = nodeOffset(node)
-			return
-		}
-	}
-}
-
-// refusal is the refusal of the weighed parse p counts, read from source whose first line is
-// firstLine of what the caller wrote, or nil: goldmark passed the guard, or the elements its tree
-// makes take the write past its limit.
-//
-// A refusal of the tree's weight names the line where it passed the limit. One of the guard names
-// the line goldmark stopped reading at, and says only that: the guard counts nodes rather than
-// weight, in both of goldmark's phases - every line's blocks first, then each textblock's inline
-// syntax - so where it stops can lie well before or well after where the markdown's weight passed
-// the limit, and the tree it leaves unbuilt cannot say where that was.
-func (p *parseCount) refusal(source []byte, firstLine int) error {
-	if p == nil || !p.passed() {
-		return nil
-	}
-	passing := "passing that at line"
-	if p.stopped {
-		passing = "too many to read past line"
-	}
-	line := firstLine + bytes.Count(source[:min(p.at, len(source))], []byte("\n"))
-	return p.write.tooMany("markdown", passing, line, "; an upload of data rather than prose can go up as a file of another content type")
-}
-
 // plainTextSyntax is the characters of plain text that its markdown writes escaped, or bare as the
 // inline syntax they open: a delimiter, a link's bracket, a code span, raw HTML. Each weighs at
 // least an element in the rendering, an escape or the node it makes.
@@ -414,134 +238,4 @@ func (b *WriteBudget) RefusePlainText(texts ...string) error {
 	}
 	return fmt.Errorf("%w: this write's text weighs at least %d elements as markdown - its line feeds and the characters its markdown writes escaped or reads as syntax (%s) - past the %d one write may make (%s); shorten it, or split the document",
 		ErrTooManyElements, weight, plainTextSyntax, b.elements.limit, weights)
-}
-
-func nextInTree(root, node ast.Node) ast.Node {
-	if child := node.FirstChild(); child != nil {
-		return child
-	}
-	for node != root {
-		if next := node.NextSibling(); next != nil {
-			return next
-		}
-		node = node.Parent()
-	}
-	return nil
-}
-
-func nodeOffset(node ast.Node) int {
-	for ; node != nil; node = node.Parent() {
-		if text, ok := node.(*ast.Text); ok {
-			return text.Segment.Start
-		}
-		if position := node.Pos(); position >= 0 {
-			return position
-		}
-		if node.Type() == ast.TypeBlock && node.Lines().Len() > 0 {
-			return node.Lines().At(0).Start
-		}
-	}
-	return 0
-}
-
-// elementBlockCounter is a block parser that opens nothing but counts what goldmark's block phase
-// makes: tried first wherever goldmark tries to open a block, every container level of every line
-// it reads, so each block and each line counts once. Once the write's markdown passes the guard it
-// opens a raw block that takes every line after it unread, so a refused document costs no more of
-// goldmark's tree than the guard allows. A list holds only list items, which goldmark's list parser
-// reads its children as, so no raw block opens in a list itself: the list closes instead
-// (elementListGuard), and the raw block opens where the list was.
-type elementBlockCounter struct{}
-
-// everyByte is every byte a line can open with: the counter is tried for each line whatever opens
-// it, ahead of the parsers that line's first byte triggers.
-var everyByte = func() []byte {
-	all := make([]byte, 0, 256)
-	for b := range 256 {
-		all = append(all, byte(b))
-	}
-	return all
-}()
-
-func (elementBlockCounter) Trigger() []byte { return everyByte }
-
-func (elementBlockCounter) Open(parent ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
-	count := countedElements(pc)
-	if count == nil {
-		return nil, parser.NoChildren
-	}
-	_, segment := reader.Position()
-	if !count.charge(1, segment.Start) || parent.Kind() == ast.KindList {
-		return nil, parser.NoChildren
-	}
-	return ast.NewCodeBlock(), parser.NoChildren
-}
-
-func (elementBlockCounter) Continue(ast.Node, gmtext.Reader, parser.Context) parser.State {
-	return parser.Continue | parser.NoChildren
-}
-
-func (elementBlockCounter) Close(ast.Node, gmtext.Reader, parser.Context) {}
-
-func (elementBlockCounter) CanInterruptParagraph() bool { return true }
-
-func (elementBlockCounter) CanAcceptIndentedLine() bool { return true }
-
-// elementListGuard is goldmark's list parser closing its list on the first line after the write's
-// markdown passed the guard, so that line opens the raw block that takes the rest
-// (elementBlockCounter) where the list stood, rather than one more list item and the raw block in
-// it, as every later line would.
-type elementListGuard struct{ parser.BlockParser }
-
-func (p elementListGuard) Continue(node ast.Node, reader gmtext.Reader, pc parser.Context) parser.State {
-	if count := countedElements(pc); count != nil && count.passed() {
-		return parser.Close
-	}
-	return p.BlockParser.Continue(node, reader, pc)
-}
-
-// elementInlineCounter is an inline parser that parses nothing but counts what goldmark's inline
-// phase makes: tried first at every character an inline parser other than the linkify guard
-// triggers on, a line's start among them, it charges the nodes the textblock has gained since it
-// last looked - the text goldmark ends there and the node the trigger before made - once the text
-// the guard's last question split off is given back (settleCut), so the guard's own questions
-// charge nothing. Once the write's markdown passes its limit it takes the rest of each line as one
-// text, so no further node is made.
-type elementInlineCounter struct{}
-
-// inlineTriggers is every character goldmark ends a text at whether or not the linkify guard is
-// asked there: those goldmark's code span, link, autolink, raw HTML and emphasis parsers and the
-// strikethrough, footnote and task list extensions trigger on, and `(` and a space, which stands
-// for every space and a line's start, where goldmark's own linkify parser triggered.
-var inlineTriggers = []byte{' ', '*', '_', '~', '(', '`', '[', ']', '!', '<'}
-
-func (elementInlineCounter) Trigger() []byte { return inlineTriggers }
-
-func (elementInlineCounter) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
-	settleCut(pc, parent)
-	count := countedElements(pc)
-	if count == nil {
-		return nil
-	}
-	line, segment := block.PeekLine()
-	count.last = segment.Start
-	if count.parent != parent {
-		count.parent, count.children = parent, 0
-	}
-	if grown := parent.ChildCount() - count.children; grown > 0 {
-		count.charge(grown, segment.Start)
-	}
-	count.children = parent.ChildCount()
-	if !count.passed() {
-		return nil
-	}
-	rest := len(line)
-	if rest > 0 && line[rest-1] == '\n' {
-		rest--
-	}
-	if rest == 0 {
-		return nil
-	}
-	block.Advance(rest)
-	return ast.NewTextSegment(segment.WithStop(segment.Start + rest))
 }

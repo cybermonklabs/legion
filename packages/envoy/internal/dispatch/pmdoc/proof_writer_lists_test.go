@@ -21,7 +21,7 @@ import (
 // tight list writes no blank line between an item's blocks, which is where a written marker can
 // read back as words, a heading underline or a rule. A row of an emptied sub-item holding a sublist
 // also gives the exact Markdown the Proof editor writes for its tree (`written`), the sublist's
-// first line on the sub-item's marker line, and Go's Render must write the same form.
+// first line on the sub-item's marker line, and Go's Render, the same writer, writes it too.
 func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 	t.Parallel()
 	rows := []struct{ name, markdown, written string }{
@@ -99,13 +99,10 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 			if markdown != row.written {
 				t.Errorf("the Proof editor writes %q's tree as %q, want %q", row.markdown, markdown, row.written)
 			}
-			// Go writes a bullet marker as `-` where the Proof editor writes `*`; no other `* `
-			// stands in these rows' Markdown.
-			goWants := strings.ReplaceAll(row.written, "* ", "- ")
 			if rendered, err := Render(nodes[index]); err != nil {
 				t.Errorf("Go does not render %q's tree: %v", row.markdown, err)
-			} else if rendered != goWants {
-				t.Errorf("Go renders %q's tree as %q, want %q, the Proof editor's %q with `-` bullets", row.markdown, rendered, goWants, row.written)
+			} else if rendered != row.written {
+				t.Errorf("Go renders %q's tree as %q, want the Proof editor's %q", row.markdown, rendered, row.written)
 			}
 		})
 	}

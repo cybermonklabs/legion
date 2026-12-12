@@ -175,6 +175,146 @@ test("a write's block of a nested list item's paragraph begins after its marker"
   expect(cut(markdown, spanAt(blocks, [1, 0]))).toBe("quoted");
 });
 
+test("a write's blocks of a footnote definition opened on the line after its label stand on that line", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const keeping = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  // A spread item whose only block is a footnote definition: the definition's paragraph is
+  // written on the line after its label, so that line spreads the item.
+  const doc = keeping.parseMarkdown("Text[^a].\n\n* [^a]:\n      a\n");
+  const { markdown, blocks } = answered(host.call({ op: "write", doc: doc.toJSON() }), "markdown");
+  expect(markdown).toBe("Text[^a].\n\n* [^a]:\n      a\n");
+  expect(cut(markdown, spanAt(blocks, [1, 0, 1]))).toBe("[^a]:\n      a");
+  expect(cut(markdown, spanAt(blocks, [1, 0, 1, 0]))).toBe("a");
+});
+
+test("an attributes write uses the directive handler without adding defaults or dropping names", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const attributes = [
+    { name: "id", value: "q1" },
+    { name: "title", value: 'a"b}\nc' },
+    { name: "unknown", value: "kept" },
+  ];
+  const result = answered(host.call({ op: "writeAttributes", name: "ask", attributes }), "attributes");
+  expect(result.attributes).toBe('#q1 title="a&#x22;b}&#xA;c" unknown="kept"');
+  expect(
+    answered(
+      host.call({ op: "writeAttributes", name: "ask", attributes: [{ name: "id", value: "q1" }] }),
+      "attributes"
+    ).attributes
+  ).toBe("#q1");
+});
+
+test("a typed block's write span carries the attributes the directive handler wrote", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const { markdown, blocks } = answered(
+    host.call({
+      op: "write",
+      doc: {
+        type: "doc",
+        content: [{
+          type: "ask",
+          attrs: { blockId: "q1", urgency: "med" },
+          content: [{ type: "paragraph", content: [{ type: "text", text: "Q?" }] }],
+        }],
+      },
+    }),
+    "markdown"
+  );
+  expect(markdown).toContain(':::ask{#q1 urgency="med" multiple="false"}');
+  expect(spanAt(blocks, [0])?.attributes).toEqual([
+    { name: "id", value: "q1" },
+    { name: "urgency", value: "med" },
+    { name: "multiple", value: "false" },
+  ]);
+  expect(spanAt(blocks, [0, 0])?.attributes).toBeUndefined();
+});
+
+test("text carriage returns survive a caller's line-ending normalization", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  for (const text of ["a\rb", "a\\\rb", "\r"]) {
+    const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] };
+    const { markdown } = answered(host.call({ op: "write", doc }), "markdown");
+    expect(markdown).not.toContain("\r");
+    const read = answered(
+      host.call({ op: "read", markdown: markdown.replace(/\r\n?/g, "\n"), policy: strict }),
+      "doc"
+    );
+    expect(read.doc).toMatchObject({
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    });
+  }
+});
+
+test("typed ids and attributes keep literal ampersands and character-reference text", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  for (const id of ["a&amp;b", "a &amp; b", "a&#65;b", "a&b"]) {
+    const attrs = { blockId: id, kind: "note", title: 'a\\&amp;"b}\nc' };
+    const { markdown } = answered(host.call({
+      op: "write",
+      doc: {
+        type: "doc",
+        content: [{ type: "callout", attrs, content: [{ type: "paragraph", content: [{ type: "text", text: "x" }] }] }],
+      },
+    }), "markdown");
+    const read = answered(host.call({ op: "read", markdown, policy: strict }), "doc");
+    expect(read.doc).toMatchObject({ content: [{ type: "callout", attrs }] });
+    const again = answered(host.call({ op: "write", doc: read.doc as DocumentJSON }), "markdown");
+    expect(again.markdown).toBe(markdown);
+  }
+});
+
+test("empty paragraphs between same-kind lists drop with stable separate-list read-backs in each container", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const makeList = (type: string, text: string) => ({
+    type,
+    content: [{
+      type: "list_item",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    }],
+  });
+  for (const type of ["bullet_list", "ordered_list"]) {
+    for (const empties of [1, 2, 3]) {
+      for (const container of ["doc", "blockquote", "list_item"]) {
+        const first = makeList(type, "a");
+        const second = makeList(type, "b");
+        const between = Array.from({ length: empties }, () => ({ type: "paragraph" }));
+        const children = [first, ...between, second];
+        let doc: DocumentJSON;
+        let expected: DocumentJSON;
+        if (container === "doc") {
+          doc = { type: "doc", content: children };
+          expected = { type: "doc", content: [first, second] };
+        } else if (container === "blockquote") {
+          doc = { type: "doc", content: [{ type: container, content: children }] };
+          expected = { type: "doc", content: [{ type: container, content: [first, second] }] };
+        } else {
+          const lead = { type: "paragraph", content: [{ type: "text", text: "lead" }] };
+          doc = {
+            type: "doc",
+            content: [{ type: "bullet_list", content: [{ type: container, content: [lead, ...children] }] }],
+          };
+          expected = {
+            type: "doc",
+            content: [{ type: "bullet_list", content: [{ type: container, content: [lead, first, second] }] }],
+          };
+        }
+        const { markdown } = answered(host.call({ op: "write", doc }), "markdown");
+        const read = answered(host.call({ op: "read", markdown, policy: strict }), "doc");
+        expect(read.doc, `${type}, ${empties} empty paragraphs in ${container}`).toMatchObject(expected);
+        const again = answered(host.call({ op: "write", doc: read.doc as DocumentJSON }), "markdown");
+        expect(again.markdown).toBe(markdown);
+        if (container === "doc") expect(markdown).toBe(type === "bullet_list" ? "* a\n\n- b\n" : "1. a\n\n1) b\n");
+      }
+    }
+  }
+});
+
 test("a write's blocks stand where joining a split surrogate pair leaves them", async () => {
   const host = createEngineHost(serverBlockSchema);
   await host.ready;

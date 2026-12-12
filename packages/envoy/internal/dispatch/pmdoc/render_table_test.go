@@ -215,7 +215,8 @@ func headerWidth(markdown string) int {
 }
 
 // The browser editor draws a colspan past 1000 as 1000, as HTML caps it, so a cell claiming more
-// is written across 1000 columns, even in a table whose widest row would let the grid reach past.
+// spans 1000 columns of the grid. The writer pads every row to the header's width, as the reader
+// pads a short row, so the body row is written as wide as the header.
 func TestRenderWritesAColspanAsWideAsTheEditorDraws(t *testing.T) {
 	t.Parallel()
 	header := &Node{Type: "table_header_row"}
@@ -228,8 +229,8 @@ func TestRenderWritesAColspanAsWideAsTheEditorDraws(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSuffix(markdown, "\n"), "\n")
-	if cells := strings.Count(lines[len(lines)-1], "|") - 1; cells != maxColspan {
-		t.Fatalf("the body row is written %d cells wide, want %d", cells, maxColspan)
+	if cells := strings.Count(lines[len(lines)-1], "|") - 1; cells != 1500 {
+		t.Fatalf("the body row is written %d cells wide, want the header's 1500", cells)
 	}
 }
 
@@ -267,7 +268,7 @@ func TestRenderWritesASpanAsAPeersUpdateCarriesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "| x | x |\n| --- | --- |\n| x |  |\n"; markdown != want {
+	if want := "| x | x |\n| - | - |\n| x |   |\n"; markdown != want {
 		t.Fatalf("Render() = %q, want %q", markdown, want)
 	}
 }
@@ -277,8 +278,8 @@ func TestRenderWritesASpanAsAPeersUpdateCarriesIt(t *testing.T) {
 // and one after two backslashes, which ends the cell in both, since a pipe is the cell's text only
 // after an odd run of backslashes. So a renderer writes cells the browser editor reads back as they
 // were exactly when Parse reads its rendering back as the tree: an image's alt written `one\\|two`
-// is two cells to both. The renderer writes the fixture's markdown but for its last row, whose
-// first cell `even run \` it writes with the one backslash, before the space that ends the cell.
+// is two cells to both. The writer pads each cell to its column's width, and writes the last row's
+// first cell `even run \` with its backslash escaped.
 func TestRenderWritesTableCellPipesAsTheBrowserEditorReadsThem(t *testing.T) {
 	t.Parallel()
 	fx := fixtureNamed(t, "table-cell-pipes")
@@ -298,7 +299,18 @@ func TestRenderWritesTableCellPipesAsTheBrowserEditorReadsThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := strings.Replace(fx.Markdown, "| even run \\\\| ends the cell |", "| even run \\ | ends the cell |", 1); markdown != want {
+	want := "| Where         | Cell                                                            |\n" +
+		"| ------------- | --------------------------------------------------------------- |\n" +
+		"| text          | one\\|two                                                        |\n" +
+		"| code          | Hold `x: Promise<void> \\| undefined`; every caller waits.       |\n" +
+		"| link          | [one\\|two](https://example.test/one\\|two \"one\\|two\")            |\n" +
+		"| image         | ![one\\|two](https://example.test/one\\|two.png \"one\\|two\")       |\n" +
+		"| escaped text  | one\\\\\\|two                                                      |\n" +
+		"| escaped code  | `one\\\\\\|two`                                                    |\n" +
+		"| escaped link  | [one\\\\\\|two](https://example.test/one\\\\\\|two \"one\\\\\\|two\")      |\n" +
+		"| escaped image | ![one\\\\\\|two](https://example.test/one\\\\\\|two.png \"one\\\\\\|two\") |\n" +
+		"| even run \\\\   | ends the cell                                                   |\n"
+	if markdown != want {
 		t.Fatalf("Render() = %q, want %q", markdown, want)
 	}
 	back, err := Parse(markdown)
@@ -363,9 +375,9 @@ func TestRenderWritesACodePipeAfterAnOddRunOfBackslashesAsTextAfterTheCode(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			row, want := 1, "| Cmd | Note |\n| --- | --- |\n| run | "+test.written+" |\n"
+			row, want := 1, alignedTable([]string{"Cmd", "Note"}, []string{"run", test.written})
 			if test.header {
-				row, want = 0, "| Cmd | "+test.written+" |\n| --- | --- |\n| run | x |\n"
+				row, want = 0, alignedTable([]string{"Cmd", test.written}, []string{"run", "x"})
 			}
 			doc.Children[0].Children[row].Children[1].Children[0].Children = test.cell
 			markdown, err := Render(doc)
@@ -401,6 +413,34 @@ func TestRenderWritesACodePipeAfterAnOddRunOfBackslashesAsTextAfterTheCode(t *te
 			}
 		})
 	}
+}
+
+// alignedTable is a table of an ASCII header row and body rows as the writer writes it: each cell
+// padded with spaces to its column's widest cell, and a delimiter row of as many dashes.
+func alignedTable(header []string, rows ...[]string) string {
+	all := append([][]string{header}, rows...)
+	widths := make([]int, len(header))
+	for _, row := range all {
+		for column, cell := range row {
+			widths[column] = max(widths[column], len(cell))
+		}
+	}
+	line := func(cells []string) string {
+		var out strings.Builder
+		for column, cell := range cells {
+			out.WriteString("| " + cell + strings.Repeat(" ", widths[column]-len(cell)) + " ")
+		}
+		return out.String() + "|\n"
+	}
+	dashes := make([]string, len(widths))
+	for column, width := range widths {
+		dashes[column] = strings.Repeat("-", width)
+	}
+	out := line(header) + line(dashes)
+	for _, row := range rows {
+		out += line(row)
+	}
+	return out
 }
 
 // Code a write leaves in a table cell holding a `|` after an odd run of backslashes is found

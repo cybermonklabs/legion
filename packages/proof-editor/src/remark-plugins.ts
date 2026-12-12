@@ -55,6 +55,7 @@ import {
 import { remarkSyntaxFacts } from "./syntax-facts.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
+import { remarkWrittenValues } from "./written-values.js";
 
 /**
  * What raw HTML in the source becomes (`RawHtml` of ./lib-headless.ts says what each reads as).
@@ -269,6 +270,9 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkGfm, writesSyntax: true },
   { plugin: remarkKeepAddressesWhole },
   { plugin: remarkContainerDirectives, writesSyntax: true },
+  // Attribute values decode references but no escapes, and text CR must survive line-ending
+  // normalization by a caller (./written-values.ts).
+  { plugin: remarkWrittenValues, writesSyntax: true },
   // The writer's escape of a paragraph's or a heading's line that a reader would refuse as a
   // directive. It reads nothing (./directive-like-lines.ts).
   { plugin: remarkEscapeDirectiveLikeLines, writesSyntax: true },

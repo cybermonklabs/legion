@@ -307,8 +307,8 @@ func TestAWWWLinkTheBareTextWouldLoseIsWrittenAsALink(t *testing.T) {
 		inline []*Node
 		want   string
 	}{
-		{"after a quote and after a space, both bare", []*Node{text(`see "`), link("www.a.test"), text(`" and `), link("Www.b.test"), text(".")},
-			"see \"www.a.test\" and Www.b.test.\n"},
+		{"after a quote and after a space", []*Node{text(`see "`), link("www.a.test"), text(`" and `), link("Www.b.test"), text(".")},
+			"see \"[www.a.test](http://www.a.test)\" and [Www.b.test](http://Www.b.test).\n"},
 		{"after a letter", []*Node{text("ab"), link("www.a.test"), text(" c")},
 			"ab[www.a.test](http://www.a.test) c\n"},
 		{"text opening with an email", []*Node{text("see "), link("www.x@y.com"), text(" b")},
@@ -1246,11 +1246,9 @@ func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *te
 // mark is always a different kind. Splitting links inside the delimiter marks must keep every
 // mark and the complete link range. A tilde before a closing `*` run and U+0085 is written `\~`
 // rather than as a reference (tildeBeforeAsIs). Last come touching strong and emphasis marks over
-// `d` and U+1F600 before U+0085: Parse must read each as its tree, and the engine may lose only a
-// mark whose run stands right beside U+0085, the emoji's, with its delimiters read as text where
-// its runs stand (losesOnlyBesideAsIs, the readers' check), never the mark over `d`, which no
-// U+0085 stands beside. Each rendering is checked through Render, Parse and the actual engine
-// reader, including the older rows' declared emphasis drops.
+// `d` and U+1F600 before U+0085: each rendering must read back as its tree exactly, every mark
+// kept, the emoji's as well as the one over `d`. Each rendering is checked through Render, Parse
+// and the actual engine reader, including the older rows' declared emphasis drops.
 func TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders(t *testing.T) {
 	t.Parallel()
 	strongStar, strongUnder := treeMark{Type: "strong", Marker: "*"}, treeMark{Type: "strong", Marker: "_"}
@@ -1348,34 +1346,7 @@ func TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders(t *testing.T) {
 		trees[index], wants[index] = runsParagraph(t, row.name, row.runs, row.block), runsParagraph(t, row.name, kept, row.block)
 	}
 	rendersBackAsItsReading(t, names, blocks, trees, wants)
-	rendersBackLosingOnlyBesideAsIs(t, lossNames, lossBlocks, lossTrees)
-}
-
-// rendersBackLosingOnlyBesideAsIs renders each tree, whose paragraph stands in the blocks its block
-// names (paragraphBlocks), and holds its rendering to the tree's own reading in Parse, and in the
-// engine (engineReadings) to the tree less only marks whose delimiter run stands right beside
-// U+000B or U+0085, each with its delimiters read as text where its runs stand
-// (losesOnlyBesideAsIs): the readers' check for such text
-// (packages/proof-editor/docs/touching-marks-probe.md, "The check").
-func rendersBackLosingOnlyBesideAsIs(t *testing.T, names, blocks []string, trees []*Node) {
-	t.Helper()
-	writings := renderings(t, names, trees)
-	readings := engineReadings(t, writings)
-	for index, name := range names {
-		want, _ := paragraphReadingOf(trees[index], blocks[index])
-		goRead, err := Parse(writings[index])
-		if err != nil {
-			t.Errorf("%s: Parse(%q): %v", name, writings[index], err)
-			continue
-		}
-		goReading, goHolds := paragraphReadingOf(goRead, blocks[index])
-		engineReading, engineHolds := paragraphReadingOf(readings[index], blocks[index])
-		if !goHolds || !engineHolds || !goReading.equal(want) ||
-			!losesOnlyBesideAsIs(paragraphOf(readings[index], blocks[index]), paragraphOf(trees[index], blocks[index])) {
-			t.Errorf("%s: the rendering %q reads back in Parse otherwise than the tree %s, or in the engine with a change the readers' check does not excuse\nGo reads %s\nthe engine reads %s",
-				name, writings[index], want, goReading, engineReading)
-		}
-	}
+	rendersBackAsItsReading(t, lossNames, lossBlocks, lossTrees, lossTrees)
 }
 
 // paragraphOf is the inline nodes of doc's one paragraph, standing in the blocks block names

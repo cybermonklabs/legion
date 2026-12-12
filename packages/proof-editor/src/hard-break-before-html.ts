@@ -112,7 +112,7 @@ function opensGoldmarkOnlyBlock(html: string, alone: boolean): boolean {
 
 /** Whether `html`, at the start of a paragraph's later line, opens a block of HTML of types 1 to 6
  *  in either reader, which ends the paragraph. */
-function interruptsParagraph(html: string, alone: boolean): boolean {
+export function interruptsParagraph(html: string, alone: boolean): boolean {
   return (
     UNNAMED_BLOCK_START.test(html) ||
     RAW_BLOCK_START.test(html) ||
@@ -390,7 +390,10 @@ function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
       }
       html = lines.join("\n");
     }
-    const written = afterBreak ? `\n${indent}${html}` : html;
+    // In a table cell a `|` would end the cell, and raw HTML takes no escape, so it is written as
+    // its reference there, which reads back as that reference.
+    const cellSafe = state.stack.includes("tableCell") ? html.replace(/\|/g, "&#124;") : html;
+    const written = afterBreak ? `\n${indent}${cellSafe}` : cellSafe;
     let cache = htmlWritten.get(state);
     if (cache === undefined) {
       cache = new WeakMap();

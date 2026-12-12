@@ -4,13 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/parser"
 )
 
 // runLinearRow uses the same shape registry as the counted child. A URL slash must not
@@ -302,79 +299,6 @@ var escapedPipeTableReadings = map[string]linearReading{
 	"a table of \\| cells/ParseRendering": {409, countedReading{past: 2010.03108627314, most: 2022.9388753056235, scanMost: 5.034229828850855, pastMost: 8040.12434509256, bytesPastMost: 11338.192804750262, targetC: 2.5, bytesTargetC: 2.5}},
 }
 
-// TestNoReaderRegistersGoldmarksTableASTTransformer checks the display and inline readers as
-// well as the document reader. Goldmark's transformer compares every escaped pipe with every
-// code span; pmdoc's unescapeTablePipes does the same job in one walk of the cells.
-func TestNoReaderRegistersGoldmarksTableASTTransformer(t *testing.T) {
-	t.Parallel()
-	const table = "| a | b |\n| --- | --- |\n| `\\|` | x |\n"
-	tree, err := ParseRendering(table)
-	if err != nil {
-		t.Fatalf("parse the table: %v", err)
-	}
-	if _, err := Render(tree); err != nil {
-		t.Fatalf("render the table: %v", err)
-	}
-	_ = ReadForDisplay(table, DisplayLatest)
-	const inline = "`\\|` a"
-	if _, err := ParseInline(inline, NewWriteBudget()); err != nil {
-		t.Fatalf("parse the inline markdown: %v", err)
-	}
-
-	goldmarks := reflect.TypeOf(extension.NewTableASTTransformer())
-	check := func(name string, p parser.Parser) {
-		t.Run(name, func(t *testing.T) {
-			for _, registered := range astTransformerTypes(t, p) {
-				if registered == goldmarks {
-					t.Errorf("registers goldmark's table AST transformer (%s), whose work in a table of escaped pipes is quadratic", registered)
-				}
-			}
-		})
-	}
-	check("blockReader", blockReader.md.Parser())
-	for _, entry := range []struct {
-		name string
-		read inlineReader
-	}{
-		{"inlineMarkdown", inlineMarkdown},
-		{"storedMarkdown", storedMarkdown},
-		{"flankingMarkdown", flankingMarkdown},
-	} {
-		// Build both parsers even if rendering the table does not use this reader.
-		for _, labels := range [][]string{nil, {"note"}} {
-			if _, _, err := parseInlineWithDefinitions(inline, labels, entry.read); err != nil {
-				t.Fatalf("build %s with definitions %v: %v", entry.name, labels, err)
-			}
-		}
-		check(entry.name+".run", entry.read.run)
-		check(entry.name+".withDefinitions", entry.read.withDefinitions)
-	}
-}
-
-// astTransformerTypes reads the built list because Goldmark exposes no accessor for it. A
-// parser that has not been built or whose fields have changed fails instead of appearing empty.
-func astTransformerTypes(t *testing.T, p parser.Parser) []reflect.Type {
-	t.Helper()
-	value := reflect.ValueOf(p)
-	if value.Kind() != reflect.Pointer || value.Elem().Kind() != reflect.Struct {
-		t.Fatalf("goldmark parser %T is not a pointer to a struct", p)
-	}
-	built := value.Elem().FieldByName("astTransformers")
-	config := value.Elem().FieldByName("config")
-	if built.Kind() != reflect.Slice || config.Kind() != reflect.Pointer || !config.IsNil() {
-		t.Fatalf("goldmark parser %T does not have a built astTransformers slice and a cleared config", p)
-	}
-	types := make([]reflect.Type, 0, built.Len())
-	for i := range built.Len() {
-		slot := built.Index(i)
-		if slot.Kind() != reflect.Interface || slot.IsNil() {
-			t.Fatalf("goldmark parser %T has an unreadable AST transformer at %d", p, i)
-		}
-		types = append(types, slot.Elem().Type())
-	}
-	return types
-}
-
 // TestParseIsLinearInFootnoteReferences counts one paragraph referring to each definition,
 // many paragraphs with their own definitions, and references that match only up to case.
 // Walking every definition for each reference is quadratic. pmdoc's footnoteReferenceParser
@@ -429,11 +353,9 @@ var footnoteReferenceReadings = map[string]linearReading{
 // on a refused read may be scanned again from the next opening.
 //
 // A text `<` before each address can open a comment, a processing instruction, a declaration,
-// a CDATA section or a tag. The renderer searches to the closer at the end of the run, past the
-// next `<` in a quoted attribute value. It escapes each such `<`, so the readers do not repeat
-// those searches. A paragraph that reads back in no spelling is written in every spelling
-// runSpellings lists; unreadableRun needs all the families. Each writing includes the plain
-// text after the prefix and is read back once (TestRenderReadsEachWritingBackUnderAReaderOnce).
+// a CDATA section or a tag, whose closer a reader searches for past the next `<` in a quoted
+// attribute value. unreadableRun holds every family of text the writer must escape, before the
+// plain text after the prefix.
 func TestBareURLShapesParseAndRenderLinearly(t *testing.T) {
 	runLinearRow(t)
 }

@@ -64,14 +64,28 @@ export type EngineRequest =
       readonly syntax?: boolean;
     }
   | { readonly op: "write"; readonly doc: DocumentJSON }
+  | {
+      readonly op: "writeAttributes";
+      readonly name: string;
+      readonly attributes: readonly WrittenAttribute[];
+    }
   | { readonly op: "install"; readonly blockSchema: BlockSchema };
 
 /** Where the block at `path` (the child indices from the document down to it) stands in the
- *  Markdown, in UTF-8 byte offsets. */
+ *  Markdown, in UTF-8 byte offsets. A write's span of a typed block also holds the attributes its
+ *  opening line wrote (`openerAttributes`). */
 export interface BlockSpan {
   readonly path: number[];
   readonly from: number;
   readonly to: number;
+  readonly attributes?: readonly WrittenAttribute[];
+}
+
+/** An attribute a typed block's opening line wrote: its name, and its value as the line holds it
+ *  before quoting and escaping. */
+export interface WrittenAttribute {
+  readonly name: string;
+  readonly value: string;
 }
 
 /** An mdast node of the tree a read's remark plugins left, with its place in UTF-8 byte offsets,
@@ -93,6 +107,7 @@ export type EngineAnswer =
       readonly elements?: number;
     }
   | { readonly markdown: string; readonly blocks: BlockSpan[] }
+  | { readonly attributes: string }
   | Record<string, never>
   | { readonly refusal: { readonly message: string; readonly line?: number; readonly kind?: string } }
   | { readonly error: { readonly message: string; readonly stack: string } };
@@ -135,11 +150,14 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
   let failure: unknown;
   let generation = 0;
   let ready: Promise<void> = Promise.resolve();
+  /** The block schema installed last, whose first typed block an attributes write writes. */
+  let installed = blockSchema;
 
   const install = (schema: BlockSchema): void => {
     currentSchema = schema;
     generation += 1;
     const built = generation;
+    installed = schema;
     assemblies = undefined;
     failure = undefined;
     ready = Promise.all(
@@ -241,6 +259,44 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     return { markdown, blocks: trace.blocks(markdown) };
   };
 
+  /**
+   * The attributes between the braces of a typed block opener named `name`, as the serializer
+   * writes `attributes` there in their order, raw: no default added and no name left out. One
+   * synthetic typed block of the installed schema is written, and its directive node's name and
+   * attributes are replaced just before mdast-util-directive's handler writes its opening line.
+   */
+  const writeAttributes = (name: string, attributes: readonly WrittenAttribute[]): EngineAnswer => {
+    const engine = assembly("strict", true);
+    const type = installed.types[0];
+    if (type === undefined) throw new Error("the installed block schema holds no typed block");
+    const doc = documentFromJSON(engine.schema, {
+      type: "doc",
+      content: [
+        {
+          type: type.name,
+          attrs: { blockId: "a" },
+          content: [{ type: "paragraph", content: [{ type: "text", text: "a" }] }],
+        },
+      ],
+    });
+    // No prototype, so an attribute named like an Object member is written as any other.
+    const written: Record<string, string> = Object.create(null);
+    for (const attribute of attributes) written[attribute.name] = attribute.value;
+    const trace = new WriteTrace(doc, { name, attributes: written });
+    tracer.write = trace;
+    try {
+      engine.serializeMarkdown(doc);
+    } finally {
+      tracer.write = undefined;
+    }
+    const opener = trace.opener;
+    const open = opener?.indexOf("{") ?? -1;
+    if (opener === undefined || open < 0 || !opener.endsWith("}")) {
+      throw new Error(`the writer wrote no attributes on the opening line ${JSON.stringify(opener)}`);
+    }
+    return { attributes: opener.slice(open + 1, -1) };
+  };
+
   install(blockSchema);
   return {
     get ready() {
@@ -254,6 +310,8 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
             return read(request.markdown, request.policy, request.syntax === true);
           case "write":
             return write(request.doc);
+          case "writeAttributes":
+            return writeAttributes(request.name, request.attributes);
           case "install":
             install(request.blockSchema);
             return {};
@@ -717,6 +775,8 @@ class WriteTrace {
   readonly #paths: number[][] = [];
   /** Where each tagged block's output stands, by its number. */
   readonly #placed: (Placement | undefined)[] = [];
+  /** The attributes each tagged typed block's opening line wrote, by its number. */
+  readonly #attributes: (readonly WrittenAttribute[] | undefined)[] = [];
   readonly #frames: Frame[] = [];
   /** How many tables the writer's handlers are inside, whose rows and cells it writes itself. */
   #tables = 0;
@@ -724,15 +784,22 @@ class WriteTrace {
   readonly #cellText = new Map<object, string>();
   /** The text the `root` handler wrote. */
   written: string | undefined;
+  /** The opening line the first typed block wrote under `opening` (`writeAttributes`). */
+  opener: string | undefined;
 
-  constructor(readonly doc: ProseMirrorNode) {}
+  /** `opening` replaces the name and attributes of the document's first typed block, as its
+   *  directive handler is handed them: an attributes write writes raw attributes so. */
+  constructor(
+    readonly doc: ProseMirrorNode,
+    readonly opening?: { readonly name: string; readonly attributes: Record<string, string> }
+  ) {}
 
   /**
    * Runs the runner of `node`, and tags the mdast node it wrote, the one it added to the top of
    * the serializer's stack, with the block `node` stands for. A runner may write a node it made in
    * place of a child (./empty-list-paragraph.ts writes a list item without its empty first
-   * paragraph, and a sublist with its first item so), so a child stands for its parent's next
-   * child that is the same node, else for the next child of its type.
+   * paragraph), so a child stands for its parent's next child that is the same node, else for the
+   * next child of its type.
    */
   enter(state: SerializerStateLike, node: ProseMirrorNode, run: () => unknown): unknown {
     const parent = this.#frames.at(-1);
@@ -788,6 +855,15 @@ class WriteTrace {
     const placing: PeekingHandle = (node: MdastNode, parent, state, info: Info) => {
       const tag = node[BLOCK];
       if (tag === undefined || this.#tables > 0) return handle(node, parent, state, info);
+      const opening = this.opening;
+      if (opening !== undefined && node.type === "containerDirective" && this.opener === undefined) {
+        // A copy with the node's own tag, which a spread copies with its other own properties.
+        node = { ...node, name: opening.name, attributes: opening.attributes };
+        this.opener = "";
+        const value = handle(node, parent, state, info);
+        this.opener = firstLine(value);
+        return value;
+      }
       const line = info.now.line;
       let value: string;
       if (node.type === "table") {
@@ -801,6 +877,7 @@ class WriteTrace {
       } else {
         value = handle(node, parent, state, info);
       }
+      if (node.type === "containerDirective") this.#attributes[tag] = openerAttributes(node);
       this.#placed[tag] = {
         line,
         head: firstLine(value),
@@ -904,7 +981,7 @@ class WriteTrace {
       }
       return bytes((after.starts[line - 1] ?? 0) + column);
     };
-    const spans = new Map<string, { from: number; to: number }>();
+    const spans = new Map<string, Omit<BlockSpan, "path">>();
     this.#placed.forEach((placement, tag) => {
       if (placement === undefined) return;
       if (!writtenLine(placement.line).endsWith(placement.head)) {
@@ -913,6 +990,7 @@ class WriteTrace {
       spans.set(this.#paths[tag]?.join(",") ?? "", {
         from: offset(placement.line, placement.head.length),
         to: offset(placement.lastLine, placement.tail),
+        ...(this.#attributes[tag] && { attributes: this.#attributes[tag] }),
       });
     });
 
@@ -962,4 +1040,23 @@ function standsFor(parent: Frame, node: ProseMirrorNode): number | undefined {
   }
   if (index !== undefined) parent.cursor = index + 1;
   return index;
+}
+
+/** The attributes the directive handler wrote the opening line from, not the ProseMirror attrs:
+ *  a typed block's runner has already encoded values, omitted unwritten attributes and supplied
+ *  defaults. mdast-util-directive emits `id` first and every other attribute in insertion order,
+ *  skipping null and undefined, with the value unchanged before its quoting and escaping. */
+function openerAttributes(node: MdastNode): WrittenAttribute[] {
+  const attributes = node.attributes as Record<string, string | null | undefined> | undefined;
+  if (attributes === undefined) return [];
+  const out: WrittenAttribute[] = [];
+  const append = (name: string): void => {
+    const value = attributes[name];
+    if (value !== null && value !== undefined) out.push({ name, value });
+  };
+  append("id");
+  for (const name of Object.keys(attributes)) {
+    if (name !== "id") append(name);
+  }
+  return out;
 }
