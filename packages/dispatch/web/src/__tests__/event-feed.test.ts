@@ -38,6 +38,7 @@ import { refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
+import { useQuestionLabel } from "../features/inbox/question-label";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
@@ -2587,13 +2588,16 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
     createElement(QueryClientProvider, { client }, children);
   const mountCard = (row: InboxRow) =>
     renderHook(
-      () =>
-        useAskAnswerForm({
+      () => {
+        const question = useQuestionLabel(row);
+        return useAskAnswerForm({
           ask: row,
           getAskThread,
+          questionLabel: question.line,
           initialThread: threadOf(row),
           initialThreadUpdatedAt: Date.now(),
-        }),
+        });
+      },
       { wrapper }
     );
   const cards: { unmount: () => void }[] = [];

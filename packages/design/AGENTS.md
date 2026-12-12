@@ -39,9 +39,9 @@ An app's own guide holds its product rules: Dispatch's are `packages/dispatch/AG
   A control held with nothing to do, before its press or once what answers its press has ended, keeps no press live (`components/focus-place.ts`).
 
 - One primary per screen, with the chrome after it.
-  Type is 22px, 15px, `text-sm` or `text-xs`.
-  This rule is the package's type scale: the package declares no `--text-*` token, and an app keeps Tailwind's own text scale.
-  Spacing is in 4px steps.
+  Type uses four sheet styles: `type-title` (20/28 px, weight 600), `type-body` (14/20 px, weight 400), `type-prose` (14/22 px, weight 400) and `type-meta` (12/16 px, weight 400).
+  The shared `--type-*-*` tokens supply the same styles to React controls and DOM controls.
+  Spacing uses the sheet's 0, 4, 8, 12, 16, 24 and 32 px steps.
   Colour means state.
 
 - A control carries no help text: no sentence under a box, in a placeholder or in a tooltip that explains how the app works.

@@ -1,3 +1,5 @@
+import { Button } from "@legion/design/components/Button";
+import { FieldControl } from "@legion/design/components/Field";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { focusOnDocument } from "@legion/design/shell/roving";
 import { focusBorder, textSecondaryHoverToPrimary } from "@legion/design/theme/classes";
@@ -6,7 +8,7 @@ import {
   inputClasses,
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { createContext, type ReactNode, useEffect, useRef, useState } from "react";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
@@ -70,9 +72,9 @@ const TEXT_PLACE = "inline-flex min-w-0 max-w-full";
  *  the day in the ink. */
 const ON_PAGE = {
   box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
-  clear: `${pageMutedText} hover:text-page-ink`,
+  clear: `${pageMutedText} hover:text-text`,
   day: pageInkText,
-  none: `${pageQuietText} hover:text-page-muted`,
+  none: `${pageQuietText} hover:text-text-muted`,
 } as const;
 
 /** The name the due date's box answers to on every page: the property it sets and the issue it
@@ -98,8 +100,7 @@ export function dueDateTextControlName(
   return `${state.dueDate ?? state.words.CONTROL_LABELS.none}, ${dueDateControlName(issueKey)}`;
 }
 
-/** What the due date control hands a host that says its failures in a line of its own
- *  (`sayFailure`): a write that stands refused or stopped. */
+/** The failed write available as typed data to the control's ordinary failure-line children. */
 export type DueDateControlFailure = {
   /** What the line says: the pages' sentence for a refusal they have one for (`words`), else
    *  Dispatch's message, or what a save the reader stopped may have done. */
@@ -115,6 +116,8 @@ export type DueDateControlFailure = {
    *  its own list; undefined for every other failure. */
   readonly words: DueDateRefusalWords | undefined;
 };
+
+export const DueDateFailureContext = createContext<DueDateControlFailure | null>(null);
 
 /**
  * The issue's due date, a day of the calendar or none: one date box (`<input type="date">`),
@@ -137,7 +140,7 @@ export type DueDateControlFailure = {
  * since the same day sent again would be refused again. Any other refusal is said as a refused
  * repository is: in Dispatch's words, with Retry where the write store offers it. A save the
  * reader stopped says what it may have done. A failed write shows `QueryError`, unless the host
- * says it in a line of its own (`sayFailure`), as the new issue page's Details does. In a row of
+ * supplies its failure line as children, as the new issue page's Details does. In a row of
  * today's header's Details a refusal is also reported to the row (`useDetailsRefusal`), which
  * says it under the header while Details is closed.
  *
@@ -167,11 +170,11 @@ export type DueDateControlFailure = {
  * group; then the line that says a refusal.
  */
 export function DueDateControl({
+  children,
   disabled = false,
   dueDate: hostDueDate,
   inRow = false,
   issueKey,
-  sayFailure,
 }: {
   /** The issue is closed. */
   disabled?: boolean;
@@ -181,10 +184,8 @@ export function DueDateControl({
    *  `NoTooltips` alone. */
   inRow?: boolean;
   issueKey: string;
-  /** Says a failed write in the host's own line, in place of `QueryError`, while it stands. The
-   *  host draws the line, so the control imports nothing of the new issue page that passes it,
-   *  and the page's word list loads with that page alone (`components/tooltips.tsx`). */
-  sayFailure?: (failure: DueDateControlFailure) => ReactNode;
+  /** The host's failure line, drawn only while the write stands failed; its context holds data. */
+  children?: ReactNode;
 }): ReactNode {
   const page = usePageWords();
   const inDetails = page !== null && inRow;
@@ -256,7 +257,7 @@ export function DueDateControl({
   const text = dueDate ?? page?.CONTROL_LABELS.none;
   const textMark = dueDate === null ? page?.pageChrome : page?.authorText;
   return (
-    <div className={`flex ${layout.line} items-center gap-2 text-sm ${lineText}`}>
+    <div className={`flex ${layout.line} items-center gap-2 type-body ${lineText}`}>
       {/* `relative` places the clear control today's box lays over its right end. */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the place takes no key of its own; it only hears an Escape the box or its clear control inside it sends up, so it needs no role. */}
       <span
@@ -285,9 +286,10 @@ export function DueDateControl({
             {text}
           </span>
         ) : showsText ? (
-          <button
+          <Button
+            variant="ghost"
             aria-label={dueDateTextControlName(issueKey, { dueDate, words: page })}
-            className={`min-h-11 min-w-0 max-w-full rounded-sm text-left [overflow-wrap:anywhere] outline-none focus-visible:ring-2 md:min-h-7 ${dueDate === null ? ON_PAGE.none : ON_PAGE.day} ${focusVisibleRing}`}
+            className={`min-h-11 min-w-0 max-w-full rounded-control text-left [overflow-wrap:anywhere] outline-none focus-visible:ring-2 md:min-h-7 ${dueDate === null ? ON_PAGE.none : ON_PAGE.day} ${focusVisibleRing}`}
             onBlur={() => {
               focusHeld.current = false;
             }}
@@ -303,12 +305,12 @@ export function DueDateControl({
             {...textMark}
           >
             {text}
-          </button>
+          </Button>
         ) : (
           <>
-            <input
+            <FieldControl
               aria-label={dueDateControlName(issueKey)}
-              className={`min-h-11 ${layout.box} rounded-sm border py-0.5 pl-1.5 text-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${dueDate === null || page !== null ? "pr-1.5" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
+              className={`min-h-11 ${layout.box} rounded-control border py-1 pl-2 type-body outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${dueDate === null || page !== null ? "pr-2" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
               disabled={disabled}
               onBlur={(event) => {
                 // Inside `NoTooltips` a focus moved from the box to its clear control stays in the
@@ -341,9 +343,10 @@ export function DueDateControl({
               value={draft ?? dueDate ?? ""}
             />
             {dueDate === null ? null : (
-              <button
+              <Button
+                variant="ghost"
                 aria-label={`Clear the due date of ${issueKey}`}
-                className={`${layout.clear} items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
+                className={`${layout.clear} items-center justify-center rounded-control type-body outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
                 disabled={disabled}
                 onBlur={
                   page === null
@@ -379,17 +382,20 @@ export function DueDateControl({
                 type="button"
               >
                 <span aria-hidden="true">×</span>
-              </button>
+              </Button>
             )}
           </>
         )}
       </span>
-      {sayFailure === undefined && write.failed ? (
-        <QueryError message={message} onRetry={retry} retrying={write.pending} />
+      {write.failed ? (
+        children === undefined ? (
+          <QueryError message={message} onRetry={retry} retrying={write.pending} />
+        ) : (
+          <DueDateFailureContext.Provider value={{ message, retry, stopped, words }}>
+            {children}
+          </DueDateFailureContext.Provider>
+        )
       ) : null}
-      {write.failed && sayFailure !== undefined
-        ? sayFailure({ message, retry, stopped, words })
-        : null}
     </div>
   );
 }

@@ -365,7 +365,14 @@ test("earlier turns load after reconnect when the view saw its first live turn b
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
     const turns = thread.locator("[data-message-id]");
-    await expect(view.getByTitle("Connection to the session's conversation: Live")).toBeVisible();
+    const presence = view.getByTestId("agent-view-presence");
+    await expect(presence).toBeVisible();
+    await presence.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "Connection to the session's conversation: Live"
+    );
+    // The pointer leaves the presence, so its tooltip covers none of the presses below.
+    await page.mouse.move(0, 0);
     await expect(thread.getByTestId("agent-thread-empty")).toHaveText(
       "Nothing yet. This session's next turn appears here as it happens."
     );

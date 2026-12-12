@@ -74,7 +74,7 @@ export function ConnectionDot({
   return (
     <Tooltip content={label}>
       <span
-        aria-label={tooltips ? undefined : label}
+        aria-label={label}
         className={
           notice === undefined
             ? "inline-flex shrink-0 items-center"

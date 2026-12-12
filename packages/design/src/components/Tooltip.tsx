@@ -53,10 +53,11 @@ function AllowedTooltip({
     .split(/\s+/)
     .filter((id) => id !== "" && id !== popupId);
   if (open && live) descriptions.push(popupId);
-  // Render-element props win Base UI's merge, so put the complete description on that element.
-  // A disabled trigger also keeps its own id there and drops Base UI's disabled marker.
+  // Render-element props win Base UI's merge. A composed trigger can key its DOM by its id,
+  // so the tooltip must not replace that identity when it becomes enabled or disabled.
   const children = cloneElement(trigger, {
-    ...(live ? undefined : { id: trigger.props.id, "data-trigger-disabled": undefined }),
+    id: trigger.props.id,
+    ...(live ? undefined : { "data-trigger-disabled": undefined }),
     "aria-describedby": descriptions.join(" ") || undefined,
   });
   // `open` stays as it is while disabled: Base UI then closes an open tooltip through

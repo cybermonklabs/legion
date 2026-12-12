@@ -1096,11 +1096,12 @@ test("a host that raises a tooltip keeps the unread registry in the title and dr
   const agents = spyOn(api, "listAgents").mockRejectedValue(new Error("Envoy unavailable"));
   const view = claimRow({ ...base, claim }, {}, { tooltips: true });
   try {
+    await view.user.hover(await screen.findByTestId("issue-claim"));
+    const tooltip = await screen.findByRole("tooltip");
     await waitFor(() =>
-      expect(screen.getByTestId("issue-claim").getAttribute("title")).toContain(
-        "Couldn't check whether that session is still running"
-      )
+      expect(tooltip).toHaveTextContent("Couldn't check whether that session is still running")
     );
+    await view.user.unhover(screen.getByTestId("issue-claim"));
     expect(screen.queryByTestId("issue-claim-unchecked")).toBeNull();
   } finally {
     view.unmount();

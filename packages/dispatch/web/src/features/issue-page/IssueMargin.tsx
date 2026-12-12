@@ -1,6 +1,6 @@
 import { focusOnDocument } from "@legion/design/shell/roving";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
@@ -17,7 +17,7 @@ import {
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
-import { DueDateControl, type DueDateControlFailure } from "../issue/DueDateControl";
+import { DueDateControl, DueDateFailureContext } from "../issue/DueDateControl";
 import { GitHubLink } from "../issue/GitHubLink";
 import { gatedStepEntries, STEP_LABELS } from "../issue/gated-steps";
 import {
@@ -29,7 +29,7 @@ import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
 import { PrioritySource } from "../issue/PrioritySource";
 import { stateForIssue } from "../issue/pins";
-import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
+import { RepoControl, RepoFailureContext } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
@@ -40,6 +40,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
 import {
   DetailsErrorLine,
+  type RetryHandOff,
   retryRead,
   useRetryHandOff,
   useSaidFailure,
@@ -75,7 +76,6 @@ import { type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer } from "./margin-slot";
-import { NoTooltips } from "./NoTooltips";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
@@ -133,6 +133,39 @@ function issueTitleIn(read: ReferenceTargetsAnswer | undefined, key: string): st
 function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
   return <T,>(before: T | undefined): T | undefined =>
     (queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0) > 0 ? undefined : before;
+}
+
+/** The row's fixed failure line reads data from its control, never a supplied renderer. */
+function ControlFailureLine({
+  field,
+  isClosed,
+  issueKey,
+  handOff,
+}: {
+  field: "repository" | "due date";
+  isClosed: boolean;
+  issueKey: string;
+  handOff: RetryHandOff;
+}): ReactNode {
+  const repository = useContext(RepoFailureContext);
+  const dueDate = useContext(DueDateFailureContext);
+  const failure = field === "repository" ? repository : dueDate;
+  if (failure === null) return null;
+  const message =
+    field === "due date" && dueDate?.words !== undefined
+      ? DUE_DATE_REFUSALS[dueDate.words]
+      : (closedStoppedNote(
+          { isClosed, stopped: failure.stopped },
+          `the ${field} of ${issueKey}`,
+          field
+        ) ?? failure.message);
+  return (
+    <DetailsErrorLine
+      message={message}
+      onRetry={isClosed ? undefined : failure.retry}
+      {...handOff}
+    />
+  );
 }
 
 /**
@@ -370,7 +403,7 @@ export function IssueMarginPanel({
   const waitingRetry = useTitlesRetry(waitingTitles, waitingRead.queryKey, firstWaiting);
   const priority = usePriorityHandOffs(issue, developmentHeading);
   // The Repository row's control draws its own refused write, and hands it to the row to say
-  // (`sayFailure`), as Details says its own. A failed read of the project list, which the box's
+  // as ordinary children, as Details says its own. A failed read of the project list, which the box's
   // suggestion of the project's default repository comes from, costs the suggestion and says
   // nothing (`RepoControl`). A press of the line's Retry clears the refusal as it sends the pick
   // again, taking the line with it, so that Retry never waits on the write it sent and reads no
@@ -382,7 +415,7 @@ export function IssueMarginPanel({
   // on. On a closed issue the line has no Retry: Dispatch refuses every repository of a closed
   // issue (`ISSUE_CLOSED`), so the pick sent again would be refused again, and a pick the reader
   // stopped says the issue is closed in place of the Retry its line would offer; the control
-  // says which pick the reader stopped (`RepoControlFailure`'s `stopped`).
+  // says which pick the reader stopped (the failure context's `stopped`).
   const repoValue = useRef<HTMLDivElement>(null);
   const repoControlLeft = () =>
     firstUsable(
@@ -391,19 +424,8 @@ export function IssueMarginPanel({
       developmentHeading.current
     );
   const repoWriteRetry = useRetryHandOff(repoControlLeft);
-  const repoWhat = `the repository of ${issue.key}`;
-  const sayRepoFailure = (failure: RepoControlFailure): ReactNode => (
-    <DetailsErrorLine
-      message={
-        closedStoppedNote({ isClosed, stopped: failure.stopped }, repoWhat, "repository") ??
-        failure.message
-      }
-      onRetry={isClosed ? undefined : failure.retry}
-      {...repoWriteRetry}
-    />
-  );
   // The Due date row's control hands its refused or stopped write to the row to say
-  // (`sayFailure`), as the Repository row's does, with Retry's focus handed on in the same way: to
+  // as ordinary children, as the Repository row does, with Retry's focus handed on in the same way: to
   // the row's box, drawn while a write is out, else the text the row draws in its place, else
   // Development's heading. A day Dispatch takes for no day of the calendar (`DUE_DATE_INPUT`) is
   // said in the page's own sentence (`DUE_DATE_REFUSALS`), with no Retry, which would send the
@@ -417,21 +439,6 @@ export function IssueMarginPanel({
       ...(dueDateValue.current?.querySelectorAll<HTMLElement>("button") ?? []),
       developmentHeading.current
     )
-  );
-  const sayDueDateFailure = (failure: DueDateControlFailure): ReactNode => (
-    <DetailsErrorLine
-      message={
-        failure.words === undefined
-          ? (closedStoppedNote(
-              { isClosed, stopped: failure.stopped },
-              `the due date of ${issue.key}`,
-              "due date"
-            ) ?? failure.message)
-          : DUE_DATE_REFUSALS[failure.words]
-      }
-      onRetry={isClosed ? undefined : failure.retry}
-      {...dueDateWriteRetry}
-    />
   );
   // Referenced by's line stands while its read stands failed (`standsFailed`), as each line of
   // Details' own does - `ReferencedBy` draws it so where it is handed `retried` - so its Retry
@@ -611,13 +618,14 @@ export function IssueMarginPanel({
         {/* The day the issue is due, beside the issues it waits on: the row draws the day, or
             None, as text whose press opens the date box, and on a closed issue the text alone. */}
         <Row glyph={CALENDAR_PAGE} label={PROPERTY_LABELS.due_date} valueRef={dueDateValue}>
-          <DueDateControl
-            disabled={isClosed}
-            dueDate={issue.due_date}
-            inRow
-            issueKey={issue.key}
-            sayFailure={sayDueDateFailure}
-          />
+          <DueDateControl disabled={isClosed} dueDate={issue.due_date} inRow issueKey={issue.key}>
+            <ControlFailureLine
+              field="due date"
+              isClosed={isClosed}
+              issueKey={issue.key}
+              handOff={dueDateWriteRetry}
+            />
+          </DueDateControl>
         </Row>
         <Row glyph={SMALL_GLYPH} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
           <BlockedByControl
@@ -692,8 +700,14 @@ export function IssueMarginPanel({
             projectsFreshness={EVENT_FRESH}
             repo={issue.repo}
             resolvedRepo={issue.resolved_repo}
-            sayFailure={sayRepoFailure}
-          />
+          >
+            <ControlFailureLine
+              field="repository"
+              isClosed={isClosed}
+              issueKey={issue.key}
+              handOff={repoWriteRetry}
+            />
+          </RepoControl>
         </Row>
         {/* Each link reads GitHub as it is drawn (`GitHubLink`), so the links are drawn only
             while the reader can see them: Details open, and Development with it; and 20 at a

@@ -1,4 +1,5 @@
 import { relatedCheckFormOf, relatedCheckSearchWords } from "@legion/contracts/related-forms";
+import { Row } from "@legion/design/components/Row";
 import { badgeLow } from "@legion/design/theme/classes";
 import {
   linkHoverText,
@@ -86,7 +87,7 @@ export function RelatedItems({ project, title }: { project: string; title: strin
       aria-busy={checking}
       aria-label="Related items"
       aria-live="polite"
-      className="space-y-2 text-sm"
+      className="space-y-2 type-body"
     >
       {body}
     </section>
@@ -176,25 +177,27 @@ function RelatedItemRow({ item }: { item: WriteSuggestion }): ReactNode {
   const { owner } = item;
   return (
     <li className="min-w-0">
-      <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${textMutedOnSurface}`}
-      >
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
-          {itemKindLabel(item.kind)}
-        </span>
-        <span className="min-w-0 [overflow-wrap:anywhere]">{ownerStanding(owner)}</span>
-      </div>
-      <a
-        className={`block min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
-        href={item.href}
-        rel="noreferrer"
-        target="_blank"
-      >
-        {ownerLabel(owner)}
-      </a>
-      {item.kind === "ask" ? (
-        <p className={`text-xs ${textMutedOnSurface}`}>{relatedAskStanding(item.ask?.state)}</p>
-      ) : null}
+      <Row>
+        <div
+          className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 type-meta ${textMutedOnSurface}`}
+        >
+          <span className={`rounded-full px-2 py-1 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+            {itemKindLabel(item.kind)}
+          </span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{ownerStanding(owner)}</span>
+        </div>
+        <a
+          className={`block min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+          href={item.href}
+          rel="noreferrer"
+          target="_blank"
+        >
+          {ownerLabel(owner)}
+        </a>
+        {item.kind === "ask" ? (
+          <p className={`type-meta ${textMutedOnSurface}`}>{relatedAskStanding(item.ask?.state)}</p>
+        ) : null}
+      </Row>
     </li>
   );
 }

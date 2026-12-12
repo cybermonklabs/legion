@@ -152,7 +152,6 @@ test("board collapses Icebox and Done into droppable rails by default", async ()
     const board = await screen.findByRole("region", { name: "Project board" });
     const headers = within(board).getAllByTestId("board-column-header");
     expect(headers).toHaveLength(issueStatuses.length - 2);
-    expect(headers.every((header) => header.classList.contains("min-h-[52px]"))).toBe(true);
     const rails = within(board).getAllByTestId("board-column-rail");
     expect(rails).toHaveLength(2);
     const done = within(board).getByRole("region", { name: "Done (collapsed)" });
@@ -201,6 +200,7 @@ test("the whole card is the drag activator: no Reorder button, no status pill, s
 });
 
 test("board cards show the unread dot when events are newer than the viewer's last read", async () => {
+  const user = userEvent.setup();
   const { cleanup } = renderBoard({
     "CORE-1": { dismissed: [], last_read_seq: 1, pinned: false, seq: 0 },
     "CORE-2": { dismissed: [], last_read_seq: 2, pinned: false, seq: 0 },
@@ -208,11 +208,16 @@ test("board cards show the unread dot when events are newer than the viewer's la
   try {
     const board = await screen.findByRole("region", { name: "Project board" });
     const unread = within(board).getByRole("article", { name: "CORE-2 Ship the work" });
-    await waitFor(() => {
-      expect(unread.querySelector('[title="Unread"]')).not.toBeNull();
+    const dot = await waitFor(() => {
+      const found = unread.querySelector<HTMLElement>("[data-unread-dot]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
     });
+    await user.hover(dot);
+    expect(await within(document.body).findByRole("tooltip")).toHaveTextContent("Unread");
+    await user.unhover(dot);
     const read = within(board).getByRole("article", { name: "CORE-1 Plan the work" });
-    expect(read.querySelector('[title="Unread"]')).toBeNull();
+    expect(read.querySelector("[data-unread-dot]")).toBeNull();
   } finally {
     cleanup();
   }

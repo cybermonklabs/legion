@@ -74,7 +74,7 @@ const WORK_LAYOUT = {
 /** The way back to the priorities page, above the page's header as above an empty page. */
 function BackLink(): ReactNode {
   return (
-    <Link className={`text-sm ${linkText} ${linkHoverText}`} to={PRIORITIES_PATH}>
+    <Link className={`type-body ${linkText} ${linkHoverText}`} to={PRIORITIES_PATH}>
       ‹ Priorities
     </Link>
   );
@@ -218,7 +218,7 @@ const PriorityShown = memo(function PriorityShown({
     <div className="flex flex-col gap-6 lg:flex-row">
       <div className="min-w-0 flex-1 space-y-3">
         <BackLink />
-        <header className={`min-w-0 rounded-xl border p-3 ${card}`} data-testid="priority-header">
+        <header className={`min-w-0 rounded-card border p-3 ${card}`} data-testid="priority-header">
           {/* The title's notice of the reader's kept texts stands under the heading, outside it:
               drawn in it, it would be read as part of the heading's name. Each field's write
               names the server's text the field last took in (`from`), never the page's read,
@@ -272,7 +272,7 @@ const PriorityShown = memo(function PriorityShown({
         {/* The disclosure's control is 44 px tall around its 20 px line, so the card's padding
             above and below it is that much less than at its sides: its words stand 16 px in from
             each edge, as the card's padding at its sides sets them. */}
-        <section aria-label="Description" className={`rounded-xl border px-4 py-1 ${card}`}>
+        <section aria-label="Description" className={`rounded-card border px-4 py-1 ${card}`}>
           <DisclosureToggle
             expanded={open}
             label={open ? "Description" : "Description, closed"}
@@ -303,7 +303,7 @@ const PriorityShown = memo(function PriorityShown({
 
         <section aria-label="Work advancing this priority" className="space-y-2">
           {byProject.size === 0 ? null : (
-            <p className={`text-sm ${textSecondaryOnCanvas}`}>
+            <p className={`type-body ${textSecondaryOnCanvas}`}>
               {[...byProject.entries()]
                 .sort((a, b) => a[0].localeCompare(b[0]))
                 .map(([project, keys]) => (

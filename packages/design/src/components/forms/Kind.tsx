@@ -1,6 +1,7 @@
 import type { KindValue } from "./types";
 
 const kindPaths: Readonly<Record<string, string>> = {
+  agent: "m8 1 2 5 5 2-5 2-2 5-2-5-5-2 5-2 2-5Z",
   issue: "M3 3h10v10H3V3Zm3 3h4M6 9h4",
   document: "M4 1.5h5l3 3v10H4v-13ZM9 2v3h3M6 8h4M6 11h4",
   image: "M2 2.5h12v11H2v-11Zm0 8 3.5-4L9 10l2-2 3 3M10.5 5h.1",
@@ -21,10 +22,11 @@ const kindPaths: Readonly<Record<string, string>> = {
 export interface KindProps {
   value: KindValue;
   className?: string;
+  markOnly?: boolean;
 }
 
-/** A neutral kind mark followed by its word; state never changes either colour. */
-export function Kind({ value, className }: KindProps) {
+/** A kind stays neutral, independently of the item's state. */
+export function Kind({ value, className, markOnly = false }: KindProps) {
   const path = Object.hasOwn(kindPaths, value.kind)
     ? kindPaths[value.kind]
     : "M3 2h10v12H3V2Zm3 4h4M6 9h4";
@@ -43,9 +45,11 @@ export function Kind({ value, className }: KindProps) {
       >
         <path d={path} />
       </svg>
-      <span {...value.dataAttributes} className="type-meta font-semibold text-text-muted">
-        {value.word}
-      </span>
+      {markOnly ? null : (
+        <span {...value.dataAttributes} className="type-meta font-semibold text-text-muted">
+          {value.word}
+        </span>
+      )}
     </span>
   );
 }

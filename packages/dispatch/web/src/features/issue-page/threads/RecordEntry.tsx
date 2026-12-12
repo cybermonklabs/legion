@@ -1,3 +1,4 @@
+import { Button, Row, rowIndentPx } from "@legion/design";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
@@ -12,19 +13,14 @@ import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
 import { RowText } from "../RowText";
 
-/** Where an entry stands in its record: the outline's indent, 23 px a depth and 17 px on a
- *  phone (`NodeRow.tsx`), taken as a margin so each reply's box stands to the right of the entry
- *  it answers (R9). */
-export const ENTRY_INDENT =
-  "ml-[calc(var(--row-depth)*23px)] max-[761px]:ml-[calc(var(--row-depth)*17px)]";
+/** Each reply and its box stand to the right of the entry they answer, using the shared row's
+ *  indent and six-level cap. */
+export const ENTRY_INDENT = "ml-[var(--row-indent)]";
 
 /** The depth an element of a record stands at, for `ENTRY_INDENT`. */
 export function depthStyle(depth: number): CSSProperties {
-  return { "--row-depth": depth } as CSSProperties;
+  return { "--row-indent": `${rowIndentPx(depth)}px` } as CSSProperties;
 }
-
-/** A control of an entry: Reply, Edit, and the ask's own Reply in its record. */
-export const ENTRY_CONTROL = `rounded-md px-1 font-medium underline ${pageMutedText} ${focusVisibleRing}`;
 
 /** The one pixel at the foot of the record's newest entry that the read mark watches
  *  (`useMarkThreadRead`), as the outline's `ThreadReadMark` does: an entry taller than the screen
@@ -57,7 +53,7 @@ export function ReadMarkFoot({ markRef }: { readonly markRef: DwellRef }): React
 export function RecordEntry({
   author,
   depth,
-  edit,
+  children,
   focusRef,
   kind,
   markRef,
@@ -70,7 +66,7 @@ export function RecordEntry({
   readonly author: string;
   readonly depth: number;
   /** The editor that stands in the words' place while the reader edits them. */
-  readonly edit?: ReactNode;
+  readonly children?: ReactNode;
   /** The entry's element, where the address the record opened at focuses it. */
   readonly focusRef?: Ref<HTMLLIElement>;
   readonly kind: "comment" | "message";
@@ -86,25 +82,27 @@ export function RecordEntry({
   const deleted = postDeletion(post);
   return (
     <li
-      className={`min-w-0 space-y-1 ${ENTRY_INDENT} ${focusRef === undefined ? "" : `rounded-md ${focusVisibleRing}`}`}
+      className={`min-w-0 space-y-1 ${ENTRY_INDENT} ${focusRef === undefined ? "" : `rounded-control ${focusVisibleRing}`}`}
       data-depth={depth}
       data-thread-entry={post.id}
       ref={focusRef}
       style={depthStyle(depth)}
       tabIndex={focusRef === undefined ? undefined : -1}
     >
-      <p className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs ${pageQuietText}`}>
-        <span className={`font-medium ${pageMutedText} [overflow-wrap:anywhere]`} {...authorText}>
-          {author}
-        </span>
-        <Timestamp at={post.created_at} />
-      </p>
+      <Row>
+        <p className={`flex min-w-0 flex-wrap items-baseline gap-x-2 type-meta ${pageQuietText}`}>
+          <span className={`font-medium ${pageMutedText} [overflow-wrap:anywhere]`} {...authorText}>
+            {author}
+          </span>
+          <Timestamp at={post.created_at} />
+        </p>
+      </Row>
       {deleted !== null ? (
         <DeletedLine deleted={deleted} />
       ) : (
-        (edit ?? (
+        (children ?? (
           <QuotableText onQuote={onQuote}>
-            <div className={`text-sm ${pageInkText}`}>
+            <div className={`type-body ${pageInkText}`}>
               <RowText
                 markdown={post.body}
                 source={textSourceOf(kind, post.id, post.issue_key)}
@@ -115,15 +113,15 @@ export function RecordEntry({
           </QuotableText>
         ))
       )}
-      {deleted !== null || edit !== undefined ? null : (
-        <p className="flex gap-2 text-xs">
-          <button className={ENTRY_CONTROL} onClick={onReply} type="button" {...pageChrome}>
+      {deleted !== null || children !== undefined ? null : (
+        <p className="flex gap-2 type-meta">
+          <Button variant="ghost" className="underline" onClick={onReply} {...pageChrome}>
             {CONTROL_LABELS.reply}
-          </button>
+          </Button>
           {onEdit === undefined ? null : (
-            <button className={ENTRY_CONTROL} onClick={onEdit} type="button" {...pageChrome}>
+            <Button variant="ghost" className="underline" onClick={onEdit} {...pageChrome}>
               {CONTROL_LABELS.edit}
-            </button>
+            </Button>
           )}
         </p>
       )}

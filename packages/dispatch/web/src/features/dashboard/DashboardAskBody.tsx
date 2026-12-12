@@ -4,6 +4,7 @@ import type { AskWithTrees, IssueAskRow } from "../../api/types";
 import { AskBody, type AskBodyProps } from "../ask-body/AskBody";
 import type { AskPalette } from "../ask-body/ask-text";
 import { getAskThread, rewriteAsk } from "../ask-body/ask-writes";
+import { useQuestionLabel } from "../inbox/question-label";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { authorText } from "../issue-page/page-structure";
 import { textMarks } from "./row-text";
@@ -28,9 +29,11 @@ export function DashboardAskBody({
   palette?: AskPalette;
   quote?: AskBodyProps["quote"];
 }): ReactNode {
+  const question = useQuestionLabel(ask);
   const form = useAskAnswerForm({
     ask,
     getAskThread,
+    questionLabel: question.line,
     readThread: false,
   });
   return (

@@ -315,13 +315,13 @@ export function IssuePriorityLine({
       // itself is never disabled.
       triggerClassName={
         page === null
-          ? `group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP} md:min-h-8 md:min-w-8 ${focusVisibleRing}`
-          : `inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 text-sm whitespace-nowrap outline-none ${pagePaneBg} ${pageMutedText} hover:text-page-ink md:min-h-7 md:py-1`
+          ? `group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-control outline-none focus-visible:ring-2 max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP} md:min-h-8 md:min-w-8 ${focusVisibleRing}`
+          : `inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 type-body whitespace-nowrap outline-none ${pagePaneBg} ${pageMutedText} hover:text-page-ink md:min-h-7 md:py-1`
       }
     >
       {page === null ? (
         <span
-          className={`inline-flex size-5.5 items-center justify-center rounded-lg border text-xs leading-none font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonGroupHoverBorder} ${secondaryButtonGroupDisabledText}`}
+          className={`inline-flex size-5.5 items-center justify-center rounded-control border type-meta font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonGroupHoverBorder} ${secondaryButtonGroupDisabledText}`}
         >
           +
         </span>
@@ -339,7 +339,7 @@ export function IssuePriorityLine({
     <>
       {priorities.isError ? (
         <span
-          className={`${page === null ? "max-w-full [overflow-wrap:anywhere] " : ""}text-xs ${failed}`}
+          className={`${page === null ? "max-w-full [overflow-wrap:anywhere] " : ""}type-meta ${failed}`}
           role="alert"
           {...page?.pageChrome}
         >
@@ -348,7 +348,7 @@ export function IssuePriorityLine({
       ) : null}
       {write.error === null ? null : (
         <span
-          className={`max-w-full [overflow-wrap:anywhere] text-xs ${failed}`}
+          className={`max-w-full [overflow-wrap:anywhere] type-meta ${failed}`}
           role="alert"
           {...(failureIsPageWords ? page?.pageChrome : page?.authorText)}
         >
@@ -387,7 +387,7 @@ export function IssuePriorityLine({
     );
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-2 text-sm ${inDetails ? pageInkText : pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-2 type-body ${inDetails ? pageInkText : pageMutedText}`}
       data-testid={inDetails ? undefined : "issue-advances"}
     >
       {advances.length === 0 || inDetails ? null : (
@@ -405,7 +405,7 @@ export function IssuePriorityLine({
             {labelOf(entry.id)}
           </Link>
           {entry.inherited ? (
-            <span className={`shrink-0 text-xs ${pageQuietText}`} {...page.pageChrome}>
+            <span className={`shrink-0 type-meta ${pageQuietText}`} {...page.pageChrome}>
               {page.CONTROL_LABELS.advances_inherited}
             </span>
           ) : null}

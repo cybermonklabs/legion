@@ -33,6 +33,7 @@ import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
+import { useQuestionLabel } from "./question-label";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
@@ -137,6 +138,7 @@ export function AskCard({
   // The card reports its thread where it stands, so that refresh reads the threads of the cards
   // the reader sees before every other read it owes.
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
+  const question = useQuestionLabel(ask);
   const form = useAskAnswerForm({
     ask,
     getAskThread: getThread,
@@ -144,10 +146,11 @@ export function AskCard({
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
     onAnswered,
+    questionLabel: question.line,
     readThread: nearScreen,
     takeInitialChangeFocus,
   });
-  const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
+  const { completed, displayedAsk, edits, threadQuery } = form;
   const [referencesOpen, setReferencesOpen] = useState(false);
   // One page can host the same ask twice (a decision block and the margin sheet), so the
   // panel each control names is this instance's.
@@ -335,7 +338,7 @@ export function AskCard({
   if (completed !== null) {
     return (
       <>
-        {questionReads}
+        {question.reads}
         {body}
         {readNotice}
         {referencedByNode}
@@ -368,7 +371,7 @@ export function AskCard({
         // row the press is the row's, which is the Inbox's own hand (`cardHand` in `Inbox.tsx`).
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
       >
-        {questionReads}
+        {question.reads}
         {body}
         {readNotice}
         {/* A rewrite is an edit of the ask, which its badge already marks. */}

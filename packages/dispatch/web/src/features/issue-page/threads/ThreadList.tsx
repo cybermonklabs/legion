@@ -1,4 +1,4 @@
-import { focusVisibleRing } from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design";
 import {
   type InfiniteData,
   type UseInfiniteQueryResult,
@@ -18,7 +18,7 @@ import {
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import { useAgentText } from "../../refs/AgentName";
@@ -542,13 +542,13 @@ export function ThreadList({
         />
       ))}
       {view.olderBuild ? (
-        <p className={`text-sm ${pageMutedText}`} role="status" {...pageChrome}>
+        <p className={`type-body ${pageMutedText}`} role="status" {...pageChrome}>
           {ANSWER_LINES.threads_older_build}
         </p>
       ) : null}
       {view.rows === undefined || marks === undefined ? null : view.rows.length === 0 ? (
         view.failed.length === 0 ? (
-          <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
+          <p className={`type-body ${pageMutedText}`} {...pageChrome}>
             {EMPTY_LINES[choice]}
           </p>
         ) : null
@@ -567,14 +567,9 @@ export function ThreadList({
         </ol>
       )}
       <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
-      <button
-        className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
-        onClick={onNewThread}
-        type="button"
-        {...pageChrome}
-      >
+      <Button className="self-start" onClick={onNewThread} {...pageChrome}>
         {THREADS_WORDS.new_thread}
-      </button>
+      </Button>
     </div>
   );
 }

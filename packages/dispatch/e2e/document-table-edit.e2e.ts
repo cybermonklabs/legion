@@ -262,16 +262,54 @@ test("insert: the spec of a closed issue offers no menu", async ({ page }) => {
   await emptyLineAfter(page, before);
   await expectSaved(page, document, paragraphsWithEmptyLine);
   await expect(insertButton(page)).toBeVisible();
+  const drawnDocument = page.locator(
+    'article[aria-label="Document"][data-document-drawn="true"]'
+  );
+  const editorHost = drawnDocument.locator(":scope > .proof-editor");
+  const editorBox = editorHost.locator(":scope > .milkdown");
+  const domEditor = editorBox.locator(":scope > .ProseMirror");
+  const domInsertButton = editorBox.locator(
+    ':scope > .proof-editor-menu-trigger[aria-label="Insert"]'
+  );
+  await expect(drawnDocument).toHaveCount(1);
+  await expect(editorHost).toHaveCount(1);
+  await expect(editorBox).toHaveCount(1);
+  await expect(domInsertButton).toHaveCount(1);
+  await expect(insertButton(page).and(domInsertButton)).toBeVisible();
   await patchIssue(document.owner.issue, { status: "done" });
   const editor = documentEditor(page);
   await expect(editor).toHaveAttribute("contenteditable", "false");
+  await expect(domEditor).toHaveCount(1);
+  await expect(editor.and(domEditor)).toHaveCount(1);
   const blank = editor.locator(":scope > p").nth(1);
   await expect(blank).toHaveText("");
+  const originalParagraph = await blank.evaluateHandle((paragraph) => ({
+    paragraph,
+    editor: paragraph.parentElement,
+  }));
   await blank.click();
   await page.keyboard.press("/");
   await expect(insertButton(page)).toBeHidden();
   await expect(insertMenu(page)).toHaveCount(0);
-  await expect(blank).toHaveText("");
+  // Search hides the document from role queries, not from CSS layout.
+  await expect(drawnDocument).toHaveCount(1);
+  await expect(editorHost).toHaveCount(1);
+  await expect(editorBox).toHaveCount(1);
+  const currentEditor = editorBox.locator(":scope > .ProseMirror");
+  await expect(currentEditor).toBeVisible();
+  await expect(domInsertButton).toBeHidden();
+  await expect(editorBox.locator(":scope > .proof-editor-menu")).toBeHidden();
+  const currentBlank = currentEditor.locator(":scope > p").nth(1);
+  expect(
+    await currentBlank.evaluate(
+      (paragraph, original) =>
+        paragraph.isConnected &&
+        paragraph === original.paragraph &&
+        paragraph.parentElement === original.editor,
+      originalParagraph
+    )
+  ).toBe(true);
+  await expect(currentBlank).toHaveText("");
   await expectSaved(page, document, paragraphsWithEmptyLine);
 });
 

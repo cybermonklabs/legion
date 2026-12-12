@@ -269,9 +269,12 @@ test("a view that slept comes back with its conversation and says that it came b
     await openAgentFromRail(page, RIG_IDS[0]);
     await expectInFront(page, 0);
     await expect(frontThread(page)).toContainText(`Rig 1 turn ${TURNS - 1}:`);
-    await expect(
-      frontLiveView(page).getByTitle("Connection to the session's conversation: Live")
-    ).toBeVisible();
+    const presence = frontLiveView(page).getByTestId("agent-view-presence");
+    await expect(presence).toBeVisible();
+    await presence.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "Connection to the session's conversation: Live"
+    );
     await expect
       .poll(async () => (await readLiveViews(page)).views[RIG_IDS[0]]?.state)
       .toBe("live");

@@ -29,7 +29,6 @@ const SHAPE_NAMES: Readonly<Record<string, readonly string[]>> = {
 const FALLBACK_GLYPHS: Readonly<Record<string, readonly string[]>> = {
   "⊞": ["features/agent-view/OpenAgentsColumn.tsx", "features/agent-view/MountedLiveViews.tsx"],
   "✕": ["features/delivery/DrillDown.tsx", "features/delivery/SessionGroupsEditor.tsx"],
-  "✦": ["features/inbox/RowMarks.tsx"],
   "✎": ["features/inbox/Inbox.tsx"],
   "⠿": ["features/agent-view/OpenAgentsColumn.tsx"],
   "▾": ["features/project/issues-table-rows.tsx"],

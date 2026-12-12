@@ -13,6 +13,7 @@ import {
 } from "./api";
 import { awaitBlockAsk } from "./issue-layout-seed-support";
 import { specBlockRef } from "./issue-layout-seed-text";
+import { setCreatedAt } from "./seed";
 
 const architect = {
   actor: {
@@ -86,11 +87,13 @@ export async function seedOutlineStanding() {
   await editArtifact(
     specId,
     {
-      ops: [{
-        op: "insert",
-        into: "block:a-answered",
-        markdown: ":::reading{#reading}\nThe reader wants the rail kept.\n:::\n",
-      }],
+      ops: [
+        {
+          op: "insert",
+          into: "block:a-answered",
+          markdown: ":::reading{#reading}\nThe reader wants the rail kept.\n:::\n",
+        },
+      ],
     },
     architect
   );
@@ -123,7 +126,7 @@ export async function seedOutlineStanding() {
   };
 }
 
-export async function seedOutlineSelection(kind: "statement" | "task" = "statement") {
+export async function seedOutlineDirectMarks() {
   await createProject({ key: "CORE", name: "Outline selection" });
   const issue = await createIssue({
     force: true,
@@ -131,8 +134,27 @@ export async function seedOutlineSelection(kind: "statement" | "task" = "stateme
     spec: "# Spec\n",
     title: "The outline retains the reader's row",
   });
+  const first = await createComment(issue.key, { body: "The first words." });
+  const second = await createComment(issue.key, { body: "The second words." });
+  return { key: issue.key, first: first.id, second: second.id };
+}
+
+export async function seedOutlineSelection(
+  kind: "statement" | "task" = "statement",
+  taskLinks = false
+) {
+  await createProject({ key: "CORE", name: "Outline selection" });
+  const issue = await createIssue({
+    force: true,
+    project: "CORE",
+    spec: taskLinks
+      ? "# Spec\n\n:::requirement{#r0}\nThe words above the statement.\n:::\n"
+      : "# Spec\n\nThe words above the statement.\n",
+    title: "The outline retains the reader's row",
+  });
   const specId = issue.primary_artifact_id;
   if (!specId) throw new Error("the issue has no primary document");
+  const serves = taskLinks ? ` serves="${specBlockRef(issue.key, "r0")}"` : "";
   await editArtifact(
     specId,
     {
@@ -141,9 +163,8 @@ export async function seedOutlineSelection(kind: "statement" | "task" = "stateme
           op: "insert",
           after: "end",
           markdown: [
-            "The words above the statement.",
-            `:::${kind === "task" ? "plan_task" : "requirement"}{#r1}\nA statement of the spec.\n:::`,
-            `:::plan_task{#t2}\nThe task below the statement.\n:::`,
+            `:::${kind === "task" ? "plan_task" : "requirement"}{#r1${kind === "task" ? serves : ""}}\nA statement of the spec.\n:::`,
+            `:::plan_task{#t2${serves}}\nThe task below the statement.\n:::`,
           ].join("\n\n"),
         },
       ],
@@ -153,7 +174,24 @@ export async function seedOutlineSelection(kind: "statement" | "task" = "stateme
   const slug = (await getArtifact(specId)).slug;
   const first = await createComment(issue.key, { body: "The first words." });
   const last = await createComment(issue.key, { body: "The last words." });
-  return { key: issue.key, slug, specId, first: first.id, last: last.id, node: `${slug}#b-r1` };
+  return {
+    key: issue.key,
+    slug,
+    specId,
+    first: first.id,
+    last: last.id,
+    node: `${slug}#b-r1`,
+  };
+}
+
+export async function seedOutlineTime() {
+  const seeded = await seedOutlineSelection();
+  const timed = [
+    { id: seeded.first, at: "2026-11-05T12:00:01Z" },
+    { id: seeded.last, at: "2026-11-06T13:14:29Z" },
+  ] as const;
+  for (const { id, at } of timed) await setCreatedAt("comments", id, at);
+  return { ...seeded, timed };
 }
 
 export async function seedOutlineKinds() {

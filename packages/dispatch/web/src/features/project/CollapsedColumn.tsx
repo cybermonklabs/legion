@@ -47,12 +47,12 @@ export function CollapsedColumn({
       tabIndex={-1}
     >
       <div
-        className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-xl border px-1 py-3 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
+        className={`flex h-full min-h-13 flex-col items-center gap-3 rounded-card border px-1 py-3 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-rail"
       >
         <Pill>{column.issues.length}</Pill>
         <span
-          className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
+          className={`type-body font-semibold tracking-wide ${textPrimaryOnSurface}`}
           style={{ writingMode: "vertical-rl" }}
         >
           {label}

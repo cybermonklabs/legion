@@ -3,7 +3,7 @@
  * row titles are cut and their owner groups wrap when they no longer fit.
  */
 
-import { Tooltip } from "@legion/design";
+import { Kind, Tooltip } from "@legion/design";
 import { badgeHigh, badgeLow, badgeMed } from "@legion/design/theme/classes";
 import { badgeBlocking } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
@@ -21,18 +21,6 @@ import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priori
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
 
-/** The glyph a row's kind icon draws for each type (`RowKindIcon`), one character, which names
- *  the type to the eye; the icon's label names it in words. The message's envelope carries the
- *  text-presentation selector, so no platform draws it as a colour emoji. */
-const TYPE_GLYPHS: Record<InboxThreadType, string> = {
-  agent: "✦",
-  approval: "✓",
-  comment: "❝",
-  decision: "◆",
-  message: "✉\uFE0E",
-  question: "?",
-};
-
 /** The badge tone of each urgency, drawn on the canvas. */
 const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
   blocking: badgeBlocking,
@@ -47,11 +35,11 @@ export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
   return (
     <span
       aria-label={TYPE_LABELS[type]}
-      className={`grid size-5 shrink-0 place-items-center rounded-control type-meta ${badgeMed.bg} ${badgeMed.text}`}
+      className="grid size-5 shrink-0 place-items-center rounded-control bg-surface-hover text-text-muted"
       data-inbox-kind={type}
       role="img"
     >
-      <span aria-hidden="true">{TYPE_GLYPHS[type]}</span>
+      <Kind markOnly value={{ kind: type, word: TYPE_LABELS[type] }} />
     </span>
   );
 }

@@ -1,5 +1,5 @@
+import { Button } from "@legion/design";
 import { DataTableCells, DataTableGroupRow } from "@legion/design/components/DataTable";
-import { heldPress } from "@legion/design/components/held-press";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { PanelTrigger } from "@legion/design/components/PanelTrigger";
 import {
@@ -74,13 +74,14 @@ export function IssueRow({
         // A table that offers no Start next (`onStartNext`) draws no cell after its columns.
         trailing={
           onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
-            <button
-              className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
-              {...heldPress(busy, () => onStartNext(issue.key))}
-              type="button"
+            <Button
+              className={`rounded-control border px-2 py-1 type-meta whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
+              held={busy}
+              onPress={() => onStartNext(issue.key)}
+              variant="secondary"
             >
               Start next
-            </button>
+            </Button>
           ) : null
         }
       />
@@ -187,7 +188,7 @@ export function GroupRow({
                 <span className={issueStatusScale[status]} key={status} style={{ flex: count }} />
               ))}
             </span>
-            <span className={`text-xs ${textMutedOnSurfaceMuted}`}>
+            <span className={`type-meta ${textMutedOnSurfaceMuted}`}>
               {byStatus
                 .map(([status, count]) => `${count} ${statusLabel(status).toLowerCase()}`)
                 .join(" · ")}
@@ -261,26 +262,26 @@ function EpicActions({
           const titles = new Map(others.map((epic) => [epic.key, epic.title]));
           return (
             <>
-              <button
-                className={`rounded px-2 py-1 text-left ${surfaceMutedHoverBg}`}
+              <Button
+                className={`justify-start rounded-control px-2 py-1 text-left ${surfaceMutedHoverBg}`}
                 onClick={() => {
                   close();
                   onRename();
                 }}
-                type="button"
+                variant="ghost"
               >
                 Rename
-              </button>
-              <button
-                className={`rounded px-2 py-1 text-left ${surfaceMutedHoverBg}`}
+              </Button>
+              <Button
+                className={`justify-start rounded-control px-2 py-1 text-left ${surfaceMutedHoverBg}`}
                 onClick={() => {
                   close();
                   onStartAll();
                 }}
-                type="button"
+                variant="ghost"
               >
                 Start all its queued issues next
-              </button>
+              </Button>
               {onMerge === undefined ? null : (
                 <>
                   {/* Two steps, because a merge closes an issue: the list stages a target, and
@@ -289,7 +290,7 @@ function EpicActions({
                       press in it closes neither, and Escape in it closes it alone. The words
                       over it are its trigger's name, which a screen reader hears from the
                       trigger itself. */}
-                  <div className={`px-2 py-1 text-xs ${textMutedOnCanvas}`}>
+                  <div className={`px-2 py-1 type-meta ${textMutedOnCanvas}`}>
                     <span aria-hidden="true">Merge into another epic</span>
                     <MultiSelect
                       {...innerPanel("merge")}
@@ -304,24 +305,24 @@ function EpicActions({
                       optionLabel={(key) => titles.get(key)}
                       options={others.map((epic) => epic.key)}
                       searchLabel="Search epics"
-                      triggerClassName={`mt-1 block w-full rounded-md border px-1 py-1 text-left text-sm ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas}`}
+                      triggerClassName={`mt-1 block w-full rounded-control border px-1 py-1 text-left type-body ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas}`}
                       value={target === "" ? undefined : target}
                     >
                       {target === "" ? "Choose an epic…" : undefined}
                     </MultiSelect>
                   </div>
-                  <button
-                    className={`mx-2 my-1 rounded border px-2 py-1 text-sm disabled:opacity-40 ${borderDefault} ${surfaceMutedHoverBg}`}
+                  <Button
+                    className={`mx-2 my-1 rounded-control border px-2 py-1 type-body disabled:opacity-40 ${borderDefault} ${surfaceMutedHoverBg}`}
                     disabled={target === ""}
                     onClick={() => {
                       close();
                       onMerge(target, actionsRef.current);
                     }}
-                    type="button"
+                    variant="secondary"
                   >
                     Merge…
-                  </button>
-                  <span className={`px-2 py-1 text-xs ${textMutedOnCanvas}`}>
+                  </Button>
+                  <span className={`px-2 py-1 type-meta ${textMutedOnCanvas}`}>
                     To split it, tick some of its issues and choose “New epic from these”.
                   </span>
                 </>

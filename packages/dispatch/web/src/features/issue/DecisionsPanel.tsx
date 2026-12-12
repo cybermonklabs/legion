@@ -121,11 +121,11 @@ function Section({
   const id = useId();
   return (
     <section aria-labelledby={id} className="space-y-3">
-      <h2 className={`text-xs font-semibold uppercase ${textSecondaryOnSurface}`} id={id}>
+      <h2 className={`type-meta font-semibold uppercase ${textSecondaryOnSurface}`} id={id}>
         {title}
       </h2>
       {children.length === 0 ? (
-        <p className={`text-sm ${textMutedOnSurface}`}>{empty}</p>
+        <p className={`type-body ${textMutedOnSurface}`}>{empty}</p>
       ) : (
         <ul className="space-y-3">{children}</ul>
       )}
@@ -248,7 +248,7 @@ function TabDecision({
     ),
   };
   return (
-    <li className={`rounded-lg border p-3 ${card}`} data-decision={blockId}>
+    <li className={`rounded-card border p-3 ${card}`} data-decision={blockId}>
       {reads}
       {path === undefined ? (
         <MarkdownBody
@@ -319,8 +319,8 @@ function OpenQuestion({ entry, issueKey }: { entry: DecisionEntry; issueKey: str
   const path =
     nodePath(entry.ref) ?? buildIssuePath({ id: entry.node.id, key: issueKey, kind: "ask" });
   return (
-    <li className={`rounded-lg border p-3 ${card}`}>
-      <Link className={`text-sm ${linkText} ${linkHoverText}`} to={path}>
+    <li className={`rounded-card border p-3 ${card}`}>
+      <Link className={`type-body ${linkText} ${linkHoverText}`} to={path}>
         <PlainText
           markdown={entry.question ?? ""}
           source={textSourceOf("ask", entry.node.id, issueKey)}
@@ -398,7 +398,7 @@ export function DecisionsPanel({
   return (
     <div className="space-y-4">
       {entries.length === 0 ? (
-        <p className={`text-sm ${textMutedOnSurface}`}>This issue has no decisions yet.</p>
+        <p className={`type-body ${textMutedOnSurface}`}>This issue has no decisions yet.</p>
       ) : null}
       <StatementNamesError failure={namesFailure} />
       <Section empty="No open questions." title="Open questions">

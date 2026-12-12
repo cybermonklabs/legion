@@ -1,3 +1,4 @@
+import { Listbox, ListOption } from "@legion/design";
 import { SearchBox } from "@legion/design/components/SearchBox";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
@@ -82,7 +83,7 @@ export function NewThread({
     <div className="flex min-w-0 flex-col gap-3" data-new-thread="">
       <div className="flex min-w-0 flex-col gap-2">
         <span
-          className={`text-sm font-medium ${pageInkText}`}
+          className={`type-body font-medium ${pageInkText}`}
           id={`${listId}-name`}
           {...pageChrome}
         >
@@ -98,11 +99,10 @@ export function NewThread({
           size="compact"
           value={filter}
         />
-        <div
+        <Listbox
           aria-labelledby={`${listId}-name`}
           className="flex max-h-72 min-w-0 flex-col overflow-y-auto"
           id={listId}
-          role="listbox"
         >
           {parties
             .filter(
@@ -112,30 +112,37 @@ export function NewThread({
                 option.detail.toLocaleLowerCase().includes(needle)
             )
             .map(({ option }) => (
-              <button
+              <ListOption
                 aria-selected={option.target === chosen}
-                className={`flex min-w-0 flex-col items-start rounded-[7px] px-2 py-1 text-left ${focusVisibleRing} ${option.target === chosen ? pageFocusedRow : pageRowHoverBg}`}
+                className={`flex min-w-0 flex-col items-start rounded-control px-2 py-1 text-left ${focusVisibleRing} ${option.target === chosen ? pageFocusedRow : pageRowHoverBg}`}
                 data-thread-party={option.target}
                 key={option.target}
-                onClick={() => setChosen(option.target)}
-                role="option"
-                type="button"
+                onClick={(event) => {
+                  event.currentTarget.focus();
+                  setChosen(option.target);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.preventDefault();
+                  setChosen(option.target);
+                }}
+                tabIndex={0}
               >
                 <span
-                  className={`min-w-0 text-sm font-medium [overflow-wrap:anywhere] ${pageInkText}`}
+                  className={`min-w-0 type-body font-medium [overflow-wrap:anywhere] ${pageInkText}`}
                   {...authorText}
                 >
                   {option.title}
                 </span>
                 <span
-                  className={`min-w-0 text-xs [overflow-wrap:anywhere] ${pageMutedText}`}
+                  className={`min-w-0 type-meta [overflow-wrap:anywhere] ${pageMutedText}`}
                   {...authorText}
                 >
                   <DetailAndSeen detail={option.detail} seen={option.lastSeen} />
                 </span>
-              </button>
+              </ListOption>
             ))}
-        </div>
+        </Listbox>
       </div>
       <div data-thread-box="new">
         <MessageBox

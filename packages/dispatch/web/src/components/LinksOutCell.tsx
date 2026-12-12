@@ -1,5 +1,5 @@
+import { Link } from "@legion/design";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
-import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 
 /** One of a row's links to another system: where it goes, what it is called, and how it stands
@@ -16,7 +16,7 @@ export interface LinkOut {
 
 export interface LinksOutCellProps {
   readonly links: readonly LinkOut[];
-  readonly empty?: ReactNode;
+  readonly empty?: string;
 }
 
 /** The host a link goes to, or nothing where the address names none: a link out is written
@@ -45,16 +45,17 @@ export function LinksOutCell({ empty = "—", links }: LinksOutCellProps): React
         const detail = [relation ?? "", hostOf(href)].filter((part) => part !== "").join(" · ");
         return (
           <span className="flex min-w-0 items-baseline gap-1" key={`${relation ?? ""} ${href}`}>
-            <a
-              className={`truncate underline ${linkText} ${linkHoverText}`}
+            <Link
+              className="truncate"
               href={href}
+              prose
               rel="noreferrer"
               target="_blank"
             >
               {label}
-            </a>
+            </Link>
             {detail === "" ? null : (
-              <span className={`truncate text-xs ${textMutedOnCanvas}`}>{detail}</span>
+              <span className={`truncate type-meta ${textMutedOnCanvas}`}>{detail}</span>
             )}
           </span>
         );

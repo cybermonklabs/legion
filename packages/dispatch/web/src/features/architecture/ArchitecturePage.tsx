@@ -1,3 +1,4 @@
+import { Button, Row, Tooltip } from "@legion/design";
 import { Chip } from "@legion/design/components/Chip";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
@@ -398,7 +399,7 @@ function ArchitectureTreeView({
   const path = levelId === null ? [] : componentPath(index, levelId);
   return (
     <div className="space-y-4" data-testid="architecture-pane">
-      <header className={`space-y-1 text-sm ${textSecondaryOnCanvas}`}>
+      <header className={`space-y-1 type-body ${textSecondaryOnCanvas}`}>
         {sources.map((source) => (
           <SourceLine
             key={source.repo}
@@ -457,18 +458,18 @@ function ArchitectureTreeView({
 
       <nav
         aria-label="Component level"
-        className={`flex flex-wrap items-center gap-1 text-sm ${textSecondaryOnCanvas}`}
+        className={`flex flex-wrap items-center gap-1 type-body ${textSecondaryOnCanvas}`}
       >
         {view === "no-work" ? (
           <>
             <span className="font-medium">Components with no tracked work</span>
-            <button
-              className={`ml-2 min-h-11 text-xs font-medium md:min-h-0 ${linkText} ${linkHoverText}`}
+            <Button
+              className={`ml-2 min-h-11 type-meta font-medium md:min-h-0 ${linkText} ${linkHoverText}`}
               onClick={() => setView(null)}
-              type="button"
+              variant="ghost"
             >
               Clear filter
-            </button>
+            </Button>
           </>
         ) : (
           <>
@@ -499,7 +500,7 @@ function ArchitectureTreeView({
       </nav>
 
       {selectedId !== null && selected === undefined ? (
-        <p className={`text-sm ${inlineWarningText}`} role="status">
+        <p className={`type-body ${inlineWarningText}`} role="status">
           Component {selectedId} is not in the current model
         </p>
       ) : null}
@@ -573,7 +574,7 @@ function SourceLine({
           <>
             <span aria-hidden="true">·</span>
             <span>
-              at <code className="text-xs">{source.last_commit.slice(0, 8)}</code>
+              at <code className="type-meta">{source.last_commit.slice(0, 8)}</code>
             </span>
           </>
         )}
@@ -587,24 +588,24 @@ function SourceLine({
           </span>
         )}
         <span aria-hidden="true">·</span>
-        <button
+        <Button
           aria-label={refreshing ? `Refreshing ${source.repo}…` : `Refresh ${source.repo}`}
           className={`min-h-11 font-medium disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 ${linkText} ${linkHoverText}`}
           disabled={refresh?.pending === true}
           onClick={onRefresh}
-          type="button"
+          variant="ghost"
         >
           {refreshing ? "Refreshing…" : "Refresh"}
-        </button>
+        </Button>
         {mine && refresh.error !== null ? (
-          <span className={`text-xs ${dangerText}`} role="alert">
+          <span className={`type-meta ${dangerText}`} role="alert">
             {refresh.error}
           </span>
         ) : null}
       </p>
       {source.last_error === null ? null : (
         <div
-          className={`mt-1 rounded-lg border p-3 text-sm ${calloutDangerBorder} ${calloutDangerBg} ${dangerText}`}
+          className={`mt-1 rounded-card border p-3 type-body ${calloutDangerBorder} ${calloutDangerBg} ${dangerText}`}
           role="alert"
         >
           Last import failed: {source.last_error}
@@ -629,14 +630,14 @@ function ScopeLink({
   onToggle: () => void;
 }): ReactNode {
   return (
-    <button
+    <Button
       aria-pressed={active}
       className={`min-h-11 md:min-h-0 ${active ? "font-semibold" : ""} ${linkText} ${linkHoverText}`}
       onClick={onToggle}
-      type="button"
+      variant="ghost"
     >
       {count} {label}
-    </button>
+    </Button>
   );
 }
 
@@ -676,7 +677,7 @@ function ComponentRow({
       <article
         aria-current={selected ? "true" : undefined}
         aria-label={`${component.title}, ${tone === "external" ? "external" : tone === "no-work" ? "no tracked work" : `${component.done}/${component.total} issues done`}`}
-        className={`rounded-xl border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
+        className={`rounded-card border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
           distrusted
             ? `border-dashed ${trustWarningBorder}`
             : selected
@@ -686,12 +687,12 @@ function ComponentRow({
         data-component-row={component.id}
         tabIndex={-1}
       >
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 md:flex-nowrap">
+        <Row className="flex flex-wrap items-center gap-x-3 gap-y-2 md:flex-nowrap">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {hasChildren ? (
               <Link
                 aria-label={`Open the components inside ${component.title}`}
-                className={`grid size-11 shrink-0 place-items-center rounded-lg md:size-8 ${textSecondaryOnSurface}`}
+                className={`grid size-11 shrink-0 place-items-center rounded-control md:size-8 ${textSecondaryOnSurface}`}
                 {...componentLink(component.id)}
               >
                 <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 16 16">
@@ -709,7 +710,7 @@ function ComponentRow({
             )}
             <div className="min-w-0 flex-1">
               {parents.length === 0 ? null : (
-                <p className={`truncate text-xs ${textMutedOnSurface}`}>
+                <p className={`truncate type-meta ${textMutedOnSurface}`}>
                   {parents.map((parent) => parent.title).join(" / ")}
                 </p>
               )}
@@ -732,14 +733,14 @@ function ComponentRow({
             </div>
             {tone === "external" ? (
               <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
+                className={`shrink-0 rounded-full px-2 py-1 type-meta font-medium ${badgeLow.bg} ${badgeLow.text}`}
               >
                 external
               </span>
             ) : null}
             {tone === "done-with-gaps" ? (
               <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
+                className={`shrink-0 rounded-full px-2 py-1 type-meta font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
               >
                 contains components with no tracked work
               </span>
@@ -768,17 +769,16 @@ function ComponentRow({
                   ) : null}
                 </div>
               )}
-              <span
-                className={`w-32 shrink-0 text-right text-sm ${textSecondaryOnSurface}`}
-                title={TONE_LABEL[tone]}
-              >
-                {tone === "no-work"
-                  ? "No tracked work"
-                  : `${component.done}/${component.total} issues done`}
-              </span>
+              <Tooltip content={TONE_LABEL[tone]}>
+                <span className={`w-32 shrink-0 text-right type-body ${textSecondaryOnSurface}`}>
+                  {tone === "no-work"
+                    ? "No tracked work"
+                    : `${component.done}/${component.total} issues done`}
+                </span>
+              </Tooltip>
             </div>
           )}
-        </div>
+        </Row>
       </article>
     </li>
   );

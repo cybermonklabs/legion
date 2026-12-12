@@ -15,7 +15,7 @@ export type SelectProps<
   Value,
   Multiple extends boolean | undefined = false,
 > = BaseSelect.Root.Props<Value, Multiple> & {
-  restoreFocusTo?: () => HTMLElement | null | undefined;
+  restoreFocusTo?: () => HTMLElement | false | null | undefined;
 };
 
 export function Select<Value, Multiple extends boolean | undefined = false>({
