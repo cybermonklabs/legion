@@ -22,12 +22,12 @@ Bazel keeps each target's log, with its own start and end, in its unit's `bazel-
 `api_repository_walk_test` reads the whole repository through `//:tree`.
 Its projection guard parses sources concurrently, so the target runs once under `--config=race` in `text-checks/repository-walks`.
 Keeping it out of the Postgres-backed `envoy-go-race-api/legs` unit prevents unrelated repository changes from selecting that product suite.
-The existing database-free `text-checks` runner executes both units with separate target lists and flags.
+The existing database-free `text-checks` runner executes both units, each a configured population of its own in `.github/ci/configurations.json`: `text-checks` with plain flags and `text-checks-repository-walks` with `--config=race`.
 The job admits either selected unit, and each Bazel step tests its own unit's selection.
-When `changes` fails, both steps run their units whole through the Bazel action's existing fallback.
-The router harness (`.github/scripts/ci-router-outputs.test.sh`) tests job admission with only the job-level fail-open clause removed.
+When `changes` fails, the fail-open term admits both steps, and `.github/actions/bazel-test` runs each unit's configured plan, or fails when `changes` wrote no plan.
+The workflow expression harness (`.github/scripts/workflow-expressions.test.sh`, `test_fail_open_text_checks_sub_job`) tests job admission with only the job-level fail-open clause removed.
 It leaves the step clauses intact, so the negative control isolates job admission.
-Separate target lists and flags keep non-Go and plain targets out of the race-configured invocation.
+Separate configured populations keep non-Go and plain targets out of the race-configured invocation.
 The job and test timeouts remain unchanged.
 
 ## Why the repository-walk binary compiles source readers alone
