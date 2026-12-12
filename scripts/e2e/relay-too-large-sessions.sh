@@ -181,27 +181,21 @@ while (($#)); do
   *) refuse "unknown argument '$1' (--help lists them)" ;;
   esac
 done
-# The sessions the run requests: --sessions, in the harness's own grammar (pi, cc and codex, each
-# named once, separated by commas), or all three. labels holds them in the order the harness
-# starts them, which every step below takes them in.
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+readonly repo_root
+# lib/select-sessions.sh for select_sessions and selected: the harness's own --sessions grammar,
+# which this run's list goes on to as the harness's --sessions.
+# shellcheck source-path=SCRIPTDIR source=lib/select-sessions.sh
+. "$repo_root/scripts/e2e/lib/select-sessions.sh"
+# The sessions the run requests: --sessions, in the harness's grammar (pi, cc and codex, each named
+# once, separated by commas), or all three. selected_sessions holds them in the order the harness
+# starts them, which every step below takes them in, and sessions_option is that list as the
+# harness takes it.
 readonly default_sessions=pi,cc,codex
 sessions_list=${sessions_given:-$default_sessions}
-[[ "$sessions_list" =~ ^(pi|cc|codex)(,(pi|cc|codex))*$ ]] ||
-  refuse "--sessions takes pi, cc and codex separated by commas, not '$sessions_list'"
-IFS=, read -r -a listed_sessions <<<"$sessions_list"
-labels=()
-for label in pi cc codex; do
-  named=0
-  for listed in "${listed_sessions[@]}"; do
-    [[ "$listed" != "$label" ]] || named=$((named + 1))
-  done
-  ((named <= 1)) || refuse "--sessions names $label more than once in '$sessions_list': name each session once"
-  ((named == 0)) || labels+=("$label")
-done
-sessions_option=$(IFS=,; printf '%s' "${labels[*]}")
-readonly sessions_given labels sessions_option
-# selected LABEL: the run requests the session LABEL.
-selected() { [[ " ${labels[*]} " == *" $1 "* ]]; }
+select_sessions "$sessions_list" refuse
+sessions_option=$(IFS=,; printf '%s' "${selected_sessions[*]}")
+readonly sessions_given selected_sessions sessions_option
 # The fixture check reads committed files and starts nothing: no stack, Postgres or model key.
 if [[ -n "$check_dir" ]]; then
   [[ -z "$capture_dir$evidence_dir$build_from$plugins_from$sessions_given" ]] ||
@@ -281,8 +275,6 @@ for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "$tool is required and is not on PATH"
 done
 
-repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
-readonly repo_root
 # lib/rig.sh for report_address (natsd's reported addresses, the reading the harness makes of them)
 # and listening_holders (the one socket listening on HOST:PORT and the processes holding it),
 # and, through it, lib/port-file.sh's read_port_file, the wait the harness's own await_port_file
@@ -342,7 +334,7 @@ out=$(cd -- "$run_dir" && pwd -P)
 readonly out
 mkdir -p "$out/bin" "$out/build" "$out/logs" "$out/discovery/ports" "$out/discovery/sockets" "$out/inputs" \
   "$out/snapshots" "$out/natscli-home/config" "$out/stack"
-for label in "${labels[@]}"; do mkdir -p "$out/$label"; done
+for label in "${selected_sessions[@]}"; do mkdir -p "$out/$label"; done
 stack=$(cd -- "$out/stack" && pwd -P)
 readonly stack
 
@@ -390,7 +382,7 @@ jq -n --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg out "$out" --arg vari
   --argjson max_payload "$max_payload" --argjson inject_bytes "$inject_bytes" --argjson msg_id_limit "$msg_id_limit" \
   --argjson ladder_step "$ladder_step" --argjson calibration_letters "$calibration_letters" \
   --argjson serve_s "$serve_s" --argjson settle_s "$settle_s" --argjson hold_s "$hold_s" --arg consumer_names "$consumer_names" \
-  --argjson requested "$(jq -nc '$ARGS.positional' --args -- "${labels[@]}")" --arg sessions_given "$sessions_given" \
+  --argjson requested "$(jq -nc '$ARGS.positional' --args -- "${selected_sessions[@]}")" --arg sessions_given "$sessions_given" \
   --arg default_sessions "$default_sessions" --argjson anthropic_used "$anthropic_used" \
   --arg codex_base_url "$codex_base_url" --arg codex_model "$codex_model" \
   '{
@@ -603,8 +595,8 @@ for label in pi cc codex; do
   transcript[$label]=$value
 done
 transcript_lines=$(banner_count "$transcript_line")
-((transcript_lines == ${#labels[@]})) ||
-  fail "the serve banner holds $transcript_lines transcript lines, not ${#labels[@]}, one for each requested session"
+((transcript_lines == ${#selected_sessions[@]})) ||
+  fail "the serve banner holds $transcript_lines transcript lines, not ${#selected_sessions[@]}, one for each requested session"
 if selected cc; then
   banner_field restart_pid "$restart_line"
   [[ "$restart_pid" == "$banner_pid" ]] ||
@@ -637,7 +629,7 @@ if selected codex; then
     fail "the banner's Codex transcript $codex_file is no regular file under ${home[codex]}/sessions whose name holds ${sid[codex]}"
 fi
 banner_named=""
-for label in "${labels[@]}"; do banner_named+="$label ${sid[$label]}, "; done
+for label in "${selected_sessions[@]}"; do banner_named+="$label ${sid[$label]}, "; done
 note "banner: ${banner_named}Dispatch $dispatch_url"
 
 # read_kept_port LABEL VAR: VAR is the port in stack/ports/LABEL.port, waited for as the harness
@@ -804,14 +796,14 @@ http_call discovery/sessions "$listener_url/v1/sessions"
 sessions_call=$http_record
 [[ "$http_status" == 200 ]] || fail "listener shared answered GET /v1/sessions $http_status"
 session_ids=()
-for label in "${labels[@]}"; do session_ids+=("${sid[$label]}"); done
+for label in "${selected_sessions[@]}"; do session_ids+=("${sid[$label]}"); done
 jq -ne 'all($ARGS.positional[]; . as $id | any($rows[0][]; .session_id == $id and .delivery == "consumer"))' \
   --slurpfile rows "$out/discovery/sessions.body" --args -- "${session_ids[@]}" >/dev/null ||
   fail "GET /v1/sessions does not show every requested session (${session_ids[*]}) with delivery consumer"
 
 declare -A subject=() consumer=() relay_header=()
 stream=""
-for label in "${labels[@]}"; do
+for label in "${selected_sessions[@]}"; do
   "$sizes_bin" "${sid[$label]}" >"$out/discovery/sizes-$label.json" 2>"$out/discovery/sizes-$label.err" ||
     fail "relay-capture-sizes ${sid[$label]} failed: $(tr '\n' ' ' <"$out/discovery/sizes-$label.err")"
   subject[$label]=$(jq -r .subject "$out/discovery/sizes-$label.json")
@@ -826,7 +818,7 @@ for label in "${labels[@]}"; do
 done
 readonly stream
 banner_sessions='{}'
-for label in "${labels[@]}"; do
+for label in "${selected_sessions[@]}"; do
   banner_sessions=$(jq -c --arg label "$label" --arg sid "${sid[$label]}" --arg transcript "${transcript[$label]}" \
     --arg home "${home[$label]:-}" \
     '.[$label] = ({session: $sid, transcript: $transcript} + (if $home == "" then {} else {home: $home} end))' \
@@ -849,7 +841,7 @@ mset '["discovery","banner"]' "$(jq -nc --arg file serve.stdout --arg dispatch "
       codex_transcript: "a regular file under <CODEX_HOME>/sessions whose name holds the codex session id",
       codex_home: "CODEX_HOME is <evidence>/sessions/codex/codex-home"},
     sessions_read: $sessions}')"
-for label in "${labels[@]}"; do
+for label in "${selected_sessions[@]}"; do
   mset "$(mpath clients "$label")" "$(jq -nc --arg sid "${sid[$label]}" --arg transcript "${transcript[$label]}" \
     --arg subject "${subject[$label]}" --arg consumer "${consumer[$label]}" --arg stream "$stream" \
     --argjson relay "${relay_header[$label]}" --arg sizes "discovery/sizes-$label.json" \
@@ -951,12 +943,12 @@ transcript_records='{
 }'
 mset '["expected"]' "$(jq -c --argjson records "$transcript_records" \
   '. + {transcript_records: ($records | with_entries(select(.key | IN($ARGS.positional[]))))}' \
-  --args -- "${labels[@]}" <<<"$expected")"
+  --args -- "${selected_sessions[@]}" <<<"$expected")"
 
 # ---- the inputs -------------------------------------------------------------------------------
 begin inputs
 declare -A event_id=() later_text=()
-for label in "${labels[@]}"; do
+for label in "${selected_sessions[@]}"; do
   event_id[$label]="rtl-${run}-${label}"
   ((${#event_id[$label]} <= msg_id_limit)) || fail "the event id ${event_id[$label]} is longer than $msg_id_limit characters"
   summary="relay capture oversized message ${event_id[$label]}"
@@ -988,7 +980,7 @@ note "inputs written: an envelope of $inject_bytes bytes and a later message for
 # ---- steps 1 and 2 ----------------------------------------------------------------------------
 begin "inject and later"
 declare -A settle_seq=()
-for label in "${labels[@]}"; do
+for label in "${selected_sessions[@]}"; do
   harness_up
   consumer_read "$label" consumer-before
   pub_args=(pub --jetstream --force-stdin -H "Nats-Msg-Id:${event_id[$label]}" "${subject[$label]}")
@@ -1037,7 +1029,7 @@ done
 # nothing.
 settle() {
   local phase=$1 label began deadline settled info
-  for label in "${labels[@]}"; do
+  for label in "${selected_sessions[@]}"; do
     began=$SECONDS
     deadline=$((SECONDS + settle_s))
     settled=false
@@ -1069,7 +1061,7 @@ keep() {
   lines=$(wc -l <"$out/snapshots/listener-shared.$phase.log")
   mset "$(mpath snapshots listener_shared "$phase")" "$(jq -nc --arg file "snapshots/listener-shared.$phase.log" \
     --argjson lines "$lines" '{file: $file, lines: $lines, read_from: "stack/logs/listener-shared.log"}')"
-  for label in "${labels[@]}"; do
+  for label in "${selected_sessions[@]}"; do
     cp -- "${transcript[$label]}" "$out/snapshots/$label.$phase.jsonl" || fail "the $label transcript ${transcript[$label]} is gone"
     lines=$(wc -l <"$out/snapshots/$label.$phase.jsonl")
     mset "$(mpath snapshots transcripts "$label" "$phase")" "$(jq -nc --arg file "snapshots/$label.$phase.jsonl" \
@@ -1148,7 +1140,7 @@ send_probe() {
 }
 begin probes
 declare -A k_planned=()
-for label in "${labels[@]}"; do
+for label in "${selected_sessions[@]}"; do
   harness_up
   # The calibration and the probes share a first line of one length, and each is that line, a
   # newline and letters, so the route builds one envelope shape for all of them (summary the first

@@ -15,12 +15,14 @@ the key reaches curl in `HEADER`, a 0600 header file removed before it returns (
 `responses_key_preflight BASE KEY HEADER WHAT MODEL` holds an OpenAI Responses-compatible endpoint `BASE` (a Codex model provider's `base_url`, its `/v1` included) to the key in `KEY` the same way, sent as a bearer:
 `GET /models` with the key must answer 200 and list `MODEL`, and `GET /models` with no key must not answer 200.
 
-`responses_call METHOD URL HEADER BODY OUT` prints the HTTP code `METHOD URL` answered, or `unreachable (curl exited N)` when nothing answered, and writes the answer to `OUT`, mode 0600.
+`responses_call METHOD URL HEADER BODY OUT` prints the HTTP code `METHOD URL` answered, or `unreachable (curl exited N)` when nothing answered, and writes the answer to `OUT`, a file its caller has made with mode 0600.
 It sends the key's header file `HEADER` and, when `BODY` is not empty, `BODY` as JSON; the key reaches curl by file, never an argv.
+Its caller reads it in a command substitution, where a `fail` would end that subshell alone, so the caller makes `OUT` first, where a failure to make it stops the run.
 
 `responses_turn_preflight BASE HEADER MODEL DIR` holds an OpenAI Responses-compatible endpoint `BASE`, its `/v1` included, to the key in `HEADER`, a 0600 header file `Authorization: Bearer <key>` its caller wrote, with one turn.
 `GET BASE/models` must answer 200 and list `MODEL`; then one non-streaming `POST BASE/responses` of `{"model": MODEL, "input": "Reply with the one word: ready.", "stream": false}` must answer 200 with a result whose `status` is `completed`, whose `error` is null or absent, and whose `output` holds an assistant message with non-empty `output_text`.
 Any other answer fails the run, naming the method, the URL, the HTTP status, what the run needed and the file that keeps the answer's body.
 Unlike `responses_key_preflight`, it keeps each of its two calls, `models` and `responses`, in `DIR` as evidence: `<call>.request.json` (the method, the URL, the names of the headers it sets and the body, never a header's value), `<call>.status` (the HTTP status, or `unreachable (curl exited N)`) and `<call>.body` (the answer as the endpoint wrote it).
 Each body is kept there alone, mode 0600, and never printed, in a failure or in a note, since an endpoint's answer may quote part of the key.
+It makes both body files before its first call, outside the command substitution each call runs in, and fails the run, naming the file, when it cannot make one.
 `HEADER` is removed before the function returns or fails (the caller's cleanup removes it too), and the note it prints on success names the model and the completed status, never the assistant text or the key.

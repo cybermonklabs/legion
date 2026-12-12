@@ -218,12 +218,14 @@
 # Before anything is built or started, the run refuses a missing one of the three inputs it needs
 # (SESSION_DELIVERY_MODEL_KEY_FILE, SESSION_DELIVERY_CODEX_BASE_URL, SESSION_DELIVERY_CODEX_MODEL),
 # a base URL lib/model-endpoint.sh's model_base_url_refusal refuses, a .codex-pin whose first
-# field is not 0.171.0, the release of the two integrities pinned below, and a missing npm or
-# tmux. Before any session starts it installs that release with `npm install --prefix
-# <evidence>/codex --no-save --no-audit --no-fund --ignore-scripts @openai/codex@0.171.0`, holds
-# the integrity npm's hidden lockfile records for node_modules/@openai/codex and
-# node_modules/@openai/codex-linux-x64 to those two before any of it runs, and requires the
-# native binary's --version, run with no variable but PATH and HOME, to print codex-cli 0.171.0.
+# field is not 0.171.0, the release packages/dispatch/e2e/acceptance/outside-agent-codex-install.sh
+# pins with its two integrities, and a missing npm or tmux. Before any session starts that file's
+# codex_install_pinned, which installs the Codex leg's Codex too, installs the release with `npm
+# install --prefix <evidence>/codex --no-save --no-audit --no-fund --ignore-scripts
+# --loglevel=error @openai/codex@0.171.0`, holds the integrity npm's hidden lockfile records for
+# node_modules/@openai/codex and node_modules/@openai/codex-linux-x64 to those two before any of
+# it runs, and requires the native binary's --version, run with no variable but PATH and HOME, to
+# print codex-cli 0.171.0.
 # Then lib/model-endpoint.sh's responses_turn_preflight holds the base URL to the key: GET
 # /models must list the model, and one non-streaming POST /responses must answer a completed turn
 # with assistant text; any other answer fails the run, naming the call, its HTTP status and the
@@ -448,27 +450,23 @@ readonly repo_root
 # that endpoint to the key with one turn before the session starts.
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
 . "$repo_root/scripts/e2e/lib/model-endpoint.sh"
+# packages/dispatch/e2e/acceptance/outside-agent-codex-install.sh for codex_release, the one Codex
+# CLI release .codex-pin must name below, and for codex_install_pinned, which installs a Codex
+# session's Codex held to the two npm integrities pinned for that release, as the outside agent's
+# Codex leg installs its own. Sourcing it only sets three read-only variables and defines functions.
+# shellcheck source-path=SCRIPTDIR source=../../packages/dispatch/e2e/acceptance/outside-agent-codex-install.sh
+. "$repo_root/packages/dispatch/e2e/acceptance/outside-agent-codex-install.sh"
+# lib/select-sessions.sh for select_sessions and selected, the --sessions grammar, which
+# relay-too-large-sessions.sh shares, as it hands its own list on to this script.
+# shellcheck source-path=SCRIPTDIR source=lib/select-sessions.sh
+. "$repo_root/scripts/e2e/lib/select-sessions.sh"
 
 # The sessions --sessions names (pi,cc by default), each named once, in the order the run starts
-# them. The publishing run judges Oh My Pi and Claude Code together, so only --serve takes another
-# set, and only Oh My Pi and Claude Code reach the model through --log-model-requests' proxy.
-[[ "$sessions_list" =~ ^(pi|cc|codex)(,(pi|cc|codex))*$ ]] ||
-  refuse "--sessions takes pi, cc and codex separated by commas, not '$sessions_list'"
-IFS=, read -r -a listed_sessions <<<"$sessions_list"
-named_sessions=" "
-for label in "${listed_sessions[@]}"; do
-  [[ "$named_sessions" != *" $label "* ]] ||
-    refuse "--sessions names $label more than once in '$sessions_list': name each session once"
-  named_sessions+="$label "
-done
-# selected_sessions, never `sessions`: the table's reads fill a variable of that name.
-selected_sessions=()
-for label in pi cc codex; do
-  if [[ "$named_sessions" == *" $label "* ]]; then selected_sessions+=("$label"); fi
-done
+# them, in selected_sessions. The publishing run judges Oh My Pi and Claude Code together, so only
+# --serve takes another set, and only Oh My Pi and Claude Code reach the model through
+# --log-model-requests' proxy.
+select_sessions "$sessions_list" refuse
 readonly selected_sessions
-# selected LABEL: --sessions names the session LABEL.
-selected() { [[ " ${selected_sessions[*]} " == *" $1 "* ]]; }
 [[ -n "$serve" || "${selected_sessions[*]}" == "pi cc" ]] ||
   refuse "--sessions $sessions_list starts another set than Oh My Pi and Claude Code, which the publishing run judges together; give it with --serve"
 [[ -z "$log_model_requests" ]] || selected pi || selected cc ||
@@ -495,14 +493,6 @@ elif selected cc; then
   followers="the Claude Code session" follower_verb=reaches
 fi
 
-# The Codex CLI release a Codex session runs, which .codex-pin must name, and the npm integrity of
-# that release and of its Linux x64 binary package, exactly as
-# packages/dispatch/e2e/acceptance/outside-agent-codex.sh pins them (codex_integrity and
-# codex_linux_x64_integrity): npm's hidden lockfile must record these two before any of the
-# install runs.
-readonly codex_release=0.171.0
-readonly codex_integrity=sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==
-readonly codex_linux_x64_integrity=sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==
 # The Codex session's inputs, which only a run naming codex reads, each missing one named, refused
 # before anything else is read, built or started.
 codex_base_url=""
@@ -522,6 +512,7 @@ if selected codex; then
   why=$(model_base_url_refusal "$codex_base_url")
   [[ -z "$why" ]] || refuse "SESSION_DELIVERY_CODEX_BASE_URL $why"
   codex_model=$SESSION_DELIVERY_CODEX_MODEL
+  # .codex-pin must name codex_release, the one release whose npm integrities are pinned.
   codex_pin=$(<"$repo_root/.codex-pin") ||
     refuse "could not read $repo_root/.codex-pin, which names the Codex CLI release the run installs"
   codex_pin=${codex_pin%%[[:space:]]*}
@@ -644,7 +635,7 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 # (dispatch_identity_audience and dispatch_identity_principal); sourcing it only assigns its
 # variables and defines dispatch_identity_start, which this proof does not call: it starts the
 # token's issuer itself. lib/codex-host.sh holds the steps of a real Codex session's life, which
-# a run naming codex takes one by one; sourcing it only declares an array and defines functions.
+# a run naming codex takes one by one; sourcing it only declares two arrays and defines functions.
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$repo_root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/port-file.sh
@@ -972,7 +963,8 @@ else
   sources_table=$sources_note
   sources_control=$sources_note
 fi
-# A Codex session's plugin comes from the plugins tree too, and Codex itself from npm (install_codex).
+# A Codex session's plugin comes from the plugins tree too, and Codex itself from npm
+# (codex_install_pinned).
 if selected codex; then sources_note+="; codex-envoy from ${plugins_label}; the Codex CLI ${codex_pin} from npm"; fi
 readonly sources_note sources_table sources_control
 note "$sources_note"
@@ -1022,52 +1014,16 @@ else
   claude_plugin="$plugins_tree/packages/claude-envoy"
 fi
 [ -r "$claude_plugin/dist/envoy-channel.js" ] || fail "$claude_plugin has no dist/envoy-channel.js"
-# install_codex: npm installs @openai/codex at the release .codex-pin names into $work/codex, with
-# no lifecycle script run; npm's hidden lockfile must record the two pinned integrities before any
-# of the install runs; then the native binary (never npm's node wrapper), run with nothing of this
-# shell's but PATH and HOME, must print `codex-cli <release>` for --version. logs/ keeps npm's log,
-# the two integrities read and the version line. Sets codex_bin and codex_reported.
-install_codex() {
-  local lockfile=$work/codex/node_modules/.package-lock.json read_codex read_linux candidate
-  mkdir -p "$work/codex" "$work/npm-home/tmp"
-  (isolated_exec "" HOME="$work/npm-home" TMPDIR="$work/npm-home/tmp" -- npm install --prefix "$work/codex" \
-    --no-save --no-audit --no-fund --ignore-scripts "@openai/codex@$codex_pin") \
-    >"$work/logs/codex-npm-install.log" 2>&1 </dev/null ||
-    fail "npm install @openai/codex@$codex_pin failed; see $work/logs/codex-npm-install.log"
-  read_codex=$(jq -r '.packages["node_modules/@openai/codex"].integrity // "none"' "$lockfile" 2>/dev/null) ||
-    read_codex=none
-  read_linux=$(jq -r '.packages["node_modules/@openai/codex-linux-x64"].integrity // "none"' "$lockfile" 2>/dev/null) ||
-    read_linux=none
-  printf 'node_modules/@openai/codex %s\nnode_modules/@openai/codex-linux-x64 %s\n' "$read_codex" "$read_linux" \
-    >"$work/logs/codex-integrity.txt"
-  [[ "$read_codex" == "$codex_integrity" ]] ||
-    fail "npm's lockfile $lockfile records the integrity $read_codex for node_modules/@openai/codex, not the pinned $codex_integrity"
-  [[ "$read_linux" == "$codex_linux_x64_integrity" ]] ||
-    fail "npm's lockfile $lockfile records the integrity $read_linux for node_modules/@openai/codex-linux-x64, not the pinned $codex_linux_x64_integrity of the Linux x64 build"
-  codex_bin=""
-  for candidate in "$work"/codex/node_modules/@openai/codex-linux-x64/vendor/*/bin/codex; do
-    if [[ -x "$candidate" ]]; then
-      codex_bin=$candidate
-      break
-    fi
-  done
-  [[ -n "$codex_bin" ]] ||
-    fail "npm install @openai/codex@$codex_pin left no native codex binary under $work/codex/node_modules/@openai/codex-linux-x64; see $work/logs/codex-npm-install.log"
-  codex_reported=$( (isolated_exec "" HOME="$work/npm-home" -- "$codex_bin" --version) 2>"$work/logs/codex-version.log" </dev/null) ||
-    codex_reported=""
-  printf '%s\n' "$codex_reported" >"$work/logs/codex-version.txt"
-  [[ "$codex_reported" == "codex-cli $codex_pin" ]] ||
-    fail "$codex_bin prints '$codex_reported' for --version, not codex-cli $codex_pin; see $work/logs/codex-version.log"
-}
 # A run naming codex, before any session starts: the Codex CLI installed and held to its pins
-# (install_codex); the model route held to the key with one turn (responses_turn_preflight,
+# (codex_install_pinned, outside-agent-codex-install.sh), npm's HOME $work/npm-home and its logs in
+# logs/; the model route held to the key with one turn (responses_turn_preflight,
 # lib/model-endpoint.sh), the key reaching curl in a header file of the private directory that is
 # gone when it returns, and each answer kept in codex-preflight/, never printed; and codex-envoy
 # built and packed from the plugins tree as the release packs it, into a marketplace of the run's
 # own (codex_build_market, lib/codex-host.sh), with the dist/ claude-envoy was built with above
 # from the same tree, so its bundles are not built twice.
 if selected codex; then
-  install_codex
+  codex_install_pinned "$work/codex" "$work/logs" fail "$PATH" "$work/npm-home"
   (umask 077 && printf 'Authorization: Bearer %s\n' "$anthropic_key" >"$codex_private_dir/authorization")
   responses_turn_preflight "$codex_base_url" "$codex_private_dir/authorization" "$codex_model" "$work/codex-preflight"
   codex_build_market "$plugins_tree" "$claude_plugin/dist"
@@ -1634,26 +1590,6 @@ start_codex() {
   codex_pane_exe=$(readlink "/proc/$codex_pane_pid/exe" 2>/dev/null) || codex_pane_exe=""
   note "Codex (pid ${codex_pane_pid:-unread}) in a tmux server of its own (pid ${codex_server_pid:-unread}) on $codex_socket, CODEX_HOME $codex_home"
 }
-# codex_ready: Codex's terminal takes a prompt (codex_composer, lib/codex-host.sh). The screen Codex
-# shows at its start for a model it would replace is answered once, with 2, "Use existing model",
-# so the session keeps SESSION_DELIVERY_CODEX_MODEL, the model the preflight held the key to.
-codex_migration_answered=""
-codex_ready() {
-  local pane
-  pane=$("$tmux_bin" -S "$codex_socket" capture-pane -p -t codex 2>/dev/null) || return 1
-  if [[ "$pane" == *'Use existing model'* ]]; then
-    if [[ -z "$codex_migration_answered" ]]; then
-      "$tmux_bin" -S "$codex_socket" send-keys -t codex 2
-      codex_migration_answered=1
-    fi
-    return 1
-  fi
-  codex_composer "$codex_socket"
-}
-# codex_pane_tail: the last lines Codex's terminal shows, on one line, for a failure.
-codex_pane_tail() {
-  "$tmux_bin" -S "$codex_socket" capture-pane -p -t codex 2>&1 | tail -n 15 | tr -s '\n' ' '
-}
 # await_codex: the Codex session's id and rollout transcript, read from the record its plugin's
 # SessionStart hook writes at the first prompt (codex_home_record, lib/codex-host.sh); the
 # transcript must be a file under its CODEX_HOME's sessions/ whose first line names that id. Then
@@ -1662,7 +1598,7 @@ codex_pane_tail() {
 await_codex() {
   local records record file first
   wait_until 180 codex_home_record "$codex_home" ||
-    fail "Codex's SessionStart hook recorded no session under $codex_home: $(codex_pane_tail)"
+    fail "Codex's SessionStart hook recorded no session under $codex_home: $(codex_pane_tail "$codex_socket")"
   records=$(codex_home_record "$codex_home")
   record=${records%%$'\n'*}
   sid[codex]=$(jq -r '.session_id // empty' "$record") || sid[codex]=""
@@ -1675,7 +1611,7 @@ await_codex() {
   [[ "$first" == *"${sid[codex]}"* ]] || fail "the first line of $file names no session ${sid[codex]}"
   add_transcript codex "$file"
   wait_until 120 registered shared "${sid[codex]}" ||
-    fail "Codex session ${sid[codex]} did not register with listener shared: $(codex_pane_tail)"
+    fail "Codex session ${sid[codex]} did not register with listener shared: $(codex_pane_tail "$codex_socket")"
   note "codex: session ${sid[codex]} registered at listener shared; its record $record; transcript ${transcript[codex]}"
 }
 
@@ -1833,7 +1769,7 @@ if selected cc; then rpc_send cc "$(setup_prompt cc)"; fi
 # The Codex session gets no setup prompt: its first prompt, typed once its terminal takes one, makes
 # its plugin record the session and register it (await_codex).
 if selected codex; then
-  wait_until 120 codex_ready || fail "Codex showed no prompt within 120 s: $(codex_pane_tail)"
+  wait_until 120 codex_ready "$codex_socket" || fail "Codex showed no prompt within 120 s: $(codex_pane_tail "$codex_socket")"
   codex_first_prompt "$codex_socket"
 fi
 if selected pi; then

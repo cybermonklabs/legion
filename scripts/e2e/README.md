@@ -237,6 +237,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/codex-host.sh](docs/lib/codex-host.md)
 
+## [lib/select-sessions.sh](docs/lib/select-sessions.md)
+
 ## [lib/model-gateway-unserved.sh](docs/lib/model-gateway-unserved.md)
 
 ## [lib/transcript.sh](docs/lib/transcript.md)

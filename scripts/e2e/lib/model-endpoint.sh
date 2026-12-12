@@ -123,14 +123,15 @@ responses_key_preflight() {
 }
 
 # responses_call METHOD URL HEADER BODY OUT prints the HTTP code METHOD URL answered, its body going
-# to OUT (0600), sent with the key's header file HEADER and, when BODY is not empty, BODY as JSON;
-# `unreachable (curl exited N)` when nothing answered. The key reaches curl by file, never in an
-# argv.
+# to OUT, a file its caller has made 0600, sent with the key's header file HEADER and, when BODY is
+# not empty, BODY as JSON; `unreachable (curl exited N)` when nothing answered. Its caller reads it
+# in a command substitution, where a fail would end that subshell alone, so the caller makes OUT
+# first; curl runs under umask 077, so an OUT that is gone is made 0600 too. The key reaches curl
+# by file, never in an argv.
 responses_call() {
   local code
   local -a args=(-sS --max-time 120 -X "$1" -o "$5" -w '%{http_code}' -H "@$3")
   [ -z "$4" ] || args+=(-H 'Content-Type: application/json' --data-binary "$4")
-  (umask 077 && : >"$5") || fail "could not create the response body file $5"
   code=$(umask 077 && curl "${args[@]}" "$2") || code="unreachable (curl exited $?)"
   printf '%s\n' "$code"
 }
@@ -148,10 +149,17 @@ responses_call() {
 # endpoint may quote the key in it: a wrong answer fails naming the method, the URL, the HTTP
 # status, what the run needed and the body's file, and the note on success names the model and
 # the completed status alone. The key reaches curl in HEADER, which is removed before this returns
-# or fails (the caller's cleanup removes it too).
+# or fails (the caller's cleanup removes it too). Each body file is made 0600 here, before any call,
+# and outside the command substitution each call runs in, so a failure to make one fails the run.
 responses_turn_preflight() {
-  local base=$1 header=$2 model=$3 dir=$4 code listed body
+  local base=$1 header=$2 model=$3 dir=$4 code listed body call
   mkdir -p "$dir"
+  for call in models responses; do
+    if ! (umask 077 && : >"$dir/$call.body"); then
+      rm -f "$header"
+      fail "could not create the response body file $dir/$call.body"
+    fi
+  done
   jq -n --arg url "$base/models" '{method: "GET", url: $url, header_names: ["Authorization"], body: null}' \
     >"$dir/models.request.json"
   code=$(responses_call GET "$base/models" "$header" "" "$dir/models.body")

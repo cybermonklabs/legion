@@ -82,6 +82,7 @@ bash scripts/e2e/relay-too-large-sessions.sh --check-fixtures scripts/e2e/testda
 `--sessions <list>` names the sessions the run starts and judges: `pi` (Oh My Pi), `cc` (Claude Code) and `codex` (the Codex CLI), each at most once, separated by commas.
 The default is `pi,cc,codex`.
 The driver refuses (exit 2), before it reads any other input or builds anything, an empty list, a name it does not know, a list that is not names separated by single commas, and a name given twice; `--check-fixtures` takes no `--sessions`, since it starts no session.
+It reads the list with the harness's own parse, [`lib/select-sessions.sh`](lib/select-sessions.md#libselect-sessionssh), so it refuses what the harness would.
 It takes the sessions in the order the harness starts them, `pi`, then `cc`, then `codex`, whatever order the list gives, and hands the harness that list as its own `--sessions`.
 `manifest.json` records them under `sessions.requested`, beside the option as given (`sessions.given`, `null` for the default).
 That record is the run's independent record of its participants: the judge holds each requested session to every criterion and no other session.

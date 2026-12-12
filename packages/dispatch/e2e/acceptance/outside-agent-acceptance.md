@@ -13,6 +13,7 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-codex.sh` | The Codex leg, rows C0-C7: the outside person's Codex CLI with the codex-envoy plugin's npm release, under row P2's device login, and that release's provenance. The public leg runs it after P10. |
 | `outside-agent-codex-model.ts` | The Codex leg's keyless stand-in model, which speaks the Responses API and plays one scripted turn per run. It binds a port of the kernel's choosing and answers `/_ready` with the leg's nonce. |
 | `outside-agent-codex-provenance.ts` | The Codex leg's reads of row C0: the registry's record and provenance attestation of the plugin's release, and the byte comparison of two builds' bundles. |
+| `outside-agent-codex-install.sh` | The one Codex release the Codex leg runs, `@openai/codex@0.171.0`, the npm integrity of it and of its Linux x64 binary package, and `codex_install_pinned`, which installs that release with npm and holds npm's record of it to those two integrities, then requires the native binary to print that release. The Codex leg sources it from beside it, and `scripts/e2e/envoy-session-delivery.sh` sources it by its repository path for its own Codex session. It is written for bash 3.2, as the leg is. |
 | `outside-agent-lib.sh` | What the legs share, sourced from beside them: input and tool checks, the text and JSON reads, the real-tool links, the scratch issue's title, `await_child`, which waits for a child's end and returns within a tenth of a second of it, and `reap`, which stops and waits for every background child a leg started. A leg's wait for something on its own machine (a child's end, a file, a socket, a screen, a line of its model's log) looks at it every tenth of a second, so it ends as that holds; its bound only says how long it may take. A read of a remote service (the edge's session list, a workflow run) keeps its own pace. |
 | `outside-agent-peer.sh` | The tailnet leg's peer of row P4 and its session outside the project of row P6. |
 | `outside-agent-sweep.sh` | The tailnet leg's half of the read sweep and its two controls. |
@@ -306,7 +307,8 @@ is, so the Codex agent trades the same login and no second one is approved. The 
 
 - installs one exact Codex release, `npm install @openai/codex@0.171.0`, into its own scratch
   directory, checks that the integrity npm recorded for it and for its Linux x64 binary package is
-  the one the leg pins (else every row reads UNKNOWN), and runs that native binary;
+  the one `outside-agent-codex-install.sh` pins (else every row reads UNKNOWN), and runs that native
+  binary;
 - installs the plugin as the outside person does: a local marketplace named `outside-e2e` whose
   plugin source is `{"source": "npm", "package": "@sjawhar/codex-envoy", "version":
   "<OUTSIDE_CODEX_ENVOY_VERSION>"}`, then `codex plugin marketplace add <dir>` and `codex plugin add

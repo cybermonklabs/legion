@@ -70,6 +70,7 @@ The proxy writes one JSON line per request to `logs/model-requests.jsonl` in the
 It records header names, the model, and the thinking configuration, but no header values or messages.
 
 `--sessions <list>` names the sessions the run starts, from `pi`, `cc` and `codex`, each at most once and separated by commas; the default is `pi,cc`.
+[`lib/select-sessions.sh`](./lib/select-sessions.md#libselect-sessionssh) holds that grammar, which [`relay-too-large-sessions.sh`](relay-too-large-sessions.md#relay-too-large-sessionssh) shares.
 The publishing run judges Oh My Pi and Claude Code together, so without `--serve` any other set is refused (exit 2).
 Under `--serve`, only the named sessions start, are waited for (each registered with listener `shared` and reporting `delivery` `consumer`), and appear in the banner.
 The banner's `restart Claude Code` line and the `USR1` restart exist only when `cc` is named.
@@ -79,11 +80,11 @@ Every run builds pi-envoy, claude-envoy and the bridge and checks Oh My Pi and C
 
 `codex` is a real Codex CLI session on listener `shared`, the counterpart of the Claude Code session.
 Before anything is built or started, the run refuses (exit 2) each of its three inputs that is unset, naming it: `SESSION_DELIVERY_MODEL_KEY_FILE`, `SESSION_DELIVERY_CODEX_BASE_URL` and `SESSION_DELIVERY_CODEX_MODEL`.
-It also refuses a base URL that [`lib/model-endpoint.sh`](./lib/model-endpoint.md#libmodel-endpointsh)'s `model_base_url_refusal` refuses, a `.codex-pin` whose first field is not `0.171.0`, and a missing `npm` or `tmux`.
-Before any session starts, it installs Codex with `npm install --prefix <evidence>/codex --no-save --no-audit --no-fund --ignore-scripts @openai/codex@0.171.0`.
-Before any installed code runs, it compares the integrity npm's hidden lockfile (`codex/node_modules/.package-lock.json`) records for `node_modules/@openai/codex` and `node_modules/@openai/codex-linux-x64` with the two values the script copies from `packages/dispatch/e2e/acceptance/outside-agent-codex.sh`.
+It also refuses a base URL that [`lib/model-endpoint.sh`](./lib/model-endpoint.md#libmodel-endpointsh)'s `model_base_url_refusal` refuses, a `.codex-pin` whose first field is not `0.171.0`, the release `packages/dispatch/e2e/acceptance/outside-agent-codex-install.sh` pins, and a missing `npm` or `tmux`.
+Before any session starts, that file's `codex_install_pinned`, which installs the outside agent's Codex leg's Codex too, installs Codex with `npm install --prefix <evidence>/codex --no-save --no-audit --no-fund --ignore-scripts --loglevel=error @openai/codex@0.171.0`.
+Before any installed code runs, it compares the integrity npm's hidden lockfile (`codex/node_modules/.package-lock.json`) records for `node_modules/@openai/codex` and `node_modules/@openai/codex-linux-x64` with the two values that file pins.
 It then runs the native binary, `node_modules/@openai/codex-linux-x64/vendor/*/bin/codex` and never npm's node wrapper, with only `PATH` and `HOME`, and requires `--version` to print `codex-cli 0.171.0`.
-A failed install, a missing or different integrity, or another version fails the run (exit 1).
+A failed install, a missing or different integrity, a missing binary or another version fails the run (exit 1), naming the command or the binary, what it got and wanted, and the log that says why, with that log's first 300 characters.
 
 The model preflight follows, with the key the script read once from `SESSION_DELIVERY_MODEL_KEY_FILE`.
 `GET <base>/models` must answer 200 and list the model.
@@ -98,7 +99,7 @@ Its `envoy.json` names listener `shared`, a proxy of its own and, under `--serve
 Its `config.toml` points its model provider at `SESSION_DELIVERY_CODEX_BASE_URL` with the Responses wire API, and runs `SESSION_DELIVERY_CODEX_MODEL`.
 Codex runs in a tmux server of its own, on a socket in that private directory, with the key in its environment alone, as `LIVE_DELIVERY_MODEL_KEY`, the variable its provider's `env_key` names.
 The script puts the key in no process argument, log, banner line or evidence file of its own.
-When Codex shows its screen for a model it would replace, the run answers "Use existing model", so the session keeps `SESSION_DELIVERY_CODEX_MODEL`.
+When Codex shows its screen for a model it would replace, the run answers "Use existing model" ([`lib/codex-host.sh`](./lib/codex-host.md#libcodex-hostsh)'s `codex_ready`), so the session keeps `SESSION_DELIVERY_CODEX_MODEL`.
 Its first prompt makes its plugin's SessionStart hook write a record naming the session id Codex minted and its rollout transcript, under `sessions/codex/codex-home`.
 The run then waits for that session to register with listener `shared`, and the banner prints its `Codex session`, `CODEX_HOME` and `transcript` lines.
 The teardown keeps its terminal in `sessions/codex/pane.txt`, quits it with two Ctrl-C keystrokes, kills its tmux server after 15 s, and kills the Codex process and the tmux server by the pids they had if either still runs.

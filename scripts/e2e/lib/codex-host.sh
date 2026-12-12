@@ -15,13 +15,15 @@
 # clients.sh's client_fifo, client_ready and send.
 #
 # The steps of one real session's life are functions of their own, which ask less of their
-# caller: codex_build_market, codex_config, codex_install_plugin, codex_composer,
-# codex_first_prompt, codex_home_record, codex_interrupt and codex_reap. They read work (holding a
-# logs/ directory), codex_bin, codex_base_url, codex_model, codex_market_name and tmux_bin where
-# they use them, and call the caller's fail, which exits. envoy-session-delivery.sh --serve starts
-# its one Codex session with them, from a tree and a Codex home of its own.
+# caller: codex_build_market, codex_config, codex_install_plugin, codex_composer, codex_ready,
+# codex_pane_tail, codex_first_prompt, codex_home_record, codex_interrupt and codex_reap. They read
+# work (holding a logs/ directory), codex_bin, codex_base_url, codex_model, codex_market_name and
+# tmux_bin where they use them, and call the caller's fail, which exits. envoy-session-delivery.sh
+# --serve starts its one Codex session with them, from a tree and a Codex home of its own.
 
 declare -A codex_transcript=()
+# The sockets of the Codex terminals whose model screen codex_ready has answered.
+declare -A codex_model_answered=()
 
 # codex_build_market TREE [DIST]: release.yaml's claude_envoy_build of TREE's packages/claude-envoy,
 # scripts/build.ts --codex-out then `bun pm pack` of that directory, unpacked into a marketplace of
@@ -168,15 +170,15 @@ codex_start_real() {
   done
   for label in "${codex_labels[@]}"; do
     sock=$codex_tmux_dir/$label
-    wait_for 120 codex_composer "$sock" ||
-      refuse "Codex showed no prompt for $label: $("$tmux_bin" -S "$sock" capture-pane -p -t codex 2>&1 | tail -n 15)"
+    wait_for 120 codex_ready "$sock" ||
+      refuse "Codex showed no prompt for $label: $(codex_pane_tail "$sock")"
     # Codex has started the plugin's server, which waits for the record the first prompt writes.
     codex_keep_server_env "$label"
     codex_first_prompt "$sock"
   done
   for label in "${codex_labels[@]}"; do
     wait_for 120 codex_record "$label" >/dev/null ||
-      refuse "Codex's SessionStart hook recorded no session for $label: $("$tmux_bin" -S "$codex_tmux_dir/$label" capture-pane -p -t codex 2>&1 | tail -n 15)"
+      refuse "Codex's SessionStart hook recorded no session for $label: $(codex_pane_tail "$codex_tmux_dir/$label")"
     record=$(codex_record "$label" | head -n 1)
     # shellcheck disable=SC2004 # codex_session is the script's associative array, keyed by label
     codex_session[$label]=$(jq -r '.session_id' "$record")
@@ -230,6 +232,29 @@ codex_composer() {
   local pane
   pane=$("$tmux_bin" -S "$1" capture-pane -p -t codex 2>/dev/null) || return 1
   grep -q 'Ask Codex' <<<"$pane" && ! grep -qE 'model: +loading' <<<"$pane"
+}
+
+# codex_ready SOCKET: the Codex in the tmux server on SOCKET takes a prompt (codex_composer). The
+# screen Codex shows at its start for a model it would replace is answered once for each SOCKET,
+# with 2, "Use existing model", so the session keeps codex_model, the model its config.toml names
+# and its caller held the route to.
+codex_ready() {
+  local pane
+  pane=$("$tmux_bin" -S "$1" capture-pane -p -t codex 2>/dev/null) || return 1
+  if [[ "$pane" == *'Use existing model'* ]]; then
+    if [[ -z "${codex_model_answered[$1]:-}" ]]; then
+      "$tmux_bin" -S "$1" send-keys -t codex 2
+      codex_model_answered[$1]=1
+    fi
+    return 1
+  fi
+  codex_composer "$1"
+}
+
+# codex_pane_tail SOCKET: the last 15 lines the Codex terminal on SOCKET shows, on one line, for a
+# failure.
+codex_pane_tail() {
+  "$tmux_bin" -S "$1" capture-pane -p -t codex 2>&1 | tail -n 15 | tr -s '\n' ' '
 }
 
 # codex_first_prompt SOCKET: one turn of its own typed into that Codex's terminal, which the

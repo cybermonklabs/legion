@@ -23,6 +23,12 @@ They ask of their caller only `work`, a directory holding `logs/`, the variables
 
 - `codex_composer SOCKET` is true once the Codex in the tmux server on `SOCKET` shows its prompt and has loaded its model, so it takes what is typed.
 
+- `codex_ready SOCKET` is true once `codex_composer SOCKET` is, and false while Codex shows the screen of its start for a model it would replace.
+  It answers that screen once for each `SOCKET`, with `2`, "Use existing model", so the session keeps `codex_model`, the model its `config.toml` names and its caller held the route to.
+  `codex_start` waits with it for each session of `nats-callout-sessions.sh` with `--real-hosts`, and `envoy-session-delivery.sh` for its one Codex session.
+
+- `codex_pane_tail SOCKET` prints the last 15 lines that Codex's terminal on `SOCKET` shows, on one line, for a failure to quote.
+
 - `codex_first_prompt SOCKET` types the session's first prompt, a turn of its own, into that terminal: Codex runs SessionStart at a session's first prompt.
 
 - `codex_home_record CODEX_HOME` prints the record the plugin's SessionStart hook wrote for the real session of that Codex home, which names the session id Codex minted and its rollout transcript; `codex_record LABEL` is the same for a session of `nats-callout-sessions.sh`.
