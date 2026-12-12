@@ -63,14 +63,16 @@ order by j, f.request_id`
 // holds about ten rows. The table's autovacuum is off, so no vacuum changes the pages the test
 // measures while it runs.
 //
-// For each size the test runs, measured under the custom and the generic plan, the candidates
-// statement from the start of the size's band and the delete over the 1,000 candidates it
-// answers. Each candidate of the two larger sizes is past its grace and its family's successor is
-// redeemable, so the delete checks each one's family and keeps it; the test holds the fixture to
-// that check running once per candidate. It fails where a plan reads oauth_refresh_tokens with no
-// index condition, or where a call over the 10,000-row family reads more shared blocks than the
-// same call over the 100-row families, as a family check that reads every active row of the
-// candidate's family does.
+// For each size the test runs, measured under each plan-cache mode (the custom and the generic
+// plan), the candidates statement from the start of the size's band and the delete over the 1,000
+// candidates it answers. Each candidate of the two larger sizes is past its grace and its family's
+// successor is redeemable, so the delete checks each one's family and keeps it; the test holds the
+// fixture to that check running once per candidate. It fails where a plan reads
+// oauth_refresh_tokens with no index condition, or where a call over the 10,000-row family reads
+// more shared blocks than the same call over the 100-row families. As the control it measures the
+// rule's own delete (refreshDeleteByTheRule) over the same candidates, whose family check reads
+// every active row of the candidate's family, and holds it to failing that comparison under each
+// mode, so the comparison is one that can fail.
 func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100(t *testing.T) {
 	ctx := context.Background()
 	_, pool := newStore(t)
@@ -89,20 +91,14 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100(t 
 	if _, err := pool.Exec(ctx, `analyze oauth_refresh_tokens`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the generic plans: %v", err)
-	}
-	defer conn.Release()
 
 	const (
 		candidates = "sweepRefreshCandidates"
 		deletion   = "sweepRefreshDelete"
-		custom     = "custom"
-		generic    = "generic"
+		byTheRule  = "refreshDeleteByTheRule"
 	)
 	type call struct {
-		statement, plan string
+		statement, mode string
 		size            int
 	}
 	type measured struct {
@@ -110,9 +106,10 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100(t 
 		plan       json.RawMessage
 	}
 	calls := map[call]measured{}
-	measure := func(c call, plan json.RawMessage) {
+	measure := func(c call, statement explaintest.Statement) {
 		t.Helper()
-		label := fmt.Sprintf("%s over families of %d rows, %s plan", c.statement, c.size, c.plan)
+		plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, pool, statement, c.mode, "json"))
+		label := fmt.Sprintf("%s over families of %d rows under %s", c.statement, c.size, c.mode)
 		if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "oauth_refresh_tokens"); len(unkeyed) > 0 {
 			t.Errorf("%s reads oauth_refresh_tokens with no index condition %v:\n%s", label, unkeyed, explaintest.Outline(t, plan))
 		}
@@ -123,20 +120,19 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100(t 
 			t.Fatalf("%s: decode the top node's time: %v", label, err)
 		}
 		node := explaintest.Nodes(t, plan)[0]
-		calls[c] = measured{blocks: node.SharedHitBlocks + node.SharedReadBlocks, ms: top.ActualTotalTime, plan: plan}
+		m := measured{blocks: node.SharedHitBlocks + node.SharedReadBlocks, ms: top.ActualTotalTime, plan: plan}
+		calls[c] = m
 		t.Logf("%s: %.0f shared blocks in %.3f ms (the top node's actual total time); index scans %v\n%s",
-			label, node.SharedHitBlocks+node.SharedReadBlocks, top.ActualTotalTime, explaintest.IndexScans(t, plan), explaintest.Outline(t, plan))
+			label, m.blocks, m.ms, explaintest.IndexScans(t, plan), explaintest.Outline(t, plan))
 	}
 
 	sizes := []struct{ size, band int }{{1, 1}, {100, 2}, {10000, 3}}
 	for _, family := range sizes {
 		cursor := base.Add(time.Duration(family.band) * 24 * time.Hour)
-		measure(call{candidates, custom, family.size},
-			explaintest.AnalyzedPlanUnder(t, ctx, pool, oauthstore.SweepRefreshCandidates, nil, 1000, cursor, ""))
-		measure(call{candidates, generic, family.size},
-			explaintest.AnalyzedGenericPlan(t, ctx, conn, fmt.Sprintf("refresh_sweep_candidates_%d", family.size),
-				oauthstore.SweepRefreshCandidates, []string{"bigint", "timestamptz", "text"},
-				[]string{"1000", "'" + cursor.UTC().Format(time.RFC3339Nano) + "'", "''"}))
+		for _, mode := range explaintest.PlanCacheModes {
+			measure(call{candidates, mode, family.size},
+				explaintest.Statement{SQL: oauthstore.SweepRefreshCandidates, Args: []any{1000, cursor, ""}})
+		}
 
 		rows, err := pool.Query(ctx, oauthstore.SweepRefreshCandidates, 1000, cursor, "")
 		if err != nil {
@@ -159,41 +155,54 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100(t 
 				family.band, len(signatures), suffix, i, family.size)
 		}
 
-		measure(call{deletion, custom, family.size},
-			explaintest.AnalyzedPlanUnder(t, ctx, pool, oauthstore.SweepRefreshDelete, nil, signatures))
-		measure(call{deletion, generic, family.size},
-			explaintest.AnalyzedGenericPlan(t, ctx, conn, fmt.Sprintf("refresh_sweep_delete_%d", family.size),
-				oauthstore.SweepRefreshDelete, []string{"text[]"}, []string{"'{" + strings.Join(signatures, ",") + "}'"}))
-		if family.size == 1 {
-			continue
-		}
-		for _, kind := range []string{custom, generic} {
-			plan := calls[call{deletion, kind, family.size}].plan
+		for _, mode := range explaintest.PlanCacheModes {
+			measure(call{deletion, mode, family.size},
+				explaintest.Statement{SQL: oauthstore.SweepRefreshDelete, Args: []any{signatures}})
+			measure(call{byTheRule, mode, family.size},
+				explaintest.Statement{SQL: refreshDeleteByTheRule, Args: []any{signatures}})
+			if family.size == 1 {
+				continue
+			}
+			plan := calls[call{deletion, mode, family.size}].plan
 			if !slices.ContainsFunc(explaintest.Nodes(t, plan), func(n explaintest.Node) bool {
 				return n.Relation == "oauth_refresh_tokens" && n.Loops == 1000
 			}) {
 				t.Fatalf("%s's %s plan over families of %d rows runs no read of oauth_refresh_tokens 1,000 times, so the fixture does not make it check each candidate's family:\n%s",
-					deletion, kind, family.size, explaintest.Outline(t, plan))
+					deletion, mode, family.size, explaintest.Outline(t, plan))
 			}
 		}
 	}
 
 	var table strings.Builder
-	fmt.Fprintf(&table, "%-22s %-7s %6s %8s %10s", "statement", "plan", "family", "blocks", "ms")
-	for _, statement := range []string{candidates, deletion} {
-		for _, kind := range []string{custom, generic} {
+	fmt.Fprintf(&table, "%-22s %-18s %6s %8s %10s", "statement", "plan_cache_mode", "family", "blocks", "ms")
+	for _, statement := range []string{candidates, deletion, byTheRule} {
+		for _, mode := range explaintest.PlanCacheModes {
 			for _, family := range sizes {
-				m := calls[call{statement, kind, family.size}]
-				fmt.Fprintf(&table, "\n%-22s %-7s %6d %8.0f %10.3f", statement, kind, family.size, m.blocks, m.ms)
-			}
-			small, large := calls[call{statement, kind, 100}], calls[call{statement, kind, 10000}]
-			if large.blocks > small.blocks {
-				t.Errorf("%s's %s plan read %.0f shared blocks for 1,000 candidates of the 10,000-row family and %.0f for 1,000 of the 100-row families; want no more for the larger family\n10,000-row family:\n%s\n100-row families:\n%s",
-					statement, kind, large.blocks, small.blocks, explaintest.Outline(t, large.plan), explaintest.Outline(t, small.plan))
+				m := calls[call{statement, mode, family.size}]
+				fmt.Fprintf(&table, "\n%-22s %-18s %6d %8.0f %10.3f", statement, mode, family.size, m.blocks, m.ms)
 			}
 		}
 	}
 	t.Logf("shared blocks and time of each call:\n%s", table.String())
+
+	// requireNoMoreBlocks fails tb where statement's call under mode over the 10,000-row family
+	// read more shared blocks than its call over the 100-row families.
+	requireNoMoreBlocks := func(tb testing.TB, statement, mode string) {
+		tb.Helper()
+		small, large := calls[call{statement, mode, 100}], calls[call{statement, mode, 10000}]
+		if large.blocks > small.blocks {
+			tb.Errorf("%s's %s plan read %.0f shared blocks for 1,000 candidates of the 10,000-row family and %.0f for 1,000 of the 100-row families; want no more for the larger family\n10,000-row family:\n%s\n100-row families:\n%s",
+				statement, mode, large.blocks, small.blocks, explaintest.Outline(tb, large.plan), explaintest.Outline(tb, small.plan))
+		}
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		requireNoMoreBlocks(t, candidates, mode)
+		requireNoMoreBlocks(t, deletion, mode)
+		explaintest.RequireControlFails(t, byTheRule+"'s "+mode+" plan", "the control",
+			"a family check that reads a family's redeemable rows from one that reads every active row of the family",
+			calls[call{byTheRule, mode, 10000}].plan,
+			func(tb testing.TB) { requireNoMoreBlocks(tb, byTheRule, mode) })
+	}
 }
 
 // refreshDeleteByTheRule is the refresh sweep's delete with its family check written as the rule
@@ -266,7 +275,8 @@ func TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes(t *testing.T) {
 	}
 	// The replayed family's rows are written through the store, so they hold a real request and
 	// name the credential a revoke of the family ends.
-	signatures, kept := []string{"replayed-new", "replayed-old"}, []string{"replayed-new", "replayed-old"}
+	replayed := []string{"replayed-old", "replayed-new"}
+	signatures, kept := slices.Clone(replayed), slices.Clone(replayed)
 	for _, c := range cases {
 		if _, err := tx.Exec(ctx, `insert into oauth_refresh_tokens (signature, request_id, request, active, grace_until, expires_at)
 			values ($1, $2, '{}', $3, now() + make_interval(secs => $4), now() + make_interval(secs => $5))`,
@@ -279,7 +289,7 @@ func TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes(t *testing.T) {
 		}
 	}
 	slices.Sort(kept)
-	for _, signature := range []string{"replayed-old", "replayed-new"} {
+	for _, signature := range replayed {
 		if err := s.CreateRefreshTokenSession(ctx, signature, "", tokenRequest(t, s, "replayed", credential)); err != nil {
 			t.Fatalf("CreateRefreshTokenSession %s: %v", signature, err)
 		}
