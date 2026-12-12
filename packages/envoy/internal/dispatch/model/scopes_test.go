@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestScopesListsTheScopesOfB1ThenP0(t *testing.T) {
+func TestScopesListsTheScopesOfB1ThenP0AndIssueCreate(t *testing.T) {
 	want := []string{
 		"inbox",
 		"asks",

@@ -79,10 +79,10 @@ const PersonWord = "person"
 // and the one Dispatch reads are one string.
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
-// PersonScopes is the resource grant set for a broker token narrowed to reading as its person.
+// ResourceScopes is the resource grant set for a broker token narrowed to reading as its person.
 // It grants neither ScopeApprove, ScopeP0 nor ScopeIssueCreate. Read it, never write it or
 // append to it: credentials share this slice.
-var PersonScopes = []string{
+var ResourceScopes = []string{
 	ScopeInbox,
 	ScopeAsks,
 	ScopeMessages,
@@ -95,9 +95,9 @@ var PersonScopes = []string{
 	ScopeResults,
 }
 
-// WritingPersonScopes is the writing expansion of the legacy person word: the ten resources
+// WritingExpansionScopes is the writing expansion of the legacy person word: the ten resources
 // and issue creation, never approve or p0. Read it, never write it or append to it.
-var WritingPersonScopes = []string{
+var WritingExpansionScopes = []string{
 	ScopeInbox,
 	ScopeAsks,
 	ScopeMessages,
@@ -218,10 +218,10 @@ type Credential struct {
 	ActsAsPerson bool
 	// Scopes is this credential's explicit grant set. A browser shares BrowserScopes; a personal
 	// token holds only supported words from its row. A writable broker token acting as its person
-	// holds WritingPersonScopes, except a confirmed box sign-in or approve-only token, which
+	// holds WritingExpansionScopes, except a confirmed box sign-in or approve-only token, which
 	// also hold ScopeApprove. A consented Dispatch sign-in expands the approved person word to
-	// WritingPersonScopes and keeps approved ScopeIssueCreate and ScopeP0. A token narrowed to
-	// reading holds PersonScopes alone. ScopeLegionStatus belongs only to the Legion daemon's
+	// WritingExpansionScopes and keeps approved ScopeIssueCreate and ScopeP0. A token narrowed to
+	// reading holds ResourceScopes alone. ScopeLegionStatus belongs only to the Legion daemon's
 	// broker token and needs no person mark; ScopeIssueCreate needs no person mark either.
 	// ScopeRead and PersonWord are never live grants.
 	Scopes []string
@@ -246,7 +246,7 @@ type Credential struct {
 	// ApproveOnly is a broker-issued token that holds only the scope approve
 	// (ciphertoken.ScopeApprove) beside the project scope person: the token the secrets broker
 	// mints for a person's approve grant, binds to its own pod's key and spends through its proxy,
-	// never released. It acts as its person with WritingPersonScopes and ScopeApprove, never ScopeP0
+	// never released. It acts as its person with WritingExpansionScopes and ScopeApprove, never ScopeP0
 	// (brokerApproveOnlyScopes), and Dispatch serves it on the routes whose declaration states
 	// ApproveOnly (api's routeDecl.ApproveOnly), their /api/v2 successors and caller-introspection
 	// routes, answering it 403 APPROVE_ONLY_TOKEN on every other route (refuseLimitedToken),
@@ -290,7 +290,7 @@ type Credential struct {
 	// caller-introspection routes. Every other route answers it 403 RESULTS_ONLY_TOKEN
 	// (refuseLimitedToken) before anything else the route does. False for every other credential.
 	// The broker's results word is not ScopeResults: this credential acts as no person and
-	// holds none of PersonScopes.
+	// holds none of ResourceScopes.
 	ResultsOnly bool
 	// CI is the run a ResultsOnly credential was minted for, read whole by the verifier
 	// (ciphertoken.Caller.CI, oauthwire.ParseCIRun): what that credential writes is held to the

@@ -95,7 +95,7 @@ func TestIssueCreationRequiresTheIssueCreateScopeWhenEnabled(t *testing.T) {
 			callers := []issueCreateCaller{
 				// The row as the expansion migration stores a legacy writing person grant.
 				personal("an expanded legacy writing person grant", "ses_create_expanded", true,
-					slices.Concat([]string{model.PersonWord}, model.WritingPersonScopes)...),
+					slices.Concat([]string{model.PersonWord}, model.WritingExpansionScopes)...),
 				personal("issue-create alone", "ses_create_granted", true, model.ScopeIssueCreate),
 				personal("no scope", "ses_create_unscoped", false),
 				personal("no scope naming the daemon", legionDaemonSessionPrefix+brokerTestProject, false),
@@ -271,7 +271,7 @@ func TestIssueCreateStaysAReaderOnlyTokenWordUntilTheClientStage(t *testing.T) {
 		t.Fatalf("create project: %d %s", response.Code, response.Body.String())
 	}
 	// expanded is a legacy writing person grant as the expansion migration stores it.
-	expanded := slices.Concat([]string{model.PersonWord}, model.WritingPersonScopes)
+	expanded := slices.Concat([]string{model.PersonWord}, model.WritingExpansionScopes)
 	writingDefault := credentialResourceScopes(model.ScopeApprove, model.ScopeIssueCreate)
 	browser := browserSender(handler)
 	fullHolder := bearerSender(handler, personalTokenHolding(t, database, slices.Concat(expanded, []string{model.ScopeApprove, model.ScopeP0})...))
@@ -446,7 +446,7 @@ func requireTokenScopes(t *testing.T, handler http.Handler, database *store.Stor
 	requireScopeSet(t, "the answer", answered, want)
 	requireScopeSet(t, "the token list", listedTokenScopes(t, handler)[id], want)
 	stored := storedTokenScopes(t, database, id)
-	whole := !slices.ContainsFunc(model.WritingPersonScopes, func(scope string) bool { return !slices.Contains(want, scope) })
+	whole := !slices.ContainsFunc(model.WritingExpansionScopes, func(scope string) bool { return !slices.Contains(want, scope) })
 	if slices.Contains(stored, model.PersonWord) && !whole {
 		t.Errorf("the stored row of %s is %q: legacy person beside a set short of the writing expansion set", id, stored)
 	}

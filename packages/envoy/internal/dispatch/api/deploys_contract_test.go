@@ -22,7 +22,7 @@ func TestADeployRecordNamesItsWriter(t *testing.T) {
 		{Kind: "session", ID: "personal", Owner: new("alice"), Credential: &model.Credential{ActsAsPerson: true, TokenID: "token"}},
 		{Kind: "session", ID: "pod", Service: new("system:serviceaccount:acme:worker")},
 		{Credential: &model.Credential{}},
-		{Kind: "session", ID: "broker", Owner: new("alice"), Proven: true, Credential: &model.Credential{ActsAsPerson: true, Session: "broker", Scopes: model.PersonScopes}},
+		{Kind: "session", ID: "broker", Owner: new("alice"), Proven: true, Credential: &model.Credential{ActsAsPerson: true, Session: "broker", Scopes: model.ResourceScopes}},
 		{Kind: "session", ID: "job", Service: new("acme/release/.github/workflows/deploy.yml@refs/heads/main"), Proven: true},
 	} {
 		if got, want := deployWriterOf(actor), actor.Recorded(); !reflect.DeepEqual(got, want) {

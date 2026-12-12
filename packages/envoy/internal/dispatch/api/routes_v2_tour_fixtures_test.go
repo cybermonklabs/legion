@@ -107,7 +107,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		agentStream:    agentStream,
-		personToken:    personalTokenOwnedBy(t, database, "alice", model.PersonScopes...),
+		personToken:    personalTokenOwnedBy(t, database, "alice", model.ResourceScopes...),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 	}

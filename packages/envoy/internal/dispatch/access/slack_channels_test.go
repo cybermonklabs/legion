@@ -238,10 +238,10 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 		named  = "C0SHARED001 is listed by OTHER, a private project; a Slack channel belongs to one private project"
 		hidden = "C0SHARED001 is listed by a private project you cannot see"
 	)
-	// brokerToken is an ordinary person's access token the secrets broker issued, with no
-	// project list, as the API resolves it (api/broker_token.go's brokerTokenActor): all ten
-	// resource scopes, no approve (brokerPersonScopes), and Proven.
-	brokerToken := model.Actor{Kind: "session", ID: "ses_olga", Owner: new(olga), Credential: &model.Credential{ActsAsPerson: true, Scopes: model.PersonScopes, Session: "ses_olga"}, Proven: true}
+	// brokerToken is an ordinary person's writable access token the secrets broker issued, with
+	// no project list, as the API resolves it (api/broker_token.go's brokerTokenActor): the ten
+	// resource scopes and issue-create, no approve (brokerPersonScopes), and Proven.
+	brokerToken := model.Actor{Kind: "session", ID: "ses_olga", Owner: new(olga), Credential: &model.Credential{ActsAsPerson: true, Scopes: model.WritingExpansionScopes, Session: "ses_olga"}, Proven: true}
 	for _, row := range []struct {
 		name   string
 		caller model.Actor

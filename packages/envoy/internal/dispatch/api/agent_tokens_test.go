@@ -335,16 +335,17 @@ func TestAMintTakesOnlyTheScopesOfTheListAndOfItsMaker(t *testing.T) {
 			name: "an omitted set gives the browser mint default without p0 or force-start",
 			want: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve",
+				"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
 			},
 			stored: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve", "person",
+				"documents", "comments", "credentials", "claims", "results", "approve", "issue-create", "person",
 			},
 			table: "agent_tokens",
 		},
 		{name: "read beside messages", requested: []string{"read", "messages"}, want: []string{"read", "messages"}, table: "agent_read_tokens"},
 		{name: "read cannot share a token with approve", requested: []string{"read", "approve"}},
+		{name: "read cannot share a token with issue-create", requested: []string{"read", "issue-create"}, word: "issue-create"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			body := map[string]any{"name": row.name}
@@ -436,10 +437,30 @@ func TestAMintTakesOnlyTheScopesOfTheListAndOfItsMaker(t *testing.T) {
 		}
 	})
 
+	t.Run("an omitted set gives no issue-create to a maker lacking it", func(t *testing.T) {
+		want := []string{
+			"inbox", "asks", "messages", "people", "subscribers",
+			"documents", "comments", "credentials", "claims", "results", "approve",
+		}
+		maker := personalTokenHolding(t, database, want...)
+		response := agentRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+			map[string]string{"name": "the default of a maker without issue-create"}, maker)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("mint without issue-create: status=%d body=%s, want 201", response.Code, response.Body.String())
+		}
+		minted := decodeBody[agentTokenResponse](t, response)
+		if !slices.Equal(minted.Scopes, want) {
+			t.Errorf("the mint answered scopes %v, want %v without issue-create", minted.Scopes, want)
+		}
+		if stored := storedTokenScopes(t, database, minted.ID); !slices.Equal(stored, want) {
+			t.Errorf("the mint stored scopes %v, want %v without issue-create or person", stored, want)
+		}
+	})
+
 	t.Run("no answer holds person", func(t *testing.T) {
 		token := agentTokenResponse{Token: personalTokenHolding(t, database,
 			"person", "inbox", "asks", "messages", "people", "subscribers",
-			"documents", "comments", "credentials", "claims", "results", "approve")}
+			"documents", "comments", "credentials", "claims", "results", "approve", "issue-create")}
 		hash := sha256.Sum256([]byte(token.Token))
 		var stored []string
 		if err := database.Pool.QueryRow(context.Background(), `
@@ -449,14 +470,14 @@ func TestAMintTakesOnlyTheScopesOfTheListAndOfItsMaker(t *testing.T) {
 		}
 		wantStored := []string{
 			"person", "inbox", "asks", "messages", "people", "subscribers",
-			"documents", "comments", "credentials", "claims", "results", "approve",
+			"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
 		}
 		if !slices.Equal(stored, wantStored) {
 			t.Fatalf("the fixture stores %v, want %v including the legacy marker", stored, wantStored)
 		}
 		want := []string{
 			"inbox", "asks", "messages", "people", "subscribers",
-			"documents", "comments", "credentials", "claims", "results", "approve",
+			"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
 		}
 		t.Run("whoami", func(t *testing.T) {
 			response := agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token.Token)
@@ -538,13 +559,14 @@ func TestAChangeRefusesNonScopeWordsAndKeepsTheTokensScopes(t *testing.T) {
 	}{
 		{name: "person", scopes: []string{"person"}, word: "person"},
 		{name: "an unknown word", scopes: []string{"not-a-scope"}, word: "not-a-scope"},
+		{name: "reader-only issue-create", scopes: []string{"issue-create"}, word: "issue-create"},
 		{name: "a valid granular-scope change", scopes: []string{"messages", "approve"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			handler, database := newTestHandlerWithStore(t)
 			token := personalTokenHolding(t, database,
 				"person", "inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve")
+				"documents", "comments", "credentials", "claims", "results", "approve", "issue-create")
 			hash := sha256.Sum256([]byte(token))
 			var id string
 			var beforeStored []string
@@ -555,7 +577,7 @@ func TestAChangeRefusesNonScopeWordsAndKeepsTheTokensScopes(t *testing.T) {
 			}
 			wantStored := []string{
 				"person", "inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve",
+				"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
 			}
 			if !slices.Equal(beforeStored, wantStored) {
 				t.Fatalf("the fixture stores %v, want %v", beforeStored, wantStored)
@@ -573,9 +595,9 @@ func TestAChangeRefusesNonScopeWordsAndKeepsTheTokensScopes(t *testing.T) {
 			if row.word != "" {
 				assertNonScopeWordRefused(t, changed, row.word)
 			} else {
-				wantScopes = []string{"messages", "approve"}
-				wantStored = []string{"messages", "approve"}
-				wantList = [][]string{{"probe", "messages", "approve"}}
+				wantScopes = []string{"messages", "approve", "issue-create"}
+				wantStored = []string{"messages", "approve", "issue-create"}
+				wantList = [][]string{{"probe", "messages", "approve", "issue-create"}}
 				if changed.Code != http.StatusOK {
 					t.Errorf("a valid change: status=%d body=%s, want 200", changed.Code, changed.Body.String())
 				} else if got := decodeBody[agentTokenRow](t, changed); got.ID != id || !slices.Equal(got.Scopes, wantScopes) {
@@ -724,46 +746,95 @@ func TestEveryFixedScopeSetIsItsOwnList(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "the API browser credential", got: personCredential.Scopes,
-			want: []string{
-				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve", "p0",
-			},
-		},
-		{
-			name: "the model browser credential", got: model.BrowserActor("alice").Credential.Scopes,
-			want: []string{
-				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve", "p0",
-			},
-		},
-		{
-			name: "brokerPersonScopes", got: brokerPersonScopes,
+			name: "model.ResourceScopes", got: model.ResourceScopes,
 			want: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
 				"documents", "comments", "credentials", "claims", "results",
 			},
 		},
 		{
+			name: "model.WritingExpansionScopes", got: model.WritingExpansionScopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "issue-create",
+			},
+		},
+		{
+			name: "model.Scopes", got: model.Scopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create",
+			},
+		},
+		{
+			name: "model.ReadTokenScopes", got: model.ReadTokenScopes,
+			want: []string{
+				"read", "inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results",
+			},
+		},
+		{
+			name: "model.BrowserScopes", got: model.BrowserScopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create",
+			},
+		},
+		{
+			name: "the API browser credential", got: personCredential.Scopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create",
+			},
+		},
+		{
+			name: "the model browser credential", got: model.BrowserActor("alice").Credential.Scopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create",
+			},
+		},
+		{
+			name: "brokerPersonScopes", got: brokerPersonScopes,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "issue-create",
+			},
+		},
+		{
 			name: "brokerApproveOnlyScopes", got: brokerApproveOnlyScopes,
 			want: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve",
+				"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
 			},
 		},
 		{
 			name: "brokerSignInApproveScopes", got: brokerSignInApproveScopes,
 			want: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve",
+				"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
 			},
 		},
-		{name: "legionStatusScopes", got: legionStatusScopes, want: []string{"legion-status"}},
+		{name: "daemonTokenScopes", got: daemonTokenScopes, want: []string{"legion-status"}},
 		{
 			name: "mintDefaultScopes", got: mintDefaultScopes,
 			want: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve",
+				"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
+			},
+		},
+		{
+			name: "tokenWords", got: tokenWords,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0", "read",
+			},
+		},
+		{
+			name: "storedTokenWords", got: storedTokenWords,
+			want: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create", "read",
 			},
 		},
 	} {
