@@ -30,11 +30,14 @@ const defaultKubernetesCAFile = "/var/run/secrets/kubernetes.io/serviceaccount/c
 // ServiceAccount token (TokenFile, sent as "Authorization: Bearer <token>") and the cluster's CA
 // bundle (CAFile, PEM). All three are read again at each mint, so a rotated token or CA is used.
 // The base URL is "https://" + net.JoinHostPort(host, port). Getenv reads the address, and
-// cmd/cipherd passes os.Getenv; a nil Getenv reads none, so the mint fails as with an unset
-// address. It is passed in, not read here, since this package is also built into the
-// agent-secrets client, whose environment reads are held to a listed inventory
+// cmd/cipherd passes os.Getenv, or, where BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS names a local
+// stack's stand-in cluster, a Getenv that answers that address; a nil Getenv reads none, so the
+// mint fails as with an unset address. It is passed in, not read here, since this package is also
+// built into the agent-secrets client, whose environment reads are held to a listed inventory
 // (internal/textcheck), and the client reads neither name. An empty TokenFile or CAFile is the
-// file Kubernetes mounts in every pod, and cmd/cipherd leaves both empty; a test names its own.
+// file Kubernetes mounts in every pod. cmd/cipherd passes BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE
+// and BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE there, which are empty, and so the mounted files,
+// outside a local stack; a test names its own.
 type KubernetesAPI struct {
 	Getenv    func(string) string
 	TokenFile string

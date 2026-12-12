@@ -1220,7 +1220,7 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 }
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
+// the fourteen BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
 // access's one, the proxy chain's three and the judge's one, unless the store is a development
 // store and so this is a local run, as the port-0 refusal above does and for the same reason: each
 // points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
@@ -1242,6 +1242,9 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL", cfg.AirlockTestGoogleTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL", cfg.AirlockTestAnthropicTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL", cfg.AirlockTestIAMCredentialsURL != ""},
+		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", cfg.AirlockTestKubernetesAddress != ""},
+		{"BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE", cfg.AirlockTestKubernetesTokenFile != ""},
+		{"BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE", cfg.AirlockTestKubernetesCAFile != ""},
 		{"BROKER_AIRLOCK_TEST_DIAL_ALLOW", len(cfg.AirlockTestDialAllow) > 0},
 		{"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE", cfg.AirlockTestUpstreamCAFile != ""},
 		{"BROKER_AIRLOCK_TEST_RESOLVE", len(cfg.AirlockTestResolve) > 0},
@@ -1601,11 +1604,12 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		AzureLoginSecret:  cfg.AzureLoginSecret,
 		// Each type whose minter calls an endpoint the local stack stands in for carries that
 		// stand-in when the stack named it, and the real one otherwise: a minter left zero mints
-		// against GitHub, Google and Anthropic themselves.
+		// against GitHub, Google and Anthropic themselves, and the azure-login minter reaches the
+		// cluster's API as its pod does (azureKubernetes).
 		Minters: typeMinters(
 			githubApp,
 			secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
-			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: &secrets.KubernetesAPI{Getenv: os.Getenv}, Retry: retry},
+			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
 			// The google-service-account minter takes the deployment's binding of each such
 			// secret to the one account it may mint for (BROKER_SERVICE_ACCOUNT_SECRETS): the
 			// broker holds Token Creator on every bound account, so the binding and not the
@@ -1657,6 +1661,36 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		m.Assignees = dispatch
 	}
 	return m
+}
+
+// azureKubernetes is the cluster API the azure-login minter's TokenRequest mints are made at. In
+// a pod it is the cluster's own: the address in KUBERNETES_SERVICE_HOST and
+// KUBERNETES_SERVICE_PORT, read from the process's environment at each mint, and the token and CA
+// Kubernetes mounts in every pod, which the two file settings, empty outside a local stack, leave
+// in place. A local stack names a stand-in cluster: BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS
+// answers those two names in place of the environment, since its broker keeps
+// KUBERNETES_SERVICE_HOST empty (a broker that reads it set runs in a cluster, and then requires
+// BROKER_AIRLOCK_CLUSTER_RANGES for a profiles file that declares a kind or a dpop block), and
+// BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE and BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE name the
+// stand-in's pod token and CA. A production start refuses all three
+// (refuseAirlockTestSettingsInProduction).
+func azureKubernetes(cfg config.Config) *secrets.KubernetesAPI {
+	api := &secrets.KubernetesAPI{Getenv: os.Getenv, TokenFile: cfg.AirlockTestKubernetesTokenFile, CAFile: cfg.AirlockTestKubernetesCAFile}
+	if cfg.AirlockTestKubernetesAddress == "" {
+		return api
+	}
+	// Load held the address to a host and a port (config.parseAirlockTestKubernetesAddress).
+	host, port, _ := net.SplitHostPort(cfg.AirlockTestKubernetesAddress)
+	api.Getenv = func(name string) string {
+		switch name {
+		case "KUBERNETES_SERVICE_HOST":
+			return host
+		case "KUBERNETES_SERVICE_PORT":
+			return port
+		}
+		return os.Getenv(name)
+	}
+	return api
 }
 
 // projectAccessHTTPClient is the HTTP client the broker reads Dispatch's project access with: Go's

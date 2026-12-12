@@ -72,6 +72,7 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
   Unreadable, malformed or expired tokens refuse the release; token bytes never enter an error or log.
   Mount the token read-only in the broker container alone, with audience `api://AzureADTokenExchange` and a one-hour lifetime.
   Exactly one Entra identity may trust that projected token's ServiceAccount subject, since a released token can sign in to every identity that trusts it.
+  A broker of the local stack points the TokenRequest path at a stand-in cluster with `BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS`, `BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE` and `BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE`, which name its address, pod token and CA in place of the cluster's own; a production start refuses each of them, naming it.
 
 - `google-service-account`: stores `{"service_account":"<id>@<project>.iam.gserviceaccount.com"}`;
   releases a bare Google access token for that account, minted by impersonating it with the broker's own credential, good for one hour.
