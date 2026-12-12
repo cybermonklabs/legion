@@ -11,8 +11,10 @@
 # dropped from this list since: they answer only the rows that name no node, the seed names the
 # node of every asks and ask_followers row it writes, and arm 28, the store's own, answers those
 # edges, as it answers the comments' edges of arms 06 and 08.
-# The issue needs tuples count was captured by the same log edit and command as above, with the seed's
-# writeIssueLinks (cmd/dispatch-seed/write_core.go) stating one needs tuple for each blocked_by link.
+# The issue needs tuples line was added from the census of a seed at 0.01 on commit
+# 45e3719e1345fa16cdbf2dff80abd19f6f919be4, with seedRun.writeIssueLinks (cmd/dispatch-seed/write_core.go)
+# stating one needs tuple for each blocked_by link: a temporary edit, removed after the capture, ran
+# this test at testScale (0.01) instead of pairScale and logged formatShapes(seedShapes(t, first, firstRun)).
 # The eleven lines of the tables the Legion history fills (write_legion.go),
 # directly or through the triggers of the events and the stored rows it writes (delivery_changes,
 # issue_facts, issue_facts_computed, issue_filings, issue_sessions, legion_current,
@@ -50,7 +52,7 @@ graph arm 25 replies_to->comment_block	370
 graph arm 26 replies_to->ask_block	185
 graph arm 27 replies_to->message_block	67
 graph arm 28	10492
-issue needs tuples	50
+issue needs tuples	198
 size band 1-5 KB	1004
 size band 10-20 KB	390
 size band 100-660 KB	4
