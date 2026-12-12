@@ -2,6 +2,11 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
+  legacyPositionKeySubject,
+  nativePositionKeySubject,
+  presenceKeySubject,
+} from "./envoy-native-records";
+import {
   AGENT_INPUT_CUT_SUBJECT,
   agentInputSubject,
   contextSubject,
@@ -10,6 +15,9 @@ import {
   daemonReplyPrefix,
   deadLetterSubject,
   ENVOY_AUTHORITY_PASS_SUBJECT,
+  ENVOY_POSITIONS_BUCKET,
+  ENVOY_PRESENCE_BUCKET,
+  ENVOY_TRANSFERS_BUCKET,
   envoyNativeFamilies,
   isEnvoySessionId,
   mailboxFenceSubject,
@@ -86,13 +94,16 @@ const builders: Record<string, (args: Args) => string> = {
   agentSubject: (a) => agentSubject(text(a, 0), text(a, 1)),
   authorityPassSubject: () => ENVOY_AUTHORITY_PASS_SUBJECT,
   agentInputCutSubject: () => AGENT_INPUT_CUT_SUBJECT,
+  presenceKeySubject: (a) => presenceKeySubject(text(a, 0), text(a, 1)),
+  legacyPositionKeySubject: (a) => legacyPositionKeySubject(text(a, 0)),
+  nativePositionKeySubject: (a) => nativePositionKeySubject(text(a, 0), text(a, 1)),
 };
 
 // Each section held at least this many rows when this was written: a read that finds a handful,
 // or none, passes while covering nothing.
 test("the shared vectors hold every section", () => {
-  expect(subjects.builders.length).toBeGreaterThanOrEqual(23);
-  expect(subjects.refused.length).toBeGreaterThanOrEqual(22);
+  expect(subjects.builders.length).toBeGreaterThanOrEqual(28);
+  expect(subjects.refused.length).toBeGreaterThanOrEqual(27);
   expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(20);
   expect(subjects.wakes.length).toBeGreaterThanOrEqual(7);
   expect(agentInput.build.length).toBeGreaterThanOrEqual(10);
@@ -113,6 +124,8 @@ test("each native builder writes its vector's subject and refuses each refused a
   }
 });
 
+// Every native family and the transfer key subject answer no project; a presence or position key
+// subject names no row, so a row added for those buckets fails here.
 test("each native family has a row of subjectProject, and each native subject names no project", () => {
   expect(envoyNativeFamilies()).toEqual(subjects.families);
   const rows = subjectProjectFamilies();
@@ -125,11 +138,25 @@ test("each native family has a row of subjectProject, and each native subject na
     });
   }
   for (const { fn, args, want } of subjects.builders) {
-    if (want.startsWith("notifications.envoy.") || want.startsWith("$KV.")) {
-      expect({ want, project: subjectProject(want).project }).toEqual({
+    const read = subjectProject(want);
+    if (
+      want.startsWith("notifications.envoy.") ||
+      want.startsWith(`$KV.${ENVOY_TRANSFERS_BUCKET}.`)
+    ) {
+      expect({ want, project: read.project, ok: read.ok }).toEqual({
         want,
         project: NO_PROJECT,
+        ok: true,
       });
+    } else if (
+      want.startsWith(`$KV.${ENVOY_PRESENCE_BUCKET}.`) ||
+      want.startsWith(`$KV.${ENVOY_POSITIONS_BUCKET}.`)
+    ) {
+      expect({ want, read }).toEqual({ want, read: { project: "", repo: "", ok: false } });
+    } else if (want.startsWith("$KV.")) {
+      throw new Error(
+        `${fn} writes ${want}, a key subject of a bucket this test names no answer for`
+      );
     }
     if (fn === "roleMailboxSubject") expect(want.split(".")[4]).toBe(text(args, 0));
   }

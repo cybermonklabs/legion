@@ -2,6 +2,7 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   copyId,
+  fanoutMarkerDigest,
   gapDigest,
   gapRangeDigest,
   isPublicationDigestHeader,
@@ -658,6 +659,33 @@ function checkCopyCommon(originSubject: string, originProject: string, mailboxSt
 }
 
 /**
+ * The lines every fan-out write opens with, the lines NATS reads, in this order: `Nats-TTL: 72h`,
+ * `Nats-Msg-Id: envoy-fanout:<id>` (with `:<nonce>` on a retry under a nonce), and the mailbox
+ * fence's `Nats-Expected-Last-Subject-Sequence` (`fenceSeq`) and
+ * `Nats-Expected-Last-Subject-Sequence-Subject` (the fence subject of `fencePartition`). A copy and
+ * a marker share them, so both carry them in one order and form.
+ */
+function fanoutWriterHeaders(
+  id: string,
+  nonce: string | undefined,
+  fencePartition: bigint,
+  fenceSeq: bigint
+): [string, string][] {
+  return [
+    [NATS_TTL_HEADER, FANOUT_COPY_TTL],
+    [
+      NATS_MSG_ID_HEADER,
+      `${FANOUT_MSG_ID_PREFIX}${id}${nonce === undefined ? "" : `${NONCE_SEPARATOR}${nonce}`}`,
+    ],
+    [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, formatSequence(fenceSeq)],
+    [
+      NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER,
+      `${ENVOY_MAILBOX_FENCE_PREFIX}${formatSequence(fencePartition)}`,
+    ],
+  ];
+}
+
+/**
  * The header block fan-out writes on a session copy, in this order: `Nats-TTL: 72h`,
  * `Nats-Msg-Id: envoy-fanout:<copy id>` (with `:<nonce>` on a retry under a nonce), the mailbox
  * fence's `Nats-Expected-Last-Subject-Sequence` and `Nats-Expected-Last-Subject-Sequence-Subject`,
@@ -685,16 +713,7 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
   const digest = publicationDigest(input.sender, input.publicationId, input.sourceSubject);
   const id = copyId(digest, input.mailboxSubject);
   return [
-    [NATS_TTL_HEADER, FANOUT_COPY_TTL],
-    [
-      NATS_MSG_ID_HEADER,
-      `${FANOUT_MSG_ID_PREFIX}${id}${input.nonce === undefined ? "" : `${NONCE_SEPARATOR}${input.nonce}`}`,
-    ],
-    [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, formatSequence(input.fenceSeq)],
-    [
-      NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER,
-      `${ENVOY_MAILBOX_FENCE_PREFIX}${formatSequence(input.fencePartition)}`,
-    ],
+    ...fanoutWriterHeaders(id, input.nonce, input.fencePartition, input.fenceSeq),
     [PUBLICATION_DIGEST_HEADER, digest],
     [ORIGIN_SUBJECT_HEADER, input.sourceSubject],
     [ORIGIN_PROJECT_HEADER, input.originProject],
@@ -703,6 +722,142 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
     [SOURCE_SEQ_HEADER, formatSequence(input.sourceSeq)],
     [SESSION_CONTEXTS_HEADER, contexts],
   ];
+}
+
+/** The kinds of marker fan-out writes into a session mailbox: a registration, the end of a
+ *  partition's rebuild, and each session gap kind, which a gap marker carries in `Envoy-Gap-Kind`
+ *  under `Envoy-Marker: gap`. */
+export type FanoutMarkerKind =
+  | "registration"
+  | "rebuild_complete"
+  | (typeof SESSION_GAP_KINDS)[number];
+
+/**
+ * A marker fan-out writes into a session mailbox, and the inputs its id derives from. Each kind
+ * reads its own inputs and refuses those of another kind; an empty text or a 0 sequence names no
+ * input, as an absent one does. The Go twin is `native.FanoutMarker`.
+ */
+export interface FanoutMarkerInput {
+  readonly kind: FanoutMarkerKind;
+  readonly mailboxSubject: string;
+  readonly mailboxStreamId: string;
+  /** A registration marker's registration record: its position in ENVOY_NOTIFICATIONS, which the
+   *  marker carries in `Envoy-Source-Stream-Id` and `Envoy-Source-Seq` (`MarkerSource`). */
+  readonly sourceStreamId?: string;
+  readonly sourceSeq?: bigint;
+  /** A rebuild_complete marker's recovery: the recovery id of the restore whose boundary the
+   *  partition's rebuild passed. */
+  readonly recoveryId?: string;
+  /** A gap marker's stream identity and the first sequence the gap covers. */
+  readonly gapStreamId?: string;
+  readonly gapFirstSeq?: bigint;
+  /** The partition whose mailbox fence the publish checks, and the fence's sequence. */
+  readonly fencePartition: bigint;
+  readonly fenceSeq: bigint;
+  /** The retry nonce fan-out recorded before a re-store under the marker's id: 32 lowercase hex
+   *  characters. */
+  readonly nonce?: string;
+}
+
+/** A recovery id: one word of characters that print, with no white space, as Go's
+ *  `unicode.IsGraphic` and `unicode.IsSpace` read them: letters, marks, numbers, punctuation and
+ *  symbols, since every other character `IsGraphic` takes is a space. */
+const RECOVERY_ID = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]+$/u;
+
+function isSessionGapKind(kind: string): kind is (typeof SESSION_GAP_KINDS)[number] {
+  return (SESSION_GAP_KINDS as readonly string[]).includes(kind);
+}
+
+/** Refuses `input` unless it is a marker of a fan-out kind into a session mailbox, holding each
+ *  input its kind reads and none of another kind's. */
+function checkFanoutMarker(input: FanoutMarkerInput): void {
+  if (parseSessionMailboxSubject(input.mailboxSubject) === undefined) {
+    throw new TypeError("a fan-out marker goes to a session mailbox");
+  }
+  const sourceStreamId = input.sourceStreamId ?? "";
+  const sourceSeq = input.sourceSeq ?? 0n;
+  const gapStreamId = input.gapStreamId ?? "";
+  const gapFirstSeq = input.gapFirstSeq ?? 0n;
+  const registration = sourceStreamId !== "" || sourceSeq !== 0n;
+  const rebuild = (input.recoveryId ?? "") !== "";
+  const gap = gapStreamId !== "" || gapFirstSeq !== 0n;
+  if (input.kind === "registration") {
+    if (!isStreamId(sourceStreamId) || sourceSeq < 1n || rebuild || gap) {
+      throw new TypeError(
+        "a registration marker names its registration record's stream identity and a sequence above 0, and no recovery or gap"
+      );
+    }
+  } else if (input.kind === "rebuild_complete") {
+    if (!RECOVERY_ID.test(input.recoveryId ?? "") || registration || gap) {
+      throw new TypeError(
+        "a rebuild_complete marker names its recovery id, and no registration record or gap"
+      );
+    }
+  } else if (isSessionGapKind(input.kind)) {
+    if (!isStreamId(gapStreamId) || gapFirstSeq < 1n || registration || rebuild) {
+      throw new TypeError(
+        "a gap marker names its stream identity and a first sequence above 0, and no registration record or recovery"
+      );
+    }
+  } else {
+    throw new TypeError(`${JSON.stringify(input.kind)} is no kind of fan-out marker`);
+  }
+}
+
+/**
+ * The id of a fan-out marker: SHA-256 over `FANOUT_MARKER_ID_TAG`, the marker's kind, the inputs
+ * of its kind and its mailbox subject, in lowercase hex, framed as every native digest is
+ * (`fanoutMarkerDigest`). A registration marker's inputs are its registration record's stream
+ * identity and sequence, a rebuild_complete marker's its recovery id, and a gap marker's its stream
+ * identity and first sequence. So a retried registration, rebuild or gap writes the same id into
+ * the same mailbox, and the duplicate window stores it once, while each mailbox's marker has an id
+ * of its own. The Go twin is `native.FanoutMarkerID`.
+ */
+export function fanoutMarkerId(input: FanoutMarkerInput): string {
+  checkFanoutMarker(input);
+  const kindInputs =
+    input.kind === "registration"
+      ? [input.sourceStreamId as string, input.sourceSeq as bigint]
+      : input.kind === "rebuild_complete"
+        ? [input.recoveryId as string]
+        : [input.gapStreamId as string, input.gapFirstSeq as bigint];
+  return fanoutMarkerDigest(input.kind, kindInputs, input.mailboxSubject);
+}
+
+/**
+ * The header block fan-out writes on a marker, in this order: the lines `buildFanoutCopyHeader`
+ * opens a copy with (`Nats-TTL: 72h`, `Nats-Msg-Id: envoy-fanout:<marker id>` with `:<nonce>` on
+ * a re-store under a nonce, and the mailbox fence's `Nats-Expected-Last-Subject-Sequence` and
+ * `Nats-Expected-Last-Subject-Sequence-Subject`), then `Envoy-Mailbox-Stream-Id`, `Envoy-Marker`,
+ * and a registration marker's `Envoy-Source-Stream-Id` and `Envoy-Source-Seq` or a gap marker's
+ * `Envoy-Gap-Kind`. It carries no `Envoy-Publication-Digest`, origin or `Envoy-Session-Contexts`
+ * line, so `decodeFrame` takes it as the marker it is, and its block keeps `copyHeaderMaxBytes` of
+ * every context cap. It refuses a marker `fanoutMarkerId` refuses, a mailbox stream id that is no
+ * stream id and a nonce that is no random id. The Go twin is `native.BuildFanoutMarkerHeader`.
+ */
+export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders {
+  const id = fanoutMarkerId(input);
+  if (!isStreamId(input.mailboxStreamId)) {
+    throw new TypeError("the mailbox stream id is no stream id");
+  }
+  if (input.nonce !== undefined && !isRandomId(input.nonce)) {
+    throw new TypeError("a retry nonce is 32 lowercase hex characters");
+  }
+  const gapKind = isSessionGapKind(input.kind) ? input.kind : undefined;
+  const headers = fanoutWriterHeaders(id, input.nonce, input.fencePartition, input.fenceSeq);
+  headers.push(
+    [MAILBOX_STREAM_ID_HEADER, input.mailboxStreamId],
+    [MARKER_HEADER, gapKind === undefined ? input.kind : "gap"]
+  );
+  if (input.kind === "registration") {
+    headers.push(
+      [SOURCE_STREAM_ID_HEADER, input.sourceStreamId as string],
+      [SOURCE_SEQ_HEADER, formatSequence(input.sourceSeq as bigint)]
+    );
+  } else if (gapKind !== undefined) {
+    headers.push([GAP_KIND_HEADER, gapKind]);
+  }
+  return headers;
 }
 
 /**
