@@ -65,12 +65,14 @@ daemon_go_main() {
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
     GOBIN="$scratch/bin" go install github.com/nats-io/nats-server/v2@v2.15.3
-    # Create the log in the parent before a readiness read can race the background redirection.
+    # The log exists before the start: the server's own redirect opens it in the background child,
+    # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"
     "$scratch/bin/nats-server" -js -a 127.0.0.1 -p -1 -m -1 -sd "$scratch/nats" >>"$out/nats.log" 2>&1 &
     nats_pid=$!
     for _ in {1..120}; do
-      if grep -q 'Server is ready' "$out/nats.log"; then break; fi
+      # The backgrounded server opens nats.log, so the first iteration may find it absent and must not grep it.
+      if [ -f "$out/nats.log" ] && grep -q 'Server is ready' "$out/nats.log"; then break; fi
       kill -0 "$nats_pid" || { cat "$out/nats.log" >&2; return 3; }
       sleep 0.5
     done
