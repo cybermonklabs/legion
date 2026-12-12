@@ -72,6 +72,7 @@ describe("decodeTokenAnswer", () => {
         expect(answer).toBeUndefined();
         return;
       }
+      expect(answer).toBeDefined();
       expect(answer).toEqual(vector.decoded);
       if (answer === undefined) return;
       expect(encodeTokenAnswer(answer)).toBe(vector.answer);

@@ -35,10 +35,22 @@ type hooks struct {
 	// before the subscription takes is heard by no notification, so a test publishes here to see
 	// the read find it all the same.
 	readWaits func(ctx context.Context, subject string)
-	// readSubscribed is called when such a read holds its subscription and has read the store
-	// again, still finding nothing, with the subject it reads: from here only a notification
+	// readRechecking is called when such a read holds its subscription and has read the store
+	// just after the server took the subscription, or just after a notification it heard, still
+	// finding nothing, with the subject it reads, before it waits readSettle to read the store once
+	// more. A message stored here that no notification announces, as one published through a
+	// server that has not yet learnt of the subscription, or one stored after its notification
+	// came, is found by that read.
+	readRechecking func(ctx context.Context, subject string)
+	// readSettled is called the first time such a read has read the store once more after
+	// readSettle and still found nothing, with the subject it reads: from here only a notification
 	// wakes it before its wait ends.
-	readSubscribed func(ctx context.Context, subject string)
+	readSettled func(ctx context.Context, subject string)
+	// readHears is called when such a read takes a notification of a publish on the subject it
+	// reads, with that subject, and the read drops the notification when it answers false, as one
+	// a server that had not yet learnt of the subscription never sent; nil hears every
+	// notification.
+	readHears func(ctx context.Context, subject string) bool
 	// recordWriting is called before each conditional write of a context record or a dead-letter
 	// record, after the reads the write is conditional on, with the record's subject: a write
 	// stored here lands after those reads, so the service's write is refused and decides again on
@@ -90,10 +102,20 @@ func (h hooks) readWaiting(ctx context.Context, subject string) {
 	}
 }
 
-func (h hooks) readNotifiedOnly(ctx context.Context, subject string) {
-	if h.readSubscribed != nil {
-		h.readSubscribed(ctx, subject)
+func (h hooks) readRecheckDue(ctx context.Context, subject string) {
+	if h.readRechecking != nil {
+		h.readRechecking(ctx, subject)
 	}
+}
+
+func (h hooks) readNotifiedOnly(ctx context.Context, subject string) {
+	if h.readSettled != nil {
+		h.readSettled(ctx, subject)
+	}
+}
+
+func (h hooks) notificationHeard(ctx context.Context, subject string) bool {
+	return h.readHears == nil || h.readHears(ctx, subject)
 }
 
 func (h hooks) recordWrites(ctx context.Context, subject string) {

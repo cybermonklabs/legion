@@ -11,14 +11,20 @@ import { goNamedValues, goWord } from "./gen-go-words";
 // which the native package's hand-written codec (tokenanswer.go) and predicate (scopepermits.go)
 // use.
 
-/** The Go name of each bound; a bound added in TypeScript fails here until it has one. */
-const TOKEN_ANSWER_LIMIT_NAMES = {
+/** The Go name of each bound. No type check reads scripts/, so the render refuses a bound added in
+ *  TypeScript that has no name here, rather than leave it out of the Go. */
+const TOKEN_ANSWER_LIMIT_NAMES: Record<keyof typeof TOKEN_ANSWER_LIMITS, string> = {
   admission_profile: "TokenAnswerAdmissionProfileMaxBytes",
   admission_profile_version: "TokenAnswerAdmissionProfileVersionMaxBytes",
   scope: "TokenAnswerScopeMaxBytes",
-} as const satisfies Record<keyof typeof TOKEN_ANSWER_LIMITS, string>;
+};
 
 export function renderEnvoyNativeTokenGo(): string {
+  for (const key of Object.keys(TOKEN_ANSWER_LIMITS)) {
+    if (!Object.hasOwn(TOKEN_ANSWER_LIMIT_NAMES, key)) {
+      throw new Error(`gen-go-envoy-native-token: TOKEN_ANSWER_LIMITS.${key} has no Go name`);
+    }
+  }
   const limits = Object.entries(TOKEN_ANSWER_LIMIT_NAMES)
     .map(
       ([key, name]) => `\t${name} = ${TOKEN_ANSWER_LIMITS[key as keyof typeof TOKEN_ANSWER_LIMITS]}`
