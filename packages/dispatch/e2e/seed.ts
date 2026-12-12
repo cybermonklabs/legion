@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { resetFakeEnvoy } from "./agents";
 import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
@@ -450,6 +451,38 @@ export async function setCommentAuthorService(commentId: string, service: string
 /** Marks a newly created fixture issue as pre-creator metadata. */
 export async function clearIssueCreator(issueKey: string): Promise<void> {
   await sql(`UPDATE issues SET created_by = 'null'::jsonb WHERE key = ${sqlLiteral(issueKey)}`);
+}
+
+/** How long `searchItemsCurrent` waits for the server's search items worker. The worker drains
+ *  `search_items_queue` once a second, and its stated target is a write in `search_items` within
+ *  two seconds at p95 (`packages/envoy/internal/dispatch/api/search_items.go`,
+ *  `searchItemsWorkerInterval`). Ten seconds is several ticks past that target on a loaded
+ *  runner, so a worker still behind at the bound has stopped, not slowed. */
+const searchItemsBoundMs = 10_000;
+
+/** Waits until `search_items_queue` holds no row. Both search routes read `search_items`, which the
+ *  server's worker fills from that queue: a write's trigger adds its queue row inside the write's
+ *  own transaction, and the worker writes the item and deletes the row in one transaction of its
+ *  own (`store/search_items.go`, `DrainSearchItemsQueue`). So, called after a seed's last write
+ *  has committed, an empty queue means `search_items` holds every item of the seed, and the first
+ *  search reads the whole seed rather than whatever the worker had reached. At the bound it throws,
+ *  naming each queue row still waiting. */
+export async function searchItemsCurrent(): Promise<void> {
+  const deadline = Date.now() + searchItemsBoundMs;
+  for (;;) {
+    const waiting = await sql(
+      "SELECT coalesce(string_agg(kind || ' ' || item_id, ', ' ORDER BY id), '') FROM search_items_queue"
+    );
+    if (waiting === "") return;
+    if (Date.now() > deadline) {
+      throw new Error(
+        `search_items_queue still holds ${waiting} ${searchItemsBoundMs} ms after the seed's last write: the server's search items worker is not draining it`
+      );
+    }
+    // The pause between two reads of the queue, paced against the bound above: the worker
+    // decides when the queue empties, and this only spaces the checks of that.
+    await sleep(50);
+  }
 }
 
 /** The table `retireTheServedBuild` and `retireTheStoppedBuild` keep the dashboard_builds values

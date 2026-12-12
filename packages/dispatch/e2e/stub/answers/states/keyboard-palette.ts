@@ -13,7 +13,10 @@
  *  - `keyboard-palette-board` and `keyboard-palette-list`: one issue in one project.
  *  - `keyboard-palette-architecture` and `keyboard-palette-nested-architecture`: `CORE` with one
  *    architecture source in the fake GitHub, holding one component or that component with a child.
- *    The sync is the seed's own check that the components reached the project. */
+ *    The sync is the seed's own check that the components reached the project.
+ *
+ *  The states whose rows search wait until the server's search items worker has indexed their
+ *  whole seed (`seed.searchItemsCurrent`), so the first search reads all of it. */
 import { writeFaultPoint } from "../faults";
 import { defineState, type StateHarness } from "../types";
 
@@ -68,7 +71,7 @@ export const keyboardPaletteState = defineState({
     shortWindow: ids.shortWindow,
     shrinkingWindow: ids.shrinkingWindow,
   }),
-  make: async ({ api }) => {
+  make: async ({ api, seed }) => {
     await api.createProject({ key: "CORE", name: "Core" });
     await api.createProject({ key: "OPS", name: "Operations" });
     const issue = (title: string) => api.createIssue({ project: "CORE", title });
@@ -87,6 +90,7 @@ export const keyboardPaletteState = defineState({
       panels.primary_artifact_id,
       await api.latestVersion(panels.primary_artifact_id)
     );
+    await seed.searchItemsCurrent();
     return {
       astrolabe: astrolabe.key,
       astrolabeSpecId: astrolabe.primary_artifact_id,
@@ -136,7 +140,7 @@ export const keyboardPaletteInboxState = defineState({
     askId: "b8a1650c-2515-45b6-b57d-3a383c1733e1",
   },
   scene: (ids): KeyboardPaletteInboxScene => ({ askId: ids.askId, issue: ids.issue }),
-  make: async ({ api }) => {
+  make: async ({ api, seed }) => {
     await api.createProject({ key: "CORE", name: "Core" });
     const issue = await api.createIssue({ project: "CORE", title: "Inbox palette" });
     const ask = await api.createAsk(
@@ -144,6 +148,7 @@ export const keyboardPaletteInboxState = defineState({
       { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
       { actor: { id: "e2e-palette", kind: "session" }, as: "agent" }
     );
+    await seed.searchItemsCurrent();
     return { issue: issue.key, specId: issue.primary_artifact_id, askId: ask.id };
   },
 });

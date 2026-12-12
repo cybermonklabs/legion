@@ -23,7 +23,8 @@ export interface SessionAuthor {
   readonly origin?: { readonly session_title: string };
 }
 
-type Author = UserAuthor | SessionAuthor;
+/** The author of a write: a person or an agent session. */
+export type Author = UserAuthor | SessionAuthor;
 
 export const alice: UserAuthor = { kind: "user", id: "alice", proven: true };
 
@@ -208,30 +209,35 @@ function threadRef(kind: "comment" | "message" | "ask", issueKey: string, thread
   return `/issues/${issueKey}/${collection}/${threadId}`;
 }
 
+/** A Reply row's kind: an ask's thread carries its ask's type, and no other thread carries one, as
+ *  the server's replies.go (`askThreadTypeOf`) writes `ask_type` on every ask row and on no other. */
+type ReplyThreadKind =
+  | { readonly kind: "comment" | "message" }
+  | { readonly kind: "ask"; readonly askType: "question" | "decision" | "approval" };
+
 /** A Reply row: a thread on an issue the reader wrote in, with its newest reply, unread past the
- *  reader's mark unless `read`. An ask's thread carries its ask's type, as the server's
- *  replies.go (`askThreadTypeOf`) writes it. */
-export function replyThreadRow(o: {
-  readonly threadId: string;
-  readonly kind: "comment" | "message" | "ask";
-  readonly askType?: "question" | "decision" | "approval";
-  readonly issueKey: string;
-  readonly issueTitle: string;
-  readonly subject: StubTreeName;
-  readonly replyId: string;
-  readonly replyAuthor: Author;
-  readonly firstLine: string;
-  readonly replyAt: string;
-  readonly rootAuthor: Author;
-  readonly readThrough: string;
-  readonly read?: boolean;
-  readonly priority?: number;
-  readonly project?: string;
-}) {
+ *  reader's mark unless `read`. */
+export function replyThreadRow(
+  o: ReplyThreadKind & {
+    readonly threadId: string;
+    readonly issueKey: string;
+    readonly issueTitle: string;
+    readonly subject: StubTreeName;
+    readonly replyId: string;
+    readonly replyAuthor: Author;
+    readonly firstLine: string;
+    readonly replyAt: string;
+    readonly rootAuthor: Author;
+    readonly readThrough: string;
+    readonly read?: boolean;
+    readonly priority?: number;
+    readonly project?: string;
+  }
+) {
   return {
     thread_id: o.threadId,
     kind: o.kind,
-    ...(o.askType === undefined ? {} : { ask_type: o.askType }),
+    ...(o.kind === "ask" ? { ask_type: o.askType } : {}),
     ref: threadRef(o.kind, o.issueKey, o.threadId),
     issue: { key: o.issueKey, title: o.issueTitle },
     // The issue's own priority, which the server writes only where the issue holds one.

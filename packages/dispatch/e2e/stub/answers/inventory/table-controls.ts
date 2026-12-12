@@ -44,7 +44,7 @@ import {
   tableControlsPhoneOptionsState,
   tableControlsState,
 } from "../states/table-controls";
-import { displayTree, type StubTreeName, textWithTree } from "../trees";
+import { displayTree, emptyTextField, type StubTreeName, textWithTree } from "../trees";
 import type { AnswerComparison, IdMap, InventoryEntry } from "../types";
 import {
   alice,
@@ -982,6 +982,42 @@ export const tableControlsPlanText = artifactTextEntry(0);
 export const tableControlsNotesText = artifactTextEntry(1);
 export const tableControlsBudgetText = artifactTextEntry(2);
 
+/** `CORE-1`'s spec, which no seed writes, so empty at its first version: what a pointer over
+ *  `CORE-1`'s hit in the search bar reads. */
+export const tableControlsCore1SpecText = defineGetEntry(tableControlsState, {
+  id: "table-controls-core-1-spec-text",
+  answer: () => artifactText({ ...emptyTextField("markdown"), unsettled: false, version: 1 }),
+  compare: [
+    { kind: "value", pointer: "/markdown" },
+    { kind: "value", pointer: "/version" },
+  ],
+  minted: ["/token"],
+  path: (ids) => `/api/v1/artifacts/${ids.core1Spec}/text`,
+  headers: READS_ASKS,
+});
+
+/** `CORE-2`'s ask with its thread, its asking session following it: what a pointer over the ask's
+ *  hit in the search bar reads. */
+export const tableControlsCore2Ask = defineGetEntry(tableControlsState, {
+  id: "table-controls-core-2-ask",
+  answer: (ids) =>
+    askThread({
+      ask: openAsk({
+        id: ids.core2Ask ?? "",
+        question: question(1),
+        created: CORE[1].asked,
+        openedEvent: CORE[1].event,
+      }),
+      followers: [{ session_id: SESSION.id, since: CORE[1].asked }],
+    }),
+  compare: [
+    { kind: "value", pointer: "/ask/id" },
+    { kind: "value", pointer: "/ask/question_tree" },
+  ],
+  minted: ["/ask/created_at", "/ask/opened_event_id", "/followers/0/since"],
+  path: (ids) => `/api/v1/asks/${ids.core2Ask}`,
+});
+
 // --- the search bar ---
 
 /** The issue hit of `CORE-1` or `CORE-2`, whose title holds the term. */
@@ -1037,15 +1073,19 @@ function askHit(ids: IdMap, place: 0 | 1) {
   };
 }
 
-/** The hits for the term: both issues, then `CORE-1`'s documents and, where the narrowing keeps
- *  the session's asks, its ask, in the order of their ids, then `CORE-2`'s ask, whose issue
- *  changed before `CORE-1`'s. */
+/** The hits for the term, in the server's order: the two issues, `CORE-2`'s first; then, where
+ *  the narrowing keeps the session's asks, the two asks, `CORE-2`'s first; then `CORE-1`'s three
+ *  documents, the last made first. The items of each kind hold the term once in texts of one
+ *  length, so they tie on BM25, and the keyword read breaks a tie by the time of each item's last
+ *  write, newest first (`api/search_bm25.go`, `searchBM25ReadSQL`): the order of the seed's writes
+ *  decides, and no minted id does. */
 function rolloutHits(ids: IdMap, asks: boolean) {
-  const core1 = [
-    ...[0, 1, 2].map((place) => documentHit(ids, place)),
-    ...(asks ? [askHit(ids, 0)] : []),
-  ].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return [issueHit(0), issueHit(1), ...core1, ...(asks ? [askHit(ids, 1)] : [])];
+  return [
+    issueHit(1),
+    issueHit(0),
+    ...(asks ? [askHit(ids, 1), askHit(ids, 0)] : []),
+    ...[2, 1, 0].map((place) => documentHit(ids, place)),
+  ];
 }
 
 /** Each hit's kind, id, owner and drawn snippet, which the bar lists under its kind's heading. */
@@ -1433,6 +1473,7 @@ export const tableControlsInventory: readonly InventoryEntry[] = [
   tableControlsIssue,
   tableControlsIssueAsks,
   tableControlsAsk,
+  tableControlsCore2Ask,
   tableControlsIssueComments,
   tableControlsIssueReplies,
   tableControlsIssueReferences,
@@ -1440,6 +1481,7 @@ export const tableControlsInventory: readonly InventoryEntry[] = [
   tableControlsPlanText,
   tableControlsNotesText,
   tableControlsBudgetText,
+  tableControlsCore1SpecText,
   ...tableControlsSearchEntries,
   tableControlsPhoneListInbox,
   tableControlsPhoneListRepliesCount,

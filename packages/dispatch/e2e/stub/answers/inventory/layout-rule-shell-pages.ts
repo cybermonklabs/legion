@@ -215,10 +215,11 @@ const signinsEntry = defineGetEntry(layoutStressState, {
   path: "/api/v1/signins",
 });
 
-/** The harness's reader as Settings reads her: a person who may approve and write P0s. */
+/** The harness's reader as Settings reads her: a person who may approve, write P0s and create
+ *  issues, the four scopes the server's sign-in grants (`model.Scopes`). */
 const whoamiEntry = defineGetEntry(layoutStressState, {
   id: "layout-rule-api-whoami",
-  answer: () => apiWhoami({ scopes: ["person", "approve", "p0"] }),
+  answer: () => apiWhoami({ scopes: ["person", "approve", "p0", "issue-create"] }),
   compare: [{ kind: "value", pointer: "" }],
   path: "/api/v1/whoami",
 });

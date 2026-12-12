@@ -1,48 +1,50 @@
 /** States of `e2e/search.stub.e2e.ts`.
  *
- *  `search` is the file's own fixture (`search.ts#seedSearchFixture`, through the API): three
- *  issues, the first with a spec holding the term, a comment holding it on the second and a
- *  session's message on the third. `search-phone` adds an answered ask on the first issue whose
- *  answer runs past its three-line clamp, then searches for the term as the reader and waits for
- *  that search's record, which the server stores after it answers
- *  (`packages/envoy/internal/dispatch/api/search_opened_hits.go`'s header comment): the phone row
- *  opens the comment hit from it. `search-group` is one issue whose title holds its row's word.
+ *  `search` is `search.ts#seedSearchFixture`'s fixture through the API, with the spec cut to its
+ *  first sentence, so it holds the term once: three issues, the first with a spec holding the
+ *  term, a comment holding it on the second and a session's message on the third.
+ *  `search-phone` adds an answered ask on the first issue whose answer runs past its three-line
+ *  clamp, then searches for the term as the reader and waits for that search's record, which the
+ *  server stores after it answers (`packages/envoy/internal/dispatch/api/search_opened_hits.go`'s
+ *  header comment): the phone row opens the comment hit from it. `search-group` is one issue whose
+ *  title holds its row's word.
  *
- *  A search reads what the server has indexed, so each state searches until its hits are there. */
+ *  A search reads what the server's search items worker has indexed, so each state waits until
+ *  that worker has indexed its whole seed (`seed.searchItemsCurrent`) before anything searches.
+ *
+ *  Every hit of these states holds the term once. BM25 orders hits that hold a word the same
+ *  number of times by the lengths of their texts alone, but it orders hits that hold it a
+ *  different number of times by the index's document count and average text length too, and
+ *  pg_textsearch keeps each row a reset deleted in those statistics, VACUUM included, until its
+ *  segments merge. So the order of such hits would follow whatever states ran before; the spec
+ *  and the ask's answer here say the term fewer times than `search.ts`'s fixture does. */
 import { defineState, type StateHarness } from "../types";
 
 /** The term every row of the fixture searches for, as `search.ts#searchTerm` writes it. */
 const SEARCH_TERM = "astrolabe";
-/** The first issue's spec, as `search.ts#searchSpec` writes it. */
-const SEARCH_SPEC = "# Instruments\n\nThe astrolabe measures altitude. Every astrolabe is brass.\n";
+/** The first issue's spec: `search.ts#searchSpec`'s first sentence, which holds the term once. */
+const SEARCH_SPEC = "# Instruments\n\nThe astrolabe measures altitude.\n";
 /** The session that writes the fixture's message and ask, as `search.ts#searchSession`. */
 const searchSession = {
   actor: { kind: "session" as const, id: "e2e-search" },
   as: "agent" as const,
 };
 
-/** Searches for `query` as the reader, keywords only as the palette first asks, until the answer
- *  holds `total` hits, and answers the id its record is stored under. */
-async function searchUntil(
-  api: StateHarness["api"],
-  query: string,
-  total: number
-): Promise<string> {
+/** Searches once for `query` as the reader, keywords only as the palette first asks, and answers
+ *  the id its record is stored under. The seed is indexed before this runs, so an answer of any
+ *  other total than `total` is a fault of the seed, and it throws rather than searching again. */
+async function searchOnce(api: StateHarness["api"], query: string, total: number): Promise<string> {
   const url = new URL("/api/v1/search/results", api.baseUrl);
   url.searchParams.set("q", query);
   url.searchParams.set("keywords_only", "true");
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    const response = await fetch(url, { headers: await api.userHeaders("alice") });
-    if (response.ok) {
-      const answer = (await response.json()) as { total: number; search_id?: string };
-      if (answer.total === total && answer.search_id !== undefined) return answer.search_id;
-    }
-    if (Date.now() > deadline) {
-      throw new Error(`a search for ${query} never answered ${total} hits`);
-    }
-    await Bun.sleep(100);
+  const response = await fetch(url, { headers: await api.userHeaders("alice") });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`a search for ${query} answered ${response.status}: ${text}`);
+  const answer = JSON.parse(text) as { total: number; search_id?: string };
+  if (answer.total !== total || answer.search_id === undefined) {
+    throw new Error(`a search for ${query} answered ${answer.total} hits, not ${total}: ${text}`);
   }
+  return answer.search_id;
 }
 
 /** Waits for the record of the search `searchId` names, stored after the search answered. */
@@ -62,7 +64,8 @@ async function storedRecord(api: StateHarness["api"], searchId: string): Promise
   }
 }
 
-/** The fixture of `search.ts#seedSearchFixture`. */
+/** `search.ts#seedSearchFixture`'s fixture, with the spec cut to its first sentence, so it holds
+ *  the term once. */
 async function seedSearchFixture(api: StateHarness["api"]) {
   await api.createProject({ key: "CORE", name: "Core" });
   const firstIssue = await api.createIssue({
@@ -108,9 +111,9 @@ export const searchState = defineState({
     hits: 3,
     missing: "zzqqxx",
   }),
-  make: async ({ api }) => {
+  make: async ({ api, seed }) => {
     const { commentSpecId: _commentSpecId, ...fixture } = await seedSearchFixture(api);
-    await searchUntil(api, SEARCH_TERM, 3);
+    await seed.searchItemsCurrent();
     return fixture;
   },
 });
@@ -121,13 +124,14 @@ export interface SearchPhoneScene {
   readonly firstIssueKey: string;
 }
 
-/** The ask's answer, past its three-line clamp. It holds the term twice, so the ask's text holds it
- *  three times and its hit scores above the first issue's spec, which holds it twice. At one score
- *  the two hits would tie on recency too, since both read their one issue's `updated_at`, and the
- *  search's last key, their random ids, would order them anew each run
+/** The ask's answer, past its three-line clamp. It never says the term, so the ask's text holds it
+ *  once, in the question, as every other hit holds it once: the ask's text is the longest, so
+ *  BM25 scores its hit below the first issue's spec. At one score the two hits would tie on
+ *  recency too, since both read their one issue's `updated_at`, and the search's last key, their
+ *  random ids, would order them anew each run
  *  (`packages/envoy/internal/dispatch/api/search.go#searchPageAndTailReading`). */
 const LONG_ANSWER =
-  "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the serial number of the astrolabe, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.";
+  "Keep the instrument on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and its serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.";
 
 export const searchPhoneState = defineState({
   id: "search-phone",
@@ -145,7 +149,7 @@ export const searchPhoneState = defineState({
     commentIssueKey: ids.commentIssueKey,
     firstIssueKey: ids.firstIssueKey,
   }),
-  make: async ({ api }) => {
+  make: async ({ api, seed }) => {
     const fixture = await seedSearchFixture(api);
     const ask = await api.createAsk(
       fixture.firstIssueKey,
@@ -160,7 +164,8 @@ export const searchPhoneState = defineState({
       selected: ["On the chart table"],
       text: LONG_ANSWER,
     });
-    const searchRecordId = await searchUntil(api, SEARCH_TERM, 4);
+    await seed.searchItemsCurrent();
+    const searchRecordId = await searchOnce(api, SEARCH_TERM, 4);
     await storedRecord(api, searchRecordId);
     return { ...fixture, askId: ask.id, searchRecordId };
   },
@@ -174,10 +179,10 @@ export const searchGroupState = defineState({
   id: "search-group",
   fixed: { issue: "CORE-1" },
   scene: (ids): SearchGroupScene => ({ issue: ids.issue }),
-  make: async ({ api }) => {
+  make: async ({ api, seed }) => {
     await api.createProject({ key: "CORE", name: "Core" });
     const issue = await api.createIssue({ project: "CORE", title: "Conversation view" });
-    await searchUntil(api, "conversation", 1);
+    await seed.searchItemsCurrent();
     return { issue: issue.key };
   },
 });

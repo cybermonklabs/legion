@@ -2246,6 +2246,24 @@
       ]
     }
   },
+  "inbox-threads-build-reply": {
+    "reading": "DisplayBody",
+    "markdown": "On the mirror.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "On the mirror."
+            }
+          ]
+        }
+      ]
+    }
+  },
   "inbox-threads-build-root": {
     "reading": "DisplayBody",
     "markdown": "Where is the nightly build?",
@@ -2357,6 +2375,24 @@
             {
               "type": "text",
               "text": "Mirror retries: ship tonight?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "inbox-threads-renewal-reply": {
+    "reading": "DisplayBody",
+    "markdown": "It renews once an hour now.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "It renews once an hour now."
             }
           ]
         }
@@ -8096,7 +8132,7 @@
   },
   "search-ask-answer": {
     "reading": "DisplayLatest",
-    "markdown": "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the serial number of the astrolabe, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.",
+    "markdown": "Keep the instrument on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and its serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.",
     "tree": {
       "type": "doc",
       "content": [
@@ -8105,7 +8141,7 @@
           "content": [
             {
               "type": "text",
-              "text": "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the serial number of the astrolabe, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port."
+              "text": "Keep the instrument on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and its serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port."
             }
           ]
         }
@@ -8114,7 +8150,7 @@
   },
   "search-ask-snippet": {
     "reading": "DisplaySnippetJSON",
-    "markdown": "Where does the astrolabe live between voyages? On the chart table In the captain's cabin Keep the astrolabe on the chart table during",
+    "markdown": "Where does the astrolabe live between voyages? On the chart table In the captain's cabin Keep the instrument on the chart table during",
     "tree": {
       "type": "doc",
       "content": [
@@ -8136,20 +8172,7 @@
             },
             {
               "type": "text",
-              "text": " live between voyages? On the chart table In the captain's cabin Keep the "
-            },
-            {
-              "type": "text",
-              "text": "astrolabe",
-              "marks": [
-                {
-                  "type": "searchHighlight"
-                }
-              ]
-            },
-            {
-              "type": "text",
-              "text": " on the chart table during"
+              "text": " live between voyages? On the chart table In the captain's cabin Keep the instrument on the chart table during"
             }
           ]
         }
@@ -8207,7 +8230,7 @@
   },
   "search-document-snippet": {
     "reading": "DisplaySnippetJSON",
-    "markdown": "# Instruments\n\nThe astrolabe measures altitude. Every astrolabe is brass.\n",
+    "markdown": "# Instruments\n\nThe astrolabe measures altitude.\n",
     "tree": {
       "type": "doc",
       "content": [
@@ -8238,20 +8261,7 @@
             },
             {
               "type": "text",
-              "text": " measures altitude. Every "
-            },
-            {
-              "type": "text",
-              "text": "astrolabe",
-              "marks": [
-                {
-                  "type": "searchHighlight"
-                }
-              ]
-            },
-            {
-              "type": "text",
-              "text": " is brass."
+              "text": " measures altitude."
             }
           ]
         }

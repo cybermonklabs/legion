@@ -10,7 +10,9 @@
  *  one write after another, so every key and every list's order is the same on each run; the
  *  entries name the keys (`CORE-1` to `CORE-6`, `BOOKS-1` to `BOOKS-3`) and the priority's id as
  *  the server makes them, and `make` refuses a run that made others. The thread is
- *  `inbox-threads.ts#seedCommentThread`'s, the harness helper the seed calls. */
+ *  `inbox-threads.ts#seedCommentThread`'s, the harness helper the seed calls. `table-controls`
+ *  waits until the server's search items worker has indexed its whole seed
+ *  (`seed.searchItemsCurrent`), since the bar's rows search it. */
 import {
   BOOKS_PROJECT,
   PHONE_BAR,
@@ -78,7 +80,7 @@ export const tableControlsState = defineState({
     priority: SURFACE_PRIORITY_ID,
     project: SURFACE_PROJECT.key,
   }),
-  make: async ({ api, inboxThreads }) => {
+  make: async ({ api, inboxThreads, seed }) => {
     await api.createProject(SURFACE_PROJECT);
     const specs: string[] = [];
     const asks: string[] = [];
@@ -127,6 +129,7 @@ export const tableControlsState = defineState({
     const parked = await book(3, SURFACE_PARKED_WORK.title);
     await api.patchIssue(parked.key, { advances: [priority.id], status: "backlog" });
     const books = [work, loose, parked].map(({ primary_artifact_id }) => primary_artifact_id);
+    await seed.searchItemsCurrent();
     const id = (list: readonly string[], at: number) => {
       const held = list[at];
       if (held === undefined) throw new Error(`the seed made no id at ${at}`);

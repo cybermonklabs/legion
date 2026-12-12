@@ -9,6 +9,7 @@
 import { agentMessages, agents, meAgentsState } from "../builders/agents";
 import { artifact, artifactVersion } from "../builders/artifacts";
 import { askThread } from "../builders/asks";
+import { issueComments } from "../builders/comments";
 import { credentialCapabilities, credentialRequests } from "../builders/credentials";
 import { inbox, meReplies } from "../builders/inbox";
 import { issueDetail, issueMessages } from "../builders/issues";
@@ -23,6 +24,7 @@ import {
 import { displayTree, emptyTextField, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
 import {
+  type Author,
   agentExchange,
   agentThreadRow,
   alice,
@@ -290,94 +292,121 @@ export const inboxThreadsRepliesProjects = defineGetEntry(inboxThreadsRepliesSta
   path: "/api/v1/projects",
 });
 
+/** An issue the reader started a thread on, as the reading column reads it when it opens that
+ *  thread: alice's issue in triage, assigned to her as the server assigns an issue's creator, with
+ *  its draft spec at version 1. */
+function threadIssue(o: {
+  readonly key: string;
+  readonly number: number;
+  readonly title: string;
+  readonly specId: string;
+  readonly created: string;
+  readonly specCreated: string;
+  readonly updated: string;
+}) {
+  return issueDetail({
+    key: o.key,
+    project: "CORE",
+    number: o.number,
+    title: o.title,
+    status: "triage",
+    priority: null,
+    resolved_priority: null,
+    priority_from: null,
+    rank: "X",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    advances: [],
+    advances_revision: 0,
+    assignee: "alice",
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    due_date: null,
+    created_by: alice,
+    created_at: o.created,
+    updated_at: o.updated,
+    closed_at: null,
+    primary_artifact_id: o.specId,
+    verification_artifact_id: "",
+    plan_artifact_id: "",
+    decisions_artifact_id: "",
+    last_seq: 3,
+    blocks: [],
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    holder_state: null,
+    last_seen: null,
+    takeable_at: null,
+    progress: { tasks: null, children: null },
+    artifacts: [
+      {
+        id: o.specId,
+        issue_key: o.key,
+        project: "CORE",
+        session_id: null,
+        ref_key: `${o.key}/spec`,
+        slug: "spec",
+        name: "spec.md",
+        kind: "doc",
+        primary: true,
+        created_by: alice,
+        created_at: o.specCreated,
+        versions: [
+          {
+            number: 1,
+            named: false,
+            summary: null,
+            authors: [alice],
+            created_at: o.created,
+            size: 0,
+          },
+        ],
+        approval: { state: "draft", latest_version: 1, carries_version: null },
+      },
+    ],
+    open_asks: [],
+    children: [],
+    design_gates: [],
+    referenced_by_count: 1,
+  });
+}
+
+/** What a thread's issue is compared by, and what the server mints of it. */
+const THREAD_ISSUE_COMPARE = [
+  { kind: "value", pointer: "/key" },
+  { kind: "value", pointer: "/title" },
+  { kind: "value", pointer: "/assignee" },
+] as const;
+const THREAD_ISSUE_MINTED = [
+  "/created_at",
+  "/updated_at",
+  "/last_seq",
+  "/artifacts/0/created_at",
+  "/artifacts/0/versions/0/created_at",
+];
+
 /** The issue the message thread stands on, which the reading column reads as it opens the
  *  thread: the column's first row under `?type=reply`, its reply the newest. */
 export const inboxThreadsRepliesMessageIssue = defineGetEntry(inboxThreadsRepliesState, {
   id: "inbox-threads-replies-message-issue",
   answer: (ids) =>
-    issueDetail({
+    threadIssue({
       key: ids.messageIssue,
-      project: "CORE",
       number: 4,
       title: "Build status",
-      status: "triage",
-      priority: null,
-      resolved_priority: null,
-      priority_from: null,
-      rank: "X",
-      labels: [],
-      parent: null,
-      blocked_by: [],
-      advances: [],
-      advances_revision: 0,
-      assignee: "alice",
-      claim: null,
-      components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
-      external_links: [],
-      route: null,
-      repo: null,
-      resolved_repo: null,
-      due_date: null,
-      created_by: alice,
-      created_at: REPLIES_TIMES.messageIssue,
-      updated_at: REPLIES_TIMES.messageReply,
-      closed_at: null,
-      primary_artifact_id: ids.messageSpec,
-      verification_artifact_id: "",
-      plan_artifact_id: "",
-      decisions_artifact_id: "",
-      last_seq: 3,
-      blocks: [],
-      route_status: null,
-      route_holder: null,
-      route_status_reason: null,
-      holder_state: null,
-      last_seen: null,
-      takeable_at: null,
-      progress: { tasks: null, children: null },
-      artifacts: [
-        {
-          id: ids.messageSpec,
-          issue_key: ids.messageIssue,
-          project: "CORE",
-          session_id: null,
-          ref_key: `${ids.messageIssue}/spec`,
-          slug: "spec",
-          name: "spec.md",
-          kind: "doc",
-          primary: true,
-          created_by: alice,
-          created_at: REPLIES_TIMES.messageSpec,
-          versions: [
-            {
-              number: 1,
-              named: false,
-              summary: null,
-              authors: [alice],
-              created_at: REPLIES_TIMES.messageIssue,
-              size: 0,
-            },
-          ],
-          approval: { state: "draft", latest_version: 1, carries_version: null },
-        },
-      ],
-      open_asks: [],
-      children: [],
-      design_gates: [],
-      referenced_by_count: 1,
+      specId: ids.messageSpec,
+      created: REPLIES_TIMES.messageIssue,
+      specCreated: REPLIES_TIMES.messageSpec,
+      updated: REPLIES_TIMES.messageReply,
     }),
-  compare: [
-    { kind: "value", pointer: "/key" },
-    { kind: "value", pointer: "/title" },
-    { kind: "value", pointer: "/assignee" },
-  ],
-  minted: [
-    "/created_at",
-    "/updated_at",
-    "/last_seq",
-    "/artifacts/0/created_at",
-    "/artifacts/0/versions/0/created_at",
-  ],
+  compare: THREAD_ISSUE_COMPARE,
+  minted: THREAD_ISSUE_MINTED,
   path: (ids) => `/api/v1/issues/${ids.messageIssue}`,
 });
 
@@ -927,6 +956,208 @@ export const inboxThreadsTwelveAskUnread = defineGetEntry(inboxThreadsTwelveStat
   query: (ids) => ({ issue: ids.windowIssue, limit: "200" }),
 });
 
+/** One issue's unread set, `GET /api/v1/me/replies?issue=…&limit=200`, which the thread the column
+ *  opens reads to learn whether it is unread: the twelve rows' thread at `at`, alone on its issue. */
+function twelveIssueUnread(id: string, at: number, issue: (ids: IdMap) => string, asOf: string) {
+  return defineGetEntry(inboxThreadsTwelveState, {
+    id,
+    answer: (ids) =>
+      meReplies({
+        rows: twelveThreadRows(ids).slice(at, at + 1),
+        total: 1,
+        limit: 200,
+        offset: 0,
+        as_of: asOf,
+      }),
+    compare: [
+      { kind: "length", pointer: "/rows" },
+      { kind: "value", pointer: "/rows/0/thread_id" },
+      { kind: "value", pointer: "/rows/0/kind" },
+      { kind: "value", pointer: "/rows/0/unread" },
+      { kind: "value", pointer: "/rows/0/subject_tree" },
+      { kind: "value", pointer: "/total" },
+    ],
+    minted: ["/as_of", ...threadRowMinted(0)],
+    path: "/api/v1/me/replies",
+    query: (ids) => ({ issue: issue(ids), limit: "200" }),
+  });
+}
+
+/** A comment of a thread the column draws: the reader's root, or the session's reply under it. */
+function threadComment(o: {
+  readonly id: string;
+  readonly issueKey: string;
+  readonly author: Author;
+  readonly body: StubTreeName;
+  readonly replyTo: string | null;
+  readonly created: string;
+}) {
+  return {
+    id: o.id,
+    issue_key: o.issueKey,
+    artifact_id: null,
+    author: o.author,
+    ...textWithTree("body", o.body),
+    anchor: null,
+    reply_to: o.replyTo,
+    answers: null,
+    ask_id: null,
+    turn: null,
+    resolved: false,
+    resolved_by: null,
+    resolved_at: null,
+    edited_at: null,
+    deleted_at: null,
+    deleted_by: null,
+    suggestion: null,
+    created_at: o.created,
+    mentions: [],
+    deliveries: [],
+    reply_block: null,
+  };
+}
+
+/** The renewal thread's issue, which the column reads as it opens the thread: the newest of the
+ *  two rows the Type filter's Comment value leaves, so the one the column opens first. */
+export const inboxThreadsTwelveRenewalIssue = defineGetEntry(inboxThreadsTwelveState, {
+  id: "inbox-threads-twelve-renewal-issue",
+  answer: (ids) =>
+    threadIssue({
+      key: ids.renewalIssue,
+      number: 7,
+      title: "Lease renewal",
+      specId: ids.renewalSpec,
+      created: TWELVE_TIMES.renewalRoot,
+      specCreated: TWELVE_TIMES.renewalRoot,
+      updated: TWELVE_TIMES.renewalReply,
+    }),
+  compare: THREAD_ISSUE_COMPARE,
+  minted: THREAD_ISSUE_MINTED,
+  path: (ids) => `/api/v1/issues/${ids.renewalIssue}`,
+});
+
+/** The renewal thread the column draws: the reader's root and the session's reply under it. */
+export const inboxThreadsTwelveRenewalComments = defineGetEntry(inboxThreadsTwelveState, {
+  id: "inbox-threads-twelve-renewal-comments",
+  answer: (ids) =>
+    issueComments([
+      threadComment({
+        id: ids.renewalComment,
+        issueKey: ids.renewalIssue,
+        author: alice,
+        body: "inbox-threads-renewal-root",
+        replyTo: null,
+        created: TWELVE_TIMES.renewalRoot,
+      }),
+      threadComment({
+        id: ids.renewalReply,
+        issueKey: ids.renewalIssue,
+        author: sessionAuthor(ids.sessionId),
+        body: "inbox-threads-renewal-reply",
+        replyTo: ids.renewalComment,
+        created: TWELVE_TIMES.renewalReply,
+      }),
+    ]),
+  compare: [
+    { kind: "length", pointer: "" },
+    ...[0, 1].flatMap((at) => [
+      { kind: "value", pointer: `/${at}/id` } as const,
+      { kind: "value", pointer: `/${at}/body` } as const,
+      { kind: "value", pointer: `/${at}/body_tree` } as const,
+      { kind: "value", pointer: `/${at}/reply_to` } as const,
+    ]),
+  ],
+  minted: ["/0/created_at", "/1/created_at"],
+  path: (ids) => `/api/v1/issues/${ids.renewalIssue}/comments`,
+});
+
+export const inboxThreadsTwelveRenewalUnread = twelveIssueUnread(
+  "inbox-threads-twelve-renewal-unread",
+  5,
+  (ids) => ids.renewalIssue,
+  "2026-12-04T17:57:06.566026Z"
+);
+
+/** The build thread's issue, which the column reads as it opens the one row the Type filter's
+ *  Message value leaves. */
+export const inboxThreadsTwelveBuildIssue = defineGetEntry(inboxThreadsTwelveState, {
+  id: "inbox-threads-twelve-build-issue",
+  answer: (ids) =>
+    threadIssue({
+      key: ids.buildIssue,
+      number: 8,
+      title: "Build status",
+      specId: ids.buildSpec,
+      created: TWELVE_TIMES.buildRoot,
+      specCreated: TWELVE_TIMES.buildRoot,
+      updated: TWELVE_TIMES.buildReply,
+    }),
+  compare: THREAD_ISSUE_COMPARE,
+  minted: THREAD_ISSUE_MINTED,
+  path: (ids) => `/api/v1/issues/${ids.buildIssue}`,
+});
+
+/** The build thread the column draws: the reader's question and the session's reply. */
+export const inboxThreadsTwelveBuildMessages = defineGetEntry(inboxThreadsTwelveState, {
+  id: "inbox-threads-twelve-build-messages",
+  answer: (ids) =>
+    issueMessages([
+      {
+        message: {
+          id: ids.buildMessage,
+          issue_key: ids.buildIssue,
+          author: alice,
+          ...textWithTree("body", "inbox-threads-build-root"),
+          target: null,
+          in_reply_to: null,
+          broadcast_id: null,
+          created_at: TWELVE_TIMES.buildRoot,
+          edited_at: null,
+          deleted_at: null,
+          deleted_by: null,
+          deliveries: [],
+          reply_block: null,
+        },
+        replies: [
+          {
+            id: ids.buildReply,
+            issue_key: ids.buildIssue,
+            author: sessionAuthor(ids.sessionId),
+            ...textWithTree("body", "inbox-threads-build-reply"),
+            target: null,
+            in_reply_to: ids.buildMessage,
+            broadcast_id: null,
+            created_at: TWELVE_TIMES.buildReply,
+            edited_at: null,
+            deleted_at: null,
+            deleted_by: null,
+            deliveries: [],
+            reply_block: null,
+          },
+        ],
+      },
+    ]),
+  compare: [
+    { kind: "length", pointer: "" },
+    { kind: "value", pointer: "/0/message/id" },
+    { kind: "value", pointer: "/0/message/body" },
+    { kind: "value", pointer: "/0/message/body_tree" },
+    { kind: "length", pointer: "/0/replies" },
+    { kind: "value", pointer: "/0/replies/0/id" },
+    { kind: "value", pointer: "/0/replies/0/body" },
+    { kind: "value", pointer: "/0/replies/0/body_tree" },
+  ],
+  minted: ["/0/message/created_at", "/0/replies/0/created_at"],
+  path: (ids) => `/api/v1/issues/${ids.buildIssue}/messages`,
+});
+
+export const inboxThreadsTwelveBuildUnread = twelveIssueUnread(
+  "inbox-threads-twelve-build-unread",
+  4,
+  (ids) => ids.buildIssue,
+  "2026-12-04T17:57:06.566026Z"
+);
+
 /** An issue's spec awaiting its first approval, at version 1, as the column reads it once the
  *  approval request it opens on has stood still for its settle delay
  *  (`PaneDocument.tsx#DOCUMENT_SETTLE_MS`). */
@@ -1147,6 +1378,12 @@ export const inboxThreadsInventory: readonly InventoryEntry[] = [
   inboxThreadsTwelveAgentMessages,
   inboxThreadsTwelveAskThread,
   inboxThreadsTwelveAskUnread,
+  inboxThreadsTwelveRenewalIssue,
+  inboxThreadsTwelveRenewalComments,
+  inboxThreadsTwelveRenewalUnread,
+  inboxThreadsTwelveBuildIssue,
+  inboxThreadsTwelveBuildMessages,
+  inboxThreadsTwelveBuildUnread,
   inboxThreadsTwelveClockSpec,
   inboxThreadsTwelveClockVersion,
   inboxThreadsTwelveRunbookSpec,

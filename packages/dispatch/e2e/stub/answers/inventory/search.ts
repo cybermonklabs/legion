@@ -37,12 +37,12 @@ function issueHit(ids: IdMap) {
     id: ids.firstIssueKey,
     snippet: "Navigation instruments",
     snippet_tree: displayTree("search-issue-snippet"),
-    rank: 0.004683840958798518,
+    rank: 0.016129033258064515,
     href: `/issues/${ids.firstIssueKey}`,
   };
 }
 
-/** The first issue's spec, which holds the term twice. */
+/** The first issue's spec, which holds the term once. */
 function documentHit(ids: IdMap) {
   return {
     kind: "document" as const,
@@ -50,10 +50,9 @@ function documentHit(ids: IdMap) {
     issue: { key: ids.firstIssueKey, title: FIRST.title, status: FIRST.status },
     artifact: { slug: "spec", name: "spec.md" },
     id: ids.specId,
-    snippet:
-      "# Instruments\n\nThe <mark>astrolabe</mark> measures altitude. Every <mark>astrolabe</mark> is brass.\n",
+    snippet: "# Instruments\n\nThe <mark>astrolabe</mark> measures altitude.\n",
     snippet_tree: displayTree("search-document-snippet"),
-    rank: 0.0027322405185855802,
+    rank: 0.016129032258064516,
     href: `/issues/${ids.firstIssueKey}/spec?q=astrolabe`,
   };
 }
@@ -67,7 +66,7 @@ function commentHit(ids: IdMap) {
     id: ids.commentId,
     snippet: "Move the <mark>astrolabe</mark> diagram.",
     snippet_tree: displayTree("search-comment-snippet"),
-    rank: 0.0014903130101375892,
+    rank: 0.01639344262295082,
     href: `/issues/${ids.commentIssueKey}/comments/${ids.commentId}`,
     author: alice,
   };
@@ -107,7 +106,7 @@ function termSearch(keywords: boolean) {
     id: keywords ? "search-term-results" : "search-term-whole",
     answer: (ids) =>
       build({
-        results: [issueHit(ids), documentHit(ids), commentHit(ids)],
+        results: [commentHit(ids), issueHit(ids), documentHit(ids)],
         ...answerParts(3, "62f87919-1cec-498e-891a-0987f45281d9", keywords),
       }),
     compare: [
@@ -190,8 +189,8 @@ export const searchGroupWhole = groupSearch(false);
 
 const ASK_ANSWERED = "2026-12-04T18:11:47.887321Z";
 
-/** The phone state's answered ask, whose answer runs past its three-line clamp. Its text holds the
- *  term three times, so it scores between the issue and the spec (`states/search.ts#LONG_ANSWER`). */
+/** The phone state's answered ask, whose answer runs past its three-line clamp. Its text is the
+ *  longest that holds the term, so BM25 places it last (`states/search.ts#LONG_ANSWER`). */
 function askHit(ids: IdMap) {
   return {
     kind: "ask" as const,
@@ -199,9 +198,9 @@ function askHit(ids: IdMap) {
     issue: { key: ids.firstIssueKey, title: FIRST.title, status: FIRST.status },
     id: ids.askId,
     snippet:
-      "Where does the <mark>astrolabe</mark> live between voyages? On the chart table In the captain&#39;s cabin Keep the <mark>astrolabe</mark> on the chart table during",
+      "Where does the <mark>astrolabe</mark> live between voyages? On the chart table In the captain&#39;s cabin Keep the instrument on the chart table during",
     snippet_tree: displayTree("search-ask-snippet"),
-    rank: 0.003783102162548753,
+    rank: 0.015625,
     href: `/issues/${ids.firstIssueKey}/asks/${ids.askId}`,
     ask: {
       state: "answered" as const,
@@ -217,8 +216,11 @@ function askHit(ids: IdMap) {
   };
 }
 
-/** The phone row's search: the issue, the ask, the spec and the comment, in the order of their
- *  scores, which no two of them share, and the record the opened hit names. */
+/** The phone row's search: the comment, the issue, the spec and the ask, in the order of their
+ *  scores, which no two of them share, and the record the opened hit names. BM25 weighs a match by
+ *  the length of the text that holds it, so the one-line comment leads and the long ask comes
+ *  last; the issue's text holds its spec's, and the server scores an issue a hair above its own
+ *  matching document (`api/search_bm25.go`, `searchIssueAboveItsDocument`). */
 function phoneSearch(keywords: boolean) {
   const query = { q: "astrolabe", ...(keywords ? { keywords_only: "true" } : {}) };
   const unnarrowed = everyBuildReadsSearch(query);
@@ -227,7 +229,7 @@ function phoneSearch(keywords: boolean) {
     id: keywords ? "search-phone-results" : "search-phone-whole",
     answer: (ids) =>
       build({
-        results: [issueHit(ids), askHit(ids), documentHit(ids), commentHit(ids)],
+        results: [commentHit(ids), issueHit(ids), documentHit(ids), askHit(ids)],
         ...answerParts(4, ids.searchRecordId, keywords),
       }),
     compare: [
@@ -237,14 +239,14 @@ function phoneSearch(keywords: boolean) {
       ...hitCompare(1),
       ...hitCompare(2),
       ...hitCompare(3),
-      { kind: "value", pointer: "/results/1/ask/state" },
-      { kind: "value", pointer: "/results/1/ask/answer/selected" },
-      { kind: "value", pointer: "/results/1/ask/answer/text" },
-      { kind: "value", pointer: "/results/1/ask/answer/text_tree" },
-      { kind: "value", pointer: "/results/1/ask/answer/selected_trees" },
+      { kind: "value", pointer: "/results/3/ask/state" },
+      { kind: "value", pointer: "/results/3/ask/answer/selected" },
+      { kind: "value", pointer: "/results/3/ask/answer/text" },
+      { kind: "value", pointer: "/results/3/ask/answer/text_tree" },
+      { kind: "value", pointer: "/results/3/ask/answer/selected_trees" },
       ...(keywords ? [] : [{ kind: "value", pointer: "/degraded" } as const]),
     ],
-    minted: ["/search_id", "/took_ms", "/results/1/ask/answer/at"],
+    minted: ["/search_id", "/took_ms", "/results/3/ask/answer/at"],
     varies: ["/took_ms"],
     path: unnarrowed ? "/api/v1/search" : "/api/v1/search/results",
     query,
@@ -254,13 +256,13 @@ function phoneSearch(keywords: boolean) {
 export const searchPhoneResults = phoneSearch(true);
 export const searchPhoneWhole = phoneSearch(false);
 
-/** The comment hit the phone row opens, at its rank in the search's answer. */
+/** The comment hit the phone row opens, at its rank in the search's answer: the first. */
 export const searchPhoneOpenedHit = defineHttpEntry(searchPhoneState, {
   id: "search-phone-opened-hit",
   answer: (ids) =>
     searchOpenedHit({
       search_id: ids.searchRecordId,
-      rank: 4,
+      rank: 1,
       kind: "comment",
       id: ids.commentId,
       opened_at: "2026-12-04T18:11:48.63246Z",
@@ -275,7 +277,7 @@ export const searchPhoneOpenedHit = defineHttpEntry(searchPhoneState, {
   request: (ids) => ({
     method: "POST",
     path: `/api/v1/search-records/${ids.searchRecordId}/opened-hits`,
-    body: { id: ids.commentId, kind: "comment", rank: 4 },
+    body: { id: ids.commentId, kind: "comment", rank: 1 },
     principal: { kind: "user", login: "alice" },
   }),
 });

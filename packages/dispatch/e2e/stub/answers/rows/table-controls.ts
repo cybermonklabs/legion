@@ -48,6 +48,7 @@ const PAGES = [
   "table-controls-issue-artifacts",
   "table-controls-issue-asks",
   "table-controls-ask",
+  "table-controls-core-2-ask",
   "table-controls-issue-comments",
   "table-controls-issue-replies",
   "table-controls-issue-references",
@@ -55,6 +56,7 @@ const PAGES = [
   "table-controls-plan-text",
   "table-controls-notes-text",
   "table-controls-budget-text",
+  "table-controls-core-1-spec-text",
   ...["plain", "todo", "project", "author", "since"].flatMap((narrowing) => [
     `table-controls-search-${narrowing}-keywords`,
     `table-controls-search-${narrowing}`,
