@@ -152,9 +152,9 @@ check.
 
 The jobs that release, publish or deploy run only on main, and one bash test decides what main is:
 `[ "$GITHUB_REF" = refs/heads/main ]`. release.yaml runs it as the first step of each build job
-and of publish, before the checkout. Off main every build job fails there, so each publish step
-that waits on a build's success skips, while publish's `!cancelled()` steps still run; the
-worker-image jobs wait on legion_build's success. The other workflows run it in a `ref` job,
+and of publish, before the checkout. Off main every build job fails there, so no publish step
+that waits on a build runs; the worker-image jobs wait on legion_build's success. The other
+workflows run it in a `ref` job,
 whose verdict each such job reads as `needs.ref.outputs.main == 'true'`. An `if:` cannot make
 that test itself. GitHub compares
 strings in an expression ignoring case (docs.github.com, "Evaluate expressions in workflows and
@@ -345,8 +345,8 @@ and extract-built put into the package before the pack), and the changelog entri
 as legion_names says, and, in its last step, the Codex plugin's whole tarball. A job of its own,
 because the check reads the deployment's term list
 (PRIVATE_NAME_TERMS) and no build job holds it: this one checks out the .github cone and runs
-.github/actions/private-names-packed-plugin, which downloads the tarball, lays its two
-directories out at their repository path under a directory of its own, and runs the check with
+.github/actions/private-names-packed-plugin, which downloads each tarball, lays out the files it
+checks at their repository path under a directory of its own, and runs the check with
 that directory as the scan root, and .github/actions/private-names-release-notes when the
 release rendered entries, and no dependency code (.github/scripts/check-release-credentials.sh
 reads the actions' steps). The check fails a push's run without the list. publish needs this
