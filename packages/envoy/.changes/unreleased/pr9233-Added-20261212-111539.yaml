@@ -15,4 +15,4 @@ body: |-
   need neither NATS nor the role service.
 time: 2026-12-12T11:15:39Z
 custom:
-    Issue: INFRA-8515
+    Issue: pr9233
