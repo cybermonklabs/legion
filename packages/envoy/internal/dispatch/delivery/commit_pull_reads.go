@@ -5,17 +5,14 @@ import (
 	"time"
 )
 
-// commit_pull_reads.go bounds how often one commit's pull requests are read through
-// (ReadThroughCommitPulls). It is branch.go's twin: that file holds how long an answer about a
-// repository and a commit's place on one of its branches is believed, this one how long an
-// answer about the pull requests of a commit stands before GitHub is asked again. Its one
-// caller is the results read (api/results_comparison.go, comparisonReader.readThroughHead), which
-// keeps a memo for the span of one request and no policy. A writer's read claims a commit here;
-// a read-only caller's read takes no claim and only reads the writer's (Refuses), since it
-// stores nothing and keeps nothing after its request.
+// commit_pull_reads.go bounds when a writer may apply a commit's read-through answer.
+// Its caller is the results read (api/results_comparison.go, comparisonReader.readThroughHead).
+// A writer claims the commit before applying an answer. A read-only caller takes no claim
+// and only reads the writers' holds (Refuses), since it stores nothing after its request.
+// Speculative fetches can run before a claim, so this cache does not bound their total cost.
 
-// CommitPullReadStaleAfter is how long one commit's read-through stands before another read may
-// run for that commit. Each read costs one GET /repos/{owner}/{repo}/commits/{sha}/pulls, and
+// CommitPullReadStaleAfter is how long one commit's read-through stands before another may be
+// claimed for that commit. Each read costs one GET /repos/{owner}/{repo}/commits/{sha}/pulls, and
 // one more per pull request GitHub names whose title, body, branch and links name nobody held to
 // the repository, since that one's commit messages are paged too (attributeHead). The
 // Verification tab refetches an issue's results on every result.recorded, so without a bound
@@ -27,21 +24,18 @@ import (
 const CommitPullReadStaleAfter = 5 * time.Minute
 
 // CommitPullSettledFor is how long the answer "GitHub names a pull request for this commit whose
-// head is another commit" is believed before the commit may be read through again (Settle). That
-// answer is worth more than a plain read-through's and less than for ever, and the hour is the
-// trade between its two costs: a commit whose pull request GitHub puts elsewhere costs one read
-// an hour rather than one every CommitPullReadStaleAfter, and a pull request opened later with
-// its head at that commit is seen within an hour rather than never. The second cost is the one
-// an unbounded settling got wrong — a commit a push left behind is a commit a later pull request
-// can open at — and an hour of `other_commit` on such a result is one refetch's wait away from
-// `at_basis`, where never is a restart away.
+// head is another commit" holds later read-throughs (Settle). The hour avoids retrying that
+// settled answer every CommitPullReadStaleAfter, while allowing a later pull request opened
+// at the recorded commit to become a basis on a subsequent read. An unlimited settle would
+// leave that result at other_commit until the process restarts.
 const CommitPullSettledFor = time.Hour
 
-// CommitPullReads is the moment before which one commit of one repository is not read through
-// again, held across reads so a commit costs at most one read-through per span rather than one
-// per read of the results. Its zero value is an empty cache, and the server holds one for the
-// process (api.server.commitPulls), as it holds one Branches: the answer is a commit's, not a
-// request's, and every goroutine reading results shares it.
+// CommitPullReads holds claim and settle deadlines for repository-and-commit pairs.
+// Claim grants one writer permission to apply an answer while later claims are refused.
+// Refuses lets speculative planners and read-only callers observe that hold without changing it.
+// Reads that plan before any claim can each fetch the same pair from GitHub
+// (api/results_comparison.go, comparisonReader.prefetchCommitPulls).
+// Its zero value is an empty cache. The server shares one across requests (api.server.commitPulls).
 //
 // Only the read-time read-through records here, and the one a recorded result makes
 // (api/results.go's readThroughPullRequests) must not: a result recorded while no pull request

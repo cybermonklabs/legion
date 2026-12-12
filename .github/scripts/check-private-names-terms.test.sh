@@ -415,7 +415,9 @@ public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_P
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
 # ci-job-lint.yaml's private-names job, docs-site.yaml's build job, the packed plugin's check in
 # ci-job-claude-envoy.yaml's claude-envoy job, and both pr-title jobs run a pull request's own
-# workflow files, on its events and on the merge queue's group, so they hold no secret and say so;
+# workflow files, on its events and on the merge queue's group, so they hold no private-name terms
+# and no release credential (the first three receive only the three cache secrets, the pr-title
+# jobs no secret) and say so;
 # private-names.yaml's job reads the list, with the base branch's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do
