@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -120,7 +121,7 @@ func compareLiveHeads(a, b delivery.CIHead) int {
 // and for each head it selects none of. writeHead stores a merged row with a time of merge that
 // rises with its number, so of two merged pull requests the one of the higher number merged last.
 func liveHeadsCases() []liveHeadsCase {
-	head := delivery.CIHeadOf
+	head := func(repo, sha string) delivery.CIHead { return delivery.CIHeadOf(refs.Renames{}, repo, sha) }
 	none := noCommitNamed
 	return []liveHeadsCase{
 		{
