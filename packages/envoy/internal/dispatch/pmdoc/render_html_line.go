@@ -132,11 +132,11 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 // It reads doc's own nodes, since asWritten writes a soft break as a space and a line feed in text
 // as a hard break. asWritten keeps doc's blocks, and each textblock's html nodes in their order, so
 // the two trees are walked together. It is nil where no html node stands so. A heading of level 1
-// or 2 that holds a hard break is written setext, its lines as a paragraph's (heading), so its HTML
-// is found as a paragraph's is. A heading of level 3 to 6, written ATX on one line, and a table
-// cell hold none, so no line a hard break opens there is judged, nor any later line of its HTML:
-// the HTML is written as it is. The browser editor's writer reads the same set (htmlOnBreakLines
-// in packages/proof-editor/src/hard-break-before-html.ts).
+// or 2 that holds a hard break before another inline node is written setext, its lines as a
+// paragraph's (heading), so its HTML is found as a paragraph's is. A heading of level 3 to 6,
+// written ATX on one line, and a table cell hold none, so no line a hard break opens there is
+// judged, nor any later line of its HTML: the HTML is written as it is. The browser editor's writer
+// reads the same set (htmlOnBreakLines in packages/proof-editor/src/hard-break-before-html.ts).
 func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 	var found map[*Node]bool
 	var walk func(node, written *Node)

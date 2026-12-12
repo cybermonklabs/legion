@@ -413,8 +413,8 @@ var (
 	// or a write that changes or drops the block of an open ask.
 	AskBlockRefused = Condition{"ask block refused"}
 	// CICheckRuleBroken is a check block a write puts into a document that carries ci_check and
-	// breaks one of the rules of a check CI proves, or that carries ci_repo and breaks one of its
-	// rules: no ci_check beside it, or a value that is not one GitHub owner/repo.
+	// breaks one of the rules of a check CI proves, or that carries ci_repo with a value
+	// that is not one GitHub owner/repo. Repository applicability needs no ci_check.
 	CICheckRuleBroken = Condition{"ci check rule broken"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.
@@ -452,6 +452,7 @@ var (
 	AdvancesRevisionMoved    = Condition{"advances revision moved"}
 	AssigneeNotSignedIn      = Condition{"assignee nobody signed in as"}
 	BlockedByInvalid         = Condition{"blocked_by invalid"}
+	NeedsInvalid             = Condition{"needs invalid"}
 	ComponentsInvalid        = Condition{"components invalid"}
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
@@ -575,8 +576,8 @@ var (
 	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
 	// SearchItemsUnfilled is a search of the present asked while search_items, the table it
-	// reads, is not ready to read: its fill has not finished, or its search indexes are still
-	// being built.
+	// reads, is not ready to read: its fill has not finished, or the fill's record is missing. A
+	// search index still being built is no refusal: the search reads around it.
 	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
@@ -781,6 +782,9 @@ var (
 	// to and from, or names one that is no dispatch:// reference: GET /api/v2/references,
 	// /reference-targets and /block-links.
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
+	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
+	// /api/v2/merge-bot/groups and /shadow.
+	MergeBotDayInvalid = Condition{"merge bot day invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -831,6 +835,11 @@ var (
 	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
 	// on a Dispatch that holds none (no delivery_settings row).
 	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
+	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
+	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
+	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
+	// MergeBotRepositoryUnserved is a shadow read of a repository outside this process's merge window.
+	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
 	// RewriteModelUnconfigured and DefineModelUnconfigured are a person's Rewrite and Define on a
 	// Dispatch that sets no model group for them (DISPATCH_REWRITE_DEFINE_MODEL_* unset): one
 	// condition for each route, since a Rewrite answers it RewriteNoModel and a Define DefineNoModel.
