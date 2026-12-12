@@ -506,6 +506,7 @@ func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	// subnetIds is a list of string inputs, as aws:NatsService's is: the component counts it.
 	require.Equal(t, "array", dispatch.InputProperties["subnetIds"].Type)
 	require.Equal(t, "string", dispatch.InputProperties["subnetIds"].Items.Type)
+	require.False(t, dispatch.InputProperties["subnetIds"].Plain, "a generated SDK takes an output for the whole list")
 	require.Equal(t, "array", dispatch.Properties["subnetIds"].Type)
 }
 
@@ -533,6 +534,7 @@ func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
 	}
 	require.Equal(t, "array", broker.InputProperties["subnetIds"].Type)
 	require.Equal(t, "string", broker.InputProperties["subnetIds"].Items.Type)
+	require.False(t, broker.InputProperties["subnetIds"].Plain, "a generated SDK takes an output for the whole list")
 }
 
 // Every integer input of every component the plugin serves refuses a fraction through Construct,
