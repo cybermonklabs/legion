@@ -66,8 +66,8 @@ func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
 		from artifacts where session_id = $1 returning id::text`, conversationSession).Scan(&ask); err != nil {
 		t.Fatal(err)
 	}
-	accessWrite(t, rig.database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+	accessWrite(t, rig.database, "make HOME private", func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		_, _, err := access.SetVisibility(ctx, tx, bucket, rig.deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 	caller := newBrokerCaller(t)

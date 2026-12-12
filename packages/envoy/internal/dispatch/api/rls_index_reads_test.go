@@ -845,18 +845,18 @@ var indexDisposition = map[string]indexUse{
 	// reads the issues' and the documents' (relatedTermsSQL, which the tests-first map named here,
 	// reads issues by key and tests no vector).
 	"issues_search": {group: "A", readers: withReaders(
-		keywordCandidateReaders("api/search.go searchKeywordLegs", "dispatch_issue_matches", groupAFixture(groupAIssueRows(groupARows))),
+		keywordCandidateReaders("dispatch_issue_matches", groupAFixture(groupAIssueRows(groupARows))),
 		indexReader{at: "api/duplicates.go var duplicateScoreQuery", form: indexFormOwnerCandidates,
 			explain: groupAExplain(groupAFixture(groupAIssueRows(groupARows)), duplicateScoreQuery, groupADuplicateArguments, "dispatch_issue_matches", groupAProject)},
 	)},
-	"comments_search": {group: "A", readers: keywordCandidateReaders("api/search.go searchKeywordLegs", "dispatch_comment_matches",
+	"comments_search": {group: "A", readers: keywordCandidateReaders("dispatch_comment_matches",
 		groupAFixture(groupAIssueRows(1), groupAPostRows("comments", "body"), groupAPendingListMoved("comments_search")))},
-	"asks_search": {group: "A", readers: keywordCandidateReaders("api/search.go searchKeywordLegs", "dispatch_ask_matches",
+	"asks_search": {group: "A", readers: keywordCandidateReaders("dispatch_ask_matches",
 		groupAFixture(groupAIssueRows(1), groupAPostRows("asks", "question"), groupAPendingListMoved("asks_search")))},
-	"messages_search": {group: "A", readers: keywordCandidateReaders("api/search.go searchKeywordLegs", "dispatch_issue_message_matches",
+	"messages_search": {group: "A", readers: keywordCandidateReaders("dispatch_issue_message_matches",
 		groupAFixture(groupAIssueRows(1), groupAPostRows("messages", "body"), groupAPendingListMoved("messages_search")))},
 	"document_search_vector": {group: "A", readers: withReaders(
-		keywordCandidateReaders("api/search.go searchDocumentKeywordLeg", "dispatch_document_matches", groupADocumentFixture),
+		keywordCandidateReaders("dispatch_document_matches", groupADocumentFixture),
 		// The arm of the documents whose newest version at the cut is their present one; the tests-first
 		// map named it a reader of search_text_versions_search, which it does not read.
 		indexReader{at: "api/search_as_of.go searchAsOfDocumentLegs", form: indexFormOwnerCandidates,
@@ -897,7 +897,10 @@ var indexDisposition = map[string]indexUse{
 	// (TestASearchAtACutWalksEachArmThroughTheHNSWIndex); its issue, ask and message arms each walk
 	// the index of its own kind's vectors (migrations 20261206023335 to 20261206023337,
 	// searchMeaningArmIndexes), as does the related-item check's cross-project leg, which reads the
-	// ask windows.
+	// ask windows. The present-statement plans bind an empty BM25 answer: these fixtures hold
+	// only embeddings, so the issue, ask and message meaning arms must still be planned when no
+	// keyword candidate was found. The ranked word and empty conditions follow the meaning
+	// arguments, then the four empty arrays, as searchBM25StatementArguments orders them.
 	"embeddings_cosine": {group: "B", readers: []indexReader{
 		{at: "api/search_as_of.go searchAsOfMeaningBody's document and comment arms, through server.runMeaningSearch at a cut", form: indexFormKept, explain: &indexExplain{
 			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: groupISearchAtACutStatement(true),
@@ -905,21 +908,27 @@ var indexDisposition = map[string]indexUse{
 	}},
 	"embeddings_cosine_issue": {group: "B", readers: []indexReader{
 		{at: "api/search.go searchMeaningIssueArm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
-			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
-			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer}, queryVector(), groupAModel), viewer: groupAViewer}},
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchKinds(0).statements().meaningEvery,
+			arguments: searchBM25StatementArguments(
+				searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer}, queryVector(), groupAModel),
+				searchBM25Read{engine: searchEngine{ranked: groupAWord}}), viewer: groupAViewer}},
 	}},
 	"embeddings_cosine_ask_part": {group: "B", readers: []indexReader{
-		{at: "api/search.go buildSearchMeaningBody's ask arm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
-			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
-			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer}, queryVector(), groupAModel), viewer: groupAViewer}},
+		{at: "api/search.go searchMeaningArms' ask arm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchKinds(0).statements().meaningEvery,
+			arguments: searchBM25StatementArguments(
+				searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer}, queryVector(), groupAModel),
+				searchBM25Read{engine: searchEngine{ranked: groupAWord}}), viewer: groupAViewer}},
 		{at: "api/related_other_projects.go server.relatedOtherProjects", form: indexFormKept, explain: &indexExplain{
 			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: relatedOtherProjectsSQL,
 			arguments: relatedOtherProjectsArguments(queryVector(), "OTHER", groupAModel, groupAViewer), viewer: groupAViewer}},
 	}},
 	"embeddings_cosine_message_block": {group: "B", readers: []indexReader{
-		{at: "api/search.go buildSearchMeaningBody's message arm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
-			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
-			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer}, queryVector(), groupAModel), viewer: groupAViewer}},
+		{at: "api/search.go searchMeaningArms' message arm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchKinds(0).statements().meaningEvery,
+			arguments: searchBM25StatementArguments(
+				searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer}, queryVector(), groupAModel),
+				searchBM25Read{engine: searchEngine{ranked: groupAWord}}), viewer: groupAViewer}},
 	}},
 
 	// C: uuid-to-text casts. Every read compares the table's typed column itself, the id read as a
@@ -1477,8 +1486,18 @@ func groupHWindows(explain *indexExplain) *indexExplain {
 // groupHOwnWindows explains the present search's two counts and nearest-window probe for each
 // keyword candidate, including the owner lookup's body over both kinds' windows.
 func groupHOwnWindows(kind, owner string) *indexExplain {
-	explain := groupHWindows(&indexExplain{statement: searchQueryMeaning,
-		arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupCViewer}, queryVector(), groupAModel)})
+	// Bind a body-list candidate of each own-window kind so that both owner lookups remain
+	// reachable in the present meaning statement rather than planning an empty keyword list.
+	explain := groupHWindows(&indexExplain{statement: searchKinds(0).statements().meaningEvery,
+		arguments: searchBM25StatementArguments(
+			searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupCViewer}, queryVector(), groupAModel),
+			searchBM25Read{
+				lists:   []string{searchListKeyword, searchListKeyword},
+				kinds:   []string{"document", "comment"},
+				ids:     []string{groupCArtifact, groupCComment},
+				written: []time.Time{groupASince, groupASince},
+				engine:  searchEngine{ranked: groupAWord},
+			})})
 	explain.fixture = append(explain.fixture, groupCRowsOf(`insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key)
 		select '`+refs.ItemComment.WindowKind()+`', 'comment/' || %[2]s::text || '#w1', 'Remark ' || n, 'h' || n, array['b1'], '%[1]s'
 		from generate_series(1, %[3]d) n`, "c"), `analyze embeddings`)
@@ -1557,8 +1576,8 @@ var (
 	// and groupASince the start of the session answers' window, before every fixture event.
 	groupACut   = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 	groupASince = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
-	// groupASearchArguments bind search's keyword statement, of the present and at a cut, for
-	// groupAWord over every project, as runKeywordSearch binds them.
+	// groupASearchArguments bind search's keyword statement at a cut for groupAWord over every
+	// project, as runKeywordSearch binds them.
 	groupASearchArguments = searchQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit, viewer: groupAViewer})
 	// groupASearchAtACut is search's keyword statement at groupACut as the store sends it.
 	groupASearchAtACut = inventoryAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, searchKinds(0)), groupACut)
@@ -1634,13 +1653,12 @@ var sessionAnswersFailedReceiptsAtCut = inventoryAtCut(`select distinct e.payloa
 		from events e
 		where e.id in (select found.id from dispatch_session_failed_deliveries_at_cut($1::text, $2::timestamptz - interval '1 hour', $3::timestamptz) found)`, groupACut)
 
-// keywordCandidateReaders are the readers of one kind's GIN index that search's keyword arms
-// build (legs, searchKeywordLegs or searchDocumentKeywordLeg): search's keyword statement, the
-// related-item check's probe of unknown words (relatedProbeSQL) and its keyword stage, whose arms
+// keywordCandidateReaders are the related-item check's readers of one kind's GIN index: its
+// probe of unknown words (relatedProbeSQL) and its keyword stage, whose arms
 // relatedCoordinationRank ranks, each reading the kind's matches through candidates over fixture.
-func keywordCandidateReaders(legs, candidates string, fixture []string) []indexReader {
+// The present search reads BM25 indexes of search_items instead.
+func keywordCandidateReaders(candidates string, fixture []string) []indexReader {
 	return []indexReader{
-		{at: legs, form: indexFormOwnerCandidates, explain: groupAExplain(fixture, searchQuery, groupASearchArguments, candidates, "")},
 		{at: "api/related_terms.go const relatedProbeSQL", form: indexFormOwnerCandidates,
 			explain: groupAExplain(fixture, relatedProbeSQL, groupAProbeArguments, candidates, groupAProject)},
 		{at: "api/related_statements.go relatedCoordinationRank", form: indexFormOwnerCandidates,
