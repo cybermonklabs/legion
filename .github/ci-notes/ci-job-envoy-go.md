@@ -37,6 +37,12 @@ The native command's anchored `--skip` leaves the following rows out of the unit
   Each skips unless `BROKER_TEST_RELEASED_CLIENT` names a built release, so here each would be a skip the count fails on.
   No CI job runs them: they run against each release that production serves on a build Job, by the commands of [build-released-scalar-client.sh](../../packages/envoy/scripts/README.md#build-released-scalar-clientsh).
 
+- the seven Dispatch HNSW freeze rows (the inventory regression and process cases a–e and g), which run sequentially in the existing `//packages/envoy/cmd/dispatch:dispatch_alone_test` target in envoy-go-alone.
+  The target isolates their fixtures from other package binaries sharing the PostgreSQL service, whose XID counter and snapshot horizon are server-wide.
+
+`envoy-go-alone` runs only when the `alone` population is admitted on a non-pull-request CI run (merge groups, schedules and ordinary `workflow_dispatch` runs as applicable).
+The native package legs skip all seven freeze rows even on pull requests, where the alone producer is held.
+
 ## How the native package assignments are validated
 
 Both native callers request only the `packages/envoy` entry of `.github/go-legs.yaml`.

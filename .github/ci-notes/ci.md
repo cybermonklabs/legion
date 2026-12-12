@@ -2477,9 +2477,9 @@ The remaining runner shapes are:
   (`packages/envoy/internal/dispatch/store/test_groups.bzl`); and `envoy-go-race/forced-order` on
   one runner, the forced-order targets, whose forced-order.sh passes -race to the host go itself.
 
-`envoy-go-alone` runs the rows whose assertion is a bound on how long something takes, on a runner
-nothing else loads, since beside a leg's other packages such a row measures the load as much as the
-product. Each of the twelve unit packages defines a `go_test_part` target with an anchored
+`envoy-go-alone` runs the rows whose assertion is a bound on how long something takes, on a runner nothing else loads, since beside a leg's other packages such a row measures the load as much as the product.
+It also isolates Dispatch's PostgreSQL-wide XID/snapshot-horizon-sensitive freeze rows from other package binaries sharing the service.
+Each of the twelve unit packages defines a `go_test_part` target with an anchored
 `-test.run` for its alone rows while the package's own `go_test` skips them, held in step by
 `.github/scripts/go_name_lists.py` (rules 1, 3 and 4); the race packages' alone parts name the xid
 window rows by their prefix and the API's bound by name, the xid rig's part runs its whole
@@ -2487,9 +2487,13 @@ package, and the legs' `natscallout_test` runs the auth service's restart storm 
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
   slowest reading (forty-three tests in twelve packages, read over paired runs);
+- seven additional Dispatch HNSW freeze rows (the inventory regression and process cases a–e and g) that run sequentially in the existing `//packages/envoy/cmd/dispatch:dispatch_alone_test` target;
 - the rows of the plain run the race build cannot make that a load on the runner can fail (every
   xid window test, the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth
   service's restart storm), with the documents package running under Go's cleanup detector.
+
+`envoy-go-alone` runs only when the `alone` population is admitted on a non-pull-request CI run (merge groups, schedules and ordinary `workflow_dispatch` runs as applicable).
+The native package legs skip all seven freeze rows even on pull requests, where the alone producer is held.
 
 It pulls no test image ([below](#why-envoy-go-alone-pulls-no-test-image)).
 

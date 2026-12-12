@@ -4,7 +4,7 @@ Run named Go tests in a build Job on a checkout of a commit.
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 The PostgreSQL server has the extensions installed by `legion-testpg`.
 The test role is a superuser.
-The server allows at most 1,030 connections and 10 prepared transactions.
+The server allows at most 1,040 connections and 10 prepared transactions.
 The Job checks these values and records them in `run.json`.
 The Job exports its PostgreSQL URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, and `BROKER_TEST_DATABASE_URL`, as the daemon and Envoy tests expect.
 

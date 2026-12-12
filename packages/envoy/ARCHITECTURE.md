@@ -57,6 +57,12 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `cmd/dispatch` is the server's composition root: it reads its boot configuration from the environment and assembles the server.
 
+- `internal/dispatch/hnswfreeze` inventories HNSW heaps and freezes eligible tables at startup and hourly under the normal duty lease.
+  It owns the counted direct PostgreSQL connection and uses `INDEX_CLEANUP OFF` so ordinary autovacuum retains index cleanup.
+
+- `internal/dispatch/hnswfreeze/freezetest` and `cmd/dispatch-freeze-test` are app-owned proof support, not server maintenance.
+  They share real-process scenarios with `cmd/dispatch` tests and support the builds-only scenario controls and seeded measurements.
+
 - `internal/dispatch/routes` is the router: it mounts the API (`api.Register`, `internal/dispatch/api`), the `/auth/` routes, the GitHub proxy and the web app's files.
 
 - A setting is a row declared through `declareSettingGroup` in its `cmd/dispatch/settings_<feature>.go` file, never an `os.Getenv`.
@@ -135,6 +141,10 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 - `.dispatch/architecture/dispatch-embedqueue.md`: the embedding queue of meaning search.
 
 - `.dispatch/architecture/dispatch-events.md`: the event broker and the outbound Envoy client.
+
+- `.dispatch/architecture/dispatch-hnsw-freeze.md`: proactive heap-only freeze maintenance for HNSW tables.
+
+- `.dispatch/architecture/dispatch-hnsw-freeze-test.md`: app-owned live proof support for the proof command and Dispatch process tests.
 
 - `.dispatch/architecture/dispatch-legion.md`: the Legion daemon state Dispatch records.
 
