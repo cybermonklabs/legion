@@ -2004,7 +2004,7 @@ func makePlantUnrelayedAtBind(ctx context.Context, e *EventContext, event Schedu
 	record = beginEvent(e, event)
 	defer func() { record, err = finishEvent(e, record, err) }()
 	machine, newID := eventString(event.Params, "machine_id"), eventString(event.Params, "new_instance_id")
-	arms, registrations := []listenertest.StartHoldAck{}, []RegistrationTranscript{}
+	arms, registrations := []plantArm{}, []RegistrationTranscript{}
 	record.Fields["machine_id"], record.Fields["old_instance_id"], record.Fields["new_instance_id"], record.Fields["planted"] = machine, nil, newID, []string{}
 	record.Fields["arms"], record.Fields["replacement_started_at"], record.Fields["new_ready_at"], record.Fields["registrations"] = arms, nil, nil, registrations
 	record.Fields["engaged"], record.Fields["fence_at"], record.Fields["setup_s"], record.Fields["sigterm_at"] = nil, nil, nil, nil
@@ -2061,7 +2061,7 @@ func makePlantUnrelayedAtBind(ctx context.Context, e *EventContext, event Schedu
 		if err != nil {
 			return record, fmt.Errorf("plant_unrelayed_at_bind: arm %s at %s: %w", listenertest.GateRelayBeforeFirstStart, replica.InstanceID, err)
 		}
-		arms = append(arms, ack)
+		arms = append(arms, plantArm{StartHoldAck: ack, AcknowledgedAt: e.now()})
 		switch {
 		case ack.Instance != replica.InstanceID || ack.ProcessID == "":
 			return record, fmt.Errorf("plant_unrelayed_at_bind: the arm at %s was acknowledged by %q, process %q", replica.InstanceID, ack.Instance, ack.ProcessID)
@@ -2184,6 +2184,13 @@ func makePlantUnrelayedAtBind(ctx context.Context, e *EventContext, event Schedu
 	}
 	e.evidence(&record, "moved_registration_transcripts", e.ownRegistrations(own))
 	return record, err
+}
+
+// plantArm is one earlier process's answer to plant_unrelayed_at_bind's arm, and when the harness
+// had it on its clock.
+type plantArm struct {
+	listenertest.StartHoldAck
+	AcknowledgedAt time.Time `json:"acknowledged_at"`
 }
 
 // The load workload's driver carries the extensions whose state its workload holds: the harness's

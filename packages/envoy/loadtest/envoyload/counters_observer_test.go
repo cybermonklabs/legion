@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,16 +25,18 @@ import (
 // (CountersDriver): it keeps each act the observer registers, by its moment, and the test runs
 // them in the run's order; its reads answer what the test gives it.
 type countersTestDriver struct {
-	mu          sync.Mutex
-	acts        map[string][]func(context.Context) error
-	moments     []string
-	clusterRead bool
-	cluster     CountersCluster
-	scrape      func(context.Context) ([]ProgramMetrics, error)
-	records     CountersRecords
-	census      func(string) (*CensusCaseRun, error)
-	gauge       func(string) (*GaugeCaseRun, error)
-	comparison  ExtensionObject
+	mu           sync.Mutex
+	acts         map[string][]func(context.Context) error
+	moments      []string
+	clusterRead  bool
+	cluster      CountersCluster
+	scrape       func(context.Context) ([]ProgramMetrics, error)
+	records      CountersRecords
+	census       func(string) (*CensusCaseRun, error)
+	gauge        func(string) (*GaugeCaseRun, error)
+	settleCensus *SettleCensus
+	asked        []string
+	comparison   ExtensionObject
 }
 
 func (d *countersTestDriver) register(moment string, act func(context.Context) error) {
@@ -74,15 +75,27 @@ func (d *countersTestDriver) Scrape(ctx context.Context) ([]ProgramMetrics, erro
 	return d.scrape(ctx)
 }
 
-func (d *countersTestDriver) StopGenerators(context.Context) (SettleFence, error) {
+// Fence is side A's settle's fence, which stops the generators; the observer only reads it.
+func (d *countersTestDriver) Fence(context.Context) (SettleFence, error) {
 	return SettleFence{At: time.Now()}, nil
 }
 func (d *countersTestDriver) LiveWork(context.Context) (SettleWork, error) { return SettleWork{}, nil }
 func (d *countersTestDriver) ConsumerList(context.Context) error           { return nil }
-func (d *countersTestDriver) SettleCensus() *SettleCensus                  { return nil }
-func (d *countersTestDriver) Records() CountersRecords                     { return d.records }
+func (d *countersTestDriver) SettleCensus() *SettleCensus {
+	d.ask("SettleCensus")
+	return d.settleCensus
+}
+
+// ask records that the observer asked for a case action.
+func (d *countersTestDriver) ask(what string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.asked = append(d.asked, what)
+}
+func (d *countersTestDriver) Records() CountersRecords { return d.records }
 
 func (d *countersTestDriver) CensusCase(name string) (*CensusCaseRun, error) {
+	d.ask("CensusCase " + name)
 	if d.census == nil {
 		return nil, errors.New("the test driver runs no census case")
 	}
@@ -90,6 +103,7 @@ func (d *countersTestDriver) CensusCase(name string) (*CensusCaseRun, error) {
 }
 
 func (d *countersTestDriver) GaugeCase(name string) (*GaugeCaseRun, error) {
+	d.ask("GaugeCase " + name)
 	if d.gauge == nil {
 		return nil, errors.New("the test driver runs no binding freshness case")
 	}
@@ -118,8 +132,8 @@ func (d *countersTestDriver) run(t *testing.T, ctx context.Context, moment strin
 }
 
 // countersTestObserver is the counters observer on driver d.
-func countersTestObserver(d *countersTestDriver, section probeSectionWriter) *countersObserver {
-	return &countersObserver{driver: func(*ObserverContext) (CountersDriver, error) { return d, nil }, clock: clock.Real(), probeSection: section}
+func countersTestObserver(d *countersTestDriver) *countersObserver {
+	return &countersObserver{driver: func(*ObserverContext) (CountersDriver, error) { return d, nil }, clock: clock.Real()}
 }
 
 // countersTestRun is a run of checks with knobs, of the head capture's listener m0a of machine-0,
@@ -237,7 +251,7 @@ func TestCountersPrepareStartsTheTapsAndReadersBeforeAnyProgram(t *testing.T) {
 	t.Parallel()
 	url, cluster := countersTestCluster(t)
 	d := &countersTestDriver{cluster: cluster}
-	o := countersTestObserver(d, pacerAndStopsSection)
+	o := countersTestObserver(d)
 	rec := startedRecorder(t, newMemoryStore(), "counters-start-order", "pod-1", time.Now().UTC(), ExecutorLoad)
 	ctx := testwait.Context(t)
 	if err := o.Prepare(ctx, &ObserverContext{Run: countersTestRun([]string{"h-v-events"}, nil), Recorder: rec, WorkDir: t.TempDir()}); err != nil {
@@ -272,8 +286,18 @@ func TestCountersPrepareStartsTheTapsAndReadersBeforeAnyProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if q := obs.Q(); q["m0a"] != 1 {
-		t.Errorf("the request tap holds %v of the program's requests, want its one request", q)
+	if q := obs.Q(); q["m0a"] != 1 || len(q) != 1 {
+		t.Errorf("the request tap holds %v of the programs' requests, want the program's one request", q)
+	}
+	// The stream reader's and the binding reads' own requests, on the observer user's connection,
+	// are the observer's alone and never a measured program's load.
+	if len(obs.ObserverRequests) == 0 || len(obs.Requests) != 1 {
+		t.Errorf("the observer's requests %d and the programs' %d, want the readers' requests the observer's alone", len(obs.ObserverRequests), len(obs.Requests))
+	}
+	for _, r := range obs.ObserverRequests {
+		if r.Observer != "harness" || r.InstanceID != "" {
+			t.Errorf("the observer's request %s is attributed to %q of %q", r.Subject, r.Observer, r.InstanceID)
+		}
 	}
 	readings := a.stream.Readings()
 	if len(readings) == 0 || !readings[0].StartedAt.Before(programStart) || readings[0].LastSeq == nil {
@@ -295,7 +319,7 @@ func countersFakeRun(t *testing.T, run *EffectiveRun, d *countersTestDriver) (En
 	t.Helper()
 	_, cluster := countersTestCluster(t)
 	d.cluster = cluster
-	o := countersTestObserver(d, pacerAndStopsSection)
+	o := countersTestObserver(d)
 	store := newMemoryStore()
 	rec := startedRecorder(t, store, "counters-fake-run", "pod-1", time.Now().UTC(), ExecutorLoad)
 	ctx := testwait.Context(t)
@@ -336,8 +360,9 @@ while :; do sleep 0.05; done`
 // The observer's finalizers run in their order on the finalized evidence: the never-relayed
 // admission, which a normal run admits nothing in; the shutdown relay ends, of which the captured
 // listener wrote none after the workload cut; and the comparison writer, which writes a record
-// comparison-v1 takes, with the captured listener's relays and its served series, and names the
-// acknowledgement tap's missing times, which leave the open receipts incomplete.
+// comparison-v1 takes, with the captured listener's relays and its served series, and lacks no
+// input: the acknowledgement tap keeps the time it took each acknowledgement, and side A's event
+// bracket hook reads around each event.
 func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	t.Parallel()
 	d := &countersTestDriver{records: CountersRecords{BaselineServed: baselineListenerServed(t),
@@ -365,12 +390,9 @@ func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 		t.Errorf("the shutdown relay ends, none after the cut: %s %v", f.Verdict, f.Record)
 	}
 	f := byName[comparisonFinalizerName]
-	if f.Verdict != VerdictIncomplete || f.Record["schema"] != nil {
-		t.Fatalf("the comparison writer: %s %v", f.Verdict, f.Record)
-	}
 	missing, _ := f.Record["missing"].([]string)
-	if !slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, "ReceiptAck.At") }) {
-		t.Errorf("the comparison names no missing acknowledgement times: %v", missing)
+	if f.Verdict != VerdictPass || len(missing) > 0 {
+		t.Fatalf("the comparison writer: %s, missing %v", f.Verdict, missing)
 	}
 	if err := comparisonSchemaError(t, "", d.comparison); err != nil {
 		t.Fatalf("the written comparison violates comparison-v1: %v", err)
@@ -383,8 +405,8 @@ func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	if err := json.Unmarshal(c.Receipts, &receipts); err != nil {
 		t.Fatal(err)
 	}
-	if len(receipts.Relays) == 0 || receipts.Tap.Complete {
-		t.Errorf("the receipts hold %d relays of the captured listener and a tap complete %v; want its relays and an incomplete tap", len(receipts.Relays), receipts.Tap.Complete)
+	if len(receipts.Relays) == 0 || !receipts.Tap.Complete {
+		t.Errorf("the receipts hold %d relays of the captured listener and a tap complete %v; want its relays and a complete tap", len(receipts.Relays), receipts.Tap.Complete)
 	}
 	if !slices.ContainsFunc(c.Series, func(r SeriesRow) bool { return r.Series == receivedSeries && r.ProgramValue != nil }) {
 		t.Errorf("the series hold no served row of %s from the settled scrape: %d rows", receivedSeries, len(c.Series))
@@ -402,7 +424,7 @@ func TestTheComparisonWriterKeepsEachMissingInputIncomplete(t *testing.T) {
 		t.Helper()
 		_, cluster := countersTestCluster(t)
 		d.cluster = cluster
-		o := countersTestObserver(d, pacerAndStopsSection)
+		o := countersTestObserver(d)
 		rec := startedRecorder(t, newMemoryStore(), "counters-missing", "pod-1", time.Now().UTC(), ExecutorLoad)
 		ctx := testwait.Context(t)
 		if err := o.Prepare(ctx, &ObserverContext{Run: run, Recorder: rec, WorkDir: t.TempDir()}); err != nil {
@@ -577,9 +599,13 @@ func TestTheCountersObserverRunsTheCaseItsKnobNamesOnceTheProducersStop(t *testi
 	t.Parallel()
 	prepare := func(t *testing.T, d *countersTestDriver, knobs map[string]any) *countersAttempt {
 		t.Helper()
-		o := countersTestObserver(d, pacerAndStopsSection)
+		o := countersTestObserver(d)
 		rec := startedRecorder(t, newMemoryStore(), "counters-cases", "pod-1", time.Now().UTC(), ExecutorLoad)
-		if err := o.Prepare(context.Background(), &ObserverContext{Run: countersTestRun([]string{"h-v-recipients"}, knobs), Recorder: rec, WorkDir: t.TempDir()}); err != nil {
+		check := censusCheck
+		if _, gauge := knobs[gaugeCaseKnob]; gauge {
+			check = trafficCheck
+		}
+		if err := o.Prepare(context.Background(), &ObserverContext{Run: countersTestRun([]string{check}, knobs), Recorder: rec, WorkDir: t.TempDir()}); err != nil {
 			t.Fatal(err)
 		}
 		a, err := o.attempt(rec.RunID, rec.PodUID)
@@ -644,10 +670,9 @@ func TestTheCountersObserverRunsTheCaseItsKnobNamesOnceTheProducersStop(t *testi
 	})
 }
 
-// comparison.probe holds the pacer's record, the stops in the order of their phases, the
-// evaluator's intervals and each probe generation's lines, each given to the section's writer
-// (ProbeSection's ProbeIntervalsOf and AddLines at the tip); this working copy's writer holds the
-// pacer and the stops as its comparison-v1 does.
+// comparison.probe is a ProbeSection: the pacer's record, the stops in the order of their phases,
+// the evaluator's intervals (ProbeIntervalsOf) and each probe generation's sends, receipts and
+// overdue counts from its lines (AddLines), which comparison-v1 takes.
 func TestTheProbeSectionHoldsEachGenerationsLinesAndTheIntervals(t *testing.T) {
 	t.Parallel()
 	lines := NewProbeLines(clock.Real())
@@ -658,29 +683,94 @@ func TestTheProbeSectionHoldsEachGenerationsLinesAndTheIntervals(t *testing.T) {
 	if len(captured) == 0 {
 		t.Fatal("the captured probe wrote no line")
 	}
-	var gotIntervals *EvaluatorIntervals
-	var gotLines map[int][]ProbeLine
-	var gotStops []ProbeStopRecord
-	writer := func(pacer ProbePacerRecord, stops []ProbeStopRecord, intervals *EvaluatorIntervals, lines map[int][]ProbeLine) (json.RawMessage, error) {
-		gotIntervals, gotLines, gotStops = intervals, lines, stops
-		return pacerAndStopsSection(pacer, stops, intervals, lines)
-	}
 	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	a := &countersAttempt{probeSection: writer, paced: &PacedProbe{},
+	a := &countersAttempt{paced: &PacedProbe{},
 		probeProcesses: map[int]*ProbeProcess{1: {Lines: lines}, 2: {Lines: NewProbeLines(clock.Real())}},
 		stops:          []ProbeStopRecord{newStopRecord(stopSends, alertProbeStopped, LineMark{At: at.Add(time.Hour)}), newStopRecord(stopRolePath, alertProbeOverdue, LineMark{At: at})}}
 	intervals := &EvaluatorIntervals{ProbeScrapeS: 15, ListenerScrapeS: 15, EvaluationS: 15}
-	section, err := a.probeRecord(intervals)
+	raw, err := a.probeRecord(intervals)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotIntervals != intervals || len(gotLines) != 2 || len(gotLines[1]) != len(captured) || len(gotLines[2]) != 0 {
-		t.Errorf("the writer was given the intervals %v and lines of generations %v", gotIntervals, slices.Sorted(maps.Keys(gotLines)))
+	if err := comparisonSchemaError(t, "#/$defs/probe", raw); err != nil {
+		t.Fatalf("the probe section violates comparison-v1: %v", err)
 	}
-	if len(gotStops) != 2 || gotStops[0].Stop != stopRolePath || gotStops[1].Stop != stopSends {
-		t.Errorf("the stops in the order of their phases: %+v", gotStops)
+	var got ProbeSection
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
 	}
-	if err := comparisonSchemaError(t, "#/$defs/probe", json.RawMessage(section)); err != nil {
-		t.Errorf("the probe section violates comparison-v1: %v", err)
+	var want ProbeSection
+	want.AddLines(1, captured)
+	events := func(s ProbeSection) (n int) {
+		for _, p := range s.Paths {
+			n += len(p.Sends) + len(p.Receipts) + len(p.Overdue)
+		}
+		return n
+	}
+	switch {
+	case got.Intervals == nil || *got.Intervals.ProbeScrapeS != 15 || *got.Intervals.EvaluationS != 15:
+		t.Errorf("the section's intervals: %+v", got.Intervals)
+	case events(got) == 0 || events(got) != events(want):
+		t.Errorf("the section's paths hold %d events of the captured generation's lines, want %d", events(got), events(want))
+	case len(got.Stops) != 2 || got.Stops[0].Stop != stopRolePath || got.Stops[1].Stop != stopSends:
+		t.Errorf("the stops in the order of their phases: %+v", got.Stops)
+	}
+	none, err := a.probeRecord(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(none, &got); err != nil || got.Intervals != nil {
+		t.Errorf("a run with no evaluator's intervals: %s (%v)", none, err)
+	}
+}
+
+// The observer asks for no census or gauge case action, and no census part of the settle, in a run
+// of another check than the one that holds the reader cases, whatever its knobs name.
+func TestTheCountersObserverAsksForNoCaseActionOutsideItsCheck(t *testing.T) {
+	t.Parallel()
+	refuse := func(name string) error { return errors.New("the driver gives no case action " + name + " in this run") }
+	d := &countersTestDriver{scrape: func(context.Context) ([]ProgramMetrics, error) { return nil, nil },
+		census: func(name string) (*CensusCaseRun, error) { return nil, refuse(name) },
+		gauge:  func(name string) (*GaugeCaseRun, error) { return nil, refuse(name) }}
+	o := countersTestObserver(d)
+	rec := startedRecorder(t, newMemoryStore(), "counters-no-case", "pod-1", time.Now().UTC(), ExecutorLoad)
+	run := countersTestRun([]string{"h-v-events"}, map[string]any{censusCaseKnob: CensusCaseStableProfile, gaugeCaseKnob: GaugeCaseTwoProcessBinding})
+	if err := o.Prepare(context.Background(), &ObserverContext{Run: run, Recorder: rec, WorkDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, moment := range []string{"producers", "end"} {
+		d.run(t, context.Background(), moment)
+	}
+	if slices.Contains(d.moments, "producers") || len(d.asked) != 0 {
+		t.Errorf("a run of h-v-events registered %v and asked for %v", d.moments, d.asked)
+	}
+}
+
+// Where two sources give the harness value of one row, the row compares one value only where they
+// agree within its tolerance, and the record lists both; otherwise the row has no value and names
+// both, never keeping one silently.
+func TestTwoSourcesOfOneRowAreComparedNotKept(t *testing.T) {
+	t.Parallel()
+	value := func(source string, v float64) HarnessValue {
+		return HarnessValue{Program: cmdListener, Series: relayRepliesSeries, Labels: map[string]string{"word": "nak"}, Value: new(v)}
+	}
+	var agree countersHarnessValues
+	agree.add("receipts.go", value("receipts.go", 1000))
+	agree.add("events_lifecycle.go (feeds)", value("feeds", 1005))
+	if len(agree.values) != 1 || agree.values[0].Value == nil || *agree.values[0].Value != 1000 {
+		t.Errorf("two values within 1%%: %+v", agree.values)
+	}
+	if shared := agree.sharedRows(); len(shared) != 1 || len(shared[0].Sources) != 2 || !shared[0].Agree {
+		t.Errorf("the record's shared rows: %+v", shared)
+	}
+	var differ countersHarnessValues
+	differ.add("receipts.go", value("receipts.go", 1000))
+	differ.add("events_lifecycle.go (feeds)", value("feeds", 5))
+	v := differ.values[0]
+	if v.Value != nil || !strings.Contains(v.Reason, "receipts.go gives 1000") || !strings.Contains(v.Reason, "gives 5") {
+		t.Errorf("two values that disagree: %+v", v)
+	}
+	if shared := differ.sharedRows(); len(shared) != 1 || shared[0].Agree {
+		t.Errorf("the record's shared rows: %+v", shared)
 	}
 }

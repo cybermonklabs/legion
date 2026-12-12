@@ -39,7 +39,7 @@ func nextScripted[T any](values *[]T) T {
 	return v
 }
 
-func (s *settleSource) StopGenerators(context.Context) (SettleFence, error) {
+func (s *settleSource) Fence(context.Context) (SettleFence, error) {
 	s.stopped++
 	return s.fence, s.fenceErr
 }

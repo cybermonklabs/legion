@@ -156,6 +156,7 @@ func TestTheAckTapCountsEachAckAndTerminalEndByDurable(t *testing.T) {
 		testnats.StaticUser{NKey: clientUser, Publish: all, Subscribe: all},
 	), []string{"-js"}, false)
 	harness := tapClient(t, uri, harnessSeed, "harness", "_INBOX.harness")
+	tapStarted := time.Now()
 	tap, err := StartAckTap(harness)
 	if err != nil {
 		t.Fatal(err)
@@ -227,6 +228,15 @@ func TestTheAckTapCountsEachAckAndTerminalEndByDurable(t *testing.T) {
 		}
 		return obs, obs.TerminalEnds[terminated] > 0
 	})
+	// Each acknowledgement keeps the time the live tap took it, in the order taken, which the open
+	// receipts class it by.
+	previous := tapStarted
+	for _, a := range obs.Acks {
+		if a.Taken.Before(previous) || a.Taken.After(time.Now()) {
+			t.Errorf("the %s acknowledgement on %s was taken at %s, not after the tap's start or the one before it at %s", a.Kind, a.Subject, a.Taken, previous)
+		}
+		previous = a.Taken
+	}
 	type sessionAck struct {
 		session                       string
 		kind                          AckKind

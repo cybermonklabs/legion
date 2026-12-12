@@ -35,6 +35,13 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
+// The checks that hold the reader cases: the census cases are h-v-recipients', the binding
+// freshness cases and the series counts h-v-traffic's.
+const (
+	censusCheck  = "h-v-recipients"
+	trafficCheck = "h-v-traffic"
+)
+
 // The counters observer's finalizers other than receipts.go's shutdown relay end, which runs
 // between them.
 const (
@@ -73,18 +80,21 @@ type CountersDriver interface {
 	Cluster() CountersCluster
 	// Scrape reads the /metrics of each program generation running now.
 	Scrape(ctx context.Context) ([]ProgramMetrics, error)
-	// StopGenerators, LiveWork and ConsumerList are the settle's reads of the workload
-	// (SettleSource).
-	StopGenerators(ctx context.Context) (SettleFence, error)
+	// Fence waits on the settle side A runs after the last phase, which stops the workload's
+	// generators, and gives the fence it recorded; the observer stops nothing itself. LiveWork and
+	// ConsumerList are the settle's other reads of the workload (SettleSource).
+	Fence(ctx context.Context) (SettleFence, error)
 	LiveWork(ctx context.Context) (SettleWork, error)
 	ConsumerList(ctx context.Context) error
-	// SettleCensus is the census part of the settle of a run that compares the census, nil for a
-	// run that compares none.
+	// SettleCensus is the census part of the settle, which the observer asks for in a run of
+	// h-v-recipients alone.
 	SettleCensus() *SettleCensus
 	// Records is the session driver's and the workload's record of the run so far.
 	Records() CountersRecords
 	// CensusCase and GaugeCase are census_case's and gauge_case's run of the named case, with
-	// every part only the driver holds; the observer sets when the producers stopped.
+	// every part only the driver holds; the observer sets when the producers stopped. The driver
+	// gives them only in a run of the check that holds the reader cases, h-v-recipients and
+	// h-v-traffic, and the observer asks for them in no other.
 	CensusCase(name string) (*CensusCaseRun, error)
 	GaugeCase(name string) (*GaugeCaseRun, error)
 	// Probe starts each generation of the program probe, and reads the lastScrape times the
@@ -94,11 +104,13 @@ type CountersDriver interface {
 	SetComparison(ext ExtensionObject)
 }
 
-// CountersCluster is the run's cluster as the observer reads it: a connection of the harness's
-// observer identity to the run's observer_server, which may subscribe $JS.API.>, $JS.ACK.>, the
-// consumer advisories and every generation's inbox prefix, and send JetStream API requests; that
-// identity; the servers' names; and each server's /connz?subs=1&auth=true, every page, and /varz
-// now.
+// CountersCluster is the run's cluster as the observer reads it: a connection of the observer
+// user to the run's observer_server, a user of its own that side A's auth.go adds only in a run
+// with an observer other than core, with an inbox prefix of its own, which may subscribe $JS.API.>,
+// $JS.ACK.>, the consumer advisories and every generation's inbox prefix, and send JetStream API
+// requests; that user's identity, whose requests the lifetime map keeps apart from every measured
+// program's, so none counts as load; the servers' names; and each server's
+// /connz?subs=1&auth=true, every page, and /varz now. Every tap and reader connects as that user.
 type CountersCluster struct {
 	Conn     *nats.Conn
 	Observer ObserverIdentity
@@ -212,19 +224,17 @@ type CountersPhaseScrape struct {
 }
 
 func init() {
-	RegisterObserverImpl(&countersObserver{driver: noCountersDriver, clock: clock.Real(), probeSection: pacerAndStopsSection})
+	RegisterObserverImpl(&countersObserver{driver: noCountersDriver, clock: clock.Real()})
 }
 
 // noCountersDriver is side A at this head: it gives no CountersDriver.
 func noCountersDriver(*ObserverContext) (CountersDriver, error) { return nil, ErrNoCountersDriver }
 
 // countersObserver is the observer counters. Each attempt it prepares keeps its own state, by run
-// id and pod uid, which its finalizers find again from their input. probeSection writes
-// comparison.probe.
+// id and pod uid, which its finalizers find again from their input.
 type countersObserver struct {
-	driver       func(*ObserverContext) (CountersDriver, error)
-	clock        clock.Clock
-	probeSection probeSectionWriter
+	driver func(*ObserverContext) (CountersDriver, error)
+	clock  clock.Clock
 
 	mu       sync.Mutex
 	attempts map[countersKey]*countersAttempt
@@ -246,10 +256,11 @@ func (o *countersObserver) Prepare(_ context.Context, oc *ObserverContext) error
 	if err != nil {
 		return err
 	}
-	a, err := newCountersAttempt(oc.Run, d, o.clock, o.probeSection)
+	a, err := newCountersAttempt(oc.Run, d, o.clock)
 	if err != nil {
 		return err
 	}
+	a.store = oc.Recorder.Store
 	key := countersKey{oc.Recorder.RunID, oc.Recorder.PodUID}
 	o.mu.Lock()
 	if o.attempts == nil {
@@ -334,7 +345,10 @@ type countersAttempt struct {
 	run          *EffectiveRun
 	driver       CountersDriver
 	clock        clock.Clock
-	probeSection probeSectionWriter
+	settleCensus *SettleCensus
+	// store is the attempt's object store, where a census or binding freshness case keeps each raw
+	// read its record names.
+	store ObjectStore
 
 	censusCase, gaugeCase string
 	stopsByPhase          map[string]string
@@ -368,15 +382,16 @@ type countersAttempt struct {
 
 // newCountersAttempt reads the knobs of side B's run rules: census_case, gauge_case and
 // probe_stops, which the run rules have already checked.
-func newCountersAttempt(run *EffectiveRun, d CountersDriver, clk clock.Clock, probeSection probeSectionWriter) (*countersAttempt, error) {
-	a := &countersAttempt{run: run, driver: d, clock: clk, probeSection: probeSection, stopsByPhase: map[string]string{}, probeProcesses: map[int]*ProbeProcess{}}
+func newCountersAttempt(run *EffectiveRun, d CountersDriver, clk clock.Clock) (*countersAttempt, error) {
+	a := &countersAttempt{run: run, driver: d, clock: clk, stopsByPhase: map[string]string{}, probeProcesses: map[int]*ProbeProcess{}}
 	rf := &run.Run
 	var errs []error
-	if _, ok := rf.Knobs[censusCaseKnob]; ok {
+	// The case actions exist only in a run of the check that holds the reader cases.
+	if _, ok := rf.Knobs[censusCaseKnob]; ok && slices.Contains(rf.Checks, censusCheck) {
 		v, err := knobValue(rf, censusCaseKnob, censusCases)
 		a.censusCase, errs = v, append(errs, err)
 	}
-	if _, ok := rf.Knobs[gaugeCaseKnob]; ok {
+	if _, ok := rf.Knobs[gaugeCaseKnob]; ok && slices.Contains(rf.Checks, trafficCheck) {
 		v, err := knobValue(rf, gaugeCaseKnob, gaugeCases)
 		a.gaugeCase, errs = v, append(errs, err)
 	}
@@ -589,6 +604,9 @@ func (a *countersAttempt) afterProducers(ctx context.Context) error {
 		if run.Sleep == nil {
 			run.Sleep = a.clock.Sleep
 		}
+		if run.StoreObject == nil {
+			run.StoreObject = a.storeObject
+		}
 		record := run.Run(ctx)
 		a.mu.Lock()
 		a.census = &record
@@ -608,12 +626,21 @@ func (a *countersAttempt) afterProducers(ctx context.Context) error {
 		if run.Sleep == nil {
 			run.Sleep = a.clock.Sleep
 		}
+		if run.StoreObject == nil {
+			run.StoreObject = a.storeObject
+		}
 		record := run.Run(ctx)
 		a.mu.Lock()
 		a.gauge = &record
 		a.mu.Unlock()
 	}
 	return nil
+}
+
+// storeObject keeps one raw read of a case as a JSON object of the attempt, and answers its
+// reference.
+func (a *countersAttempt) storeObject(ctx context.Context, name string, data []byte) (ObjectRef, error) {
+	return a.store.InsertOnce(ctx, name, "application/json", data)
 }
 
 // beforeEndStop waits for the probe stops, settles the run within its settle bound and takes the
@@ -629,7 +656,12 @@ func (a *countersAttempt) beforeEndStop(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("counters: the probe stops had not ended by the work deadline: %w", ctx.Err())
 	}
-	s := Settle{Bound: a.run.Settle, Now: a.clock.Now, Sleep: a.clock.Sleep, Source: countersSettleSource{a}, Census: a.driver.SettleCensus()}
+	if slices.Contains(a.run.Run.Checks, censusCheck) {
+		a.mu.Lock()
+		a.settleCensus = a.driver.SettleCensus()
+		a.mu.Unlock()
+	}
+	s := Settle{Bound: a.run.Settle, Now: a.clock.Now, Sleep: a.clock.Sleep, Source: countersSettleSource{a}, Census: a.settleCensus}
 	result := s.Run(ctx)
 	a.mu.Lock()
 	a.settle, a.cut = &result, a.clock.Now()
@@ -637,12 +669,12 @@ func (a *countersAttempt) beforeEndStop(ctx context.Context) error {
 	return nil
 }
 
-// countersSettleSource is the settle's source: the driver's fence, work and consumer-list reads,
-// the observer's taps and the driver's scrape.
+// countersSettleSource is the settle's source: the fence side A's settle recorded, the driver's
+// work and consumer-list reads, the observer's taps and the driver's scrape.
 type countersSettleSource struct{ a *countersAttempt }
 
-func (s countersSettleSource) StopGenerators(ctx context.Context) (SettleFence, error) {
-	return s.a.driver.StopGenerators(ctx)
+func (s countersSettleSource) Fence(ctx context.Context) (SettleFence, error) {
+	return s.a.driver.Fence(ctx)
 }
 
 func (s countersSettleSource) LiveWork(ctx context.Context) (SettleWork, error) {
@@ -694,7 +726,7 @@ func (s countersSettleSource) Scrape(ctx context.Context) (SettleScrape, error) 
 	a.lastScrape = metrics
 	a.mu.Unlock()
 	scrape := SettleScrape{StartedAt: started, CompletedAt: completed}
-	if a.driver.SettleCensus() == nil {
+	if a.settleCensus == nil {
 		return scrape, nil
 	}
 	for _, m := range metrics {
@@ -788,9 +820,8 @@ func (a *countersAttempt) keepNeverRelayed(nr *NeverRelayed) {
 }
 
 // plantEvidence reads plant_unrelayed_at_bind's record: its planted ids, its old holder and
-// replacement, each arm acknowledgement and the old holder's engaged report, and the sessions the
-// restart moved. The record keeps no time at which the harness had each acknowledgement, so each
-// arm's time is the zero time.
+// replacement, each arm acknowledgement with the time the harness had it, the old holder's engaged
+// report, and the sessions the restart moved.
 func plantEvidence(r EventRecord) NeverRelayedEvidence {
 	var ev NeverRelayedEvidence
 	decodeField(r.Fields, "planted", &ev.Planted)
@@ -798,13 +829,10 @@ func plantEvidence(r EventRecord) NeverRelayedEvidence {
 	decodeField(r.Fields, "new_instance_id", &ev.Replacement)
 	decodeField(r.Fields, "engaged", &ev.Engaged)
 	decodeField(r.Fields, "moved_sessions", &ev.RestartMoves)
-	var arms []json.RawMessage
+	var arms []plantArm
 	decodeField(r.Fields, "arms", &arms)
-	for _, raw := range arms {
-		var arm ArmAcknowledgement
-		if json.Unmarshal(raw, &arm.Ack) == nil {
-			ev.Arms = append(ev.Arms, arm)
-		}
+	for _, arm := range arms {
+		ev.Arms = append(ev.Arms, ArmAcknowledgement{Ack: arm.StartHoldAck, At: arm.AcknowledgedAt})
 	}
 	return ev
 }
@@ -935,10 +963,9 @@ func relayRecords(ctx context.Context, fin *FinalizationInput) ([]LocatedRecord,
 }
 
 // receiptsInput is the receipt comparison's input from ev, the taps and the driver's records, and
-// each of its inputs that is missing. The acknowledgement tap keeps no time it took each
-// acknowledgement at, which the open sets class receipts by, so its acknowledgements are left out
-// and the open sets are incomplete; so is every comparison the brackets need where no side A event
-// is read around.
+// each of its inputs that is missing: each session acknowledgement at the time the tap took it,
+// and the open sets incomplete where one has no time, as is every comparison the brackets need
+// where no side A event is read around.
 func (a *countersAttempt) receiptsInput(ev *CountersEvidence) (ReceiptsInput, []string) {
 	a.mu.Lock()
 	lifetimes, replies := a.lifetimes, a.replies
@@ -956,7 +983,15 @@ func (a *countersAttempt) receiptsInput(ev *CountersEvidence) (ReceiptsInput, []
 		in.Taps.Problems = append(in.Taps.Problems, p)
 		missing = append(missing, p)
 	}
-	problem("the acknowledgement tap keeps no time it took each acknowledgement at (ReceiptAck.At), so no receipt can be classed open or closed by it")
+	if ev.Acks != nil {
+		for _, s := range ev.Acks.SessionAcks {
+			if s.Taken.IsZero() {
+				problem(fmt.Sprintf("the acknowledgement on %s has no time the tap took it at", s.Subject))
+				continue
+			}
+			in.Acks = append(in.Acks, ReceiptAck{SessionAck: s, At: s.Taken})
+		}
+	}
 	if ev.AckErr != nil {
 		problem("the acknowledgement tap: " + ev.AckErr.Error())
 	}
@@ -1082,28 +1117,79 @@ func (e exposition) typeOf(sample string) string {
 	return "untyped"
 }
 
-// countersHarnessValues gathers each source's harness values for CompareSeries. The first source
-// to give a series of a program with its labels and window holds it; a later value of it is listed
-// as covered, not compared twice: the receipts count every session's replies and outcomes from the
-// transcripts, a lifecycle maker's sessions among them.
+// countersHarnessValues gathers each source's harness values for CompareSeries. Where two sources
+// give the value of one row, a series of a program with its labels and window (the receipts count
+// every session's replies and outcomes from the transcripts, a lifecycle maker's sessions among
+// them), both are compared: equal within the row's tolerance, the row compares the first and the
+// record lists both sources; otherwise the row has no value and names both. None is kept silently.
 type countersHarnessValues struct {
-	values  []HarnessValue
-	sources map[string]string
-	covered []map[string]string
+	values []HarnessValue
+	index  map[string]int
+	shared []countersSharedValue
+}
+
+// countersSharedValue is one row two sources or more gave the value of: each source with its
+// value, and whether they agree within the row's tolerance.
+type countersSharedValue struct {
+	Series  string     `json:"series"`
+	Window  string     `json:"window"`
+	Sources []string   `json:"sources"`
+	Values  []*float64 `json:"values"`
+	Agree   bool       `json:"agree"`
 }
 
 func (h *countersHarnessValues) add(source string, values ...HarnessValue) {
-	if h.sources == nil {
-		h.sources = map[string]string{}
+	if h.index == nil {
+		h.index = map[string]int{}
 	}
 	for _, v := range values {
-		if held, ok := h.sources[v.key()]; ok {
-			h.covered = append(h.covered, map[string]string{"series": seriesName(v.Series, v.Labels), "window": v.Window, "source": source, "held_by": held})
+		i, held := h.index[v.key()]
+		if !held {
+			h.index[v.key()] = len(h.values)
+			h.values = append(h.values, v)
+			h.shared = append(h.shared, countersSharedValue{Series: seriesName(v.Series, v.Labels), Window: v.Window, Sources: []string{source}, Values: []*float64{v.Value}})
 			continue
 		}
-		h.sources[v.key()] = source
-		h.values = append(h.values, v)
+		s := &h.shared[i]
+		s.Sources, s.Values = append(s.Sources, source), append(s.Values, v.Value)
+		s.Agree = valuesAgree(h.values[i], v) && (len(s.Values) == 2 || s.Agree)
+		if !s.Agree {
+			first := h.values[i]
+			h.values[i] = HarnessValue{Program: first.Program, InstanceID: first.InstanceID, Series: first.Series, Labels: first.Labels, Window: first.Window,
+				ProgramValue: first.ProgramValue, Reason: fmt.Sprintf("the sources of this row's harness value disagree: %s", s.text())}
+		}
 	}
+}
+
+// sharedRows is each row two sources or more gave the value of.
+func (h *countersHarnessValues) sharedRows() []countersSharedValue {
+	return slices.DeleteFunc(slices.Clone(h.shared), func(s countersSharedValue) bool { return len(s.Sources) < 2 })
+}
+
+// text names each source with its value.
+func (s countersSharedValue) text() string {
+	parts := make([]string, len(s.Sources))
+	for i, source := range s.Sources {
+		value := "no value"
+		if s.Values[i] != nil {
+			value = fmt.Sprint(*s.Values[i])
+		}
+		parts[i] = source + " gives " + value
+	}
+	return strings.Join(parts, ", ")
+}
+
+// valuesAgree is whether a and b, two harness values of one row, are equal within the row's
+// tolerance: a value class's rule holding one against the other, else equal values. A value that
+// is missing, or a range, agrees with nothing.
+func valuesAgree(a, b HarnessValue) bool {
+	if a.Value == nil || b.Value == nil {
+		return false
+	}
+	if row, ok := LookupComparatorRow(a.Program, a.Series, a.Labels, a.Window); ok && valueClass(row.Class) {
+		return JudgeSeries(SeriesEvidence{Class: row.Class, Program: a.Value, Harness: b.Value}).Verdict == RowPass
+	}
+	return *a.Value == *b.Value
 }
 
 // writeComparison writes comparison: the receipts, the binding, the never-relayed population, the
@@ -1170,6 +1256,11 @@ func (a *countersAttempt) writeComparison(ctx context.Context, fin *Finalization
 		harness.add(name, values...)
 	}
 	rec.Cardinality = cardinalityOf(run, ev)
+	if ev.Gauge != nil {
+		if err := NewBindingGaugeComparison(*ev.Gauge).Write(rec); err != nil {
+			return FinalizerResult{}, err
+		}
+	}
 
 	if ev.Final != nil {
 		rows, err := CompareSeries(ev.Served, ev.Records.BaselineServed, harness.values)
@@ -1178,7 +1269,7 @@ func (a *countersAttempt) writeComparison(ctx context.Context, fin *Finalization
 		}
 		rec.Series = nonNilSlice(rows)
 	}
-	record["covered_values"] = nonNilSlice(harness.covered)
+	record["shared_values"] = nonNilSlice(harness.sharedRows())
 	record["missing"] = nonNilSlice(missing)
 	ext, err := rec.Extension()
 	if err != nil {
@@ -1212,8 +1303,9 @@ func (a *countersAttempt) bindingEvidence(ev *CountersEvidence, in ReceiptsInput
 	return b
 }
 
-// probeRecord is comparison.probe: the pacer's record, each stop's in the order of their phases,
-// the evaluator's intervals and each probe generation's lines, by the attempt's writer.
+// probeRecord is comparison.probe (ProbeSection): the pacer's record, each stop's in the order of
+// their phases, the evaluator's intervals (ProbeIntervalsOf), nil where the run has none, and the
+// sends, receipts and overdue counts of each probe generation's lines (AddLines).
 func (a *countersAttempt) probeRecord(intervals *EvaluatorIntervals) (json.RawMessage, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1222,29 +1314,16 @@ func (a *countersAttempt) probeRecord(intervals *EvaluatorIntervals) (json.RawMe
 	}
 	stops := slices.Clone(a.stops)
 	slices.SortStableFunc(stops, func(x, y ProbeStopRecord) int { return x.PhaseStartedAt.Compare(y.PhaseStartedAt) })
-	lines := map[int][]ProbeLine{}
-	for generation, process := range a.probeProcesses {
-		if process.Lines != nil {
-			lines[generation] = process.Lines.All()
+	section := ProbeSection{Pacer: a.paced.Record(), Stops: nonNilSlice(stops), Paths: []ProbePath{}}
+	if intervals != nil {
+		section.Intervals = ProbeIntervalsOf(*intervals)
+	}
+	for _, generation := range slices.Sorted(maps.Keys(a.probeProcesses)) {
+		if lines := a.probeProcesses[generation].Lines; lines != nil {
+			section.AddLines(generation, lines.All())
 		}
 	}
-	return a.probeSection(a.paced.Record(), nonNilSlice(stops), intervals, lines)
-}
-
-// probeSectionWriter writes comparison.probe from the pacer's record, the stops, the evaluator's
-// intervals and each probe generation's lines. At the tip of this branch it is probe_control.go's
-// ProbeSection: Pacer and Stops, Intervals from ProbeIntervalsOf, and Paths from AddLines of each
-// generation's lines. This working copy holds neither call, so the registered observer writes the
-// pacer and the stops alone (pacerAndStopsSection), as this copy's comparison-v1 holds them.
-type probeSectionWriter func(pacer ProbePacerRecord, stops []ProbeStopRecord, intervals *EvaluatorIntervals, lines map[int][]ProbeLine) (json.RawMessage, error)
-
-// pacerAndStopsSection is comparison.probe as this working copy's comparison-v1 holds it: the
-// pacer's record and the stops.
-func pacerAndStopsSection(pacer ProbePacerRecord, stops []ProbeStopRecord, _ *EvaluatorIntervals, _ map[int][]ProbeLine) (json.RawMessage, error) {
-	return json.Marshal(struct {
-		Pacer ProbePacerRecord  `json:"pacer"`
-		Stops []ProbeStopRecord `json:"stops"`
-	}{pacer, stops})
+	return json.Marshal(section)
 }
 
 // restartEvidence is ConsumerRestartValues' input: the advisories the acknowledgement tap took,
@@ -1488,7 +1567,7 @@ func lifecycleFeedValues(events []EventRecord) []HarnessValue {
 // settled scrape; each phase's live sessions and offered values are its script's, as the driver
 // offered them. A run that reads no series counts has none.
 func cardinalityOf(run RunFile, ev *CountersEvidence) *Cardinality {
-	if !slices.Contains(run.Checks, "h-v-traffic") {
+	if !slices.Contains(run.Checks, trafficCheck) {
 		return nil
 	}
 	high := slices.IndexFunc(run.Phases, func(p RunPhase) bool { return p.Axes["live_sessions"] > 1 })

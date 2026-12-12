@@ -162,13 +162,15 @@ func ParseAckSubject(subject string) (AckSubject, error) {
 // AckObservation is one message the tap took on an acknowledgement subject, with its provenance:
 // Source is the capture file it was read from, or liveAckSource, Offset its frame's byte offset
 // there or its place from 0 in the live tap's record, and Server the server that sent it to the
-// tap where known (a capture's INFO server_name, the live tap's connected server). Subject and
-// Payload are the message's; AckSubject is what its subject says, and Kind what the server reads
-// its payload as, "" for a payload it reads as no acknowledgement.
+// tap where known (a capture's INFO server_name, the live tap's connected server). Taken is when
+// the live tap took it, on the tap's clock, the zero time for a capture's, which records none.
+// Subject and Payload are the message's; AckSubject is what its subject says, and Kind what the
+// server reads its payload as, "" for a payload it reads as no acknowledgement.
 type AckObservation struct {
 	Source  string
 	Offset  int64
 	Server  string
+	Taken   time.Time
 	Subject string
 	Payload []byte
 	Kind    AckKind
@@ -415,11 +417,13 @@ type AckTap struct {
 	record []tapMessage
 }
 
-// tapMessage is one message the acknowledgement tap took, an advisory or an acknowledgement.
+// tapMessage is one message the acknowledgement tap took, an advisory or an acknowledgement, and
+// when it took it.
 type tapMessage struct {
 	advisory bool
 	subject  string
 	payload  []byte
+	taken    time.Time
 }
 
 // StartAckTap subscribes conn, a harness connection allowed to subscribe to
@@ -433,7 +437,7 @@ func StartAckTap(conn *nats.Conn) (*AckTap, error) {
 	t := &AckTap{server: conn.ConnectedServerName()}
 	core, err := startLiveTap(liveAckSource, conn, "_ATAP", []string{ackSubjectPrefix + bus.Stream, consumerAdvisoryRoot}, func(root string, msg *nats.Msg, marker bool) {
 		if !marker {
-			t.record = append(t.record, tapMessage{advisory: root == consumerAdvisoryRoot, subject: msg.Subject, payload: msg.Data})
+			t.record = append(t.record, tapMessage{advisory: root == consumerAdvisoryRoot, subject: msg.Subject, payload: msg.Data, taken: time.Now()})
 		}
 	})
 	if err != nil {
@@ -470,6 +474,7 @@ func (t *AckTap) Observe() (AckTapObservation, error) {
 			problems = append(problems, err)
 			continue
 		}
+		ack.Taken = m.taken
 		acks = append(acks, ack)
 	}
 	obs, err := ObserveAcks(acks, advisories)

@@ -29,14 +29,6 @@ type countersExpectation struct {
 	mustPass bool
 }
 
-// pendingRefusals are the refusals of ValidateRunFile that name an interface a run file of side B
-// needs and this head lacks, each with what the run waits for. A run file refused for these alone
-// is checked in every other way, its run rules among them, and then skipped, naming each; any
-// other refusal fails it.
-var pendingRefusals = []struct{ refusal, waitsFor string }{
-	{`observer "counters" is not registered`, "side B's counters observer, registered through RegisterObserverImpl"},
-}
-
 // runFileRefusals is each refusal of ValidateRunFile's error.
 func runFileRefusals(err error) []string {
 	if err == nil {
@@ -330,19 +322,9 @@ func TestEveryCountersCheckHasItsRunFilesAndControls(t *testing.T) {
 				}
 			}
 
-			var waits []string
 			_, err = planJob(staged, testHarnessCommit, nil)
 			for _, refusal := range runFileRefusals(err) {
-				i := slices.IndexFunc(pendingRefusals, func(p struct{ refusal, waitsFor string }) bool { return strings.Contains(refusal, p.refusal) })
-				switch {
-				case i < 0:
-					t.Errorf("the run is refused: %s", refusal)
-				case !slices.Contains(waits, pendingRefusals[i].waitsFor):
-					waits = append(waits, pendingRefusals[i].waitsFor)
-				}
-			}
-			if len(waits) > 0 {
-				t.Skipf("checked; the render refuses it until it has %s", strings.Join(waits, "; and "))
+				t.Errorf("the run is refused: %s", refusal)
 			}
 		})
 	}

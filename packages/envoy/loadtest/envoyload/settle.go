@@ -1,7 +1,8 @@
 package envoyload
 
 // settle.go is H10's settle (COUNTERS.md, "Settle, then compare"; the state table "Settle", rows
-// S1 to S5). At the phase's end the settle records the fence and stops the generators (S1); it
+// S1 to S5). At the phase's end the settle reads the fence that the run's own settle recorded as it
+// stopped the generators (S1); it
 // keeps draining while live work before the fence remains, and intentionally absent work, a
 // silenced session's among it, does not hold it (S2); it compares at the first cut where the
 // needed consumer-list read is complete, the taps are flushed, no relevant event entered between
@@ -66,10 +67,11 @@ type SettleScrape struct {
 	Census      []CensusObservation `json:"census"`
 }
 
-// SettleSource is what the settle reads and stops.
+// SettleSource is what the settle reads.
 type SettleSource interface {
-	// StopGenerators records the fence and stops the workload's generators.
-	StopGenerators(context.Context) (SettleFence, error)
+	// Fence is the phase's fence, which the run's own settle recorded as it stopped the workload's
+	// generators; the settle stops nothing itself.
+	Fence(context.Context) (SettleFence, error)
 	// LiveWork is the outstanding work before the fence.
 	LiveWork(context.Context) (SettleWork, error)
 	// ConsumerList is the needed read of the consumer list, every page of it.
@@ -139,7 +141,7 @@ func (s *Settle) Run(ctx context.Context) SettleResult {
 	if missing := s.missingReads(); missing != "" {
 		return fail("a required read is missing: " + missing)
 	}
-	fence, err := s.Source.StopGenerators(ctx)
+	fence, err := s.Source.Fence(ctx)
 	if err != nil {
 		return fail("the fence: " + err.Error())
 	}
