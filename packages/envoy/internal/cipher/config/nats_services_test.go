@@ -146,6 +146,17 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	require.Empty(t, none)
 }
 
+func TestParseNATSServicesAdmitsEventStoreForAllProjects(t *testing.T) {
+	entry := "event-store/-/*=" + listenerAccount
+	services, err := ParseNATSServices(entry, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, services, 1)
+	require.Equal(t, "event-store", string(services[0].Kind))
+	require.True(t, services[0].AllProjects)
+	_, err = ParseNATSServices("event-store/-/-="+listenerAccount, noIssuers)
+	require.Error(t, err)
+}
+
 // An edge listener's entry names its machine id and, in place of a scope, the projects it serves,
 // comma separated: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>. The projects are read
 // sorted, each once, and no other kind's entry carries any.

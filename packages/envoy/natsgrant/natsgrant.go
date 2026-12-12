@@ -1038,6 +1038,31 @@ func OSSVFind() Permissions {
 	}
 }
 
+// EventStoreInbox keeps the writer's replies separate from other clients' inboxes.
+const EventStoreInbox = "_INBOX_event_store"
+
+// EventStoreDurable names the writer's only consumer.
+const EventStoreDurable = "event-store"
+
+// EventStore grants the writer its durable, the stream's stored-message get and its reply inbox.
+// The get reads every subject, and the consumer create accepts arbitrary filters and a delivery
+// subject: the server authorizes the request's subject, not its body (OSSVFindConsumers).
+// It holds no DIRECT.GET: Edge explains how a direct-get reply on nats-server 2.15.1 can reach the
+// JetStream API.
+func EventStore() Permissions {
+	return Permissions{
+		Publish: []string{
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + EventStoreDurable,
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + EventStoreDurable,
+			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + EventStoreDurable,
+			jsAck + bus.Stream + "." + EventStoreDurable + ".>",
+		},
+		Subscribe: []string{EventStoreInbox + ".>"},
+	}
+}
+
 // OSSVFindConsumers is the grant of the Job that creates or updates the OSS Verify find-index
 // runner's one durable of the notification stream (OSSVFindDurable), a BROKER_NATS_SERVICES entry
 // of kind ossv-find-consumers. Publish, in order: the durable's create

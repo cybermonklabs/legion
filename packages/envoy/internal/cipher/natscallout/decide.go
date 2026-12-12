@@ -230,6 +230,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.OSSVFind()
 	case config.NATSOSSVFindConsumers:
 		return natsgrant.OSSVFindConsumers()
+	case config.NATSEventStore:
+		return natsgrant.EventStore()
 	case config.NATSTopology:
 		return natsgrant.Topology()
 	case config.NATSProbe:
