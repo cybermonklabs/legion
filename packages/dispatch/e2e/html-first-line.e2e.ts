@@ -33,27 +33,29 @@ const SEED = "inline-html-split-in-a-list-item";
 /** Trees sent to the page in one call: a call stays small. */
 const CHUNK = 100;
 
-/** The bound, enforced here in the runner and never in the page, on each call that writes trees
- *  through the live editor, and on closing a page's context. Measured in Chromium at 33d76c4f, a
- *  call of `CHUNK` trees takes about 0.3 s and one tree written alone 36 to 125 ms, so a call still
- *  running after 30 s holds a writing that does not return. A chunk past it is written again one
- *  tree at a time in fresh pages; a tree past it alone is `{ stalled: STALL_S }`. */
+/** The bound, enforced here in the runner and never in the page, on each call into the live
+ *  editor and on closing a page's context. Measured in Chromium at 33d76c4f, a call writing
+ *  `CHUNK` trees takes about 0.3 s and one tree written alone 36 to 125 ms: 30 s is far above
+ *  both. A chunk past it is written again one tree a page, each as a chunk of one. A tree whose
+ *  writing passes it again is loaded alone (`setDocumentJSON`) in a fresh page: a load past it is
+ *  `{ stalled: STALL_S }`, and a load that returns fails the row, as the stall was not in the load. */
 const STALL_MS = 30_000;
 const STALL_S = STALL_MS / 1000;
 
-/** The bulk rows write every grid or comparison input through the live editor a chunk at a time:
- *  at the measured 0.3 s a chunk, about 107,000 comparison units take about 6 minutes. Each tree
- *  whose writing does not return adds about 75 s: `STALL_MS` for its chunk and again for itself,
- *  its chunk's other trees written alone, and two fresh pages. 30 minutes holds the measured run
- *  with more than a dozen such trees. */
-const BULK_TIMEOUT_MS = 1_800_000;
+/** The bulk rows write every grid or comparison input through the live editor a chunk at a time.
+ *  Measured: about 0.3 s a chunk, so about 107,000 comparison units take about 6 minutes.
+ *  Estimated, not measured: about 3 s to open and close a page. A chunk written again costs
+ *  `STALL_MS` and a page for each of its trees, about 5.5 minutes, and each of its trees whose
+ *  writing does not return costs about a minute more: `STALL_MS` for its writing, a second page
+ *  and `STALL_MS` for its load. 60 minutes holds the measured run with about seven such chunks. */
+const BULK_TIMEOUT_MS = 3_600_000;
 
 /** The production driver (`scripts/e2e/dispatch-html-first-line.sh`) reads the last of these a
  *  failed row carries: a failure with none is setup, not a negative control. */
 const PHASE = "html-first-line";
 
-/** The annotation that names, in each bulk row's result, every tree the live editor did not finish
- *  writing within `STALL_S`, by its index and name, under the bound it states. */
+/** The annotation that names, in each bulk row's result, every tree whose load by the live editor
+ *  did not return within `STALL_S`, by its index and name, under the bound it states. */
 const STALLED = "html-first-line-stalled";
 
 /** The editor's document and its writing, as the handle answers them. */
@@ -188,6 +190,24 @@ function writeThroughHandle(editor: Locator, trees: readonly DocumentJSON[]): Pr
   }, trees);
 }
 
+/** The live editor's load of `tree` alone, as `writeThroughHandle` loads it: `null` once
+ *  `setDocumentJSON` returns, or what it threw. Run after a writing of that tree did not return, it
+ *  tells whether the writing stalled in its load. */
+function loadThroughHandle(editor: Locator, tree: DocumentJSON): Promise<{ error: string } | null> {
+  return editor.evaluate((dom, doc) => {
+    const handle = window.__dispatchEditorHandles?.get(dom);
+    if (handle === undefined || handle.view.dom !== dom) {
+      throw new Error("the page's editor has no handle that draws it");
+    }
+    try {
+      handle.setDocumentJSON(doc);
+      return null;
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }, tree);
+}
+
 /** `work`'s value, or `undefined` once `STALL_MS` passes first. The runner times it, so a page
  *  whose main thread does not return cannot hold the timer. Work that loses runs on: a call into
  *  a page rejects once that page's context closes, and that rejection is caught here, so it is
@@ -216,11 +236,13 @@ async function closeSession(session: OfflineSession, writing: string): Promise<v
 
 /** Every tree's writing, written offline a chunk at a time, in sessions (`offlineSpec`) of one
  *  seeded spec. A chunk the live editor does not finish within `STALL_MS` closes its session, and
- *  fresh sessions write its trees one at a time under the same bound: a tree it does not finish
- *  alone is `{ stalled: STALL_S }`, is never written again, and closes its session too. Each
- *  session closes within the bound and leaves the stored spec as it found it, or the collection
- *  fails. `label` names the tree at an index; the log and the `STALLED` annotation name each
- *  stalled tree by both. */
+ *  each of its trees is written again as a chunk of one in a session of its own, under the same
+ *  bound, its writing kept as the call answers it. A tree whose writing does not return again is
+ *  loaded alone (`setDocumentJSON`) in a fresh session: a load that does not return is
+ *  `{ stalled: STALL_S }` and is never written again; a load that returns fails the collection,
+ *  as the stall was not in the load. Each session closes within the bound and leaves the stored
+ *  spec as it found it, or the collection fails. `label` names the tree at an index; the log and
+ *  the `STALLED` annotation name each stalled tree by both. */
 async function offlineWritings(
   browser: Browser,
   trees: readonly DocumentJSON[],
@@ -232,11 +254,17 @@ async function offlineWritings(
     spec: fixture(SEED).markdown,
     title: "Offline writings",
   });
-  let session = await offlineSpec(browser, issue);
-  /** Closes the session that was writing `writing` and opens a fresh one in its place. */
-  const replace = async (writing: string) => {
-    await closeSession(session, writing);
-    session = await offlineSpec(browser, issue);
+  let session: OfflineSession | undefined;
+  /** The open session, or a fresh one. */
+  const current = async (): Promise<OfflineSession> => {
+    session ??= await offlineSpec(browser, issue);
+    return session;
+  };
+  /** Closes the session that was writing `writing`, if one is open: the next call opens another. */
+  const retire = async (writing: string) => {
+    const closing = session;
+    session = undefined;
+    if (closing !== undefined) await closeSession(closing, writing);
   };
   const writings: Rendering[] = [];
   const stalled: string[] = [];
@@ -244,44 +272,55 @@ async function offlineWritings(
   try {
     for (let at = 0; at < trees.length; at += CHUNK) {
       const chunk = trees.slice(at, at + CHUNK);
-      const written = await settlesInTime(writeThroughHandle(session.editor, chunk));
+      const written = await settlesInTime(writeThroughHandle((await current()).editor, chunk));
       if (written !== undefined) {
         writings.push(...written.value);
         continue;
       }
       const last = at + chunk.length - 1;
       const span = `trees ${at} (${label(at)}) to ${last} (${label(last)})`;
-      console.log(`${STALLED}: ${span} not written within ${STALL_S} s; written again one a call`);
-      await replace(span);
+      console.log(
+        `${STALLED}: ${span} not written within ${STALL_S} s; each written again in a page of its own`
+      );
+      await retire(span);
       for (const [offset, tree] of chunk.entries()) {
-        const alone = await settlesInTime(writeThroughHandle(session.editor, [tree]));
-        if (alone !== undefined) {
-          writings.push(...alone.value);
-          continue;
-        }
         const index = at + offset;
         const named = `tree ${index} (${label(index)})`;
-        const unobserved = `${named}: the live editor did not finish writing it within ${STALL_S} s; its live writing is unobserved`;
+        const alone = await settlesInTime(writeThroughHandle((await current()).editor, [tree]));
+        if (alone !== undefined) {
+          writings.push(...alone.value);
+          await retire(named);
+          continue;
+        }
+        await retire(named);
+        const loaded = await settlesInTime(loadThroughHandle((await current()).editor, tree));
+        if (loaded !== undefined) {
+          const answer = loaded.value === null ? "" : ` with ${JSON.stringify(loaded.value.error)}`;
+          throw new Error(
+            `${named}: the live editor's writing did not return within ${STALL_S} s, but its load alone returned${answer}, so the stall is not a load and is not excused`
+          );
+        }
+        const unobserved = `${named}: the live editor's load did not return within ${STALL_S} s`;
         console.log(`${STALLED}: ${unobserved}`);
         stalled.push(unobserved);
         writings.push({ stalled: STALL_S });
-        await replace(named);
+        await retire(named);
       }
     }
   } catch (error) {
     // The loop's own error is the row's: the session is closed, within the bound, and not judged.
-    await settlesInTime(session.context.close());
+    if (session !== undefined) await settlesInTime(session.context.close());
     throw error;
   } finally {
     test.info().annotations.push({
       type: STALLED,
       description: [
-        `${stalled.length} of ${trees.length} trees not written within ${STALL_S} s`,
+        `${stalled.length} of ${trees.length} trees: the live editor's load did not return within ${STALL_S} s`,
         ...stalled,
       ].join("\n"),
     });
   }
-  await closeSession(session, `the last of ${trees.length} trees`);
+  await retire(`the last of ${trees.length} trees`);
   expect(writings, "a writing for every tree").toHaveLength(trees.length);
   return writings;
 }
@@ -413,7 +452,7 @@ test.describe(() => {
     );
     soft(
       [...stalled].map((index) => collection.grid[index].name),
-      `the grid inputs the live editor did not finish writing within ${STALL_S} s`
+      `grid inputs: the live editor's load did not return within ${STALL_S} s`
     ).toEqual([]);
     for (const [index, { name, live, record }] of collection.grid.entries()) {
       if (stalled.has(index)) continue;

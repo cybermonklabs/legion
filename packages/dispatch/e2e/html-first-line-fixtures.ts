@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 /** A live writing: the Markdown, the error the writer threw, or, in the Chromium rows only,
- *  `stalled`: the live editor did not finish writing the tree within that many seconds, so its
+ *  `stalled`: the live editor's load of the tree did not return within that many seconds, so its
  *  live writing is unobserved. A stalled tree has no writing and nothing reads one. */
 export type Rendering = { markdown: string } | { error: string } | { stalled: number };
 export type Reading = { tree: DocumentJSON } | { error: string };
