@@ -274,11 +274,11 @@ fi
 # first; the server's bound is the one wait of theirs no page clock moves, so they wait it out.
 # Their page must answer before that bound ends the Define, two real-time events no order of
 # events can fix, so the bound is at least five times the slowest real time from the first press
-# to the answer those rows took: 5,979 ms, (h) in a Legion pod under load. Each row reports its own
-# as the annotation define-answer-after-real-ms, and a CI run's slowest sets the margin from then
-# on. No other row's Define comes near the bound: the stand-in answers every Define at once unless
-# a row holds it. A caller that set the variable itself keeps its own value, as it does for the
-# settle delay below.
+# to the answer of rows (e) and (h): 5,979 ms, (h) in a Legion pod under load. Every row reports
+# its own as the annotation define-answer-after-real-ms, and the slowest of rows (e) and (h) in a
+# CI run sets the margin from then on. No other row's Define comes near the bound: the stand-in
+# answers every Define at once unless a row holds it. A caller that set the variable itself keeps
+# its own value, as it does for the settle delay below.
 model_env=()
 if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
   mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
