@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The image Dispatch's helper containers that call AWS run besides Dispatch's own, the AWS CLI, by
-// digest, as postgresImage, the client the nightly dump runs, is.
 const (
 	awsCliImage = "public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
 	// defaultWebDist is the web app folder the asset copy reads when webDist is unset: the one the

@@ -13,9 +13,9 @@ const runningTaskAlarmMinutes = 3
 
 // noRunningTaskAlarm alarms on a service's AWS/ECS CPUUtilization sample count. FILL converts
 // missing minutes into zeros for the expression; missing expression data also counts as breaching.
-func noRunningTaskAlarm(name, description string, cluster, service pulumi.StringOutput) *cloudwatch.MetricAlarmArgs {
+func noRunningTaskAlarm(name string, description pulumi.StringPtrInput, cluster, service pulumi.StringOutput) *cloudwatch.MetricAlarmArgs {
 	return &cloudwatch.MetricAlarmArgs{
-		Name: pulumi.String(name), AlarmDescription: pulumi.String(description),
+		Name: pulumi.String(name), AlarmDescription: description,
 		MetricQueries: cloudwatch.MetricAlarmMetricQueryArray{
 			cloudwatch.MetricAlarmMetricQueryArgs{Id: pulumi.String("e1"), Expression: pulumi.String("FILL(m1, 0)"), ReturnData: pulumi.Bool(true)},
 			cloudwatch.MetricAlarmMetricQueryArgs{Id: pulumi.String("m1"), ReturnData: pulumi.Bool(false),

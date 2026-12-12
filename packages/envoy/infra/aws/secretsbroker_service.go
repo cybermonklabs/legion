@@ -174,7 +174,7 @@ func (b *brokerBuild) build() error {
 		b.alarmTopic = b.args.AlarmTopicArn.ToStringOutput()
 	} else if b.alarmTopic, err = newAlarmTopic(b.ctx, alarmTopicSettings{
 		name: b.s.name, encryption: b.args.AlarmTopicEncryption, tags: b.tags(""), ids: b.ids,
-		protect: b.s.protect, retain: !b.s.disposable, deletionWindow: keyDeletionWindow(b.s.disposable),
+		protect: b.s.protect, disposable: b.s.disposable,
 	}, b.child); err != nil {
 		return err
 	}
@@ -574,9 +574,9 @@ func (b *brokerBuild) newAlarms() error {
 	}, true); err != nil {
 		return err
 	}
-	if args := b.args; args.Tailnet != nil && (args.RunningTaskAlarm == nil || *args.RunningTaskAlarm) {
+	if b.args.Tailnet != nil && s.runningTaskAlarm {
 		if err := b.alarmOn(s.logical("no-running-task"), "", noRunningTaskAlarm(s.physical("no-running-task"),
-			runningTaskAlarmDescription("The "+s.name+" broker's service", logGroup, false), b.cluster, b.service.Name), true); err != nil {
+			pulumi.String(runningTaskAlarmDescription("The "+s.name+" broker's service", logGroup, false)), b.cluster, b.service.Name), true); err != nil {
 			return err
 		}
 	}

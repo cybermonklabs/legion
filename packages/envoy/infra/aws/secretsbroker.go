@@ -246,6 +246,7 @@ type brokerSettings struct {
 	taskGroupDescription, dbGroupDescription         string
 	scheduleBoundaryDescription                      string
 	storageAwsManagedKey                             bool
+	runningTaskAlarm                                 bool
 	publicURL, hostname                              string
 	rulePriority                                     int
 	maxCapacity                                      float64
@@ -468,6 +469,7 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		protect:              args.DeletionProtection == nil || *args.DeletionProtection,
 		scheduleBoundary:     args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:           args.Disposable,
+		runningTaskAlarm:     args.RunningTaskAlarm == nil || *args.RunningTaskAlarm,
 		retain:               args.RetainRolesOnDelete,
 		accessTag:            SecretsBrokerAccessTagArgs{Key: "AgentSecretsAccess", Value: "manage"},
 	}

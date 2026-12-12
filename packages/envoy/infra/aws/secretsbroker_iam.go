@@ -146,8 +146,7 @@ func denyCondition(patterns []string) core.Object {
 func everyone() core.Object { return core.Object{{Key: "AWS", Value: "*"}} }
 
 // keyPolicy is a key's policy: the administrators hold kms:*, then grants, then the metadata reads,
-// then a Deny of every use and change to everyone who is neither an administrator nor a grantee,
-// further narrowed by the conditions denyExcept adds to it.
+// then a Deny of every use and change to everyone who is neither an administrator nor a grantee.
 func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees []string) string {
 	return keyPolicy(id, policyID, grants, grantees, b.args.MetadataReaders, b.s.metadataSid)
 }

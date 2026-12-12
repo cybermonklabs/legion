@@ -25,11 +25,10 @@ func checkAlarmTopicEncryption(encryption string, topicArnGiven bool) error {
 // from: the component's name and tags, its alarmTopicEncryption, and for the key the IDs its policy
 // names (the account, the region and the administrators) and how the component keeps its keys.
 type alarmTopicSettings struct {
-	name, encryption string
-	tags             pulumi.StringMap
-	ids              pulumi.AnyOutput // brokerIDs
-	protect, retain  bool
-	deletionWindow   int
+	name, encryption    string
+	tags                pulumi.StringMap
+	ids                 pulumi.AnyOutput // brokerIDs
+	protect, disposable bool
 }
 
 // newAlarmTopic registers <name>-alarms, an SNS topic with no subscription for a component's
@@ -42,13 +41,13 @@ func newAlarmTopic(ctx *pulumi.Context, t alarmTopicSettings, child []pulumi.Res
 	if t.encryption != "none" {
 		key, err := kms.NewKey(ctx, t.name+"-alarms-key", &kms.KeyArgs{
 			Description:          pulumi.String("The alarm topic " + t.name + "-alarms: CloudWatch alarms of this account publish under it"),
-			DeletionWindowInDays: pulumi.Int(t.deletionWindow),
+			DeletionWindowInDays: pulumi.Int(keyDeletionWindow(t.disposable)),
 			EnableKeyRotation:    pulumi.Bool(true),
 			Policy: t.ids.ApplyT(func(id any) string {
 				return alarmTopicKeyPolicy(id.(brokerIDs), t.name+"-alarms-key-policy")
 			}).(pulumi.StringOutput),
 			Tags: t.tags,
-		}, withOpts(child, pulumi.Protect(t.protect), pulumi.RetainOnDelete(t.retain))...)
+		}, withOpts(child, pulumi.Protect(t.protect), pulumi.RetainOnDelete(!t.disposable))...)
 		if err != nil {
 			return pulumi.StringOutput{}, err
 		}

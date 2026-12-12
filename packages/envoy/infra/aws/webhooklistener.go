@@ -415,8 +415,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		alarmTopic = args.AlarmTopicArn.ToStringOutput()
 	} else {
 		// The listener protects and retains its topic's key.
-		topic := alarmTopicSettings{name: name, encryption: args.AlarmTopicEncryption, tags: tags, protect: true, retain: true,
-			deletionWindow: keyDeletionWindow(false)}
+		topic := alarmTopicSettings{name: name, encryption: args.AlarmTopicEncryption, tags: tags, protect: true}
 		if topic.encryption != "none" {
 			topic.ids = callerIDs(awssdk.GetCallerIdentityOutput(ctx, awssdk.GetCallerIdentityOutputArgs{}, invoke), region, args.Administrators)
 		}

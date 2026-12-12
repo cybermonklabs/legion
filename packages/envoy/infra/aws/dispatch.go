@@ -274,6 +274,7 @@ type dispatchSettings struct {
 	databaseClientImage                    string // the bootstrap's and the restore's PostgreSQL client
 	protect, scheduleBoundary, disposable  bool
 	startService                           bool
+	runningTaskAlarm                       bool
 	scheduleBoundaryDescription            string
 	taskGroupDescription                   string
 	minCapacity, maxCapacity               float64
@@ -437,6 +438,7 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:            args.Disposable,
 		startService:          args.StartService == nil || *args.StartService,
+		runningTaskAlarm:      args.RunningTaskAlarm == nil || *args.RunningTaskAlarm,
 		taskGroupDescription:  cmp.Or(args.TaskSecurityGroupDescription, "The Fargate tasks of Dispatch "+args.NamePrefix+name),
 		scheduleBoundaryDescription: cmp.Or(args.BackupScheduleBoundaryDescription,
 			"The boundary of the role that starts Dispatch's nightly backup: it may run the backup task and pass its two roles, and nothing else."),
