@@ -90,7 +90,6 @@ var placeholderValues = map[string]string{
 	"workspace":        absentRoot + "/workspace",
 	"op":               "self-test",
 	"repairer":         "d1",
-	"testPostgres":     absentRoot + "/testpg",
 	"remote":           "origin",
 	"remoteURL":        "https://example.invalid/acme/widgets.git",
 	"probe":            absentRoot + "/probe",
@@ -98,7 +97,7 @@ var placeholderValues = map[string]string{
 }
 
 // absolutePrefixes are the machine paths a row names literally, each moved under absentRoot.
-var absolutePrefixes = []string{"/var/run/legion", "/opt/legion", "/opt/omp", "/etc/legion-config", "/legion"}
+var absolutePrefixes = []string{"/var/run/legion", "/opt/legion", "/opt/omp", "/etc/legion-config", "/legion", "/tmp/testpg"}
 
 // singleDashLong is a single-dash flag of two or more letters, which Go's flag package read and
 // pflag reads as a cluster of one-letter flags.
