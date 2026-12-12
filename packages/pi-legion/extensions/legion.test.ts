@@ -87,8 +87,8 @@ import {
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled, until } from "@legion/test-fixtures/wait";
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { logger } from "@oh-my-pi/pi-utils";
-import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";

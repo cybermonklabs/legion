@@ -1,6 +1,8 @@
 import { expect } from "bun:test";
 import { timeLeft } from "@legion/test-fixtures/wait";
-import { connect, type KV } from "nats";
+import { jetstream } from "@nats-io/jetstream";
+import { type KV, Kvm } from "@nats-io/kv";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import { deliverSubject } from "../src/consumer-delivery";
 import { STORED_WHILE_AWAY_SUFFIX } from "../src/delivery-ledger";
@@ -125,12 +127,12 @@ export async function runFreezeScenario(host: FreezeScenarioHost): Promise<void>
     timeout: timeLeft(),
   });
   try {
-    const sessions = await observer
-      // Each JetStream request may take the time left before the row's deadline as read here, at
-      // least what is left when any later request is made: nats.js's 5 s default could fail the
-      // row on a loaded host on the bind's account check below or a read of the session entry.
-      .jetstream({ timeout: timeLeft() })
-      .views.kv("envoy_sessions", { bindOnly: true });
+    // Each JetStream request may take the time left before the row's deadline as read here, at
+    // least what is left when any later request is made: nats.js's 5 s default could fail the row
+    // on a loaded host on the bind's account check below or a read of the session entry.
+    const sessions = await new Kvm(jetstream(observer, { timeout: timeLeft() })).open(
+      "envoy_sessions"
+    );
     let firstEpoch: string | undefined;
     await waitFor(
       async () => {

@@ -15,7 +15,8 @@ import {
   TradeRetryingError,
 } from "@legion/cipher-client/token-errors";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import type { Status } from "nats";
+import type { Status } from "@nats-io/nats-core";
+import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import { brokerCredential } from "../broker-credential";
 import {
   type BrokerNatsCredential,
@@ -29,6 +30,11 @@ import {
 import { natsBrokerStandIns } from "./broker-stand-ins";
 
 const { podEnvironment, stubBroker } = natsBrokerStandIns("nats-credential-keeper");
+
+/** The server's refusals of the credential a CONNECT presented, in nats-server's words: an
+ *  authorization violation, and a user whose authentication expired. */
+const VIOLATION = "Authorization Violation";
+const EXPIRED = "User Authentication Expired";
 
 /** A connection as the keeper sees it: each reconnect is a new CONNECT, which asks the
  *  credential's authenticator again, as nats.js does, and its status is what a row pushes, read
@@ -70,9 +76,14 @@ function fakeConnection(onConnect: () => void) {
     reconnects,
     readerStopped: () => readerStopped,
     drained: () => queued.length === 0 && (waiting || readerStopped),
-    /** Pushes `type` with `data` onto the status the keeper reads. */
-    push: (type: string, data = "") => {
-      queued.push({ type, data } as Status);
+    /** Pushes a status of `type` onto the status the keeper reads; an `error` carries the error
+     *  nats.js makes of the server's `-ERR` `text` (protocol.js `toError`). */
+    push: (type: Status["type"], text = "") => {
+      queued.push(
+        (type === "error"
+          ? { type, error: ProtocolHandler.toError(text) }
+          : { type, server: "fake" }) as Status
+      );
       wake?.();
     },
     connection: {
@@ -120,8 +131,8 @@ function askedOf(credential: BrokerNatsCredential): {
         asked.push(Date.now());
         return credential.renew(signal, waitForReady);
       },
-      refused: (code) => {
-        const refusal = credential.refused(code);
+      refused: (error) => {
+        const refusal = credential.refused(error);
         if (refusal?.dropped === true) dropped.push(Date.now());
         return refusal;
       },
@@ -508,17 +519,17 @@ describe("keepNatsCredential with a refused live token", () => {
     const warnings: string[] = [];
     const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
     try {
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(warnings).toEqual([
-        "the NATS server refused the connection's live broker token (AUTHORIZATION_VIOLATION): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
+        "the NATS server refused the connection's live broker token (Authorization Violation): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
       ]);
       // One refusal can be the auth service's own outage: nothing is dropped, and nothing renewed.
       jest.advanceTimersByTime(1);
       expect(dropped).toEqual([]);
       expect(asked).toEqual([]);
 
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(dropped.length).toBe(1);
       jest.advanceTimersByTime(1);
@@ -540,8 +551,8 @@ describe("keepNatsCredential with a refused live token", () => {
       // Refused again before the connection is back: the new token does not cure an auth service
       // that is away, and this session was dropped for this outage, so nothing more is dropped,
       // and no renewal is asked for.
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       expect(dropped.length).toBe(1);
@@ -549,8 +560,8 @@ describe("keepNatsCredential with a refused live token", () => {
 
       // Back, and then refused twice: a new outage, warned of and cured as the first was.
       fake.push("reconnect");
-      fake.push("error", "AUTHENTICATION_EXPIRED");
-      fake.push("error", "AUTHENTICATION_EXPIRED");
+      fake.push("error", EXPIRED);
+      fake.push("error", EXPIRED);
       await readerAtRest(fake);
       expect(dropped.length).toBe(2);
       jest.advanceTimersByTime(1);
@@ -558,7 +569,7 @@ describe("keepNatsCredential with a refused live token", () => {
         state: () => `${broker.state.trades} trades`,
       });
       expect(warnings.length).toBe(2);
-      expect(warnings[1]).toContain("(AUTHENTICATION_EXPIRED)");
+      expect(warnings[1]).toContain("(User Authentication Expired)");
     } finally {
       stop();
     }
@@ -589,8 +600,8 @@ describe("keepNatsCredential with a refused live token", () => {
     const warnings: string[] = [];
     const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
     try {
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       await turn();
@@ -601,13 +612,13 @@ describe("keepNatsCredential with a refused live token", () => {
       );
       // 30 minutes on, the outage lasting, the warning is said again, of what it does now.
       jest.advanceTimersByTime(30 * 60_000);
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(drops.length).toBe(1);
       expect(warnings).toHaveLength(2);
       expect(warnings[1]).toBe(
-        "the NATS server refused the connection's live broker token (AUTHORIZATION_VIOLATION): the auth service is away, or the token was revoked; the connection keeps redialling, and this session's token was dropped and another traded once already, so none is dropped again until the connection is back"
+        "the NATS server refused the connection's live broker token (Authorization Violation): the auth service is away, or the token was revoked; the connection keeps redialling, and this session's token was dropped and another traded once already, so none is dropped again until the connection is back"
       );
     } finally {
       stop();
@@ -638,31 +649,32 @@ describe("keepNatsCredential with a refused live token", () => {
     const warnings: string[] = [];
     const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
     try {
-      // Not a refusal of the credential: a subscribe the server denied, an error with no code. Each
-      // condition is set once the reader has taken the statuses before it.
-      fake.push("error", "PERMISSIONS_VIOLATION");
-      fake.push("error", "PERMISSIONS_VIOLATION");
+      // Not a refusal of the credential: a subscribe the server denied, an `-ERR` that names no
+      // refusal, a disconnect. Each condition is set once the reader has taken the statuses before
+      // it.
+      fake.push("error", 'Permissions Violation for Subscription to "notifications.agent.x"');
+      fake.push("error", 'Permissions Violation for Subscription to "notifications.agent.x"');
       fake.push("error", "");
-      fake.push("disconnect", "AUTHORIZATION_VIOLATION");
+      fake.push("disconnect");
       await readerAtRest(fake);
       // The connection is about to present the token in hand, not the one refused.
       moving = true;
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       // A token that lapsed is the renewal's to replace.
       moving = false;
       expiresAt = Date.now() - 1;
-      fake.push("error", "AUTHENTICATION_EXPIRED");
-      fake.push("error", "AUTHENTICATION_EXPIRED");
+      fake.push("error", EXPIRED);
+      fake.push("error", EXPIRED);
       await readerAtRest(fake);
       expect(drops).toEqual([]);
       expect(warnings).toEqual([]);
       // The control: the same two refusals of a live token in hand drop it, and the renewal the
       // drop asks for runs.
       expiresAt = Date.now() + 600_000;
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(drops.length).toBe(1);
       jest.advanceTimersByTime(1);
@@ -706,15 +718,15 @@ describe("keepNatsCredential with a refused live token", () => {
     const fake = fakeConnection(() => {});
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       expect(state.renewals).toBe(1);
       // Back, and refused twice again while that renewal is still in flight.
       fake.push("reconnect");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(state.drops).toBe(2);
       jest.advanceTimersByTime(1);
@@ -739,8 +751,8 @@ describe("keepNatsCredential with a refused live token", () => {
     const fake = fakeConnection(() => {});
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       expect(state.renewals).toBe(1);
@@ -766,8 +778,8 @@ describe("keepNatsCredential with a refused live token", () => {
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
       broker.state.down = true;
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       await turnsUntil("traded after the drop", () => broker.state.trades > 1);
@@ -793,8 +805,8 @@ describe("keepNatsCredential with a refused live token", () => {
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
       // Session A's token is revoked: dropped at its second refusal, with no reconnect after.
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(dropped.length).toBe(1);
       jest.advanceTimersByTime(1);
@@ -804,11 +816,11 @@ describe("keepNatsCredential with a refused live token", () => {
       await credential.renew(undefined, true);
       expect(broker.state.minted.at(-1)?.session).toBe("ses_b");
       credential.authenticator("nonce-b");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       // B's first refusal is not B's second, whatever A's count was.
       expect(dropped.length).toBe(1);
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(dropped.length).toBe(2);
       jest.advanceTimersByTime(1);
@@ -825,17 +837,17 @@ describe("keepNatsCredential with a refused live token", () => {
     const fake = fakeConnection(() => {});
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       // A renewal lands another token, which the server refuses once.
       void credential.renew();
       land();
       await turn();
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(state.drops).toBe(0);
       // The control: that token's own second refusal drops it.
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(state.drops).toBe(1);
     } finally {
@@ -858,7 +870,7 @@ describe("keepNatsCredential with a refused live token", () => {
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
       for (let refusal = 0; refusal < 20; refusal += 1) {
-        fake.push("error", "AUTHORIZATION_VIOLATION");
+        fake.push("error", VIOLATION);
         await readerAtRest(fake);
         // The renewal a drop asks for runs at once on the keeper's timer, and its trade lands.
         jest.advanceTimersByTime(1);
@@ -874,8 +886,8 @@ describe("keepNatsCredential with a refused live token", () => {
       // (`brokerRedialDelays`).
       expect(credential.admissions().count).toBe(0);
       fake.push("reconnect");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
-      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(credential.admissions().count).toBe(1);
       expect(dropped.length).toBe(2);
@@ -984,7 +996,7 @@ describe("a broker credential's own count of refusals", () => {
     const broker = stubBroker(600);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_count");
     await credential.ready();
-    const refused = () => credential.refused("AUTHORIZATION_VIOLATION");
+    const refused = () => credential.refused(ProtocolHandler.toError(VIOLATION));
     expect(refused()).toEqual({ droppedBefore: false, dropped: false });
     expect(refused()).toEqual({ droppedBefore: false, dropped: true });
     // The trade the drop asks for lands the next token, which the hub refuses as it did the first:

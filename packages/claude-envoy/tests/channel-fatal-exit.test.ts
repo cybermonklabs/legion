@@ -6,7 +6,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, realpathSync } from "node:fs"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -17,7 +17,13 @@ import { ROW_GUARD_MS } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const require = createRequire(import.meta.url)
-const NATS_PROTOCOL = require.resolve("nats/lib/nats-base-client/protocol.js")
+/** nats.js's core, whose protocol source arms a dial's handshake timer. */
+const NATS_CORE = dirname(realpathSync(require.resolve("@nats-io/nats-core/package.json")))
+/** Where nats.js arms a dial's handshake timer, as a stack frame names it (`file:line:`): the line
+ *  of protocol.js `dial` that sets `raceTimer`. nats.js arms a timer of the same delay for the
+ *  lookup of a server's name (`_doDial`) and clears it once the lookup answers, which the hold
+ *  below leaves alone, so it reads no lookup as the dial's end. */
+const NATS_HANDSHAKE_TIMER = await natsHandshakeTimer()
 /** The plugins' NATS dial (`connectNats`), by the path a stack frame names it with. */
 const NATS_CONNECTION = realpathSync(require.resolve("@legion/envoy-client/nats-connection"))
 const DIAL_TIMEOUT_MS = await natsDialTimeoutMs()
@@ -126,6 +132,14 @@ function muteHub(): { url: string; connections(): number } {
   return { url: `nats://${host}:${server.port}`, connections: () => connections }
 }
 
+async function natsHandshakeTimer(): Promise<string> {
+  const protocol = join(NATS_CORE, "lib/esm/protocol.js")
+  const lines = (await readFile(protocol, "utf8")).split("\n")
+  const at = lines.findIndex((line) => line.includes("this.raceTimer = timeout("))
+  if (at === -1) throw new Error(`could not find nats's handshake timer in ${protocol}`)
+  return `${protocol}:${at + 1}:`
+}
+
 async function natsDialTimeoutMs(): Promise<number> {
   const options = natsConnectionOptions({
     servers: [],
@@ -133,16 +147,16 @@ async function natsDialTimeoutMs(): Promise<number> {
     credential: { kind: "none" },
   })
   if (options.timeout !== undefined) return options.timeout
-  const source = await readFile(NATS_PROTOCOL, "utf8")
-  const defaultTimeout = /this\.options\.timeout \|\| (\d+)/.exec(source)?.[1]
-  if (defaultTimeout === undefined)
-    throw new Error(`could not read nats's dial timeout in ${NATS_PROTOCOL}`)
-  return Number(defaultTimeout)
+  const defaults = join(NATS_CORE, "lib/esm/options.js")
+  const source = await readFile(defaults, "utf8")
+  const seconds = /DEFAULT_CONNECT_TIMEOUT = (\d+) \* 1000/.exec(source)?.[1]
+  if (seconds === undefined) throw new Error(`could not read nats's dial timeout in ${defaults}`)
+  return Number(seconds) * 1000
 }
 
 /**
  * A preloaded child module that holds the dial's timeout: a timer whose delay is the dial timeout
- * (`DIAL_TIMEOUT_MS`) and whose caller is nats's protocol source (nats.js's own dial timer) or the
+ * (`DIAL_TIMEOUT_MS`) and whose caller is nats.js's handshake timer (`NATS_HANDSHAKE_TIMER`) or the
  * plugins' dial (`connectNats`'s bound around the whole dial, in `NATS_CONNECTION`) is never put on
  * the clock: it is held, so the server's first dial waits on its hub for as long as the process
  * runs, and a stop asked for at any moment after the dial began comes while that dial waits. A
@@ -159,7 +173,7 @@ async function dialHoldPreload(): Promise<{ readonly preload: string; readonly r
     [
       'import { writeFileSync } from "node:fs"',
       `const timeout = ${DIAL_TIMEOUT_MS}`,
-      `const sources = ${JSON.stringify([NATS_PROTOCOL, NATS_CONNECTION])}`,
+      `const sources = ${JSON.stringify([NATS_HANDSHAKE_TIMER, NATS_CONNECTION])}`,
       `const record = ${JSON.stringify(record)}`,
       "const set = globalThis.setTimeout",
       "const clear = globalThis.clearTimeout",

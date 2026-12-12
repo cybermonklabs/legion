@@ -31,7 +31,7 @@ import {
 import { scrub } from "@legion/contracts/held-secrets";
 // Types alone: `envoySettings` imports this module, and every bundle of it — the `dispatch`
 // command's, each hook's — would otherwise carry nats.js whole.
-import type { Auth, ErrorCode, Events, NatsConnection, Status } from "nats";
+import type { Auth, NatsConnection, Status } from "@nats-io/nats-core";
 import {
   type BrokerSessionName,
   brokerTokenFor,
@@ -40,7 +40,7 @@ import {
   type TradedToken,
 } from "./broker-credential";
 import type { NatsSeed } from "./envoy-settings";
-import { LoggableError, natsFailureReason } from "./errors";
+import { LoggableError, type NatsRefusal, natsFailureReason, natsRefusal } from "./errors";
 
 /** The variable that names which credential a session's NATS connection presents: `broker` or
  *  `none`. `envoy.natsAuth` names it in the file, and the variable overrides that field. */
@@ -102,11 +102,11 @@ export interface BrokerNatsCredential {
   tokenGeneration(): number;
   /** The session the token in hand was traded for; undefined where none is held. */
   tokenSession(): string | undefined;
-  /** Reads a NATS server's refusal by nats.js's code, on the credential's one count of refusals of
-   *  the live token in hand, which its keeper and every dial that opens its connection share: what
-   *  it did, or undefined where it counts for nothing. A token's second refusal drops it; the
-   *  caller has another traded. */
-  refused(code: string): BrokerTokenRefusal | undefined;
+  /** Reads a NATS server's refusal, nats.js's error for it (`natsRefusal`), on the credential's
+   *  one count of refusals of the live token in hand, which its keeper and every dial that opens
+   *  its connection share: what it did, or undefined where it counts for nothing. A token's
+   *  second refusal drops it; the caller has another traded. */
+  refused(error: unknown): BrokerTokenRefusal | undefined;
   /** A connection presenting the token was admitted: by the keeper at each reconnect, and by
    *  `connectNats` at a dial that began at `dialedAt` (`Date.now()`). The refusal count starts
    *  over, and the redial handler reads it (`admissions`). */
@@ -403,19 +403,12 @@ const WARN_AGAIN_MS = 30 * 60_000;
  *  that token and has another traded: one refusal can be the auth service's own outage, which a
  *  new token does not cure, and nats.js redials within 20 s (`brokerRedialDelays`). */
 const REFUSALS_BEFORE_DROP = 2;
-/** The codes nats.js gives a status, or a dial's error, when the server refused the credential a
- *  CONNECT presented (`ErrorCode.AuthorizationViolation`, `ErrorCode.AuthenticationExpired`),
- *  written out as `RECONNECTED` is. */
-const REFUSED_CODES: ReadonlySet<string> = new Set<`${ErrorCode}`>([
-  "AUTHORIZATION_VIOLATION",
-  "AUTHENTICATION_EXPIRED",
-]);
-/** nats.js's status of an error the server sent (`Events.Error`), written out as `RECONNECTED`
- *  is. */
-const ERRORED: `${Events.Error}` = "error";
-/** nats.js's status of a connection that is back (`Events.Reconnect`), written out so this module
- *  imports nats.js's types alone; the type holds it to the enum's own value. */
-const RECONNECTED: `${Events.Reconnect}` = "reconnect";
+/** The server's refusals of the credential a CONNECT presented (`natsRefusal`): an authorization
+ *  violation, and a user whose authentication expired. */
+const REFUSALS_OF_THE_CREDENTIAL: Partial<Record<NatsRefusal, true>> = {
+  "Authorization Violation": true,
+  "User Authentication Expired": true,
+};
 
 /** What one refusal of the session's broker token did (`BrokerNatsCredential.refused`). */
 export interface BrokerTokenRefusal {
@@ -447,9 +440,9 @@ export interface RefusalCountedToken {
  * A new count of a NATS server's refusals of a broker credential's live token in hand. A
  * credential builds its own once and owns it (`BrokerNatsCredential.refused`), so its keeper
  * (`keepNatsCredential`) and every dial that opens its connection (`connectNats`, pass after pass)
- * share it; a stand-in credential in a test builds its own the same way. `refused(code)` reads
- * one refusal's nats.js code, and answers undefined where it is no refusal of the credential
- * (`AUTHORIZATION_VIOLATION`, `AUTHENTICATION_EXPIRED`) or none of the live token in hand: a
+ * share it; a stand-in credential in a test builds its own the same way. `refused(error)` reads
+ * nats.js's error for one refusal, and answers undefined where it is no refusal of the credential
+ * (`Authorization Violation`, `User Authentication Expired`) or none of the live token in hand: a
  * refusal of a token that lapsed, or of one the connection is about to move off, is the renewal's
  * to cure. Refusals are counted per token (`tokenGeneration`), so a refusal of one token and a
  * refusal of the next are no two refusals of either. At a token's second refusal it drops that
@@ -461,16 +454,18 @@ export interface RefusalCountedToken {
  * never one every second refusal.
  */
 export function brokerTokenRefusals(token: RefusalCountedToken): {
-  readonly refused: (code: string) => BrokerTokenRefusal | undefined;
+  readonly refused: (error: unknown) => BrokerTokenRefusal | undefined;
   readonly reset: () => void;
 } {
   let refusals = 0;
   let counting = token.tokenGeneration();
   const droppedFor = new Set<string>();
   return {
-    refused: (code) => {
+    refused: (error) => {
       const live = token.expiresAt().getTime() > Date.now();
-      if (!REFUSED_CODES.has(code) || !live || token.needsReconnect()) return undefined;
+      const refusal = natsRefusal(error);
+      const counts = refusal !== undefined && REFUSALS_OF_THE_CREDENTIAL[refusal] === true;
+      if (!counts || !live || token.needsReconnect()) return undefined;
       const generation = token.tokenGeneration();
       if (generation !== counting) {
         counting = generation;
@@ -554,8 +549,8 @@ function renewDelay(expiry: number, now: number): number {
  * its own back-off allows (`token-client.ts`).
  *
  * It reads the connection's status too. A server that refuses the live token in hand
- * (`AUTHORIZATION_VIOLATION`, `AUTHENTICATION_EXPIRED`) is told to `warn` at once, naming the
- * code, and again every 30 minutes until the connection is back: the auth service is away, or the
+ * (`Authorization Violation`, `User Authentication Expired`) is told to `warn` at once, naming the
+ * refusal, and again every 30 minutes until the connection is back: the auth service is away, or the
  * token was revoked. At a token's second refusal the keeper drops that token, here and in the
  * token client, and trades for another at once, so a revoked token is not presented again until
  * it lapses. Refusals are counted per token (`tokenGeneration`), and a drop is made once per
@@ -670,16 +665,16 @@ export function keepNatsCredential(
   void (async () => {
     for await (const status of statuses) {
       if (stopped) return;
-      if (status.type === RECONNECTED) {
+      if (status.type === "reconnect") {
         credential.admitted();
         refusal.reset();
         continue;
       }
-      if (status.type !== ERRORED || typeof status.data !== "string") continue;
-      const counted = credential.refused(status.data);
+      if (status.type !== "error") continue;
+      const counted = credential.refused(status.error);
       if (counted === undefined) continue;
       refusal.warn(
-        `the NATS server refused the connection's live broker token (${status.data}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
+        `the NATS server refused the connection's live broker token (${natsRefusal(status.error)}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
           counted.droppedBefore
             ? "this session's token was dropped and another traded once already, so none is dropped again until the connection is back"
             : "at the second refusal the token is dropped and another traded"
@@ -755,7 +750,7 @@ export async function followNatsCredential(
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {
-      if (status.type !== RECONNECTED) continue;
+      if (status.type !== "reconnect") continue;
       if (!credential.needsReconnect()) return;
       // Back as the old session: a redial that was in flight when the move asked for one.
       connection.reconnect().catch(() => {});

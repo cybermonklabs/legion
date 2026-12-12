@@ -17,11 +17,11 @@ import { leastAnswerFor } from "@legion/envoy-client/test/route-answers";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import {
   type ConnectionOptions,
-  ErrorCode,
+  errors,
   type NatsConnection,
-  NatsError,
-  connect as realConnect,
-} from "nats";
+  type Status,
+} from "@nats-io/nats-core";
+import { connect as realConnect } from "@nats-io/transport-node";
 
 /** A message's headers, as nats.js's `MsgHdrs` reads them: a missing one reads `""`. */
 type MessageHeaders = { readonly get: (name: string) => string };
@@ -334,9 +334,9 @@ export const natsState = {
   /** The error a failed connect throws, as nats.js throws it: its refusal by default, a
    *  resolver's (`getaddrinfo`, its text naming the host) for a row that sees what a notice
    *  carries of it. */
-  failError: (): unknown => NatsError.errorForCode(ErrorCode.ConnectionRefused),
+  failError: (): unknown => new errors.ConnectionError("connection refused"),
   /** What `closed()` of a connection settles with once it is closed, as nats.js settles it with
-   *  the close's own error (protocol.js:906-913); none by default. */
+   *  the close's own error (protocol.js `close`); none by default. */
   closeError: undefined as Error | undefined,
   /** Every connection reports itself closed, as one NATS dropped does. */
   connectionsClosed: false,
@@ -349,7 +349,7 @@ export const natsState = {
   drainStarted: false,
   /** Each mocked connection's `status()` readers: a push hands every one of them the status, as
    *  nats.js reports a reconnect to every reader of the connection's status iterator. */
-  statusReaders: [] as ((status: { readonly type: string; readonly data: unknown }) => void)[],
+  statusReaders: [] as ((status: Status) => void)[],
   /** Every subject the connection had been asked to subscribe to when a `flush()` was called:
    *  the round trip the server answers, which is what makes a subscription live. */
   flushes: [] as string[][],
@@ -358,7 +358,7 @@ export const natsState = {
   heldFlush: undefined as Promise<void> | undefined,
   /** The subject whose round trip rejects: the next `flush()` taken once that subject's SUB has
    *  been written fails and clears this, as nats.js rejects every pending flush when the
-   *  connection drops (`nats@2.29.3` `protocol.js`, `resetOutbound`). Named rather than counted,
+   *  connection drops (nats-core's `protocol.js`, `resetOutbound`). Named rather than counted,
    *  because a pass takes one round trip per connection and only one case's subject carries it. */
   failFlushOnSubject: undefined as string | undefined,
   /** Whether that rejection also closes its connection: a rejection on a connection that is not
@@ -366,11 +366,11 @@ export const natsState = {
   failFlushClosesConnection: false,
 };
 
-/** Reports `{ type }` to every reader of a mocked connection's `status()`; a push from a session
- *  whose row has ended reaches nobody, including the one `reconnect` leaves on a timer. */
-export function pushNatsStatus(type: string): void {
+/** Reports a status of `type` to every reader of a mocked connection's `status()`; a push from a
+ *  session whose row has ended reaches nobody, including the one `reconnect` leaves on a timer. */
+export function pushNatsStatus(type: "reconnect" | "disconnect"): void {
   if (fromEndedRow()) return;
-  for (const read of natsState.statusReaders) read({ type, data: "" });
+  for (const read of natsState.statusReaders) read({ type, server: "stand-in" });
 }
 
 // The dial `extensions/envoy.ts` opens NATS with, handed to it through `setNatsConnectForTests`
@@ -446,9 +446,9 @@ export const natsStandInConnect = async (options: {
     // An async iterable of the connection's status events, which a test feeds through
     // `pushNatsStatus`; it ends once the connection is closed.
     status: () => {
-      const queued: { readonly type: string; readonly data: unknown }[] = [];
+      const queued: Status[] = [];
       let wake: (() => void) | undefined;
-      const reader = (status: { readonly type: string; readonly data: unknown }) => {
+      const reader = (status: Status) => {
         queued.push(status);
         wake?.();
         wake = undefined;
@@ -457,9 +457,7 @@ export const natsStandInConnect = async (options: {
       if (!fromEndedRow()) natsState.statusReaders.push(reader);
       return {
         [Symbol.asyncIterator]: () => ({
-          next: async (): Promise<
-            IteratorResult<{ readonly type: string; readonly data: unknown }>
-          > => {
+          next: async (): Promise<IteratorResult<Status>> => {
             for (;;) {
               if (closed) return { done: true, value: undefined };
               const status = queued.shift();
@@ -700,7 +698,7 @@ export function resetNatsStandIn(): void {
   relaySeq = 0;
   natsState.controlsByTopic.clear();
   natsState.failConnects = 0;
-  natsState.failError = () => NatsError.errorForCode(ErrorCode.ConnectionRefused);
+  natsState.failError = () => new errors.ConnectionError("connection refused");
   natsState.closeError = undefined;
   natsState.connectionsClosed = false;
   natsState.failSubscribes = 0;

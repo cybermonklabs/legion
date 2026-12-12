@@ -13,11 +13,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import {
   type Authenticator,
   type ConnectionOptions,
-  ErrorCode,
+  errors,
   type NatsConnection,
-  NatsError,
   nkeys,
-} from "nats"
+} from "@nats-io/nats-core"
 import { dialChannelNats } from "../src/channel-connection"
 import { channelConnectionName } from "../src/installed-build"
 
@@ -380,7 +379,7 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
   const dial = async (options: ConnectionOptions): Promise<NatsConnection> => {
     if (refusals < 2) {
       refusals += 1
-      throw new NatsError("'Authorization Violation'", ErrorCode.AuthorizationViolation)
+      throw new errors.AuthorizationError("Authorization Violation")
     }
     return fake.dial(options)
   }
@@ -432,7 +431,7 @@ test("dialChannelNats runs no keeper and no follow for a connection with no brok
 
 test("a failed dial names its servers by their setting, never by any part of them", async () => {
   const refused = async (): Promise<NatsConnection> => {
-    throw NatsError.errorForCode(ErrorCode.ConnectionRefused)
+    throw new errors.ConnectionError("connection refused")
   }
   // Each canary URL is built here from its parts, so no source line reads as a credential-bearing
   // URL to the push leak check.
@@ -457,7 +456,7 @@ test("a failed dial names its servers by their setting, never by any part of the
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   )
   expect(failure).toBe(
-    "could not connect to NATS at the 5 servers ENVOY_NATS_URL names presenting no credential: CONNECTION_REFUSED",
+    "could not connect to NATS at the 5 servers ENVOY_NATS_URL names presenting no credential: connection refused",
   )
   expect(failure).not.toContain("E2_SENTINEL")
 })
@@ -593,7 +592,7 @@ test("dialChannelNats dials again: a dial refused twice then answered comes up, 
   const dial = async (options: ConnectionOptions): Promise<NatsConnection> => {
     timeouts.push(options.timeout)
     dials += 1
-    if (dials <= 2) throw new NatsError("'Authentication Timeout'", ErrorCode.AuthenticationTimeout)
+    if (dials <= 2) throw new errors.AuthorizationError("Authentication Timeout")
     return fake.dial(options)
   }
   const warnings: string[] = []
@@ -624,7 +623,7 @@ test("dialChannelNats dials again until it stops: a stop during a wait ends the 
   let dials = 0
   const dial = async (): Promise<NatsConnection> => {
     dials += 1
-    throw NatsError.errorForCode(ErrorCode.ConnectionRefused)
+    throw new errors.ConnectionError("connection refused")
   }
   const failure = dialChannelNats(
     {
@@ -696,7 +695,7 @@ test("the connection name the server sees ends with the channel's build", async 
       () => {},
       async (options: ConnectionOptions): Promise<NatsConnection> => {
         seen.push(options.name ?? "")
-        throw NatsError.errorForCode(ErrorCode.ConnectionRefused)
+        throw new errors.ConnectionError("connection refused")
       },
       undefined,
       DIAL_ONCE,

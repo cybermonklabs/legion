@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { nkeys } from "nats";
+import { nkeys } from "@nats-io/nats-core";
 import { readSecretFile } from "../secret-file";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound

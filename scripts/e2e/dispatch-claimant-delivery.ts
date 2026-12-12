@@ -9,7 +9,7 @@
 // Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; every case
 // runs, a summary line follows, and the exit status is 1 when any case failed. A step outside the
 // cases that fails (the sign-in, the project, the fake listener's seed) exits 2 naming it.
-import { connect, StringCodec } from "nats";
+import { connect } from "@nats-io/transport-node";
 
 const [dispatchUrl, natsUrl, envoyUrl] = process.argv.slice(2);
 const agentToken = process.env.CLAIMANT_E2E_AGENT_TOKEN ?? "";
@@ -58,14 +58,13 @@ interface DispatchEvent {
 
 // Every envelope the run's NATS carries, by its envelope id: the subjects it was published on.
 const seen = new Map<string, Set<string>>();
-const codec = StringCodec();
 const nats = await connect({ name: "dispatch-claimant-delivery", servers: natsUrl });
 const subscription = nats.subscribe("notifications.>");
 void (async () => {
   for await (const message of subscription) {
     let eventId: unknown;
     try {
-      eventId = (JSON.parse(codec.decode(message.data)) as Json).event_id;
+      eventId = (JSON.parse(message.string()) as Json).event_id;
     } catch {
       continue;
     }

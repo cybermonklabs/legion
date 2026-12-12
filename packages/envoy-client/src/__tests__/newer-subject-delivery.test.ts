@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
-import { connect, StringCodec } from "nats";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 import {
   type EnvoyStack,
   envoyStackEnabled,
@@ -42,8 +43,6 @@ const SENDER = "ses_newer_subject_sender";
 const PLUGIN = { name: "@legion/envoy-client", version: "newer-subject-row" };
 const DELIVERY_BOUND_MS = 20_000;
 
-const codec = StringCodec();
-
 // Reserved here, at the file's module scope: the file's own `afterAll` removes it once the
 // `describe` below has stopped the stack writing into it.
 const stackDirectory = useEnvoyStackDirectory();
@@ -64,7 +63,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
     try {
       // The newer build's start: its subject joins the stream's, which this checkout's listener
       // keeps (it drops no subject it does not compile).
-      const jsm = await nats.jetstreamManager();
+      const jsm = await jetstreamManager(nats);
       const { config } = await jsm.streams.info(STREAM);
       expect(config.subjects).not.toContain(NEWER_SUBJECT);
       await jsm.streams.update(STREAM, { subjects: [...(config.subjects ?? []), NEWER_SUBJECT] });
@@ -98,7 +97,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
           gap: (notice) => failures.push(notice.message),
           log: (message, error) => failures.push(`${message}: ${String(error)}`),
         },
-        publish: (reply, body) => nats.publish(reply, codec.encode(body)),
+        publish: (reply, body) => nats.publish(reply, body),
         persist: () => true,
       });
       const relay = nats.subscribe(delivery.subject);

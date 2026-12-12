@@ -11,7 +11,8 @@
 // once for the session across passes.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { type ConnectionOptions, connect, Events, type NatsConnection } from "nats";
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import {
   BROKER_REDIAL_CAP_MS,
   BROKER_REDIAL_FIRST_MS,
@@ -435,7 +436,7 @@ async function runOutage(fixture: OutageFixture): Promise<Outage> {
     const reconnected: number[] = [];
     void (async () => {
       for await (const status of connection.status()) {
-        if (status.type !== Events.Reconnect) continue;
+        if (status.type !== "reconnect") continue;
         reconnected.push(Date.now());
         // As the keeper does at each reconnect; the keeper itself is not run, since its drop of a
         // token refused twice would move each client's token while the hub refuses.
@@ -744,14 +745,15 @@ describe("a broker-token session's first dials refused by its hub", () => {
         () => undefined,
         (failed: unknown) => failed
       );
-      return (error as { code?: unknown } | undefined)?.code;
+      const refused = error as { name?: unknown; message?: unknown } | undefined;
+      return [refused?.name, refused?.message];
     };
     try {
       const first = await pass(5);
       const second = await pass(3);
       const trace = JSON.stringify(hub.answered);
-      expect(first, trace).toBe("AUTHORIZATION_VIOLATION");
-      expect(second, trace).toBe("AUTHORIZATION_VIOLATION");
+      expect(first, trace).toEqual(["AuthorizationError", "Authorization Violation"]);
+      expect(second, trace).toEqual(["AuthorizationError", "Authorization Violation"]);
       // The first token is refused twice, dropped and traded again at once, so the third dial
       // presents the next; that one is refused three times in each pass, and kept: one drop for
       // the session until a dial is admitted.

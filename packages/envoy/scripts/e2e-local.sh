@@ -413,7 +413,7 @@ make_session_bucket() {
   sentinel="$(
     cd "$repo_root"
     exec env E2E_NATS_URL="$nats_url" bun -e '
-      import { connect } from "nats";
+      import { connect } from "@nats-io/transport-node";
       import { createSessionBucket } from "./scripts/e2e/lib/nats-stream.ts";
 
       const connection = await connect({ servers: process.env.E2E_NATS_URL, name: "envoy-e2e-session-bucket" });
@@ -525,7 +525,7 @@ start_session_standin() {
       E2E_SESSION_CURSOR_FILE="$cursor_file" E2E_SESSION_OFFERS_FILE="$offers_file" \
       E2E_SESSION_ID="$standin_session_id" bun -e '
       import { appendFileSync, renameSync, writeFileSync } from "node:fs";
-      import { connect, StringCodec } from "nats";
+      import { connect } from "@nats-io/transport-node";
 
       const url = process.env.E2E_NATS_URL;
       const output = process.env.E2E_SESSION_FRAMES_FILE;
@@ -535,7 +535,7 @@ start_session_standin() {
       if ([url, output, offers, cursorFile, sessionID].some((value) => value === undefined)) {
         throw new Error("session stand-in configuration is invalid");
       }
-      const codec = StringCodec();
+      const encoder = new TextEncoder();
       const connection = await connect({ servers: url, name: `envoy-e2e-session-${sessionID}` });
       const frames = connection.subscribe(`notifications.envoy.deliver.${sessionID}`);
       // Every relay frame carries these; Envoy-Gap is left out because it marks only the first
@@ -562,14 +562,14 @@ start_session_standin() {
         // so it is answered done, as a plugin answers it before it decodes anything, and is
         // written to no file.
         if (message.headers?.get("Envoy-Probe") === "1") {
-          if (message.reply) message.respond(codec.encode("done"));
+          if (message.reply) message.respond(encoder.encode("done"));
           continue;
         }
         if (!message.reply) throw new Error("a relay frame carries no reply subject");
         for (const header of headers) {
           if (!message.headers?.get(header)) throw new Error(`a relay frame carries no ${header} header`);
         }
-        message.respond(codec.encode("received"));
+        message.respond(encoder.encode("received"));
         const point = {
           stream_id: message.headers.get("Envoy-Stream-Id"),
           seq: Number(message.headers.get("Envoy-Stream-Seq")),
@@ -577,14 +577,14 @@ start_session_standin() {
         appendFileSync(offers, `${JSON.stringify(point)}\n`);
         const highest = written.get(point.stream_id);
         if (highest === undefined || point.seq > highest) {
-          appendFileSync(output, `${codec.decode(message.data)}\n`);
+          appendFileSync(output, `${message.string()}\n`);
           written.set(point.stream_id, point.seq);
         }
         // E2E_SESSION_ACK_DELAY_MS holds the answer that moves the consumer ack floor, so a run
         // can put the floor behind what the session has written and drive the repeat above on
         // purpose; 0, the default, answers at once as a session does.
         if (ackDelayMs > 0) await Bun.sleep(ackDelayMs);
-        message.respond(codec.encode("done"));
+        message.respond(encoder.encode("done"));
         // The resume point the ack just moved, held as the plugin holds it: the stream the frame
         // names and the sequence it carries, never below the highest the ledger holds. It is written
         // whole and renamed over the cursor file, so the script reading it between frames never
@@ -611,14 +611,13 @@ session_pid=$standin_pid
   cd "$repo_root"
   exec env E2E_NATS_URL="$nats_url" E2E_ENVELOPES_FILE="$envelopes_file" E2E_RESUME_RECORDS_FILE="$resume_records_file" bun -e '
     import { appendFileSync } from "node:fs";
-    import { connect, StringCodec } from "nats";
+    import { connect } from "@nats-io/transport-node";
 
     const url = process.env.E2E_NATS_URL;
     const output = process.env.E2E_ENVELOPES_FILE;
     const resumeOutput = process.env.E2E_RESUME_RECORDS_FILE;
     if ([url, output, resumeOutput].some((value) => value === undefined)) throw new Error("capture configuration is invalid");
     const resumePrefix = "notifications.envoy.resume.";
-    const codec = StringCodec();
     const connection = await connect({ servers: url, name: "envoy-e2e-capture" });
     const subscription = connection.subscribe("notifications.>");
     process.stdout.write("ready\n");
@@ -638,10 +637,10 @@ session_pid=$standin_pid
         !subject.startsWith("notifications.envoy.kept.role.") &&
         !subject.startsWith("notifications.envoy.exceptions.");
       if (ownLane) {
-        if (subject.startsWith(resumePrefix)) appendFileSync(resumeOutput, `${subject} ${codec.decode(message.data)}\n`);
+        if (subject.startsWith(resumePrefix)) appendFileSync(resumeOutput, `${subject} ${message.string()}\n`);
         continue;
       }
-      appendFileSync(output, `${codec.decode(message.data)}\n`);
+      appendFileSync(output, `${message.string()}\n`);
     }
   ' >"$subscriber_ready_fifo" 2>"$subscriber_log_file"
 ) &
@@ -840,7 +839,7 @@ wait_for_acks_settled() {
     cd "$repo_root"
     exec env E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$settle_session_id" E2E_TARGET_SEQ="$target" \
       E2E_CONSUMER_NAMES="$consumer_names" bun -e '
-      import { connect, StringCodec } from "nats";
+      import { connect } from "@nats-io/transport-node";
       import { readCurrent } from "./scripts/e2e/lib/nats-stream.ts";
 
       const url = process.env.E2E_NATS_URL;
@@ -848,7 +847,7 @@ wait_for_acks_settled() {
       // The target this reads is the one the shell refused anything but a plain sequence for,
       // naming the file it came from, so there is no second rule for it here.
       const target = Number(process.env.E2E_TARGET_SEQ);
-      const codec = StringCodec();
+      const encoder = new TextEncoder();
       const connection = await connect({ servers: url, name: `envoy-e2e-acks-${sessionID}` });
       let subject = `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-${sessionID}`;
       if (process.env.E2E_CONSUMER_NAMES === "fresh") {
@@ -861,7 +860,7 @@ wait_for_acks_settled() {
       while (Date.now() < deadline) {
         let reply;
         try {
-          reply = await connection.request(subject, codec.encode(""), { timeout: 2000 });
+          reply = await connection.request(subject, encoder.encode(""), { timeout: 2000 });
         } catch (error) {
           // A request that did not answer is asked again inside this same bound; an answer the
           // server did send and this cannot use ends the wait below, at once.
@@ -869,7 +868,7 @@ wait_for_acks_settled() {
           await Bun.sleep(100);
           continue;
         }
-        const answer = JSON.parse(codec.decode(reply.data));
+        const answer = JSON.parse(reply.string());
         if (answer.error) throw new Error(`the server refused the consumer info of ${sessionID}: ${JSON.stringify(answer.error)}`);
         const pending = answer.num_ack_pending ?? 0;
         const floor = answer.ack_floor?.stream_seq ?? 0;

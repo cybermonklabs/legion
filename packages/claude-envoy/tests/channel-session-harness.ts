@@ -17,6 +17,7 @@ import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
+import { errors } from "@nats-io/nats-core"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -49,10 +50,7 @@ interface Queue {
 
 /** nats.js's error for a call on a connection closed for good, as `natsFailureReason` reads it. */
 export function connectionClosedError(): Error {
-  return Object.assign(new Error("CONNECTION_CLOSED"), {
-    name: "NatsError",
-    code: "CONNECTION_CLOSED",
-  })
+  return new errors.ClosedConnectionError()
 }
 
 export class FakeNats implements ChannelConnection {
@@ -198,8 +196,8 @@ export class FakeNats implements ChannelConnection {
   }
 
   stallFlush = false
-  /** How many flushes reject with nats.js's DISCONNECT, as every pending flush does each time the
-   *  connection redials, before flushes succeed again. */
+  /** How many flushes reject with nats.js's "connection disconnected", as every pending flush does
+   *  each time the connection redials, before flushes succeed again. */
   failFlushes = 0
   flushes = 0
 
@@ -215,7 +213,7 @@ export class FakeNats implements ChannelConnection {
     if (this.closedForGood) return Promise.reject(connectionClosedError())
     if (this.failFlushes > 0) {
       this.failFlushes -= 1
-      return Promise.reject(new Error("DISCONNECT"))
+      return Promise.reject(new errors.RequestError("connection disconnected"))
     }
     if (this.stallFlush) return new Promise<void>(() => undefined)
     const refused = [...this.subscriptions.values()].filter((queue) => queue.refusal !== undefined)

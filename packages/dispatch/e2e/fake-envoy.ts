@@ -1,5 +1,7 @@
 import type { ExpectsReply } from "@legion/contracts";
-import { connect, type KV, type NatsConnection, StringCodec } from "nats";
+import { type KV, Kvm } from "@nats-io/kv";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { TmuxPlace } from "../web/src/api/types";
 import { harnessPorts } from "./harness-ports";
 
@@ -306,23 +308,23 @@ let busBuckets: Promise<{ roles: KV; sessions: KV }> | undefined;
 
 function roleBuckets(): Promise<{ roles: KV; sessions: KV }> {
   busBuckets ??= (async () => {
-    const js = (await connectedBus()).jetstream();
+    const kvm = new Kvm(await connectedBus());
     return {
-      roles: await js.views.kv("envoy_roles"),
-      sessions: await js.views.kv("envoy_sessions"),
+      roles: await kvm.create("envoy_roles"),
+      sessions: await kvm.create("envoy_sessions"),
     };
   })();
   return busBuckets;
 }
 
-const codec = StringCodec();
+const encoder = new TextEncoder();
 
 /** The session a role's claim on the bus names, "" for a role the bus holds no claim of or a
  *  claim that names no holder. */
 async function claimedHolder(roles: KV, role: string): Promise<string> {
   const entry = await roles.get(role);
   if (entry === null || entry.operation !== "PUT") return "";
-  const claim: unknown = JSON.parse(codec.decode(entry.value));
+  const claim: unknown = JSON.parse(entry.string());
   return typeof claim === "object" &&
     claim !== null &&
     "holder_session_id" in claim &&
@@ -349,7 +351,7 @@ async function readBusFrames(): Promise<void> {
         console.error(`fake envoy: the read of the bus's agent subjects ended: ${error.message}`);
         return;
       }
-      const text = codec.decode(message.data);
+      const text = message.string();
       let envelope: unknown;
       try {
         envelope = JSON.parse(text);
@@ -573,7 +575,7 @@ const server = Bun.serve({
       const now = Date.now();
       await sessions.put(
         holder.session_id,
-        codec.encode(
+        encoder.encode(
           JSON.stringify({
             capabilities: holder.capabilities ?? [],
             dir: holder.dir ?? "",
@@ -587,7 +589,7 @@ const server = Bun.serve({
       );
       await roles.put(
         role,
-        codec.encode(
+        encoder.encode(
           JSON.stringify({
             claimed_at: now,
             holder_session_id: holder.session_id,

@@ -2,7 +2,8 @@
 import { type Envelope, EnvelopeSchema } from "@legion/contracts";
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory";
 import { natsFailureReason } from "@legion/envoy-client/errors";
-import { connect, type StoredMsg } from "nats";
+import { jetstreamManager, type StoredMsg } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 import type { EnvoySentLine } from "./scored-runs-contracts";
 import { session, sessionId } from "./transcript";
 
@@ -64,7 +65,10 @@ async function capture(url: string, sourceSession: string, startedMs: number): P
   const nc = await connectBatch(url);
   try {
     const deadline = performance.now() + SNAPSHOT_TIMEOUT_MS;
-    const { streams } = await nc.jetstreamManager({ checkAPI: false, timeout: REQUEST_TIMEOUT_MS });
+    const { streams } = await jetstreamManager(nc, {
+      checkAPI: false,
+      timeout: REQUEST_TIMEOUT_MS,
+    });
     const { state } = await streams.info(STREAM).catch((error) => {
       throw new Error(`cannot snapshot ${STREAM}: ${natsFailureReason(error)}`);
     });
@@ -82,6 +86,9 @@ async function capture(url: string, sourceSession: string, startedMs: number): P
       const message = await streams.getMessage(STREAM, query).catch((error) => {
         throw new Error(`cannot read ${STREAM} from sequence ${seq}: ${natsFailureReason(error)}`);
       });
+      // nats.js answers a sequence the stream holds no message at or after with none.
+      if (message === null)
+        throw new Error(`cannot read ${STREAM} from sequence ${seq}: it holds no message there`);
       if (message.seq < seq || message.seq > last_seq)
         throw new Error(`${STREAM} changed before the capture read its snapshot`);
       seq = message.seq + 1;

@@ -7,6 +7,11 @@ import type { Socket } from "bun";
  *   Timeout'`), then closes, in one write, as the hub does to a client whose CONNECT came late;
  * - `refuse-authorization`: the same with `-ERR 'Authorization Violation'`;
  * - `close`: sends INFO, then closes with no `-ERR`;
+ * - `close-after-connect`: sends INFO, reads the client's CONNECT and its PING, then closes with
+ *   no `-ERR`: the server has read all the client sent, so the close carries no error of the
+ *   client's socket;
+ * - `exceeded-after-connect`: the same, with nats-server's `-ERR 'Maximum Connections Exceeded'`
+ *   sent before the close, an `-ERR` nats.js reads as no authorization error;
  * - `silent`: accepts the connection and sends nothing;
  * - `hold`: sends INFO and nothing more, so the client's handshake waits;
  * - `serve`: sends INFO and answers each PING with a PONG, which is all a dial and a reconnect need;
@@ -17,6 +22,8 @@ export type FakeNatsBehaviour =
   | "refuse"
   | "refuse-authorization"
   | "close"
+  | "close-after-connect"
+  | "exceeded-after-connect"
   | "silent"
   | "hold"
   | "serve"
@@ -82,6 +89,8 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
             break;
           case "hold":
           case "serve":
+          case "close-after-connect":
+          case "exceeded-after-connect":
             socket.write(hello);
             break;
           case "gated-serve":
@@ -94,7 +103,13 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
         }
       },
       data(socket, data) {
-        if (socket.data.behaviour !== "serve" && socket.data.behaviour !== "gated-serve") return;
+        const { behaviour } = socket.data;
+        const reads =
+          behaviour === "serve" ||
+          behaviour === "gated-serve" ||
+          behaviour === "close-after-connect" ||
+          behaviour === "exceeded-after-connect";
+        if (!reads) return;
         socket.data.buffered += data.toString();
         for (
           let end = socket.data.buffered.indexOf("\r\n");
@@ -103,7 +118,17 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
         ) {
           const line = socket.data.buffered.slice(0, end);
           socket.data.buffered = socket.data.buffered.slice(end + 2);
-          if (line === "PING") socket.write("PONG\r\n");
+          if (line !== "PING") continue;
+          if (behaviour === "close-after-connect") {
+            socket.end();
+            return;
+          }
+          if (behaviour === "exceeded-after-connect") {
+            socket.write("-ERR 'Maximum Connections Exceeded'\r\n");
+            socket.end();
+            return;
+          }
+          socket.write("PONG\r\n");
         }
       },
       close(socket) {

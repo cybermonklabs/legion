@@ -2,13 +2,8 @@
 // running them. The driver decides which turn frames to publish and how to answer Stop.
 import { readFileSync } from "node:fs";
 import { clearInterval, setInterval } from "node:timers";
-import {
-  type JetStreamManager,
-  type NatsConnection,
-  NatsError,
-  StringCodec,
-  type Subscription,
-} from "nats";
+import type { JetStreamManager } from "@nats-io/jetstream";
+import type { NatsConnection, Subscription } from "@nats-io/nats-core";
 import {
   type AgentStreamFrame,
   type AgentStreamInterruptAnswer,
@@ -26,9 +21,9 @@ import { RelayHeader } from "../../../packages/envoy-client/src/relay-frame";
 import { createEnvoyClient } from "../../../packages/envoy-client/src/transport";
 
 const STREAM = "ENVOY_NOTIFICATIONS";
-const codec = StringCodec();
-const received = codec.encode("received");
-const done = codec.encode("done");
+const encoder = new TextEncoder();
+const received = encoder.encode("received");
+const done = encoder.encode("done");
 
 interface StoredSend {
   id: string;
@@ -135,19 +130,19 @@ export class StandIn {
             return;
           }
           if (!message.reply) return; // Watch does not ask for an answer.
-          const body = JSON.parse(codec.decode(message.data));
+          const body = JSON.parse(message.string());
           if (body?.type === "replay" && body.v === v) {
             const replay: AgentStreamReplay = {
               frames: [...this.#messages, this.#turn],
               session_id: this.id,
               v,
             };
-            message.respond(codec.encode(JSON.stringify(replay)));
+            message.respond(encoder.encode(JSON.stringify(replay)));
             return;
           }
           const stop = parseAgentStreamInterrupt(body);
           if (stop !== null)
-            message.respond(codec.encode(JSON.stringify(this.interrupt(stop.turnId))));
+            message.respond(encoder.encode(JSON.stringify(this.interrupt(stop.turnId))));
         },
       })
     );
@@ -176,7 +171,10 @@ export class StandIn {
   }
 
   async #publish(frame: AgentStreamFrame): Promise<void> {
-    this.connection.publish(agentStreamFramesSubject(this.id), codec.encode(JSON.stringify(frame)));
+    this.connection.publish(
+      agentStreamFramesSubject(this.id),
+      encoder.encode(JSON.stringify(frame))
+    );
     await this.connection.flush();
   }
 
@@ -186,18 +184,16 @@ export class StandIn {
     const found: StoredSend[] = [];
     const last = (await this.js.streams.info(STREAM)).state.last_seq;
     for (let seq = this.#firstStored; seq <= last; seq += 1) {
-      const message = await this.js.streams.getMessage(STREAM, { seq }).catch((error: unknown) => {
-        if (error instanceof NatsError && error.code === "404") return undefined; // Removed by JetStream.
-        throw error;
-      });
-      if (message === undefined) continue;
+      // nats.js answers a sequence JetStream removed (NoMessageFound) with none.
+      const message = await this.js.streams.getMessage(STREAM, { seq });
+      if (message === null) continue;
       // A Session target can use the one-token legacy inbox or a project-scoped inbox.
       if (
         !message.subject.startsWith(AGENT_TOPIC_PREFIX) ||
         !message.subject.endsWith(`.${this.id}`)
       )
         continue;
-      const envelope = JSON.parse(codec.decode(message.data));
+      const envelope = JSON.parse(message.string());
       if (envelope.source !== "dispatch" || typeof envelope.payload !== "string") continue;
       const { event } = JSON.parse(envelope.payload);
       if (

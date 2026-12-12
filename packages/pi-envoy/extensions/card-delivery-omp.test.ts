@@ -33,7 +33,8 @@ import {
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
-import { connect, createInbox, headers, type NatsConnection, StringCodec } from "nats";
+import { createInbox, headers, type NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import {
   answerItem,
@@ -636,7 +637,7 @@ async function startSession(
   // No stream another suite left on this server may answer the frames
   // (`deleteRelayCapturingStreams`).
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   // The subject the stream stored a message on, which every frame carries: the session's own
   // inbox, where the listener's role lane forwards a role card and Dispatch addresses a Send. A
   // session always follows it, so no frame of a case is dropped by the follow filter.
@@ -658,7 +659,7 @@ async function startSession(
         newHeaders: headers,
         sessionID: currentSid(),
         subject: stored(),
-        payload: codec.encode(envelope),
+        payload: encoder.encode(envelope),
         seq: streamSeq,
         ...(storedAt === undefined ? {} : { storedAt }),
         withinMs: within,
@@ -781,11 +782,11 @@ async function startSession(
       const answers = connection.subscribe(inbox);
       const words: string[] = [];
       void (async () => {
-        for await (const word of answers) words.push(codec.decode(word.data));
+        for await (const word of answers) words.push(word.string());
       })();
       connection.publish(
         deliverSubject(currentSid()),
-        codec.encode(dispatchMessageEnvelope(currentSid(), randomUUID(), body, label, "btw")),
+        encoder.encode(dispatchMessageEnvelope(currentSid(), randomUUID(), body, label, "btw")),
         { headers: frame, reply: inbox }
       );
       await until(

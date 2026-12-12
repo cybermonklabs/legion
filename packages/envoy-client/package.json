@@ -322,13 +322,16 @@
   "dependencies": {
     "@legion/cipher-client": "workspace:*",
     "@legion/contracts": "workspace:*",
+    "@nats-io/nats-core": "3.5.0",
+    "@nats-io/transport-node": "3.5.0",
     "@toon-format/toon": "^4.1.1",
-    "nats": "^2.29.2",
     "zod": "4.3.6"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@legion/test-fixtures": "workspace:*",
+    "@nats-io/jetstream": "3.5.0",
+    "@nats-io/kv": "3.5.0",
     "@types/bun": "latest",
     "ajv": "8.20.0",
     "recheck": "4.6.2",

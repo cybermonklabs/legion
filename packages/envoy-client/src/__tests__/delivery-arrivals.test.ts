@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { QueuedIteratorImpl } from "nats/lib/nats-base-client/queued_iterator";
+import { QueuedIteratorImpl } from "@nats-io/nats-core/internal";
 import { readArrivals } from "../delivery";
 
 // Lets every queued promise callback and I/O turn run.

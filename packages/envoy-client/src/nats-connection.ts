@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { type ConnectionOptions, ErrorCode, type NatsConnection } from "nats";
-// Not part of nats.js's public surface; nats 2.29.x has them where its connection and server list
-// are. A move would fail the typecheck here, and the rows that dial real nats.js
-// (nats-connection-log and nats-handshake tests) would fail on a change of what they return.
-import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
-import { hostPort } from "nats/lib/nats-base-client/servers";
-import { LoggableError, natsFailureReason } from "./errors";
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
+// Not part of nats.js's public surface: nats-core's `/internal` export, which nats.js keeps for
+// its transports, has its connection and its server list. A move would fail the typecheck here,
+// and the rows that dial real nats.js (nats-connection-log and nats-handshake tests) would fail on
+// a change of what they return.
+import { NatsConnectionImpl, Servers } from "@nats-io/nats-core/internal";
+import { LoggableError, type NatsRefusal, natsFailureReason, natsRefusal } from "./errors";
 import { natsAuthOptions } from "./nats-auth";
 import {
   type BrokerNatsCredential,
@@ -15,16 +15,17 @@ import {
 } from "./nats-credential";
 
 /**
- * How often a session pings its NATS server, and how many pings may go unanswered. nats.js 2.29.3
- * sends one ping per tick and drops the connection on the tick that finds `maxPingOut` pings still
- * unanswered, so a path that freezes (packets stop, neither side closes) is left within
- * 3 x 10 s = 30 s and redialed at once. A redial that also hangs costs the dial timeout below and
- * the 2 s reconnect wait: 30 + 10 + 2 = 42 s, under a minute. nats.js's default 120 s interval
- * left a frozen path for up to 6 minutes. A session that presents its broker token redials on
- * `brokerRedialDelays` instead: at once where its connection lived a minute or more past its last
- * dial, as a connection that froze mostly has, and its next is then due within
- * `BROKER_REDIAL_FIRST_MS` of that one's start, which the 10 s hang has passed; a connection lost
- * sooner keeps its place in the backoff, so its redial can come up to 20 s on: 30 + 20 = 50 s.
+ * How often a session pings its NATS server, and how many pings may go unanswered. nats.js sends
+ * one ping per tick and drops the connection on the tick that finds `maxPingOut` pings still
+ * unanswered (heartbeats.js `_schedule`), so a path that freezes (packets stop, neither side
+ * closes) is left within 3 x 10 s = 30 s and redialed at once. A redial that also hangs costs the
+ * dial timeout below and the 2 s reconnect wait: 30 + 10 + 2 = 42 s, under a minute. nats.js's
+ * default 120 s interval left a frozen path for up to 6 minutes. A session that presents its
+ * broker token redials on `brokerRedialDelays` instead: at once where its connection lived a
+ * minute or more past its last dial, as a connection that froze mostly has, and its next is then
+ * due within `BROKER_REDIAL_FIRST_MS` of that one's start, which the 10 s hang has passed; a
+ * connection lost sooner keeps its place in the backoff, so its redial can come up to 20 s on:
+ * 30 + 20 = 50 s.
  */
 export const NATS_PING_INTERVAL_MS = 10_000;
 export const NATS_MAX_PINGS_OUT = 2;
@@ -32,10 +33,10 @@ export const NATS_MAX_PINGS_OUT = 2;
 /**
  * The longest one dial of a session plugin waits for its server, in `natsConnectionOptions`'
  * `timeout` and, around the whole of a first dial's `connect()`, in `connectNats`. A server that
- * closes the dial during its handshake fails it at once (patches/nats@2.29.3.patch), so this
- * bounds a server that says nothing. nats.js's own default is 20 s. Measured in a scratch pod on
- * the worker image: a healthy dial through the in-cluster bridge to the hub took at most 134 ms
- * (300 dials, 2026-11-17), and Oh My Pi's start blocked the event loop for up to 3.7 s (8 starts,
+ * closes the dial during its handshake fails it at once (protocol.js `prepare`), so this bounds a
+ * server that says nothing. nats.js's own default is 20 s. Measured in a scratch pod on the worker
+ * image: a healthy dial through the in-cluster bridge to the hub took at most 134 ms (300 dials,
+ * 2026-11-17), and Oh My Pi's start blocked the event loop for up to 3.7 s (8 starts,
  * 2026-11-18). A block past the bound fails the dial at the bound once the loop runs again, and
  * `connectNats` dials again.
  */
@@ -89,18 +90,22 @@ export function clientConnectionName(name: string, build: string | undefined): s
  * That last one matters on a hub whose connections an auth service admits
  * (packages/envoy/internal/cipher/natscallout): while that service is away, which a restart of the
  * hub itself causes, or while the session's token lapses with the broker away, the server refuses
- * the session. nats.js 2.29.3 closes a connection for good on a repeated authorization error unless
- * `ignoreAuthErrorAbort` is set (`protocol.js:657-661`; the default is false, `options.js:50`), and
- * it clears `lastError` after a successful reconnect only for an expired authentication
- * (`protocol.js:397-399`), so a session refused once in any earlier outage would abort on its first
- * refusal in the next one. A seed or no credential keeps nats.js's default, as before the auth
+ * the session. nats.js closes a connection for good on an authorization error that follows another
+ * unless `ignoreAuthErrorAbort` is set (protocol.js `handleAuthError`; the default is false,
+ * options.js `defaultOptions`), and it clears `lastError` after a successful reconnect only for an
+ * expired authentication (protocol.js `disconnected`; a dial that connects clears only a protocol
+ * error, protocol.js `dial`), so a session refused once in any earlier outage would abort on its
+ * first refusal in the next one. nats.js reads the server's authentication timeout as an
+ * authorization error too; patches/@nats-io%2Fnats-core@3.5.0.patch keeps it out of that rule,
+ * since it says a CONNECT came late (a busy event loop), not that the server refused the
+ * credential. A seed or no credential keeps nats.js's default otherwise, as before the auth
  * service (R12, `__tests__/nats-connection-r12.test.ts`): no auth service decides those.
  *
  * A session that presents its broker token redials on `brokerRedialDelays`, a backoff, in place of
- * the 2 s (nats.js reads `reconnectTimeWait` only in its own default handler,
- * `options.js:95-105`, so a broker session sets none): every refused redial costs the auth service
- * a decision, and a hub that refuses every session at once would otherwise be asked again by each
- * of them every 2 s for as long as it refuses. */
+ * the 2 s (nats.js reads `reconnectTimeWait` only in the handler it installs where the options set
+ * none, options.js `parseOptions`, so a broker session sets none): every refused redial costs the
+ * auth service a decision, and a hub that refuses every session at once would otherwise be asked
+ * again by each of them every 2 s for as long as it refuses. */
 export function natsConnectionOptions(input: {
   readonly servers: readonly string[];
   readonly name: string;
@@ -131,12 +136,14 @@ export const BROKER_REDIAL_CAP_MS = 20_000;
 
 /**
  * How long nats.js leaves its redial handler uncalled, at most, while it redials: a failed dial
- * that hangs on up to five addresses, `NATS_DIAL_TIMEOUT_MS` for each address the server's name
- * resolves to (`protocol.js:417`; `_doDial` dials them in turn), and a margin; between dials it
- * asks at least every `BROKER_REDIAL_POLL_MS`. A call later than this after the one before it
- * finds that the connection was up in between, so it starts a new outage. A dial that hangs on six
- * or more addresses outlasts it: that session's next redial is then at once and its waits start
- * over, which costs the auth service nothing, since a dial that hangs never reaches it.
+ * that hangs on up to five addresses, `NATS_DIAL_TIMEOUT_MS` for the lookup of the server's name
+ * where it hangs and for each address the name resolves to (protocol.js `_doDial` bounds the
+ * lookup by the dial's `timeout` too, and dials the addresses in turn, each under its own timer in
+ * `dial`), and a margin; between dials it asks at least every `BROKER_REDIAL_POLL_MS`. A call
+ * later than this after the one before it finds that the connection was up in between, so it
+ * starts a new outage. A dial that hangs on six or more addresses, or on five after a lookup that
+ * hung, outlasts it: that session's next redial is then at once and its waits start over, which
+ * costs the auth service nothing, since a dial that hangs never reaches it.
  */
 export const BROKER_REDIAL_OUTAGE_GAP_MS = 60_000;
 
@@ -144,7 +151,7 @@ export const BROKER_REDIAL_OUTAGE_GAP_MS = 60_000;
  * The longest a broker-token session's redial loop sleeps before it asks its handler again: an
  * answer other than 0 reaches at most this far past the call that gave it. nats.js reads a token
  * the connection has yet to present only through the handler, and its `reconnect()` does nothing
- * while the connection redials (`protocol.js:368-377`), so a session switch made while the loop
+ * while the connection redials (protocol.js `reconnect`), so a session switch made while the loop
  * sleeps out a wait of up to 20 s would otherwise wait for its end, past the 8 s the switch gives
  * the connection to come back (`followNatsCredential`).
  */
@@ -216,7 +223,7 @@ export type RedialCredential = Pick<
  * of the round's first. A session's next redial comes within 20 s of the hub admitting again.
  *
  * nats.js asks the handler for a wait on every turn of its redial loop and dials only when the
- * server's last dial plus that wait has passed (`protocol.js:519-559`): so the handler answers 0
+ * server's last dial plus that wait has passed (protocol.js `dodialLoop`): so the handler answers 0
  * to dial now, which places that server's last dial at this call, and otherwise the time from this
  * call's dial to the next one due, or to `BROKER_REDIAL_POLL_MS` past this call where that comes
  * first, which the loop sleeps out before asking again. A server nats.js has never dialed is
@@ -265,7 +272,7 @@ export function brokerRedialDelays(
     }
     const unpresented = credential.needsReconnect() ? credential.tokenGeneration() : undefined;
     const session = credential.tokenSession();
-    // nats.js reads its own clock after this answer (`protocol.js:519-536`), so a dial due in
+    // nats.js reads its own clock after this answer (protocol.js `dodialLoop`), so a dial due in
     // between would go out on a nonzero answer, which this handler would not count; a dial due
     // within `DUE_SLACK_MS` goes out now, on this answer, instead.
     if (at < dueAt - DUE_SLACK_MS) {
@@ -290,19 +297,24 @@ export function brokerRedialDelays(
 }
 
 /**
- * The host and port nats.js dials for `server`, as nats.js itself finds them: its own `hostPort`
- * (servers.js), the function its server list calls for every entry. It takes what follows the
- * last `://`, takes the port from the first `:` followed by digits anywhere in it (a password's
- * included), and reads the rest as an http: URL, which ends the host at `\`, takes the last of a
- * comma list written in one entry, percent-decodes, writes a Unicode name in punycode and
- * lowercases. So the address a URL parse names can differ from the one dialed; a caller that
- * checks which host a server reaches (the e2e bridge's upstream) checks this one. Undefined where
- * nats.js cannot read the server either, which it refuses before it dials. Never for a log: no
- * line names any part of a server (`natsServersForLog`).
+ * The host and port nats.js dials for `server`, as nats.js itself finds them: the entry its own
+ * server list (`Servers`, servers.js) makes of it, as each connection's list does of every server
+ * it is given, with no URL parser: a list's default is the transport's parser, and the node
+ * transport sets none, which is what the connection's list is given too (protocol.js
+ * constructor). The entry is its `hostPort`'s: it takes what follows the last `://`, takes the
+ * port from the first `:` followed by digits anywhere in it (a password's included), and reads
+ * the rest as an http: URL, which ends the host at `\`, takes the last of a comma list written in
+ * one entry, percent-decodes, writes a Unicode name in punycode and lowercases. So the address a
+ * URL parse names can differ from the one dialed; a caller that checks which host a server
+ * reaches (the e2e bridge's upstream) checks this one. Undefined where nats.js cannot read the
+ * server either, which it refuses before it dials. Never for a log: no line names any part of a
+ * server (`natsServersForLog`).
  */
 export function natsDialedAddress(server: string): { host: string; port: number } | undefined {
   try {
-    const { hostname, port } = hostPort(server);
+    const list = new Servers();
+    list.setServers([server]);
+    const { hostname, port } = list.getCurrentServer();
     return { host: hostname.toLowerCase(), port };
   } catch {
     return undefined;
@@ -442,44 +454,62 @@ export const NATS_MIN_REDIAL_BOUND_MS = 500;
  *  and a failure a later dial can cure. */
 export class NatsDialBoundError extends LoggableError {}
 
-/** nats.js's codes for an authorization refusal. */
-const AUTHORIZATION_REFUSALS: Record<string, true> = {
-  [ErrorCode.AuthorizationViolation]: true,
-  [ErrorCode.AuthenticationExpired]: true,
-  [ErrorCode.AccountExpired]: true,
+/** nats-server's refusals of the credential a CONNECT presented (`natsRefusal`). Its
+ *  authentication timeout says the CONNECT came late, and is none. */
+const AUTHORIZATION_REFUSALS: Partial<Record<NatsRefusal, true>> = {
+  "Authorization Violation": true,
+  "User Authentication Expired": true,
+  "Account Authentication Expired": true,
 };
 
-/** nats.js's codes for a dial its own options or credential make fail every time. */
-const NEVER_CURED: Record<string, true> = {
-  [ErrorCode.BadAuthentication]: true,
-  [ErrorCode.BadCreds]: true,
-  [ErrorCode.InvalidOption]: true,
-  [ErrorCode.NotFunction]: true,
-  [ErrorCode.ServerOptionNotAvailable]: true,
-  [ErrorCode.WssRequired]: true,
-  [ErrorCode.Tls]: true,
+/** The classes of nats.js's errors for a server that closed or refused a dial, a dial its own
+ *  timer ended, and a dial a `close()` ended, by the name each error carries. */
+const REDIALED_ERRORS: Record<string, true> = {
+  ConnectionError: true,
+  ClosedConnectionError: true,
+  TimeoutError: true,
+  ProtocolError: true,
+};
+
+/** nats.js's texts for a dial its own options make fail every time: an option the server cannot
+ *  meet (options.js `checkOptions`, node_transport.js `connect`). */
+const NEVER_CURED_TEXTS: Record<string, true> = {
+  "server does not support 'tls'": true,
+  "server does not support 'noEcho'": true,
+  "client disabled tls ('tls: null'), but server requires tls": true,
 };
 
 /**
  * Whether dialing again can cure `error`: a dial past its bound, a socket's or a resolver's
- * failure (`ECONNRESET`, `EAI_AGAIN`), or nats.js's for the server's close or refusal. An
+ * failure (`ECONNRESET`, `EAI_AGAIN`), nats.js's for the server's close or refusal and for a dial
+ * its own timer ended (`REDIALED_ERRORS`), and the server's authentication timeout. An
  * authorization refusal is dialed again only under a broker token (which sets
  * `ignoreAuthErrorAbort`), whose authenticator mints a new token once the held one expires, and
  * which `connectNats` drops and trades again at its second refusal: until either, the held token
  * is presented again on every redial, the same as any other credential, which never changes
- * between dials. Never cured: an error with no code (a hub that runs no auth service,
- * `noAuthService`; an INFO that does not parse), a runtime's programming error
- * (`ERR_INVALID_URL`), and nats.js's errors for its own options.
+ * between dials. Never cured: an error of no such class that carries no code (a hub that runs no
+ * auth service, `noAuthService`; an INFO that does not parse; a handler of the caller's that
+ * threw), a runtime's programming error (`ERR_INVALID_URL`, also as the cause nats.js's
+ * `ConnectionError` holds, as for a TLS failure), and nats.js's errors for its own options
+ * (`InvalidArgumentError`, `NEVER_CURED_TEXTS`).
  */
 function redialCures(error: unknown, options: ConnectionOptions): boolean {
   if (error instanceof NatsDialBoundError) return true;
+  const refusal = natsRefusal(error);
+  if (refusal !== undefined) {
+    return AUTHORIZATION_REFUSALS[refusal] !== true || options.ignoreAuthErrorAbort === true;
+  }
+  if (!(error instanceof Error)) return false;
+  if (REDIALED_ERRORS[error.name] === true) {
+    if (NEVER_CURED_TEXTS[error.message] === true) return false;
+    const cause = errorCode(error.cause);
+    return cause === undefined || !cause.startsWith("ERR_");
+  }
   const code = errorCode(error);
-  if (code === undefined) return false;
-  if (AUTHORIZATION_REFUSALS[code] === true) return options.ignoreAuthErrorAbort === true;
-  return NEVER_CURED[code] !== true && !code.startsWith("ERR_");
+  return code !== undefined && !code.startsWith("ERR_");
 }
 
-/** The code of an error nats.js or the runtime gave, where it carries one. */
+/** The code of an error the runtime gave, where it carries one. */
 function errorCode(error: unknown): string | undefined {
   return error instanceof Error && "code" in error && typeof error.code === "string"
     ? error.code
@@ -488,11 +518,11 @@ function errorCode(error: unknown): string | undefined {
 
 /** How `connectNats` answers a failed dial of a session that presents its broker token. */
 interface BrokerDialRefusals {
-  /** For a dial that failed with `code`: undefined unless the hub refused it
+  /** For a dial that failed with `error`: undefined unless the hub refused it
    *  (`AUTHORIZATION_REFUSALS`); else the wait before the next dial, the `n`-th refusal's drawn
    *  from `brokerRedialWaitMs(n)`, and whether the refusal dropped the token in hand. */
   readonly refused: (
-    code: string | undefined
+    error: unknown
   ) => { readonly waitMs: number; readonly dropped: boolean } | undefined;
   /** A dial that began at `dialedAt` (`Date.now()`) was admitted
    *  (`BrokerNatsCredential.admitted`). */
@@ -502,9 +532,9 @@ interface BrokerDialRefusals {
 /**
  * `connectNats`' answers to the hub's refusals of a broker token, or undefined for any other
  * credential. Every authorization refusal waits on the broker-token backoff, the account's lapse
- * (`ACCOUNT_EXPIRED`) included, since the hub repeats it as it repeats the rest; only a refusal of
- * the token itself counts toward its drop (`BrokerNatsCredential.refused`, the session's one
- * count, which its keeper shares), and a drop starts the next trade at once.
+ * (`Account Authentication Expired`) included, since the hub repeats it as it repeats the rest;
+ * only a refusal of the token itself counts toward its drop (`BrokerNatsCredential.refused`, the
+ * session's one count, which its keeper shares), and a drop starts the next trade at once.
  */
 function brokerDialRefusals(
   credential: NatsCredential | undefined,
@@ -514,10 +544,11 @@ function brokerDialRefusals(
   const { broker } = credential;
   let refusals = 0;
   return {
-    refused: (code) => {
-      if (code === undefined || AUTHORIZATION_REFUSALS[code] !== true) return undefined;
+    refused: (error) => {
+      const refusal = natsRefusal(error);
+      if (refusal === undefined || AUTHORIZATION_REFUSALS[refusal] !== true) return undefined;
       refusals += 1;
-      const dropped = broker.refused(code)?.dropped === true;
+      const dropped = broker.refused(error)?.dropped === true;
       // Started, not awaited: the dial after a drop waits at least 4 s, and a trade that fails by
       // then leaves that dial's authenticator to start another.
       if (dropped) void broker.renew(AbortSignal.timeout(TRADE_DEADLINE_MS)).catch(() => {});
@@ -544,16 +575,16 @@ function brokerDialRefusals(
  * outage; `onTokenDropped` is told of each drop as it is made, whether or not another dial
  * follows.
  *
- * Each dial has one bound around its whole `connect()`: nats.js resolves the server's name outside
- * its own timer and gives each resolved address and each configured server a `timeout` of its own,
- * so its `timeout` alone bounds none of them together. A dial past its bound fails with
+ * Each dial has one bound around its whole `connect()`: nats.js gives the lookup of the server's
+ * name, each address it resolves to and each configured server a `timeout` of its own, so its
+ * `timeout` alone bounds none of them together. A dial past its bound fails with
  * `NatsDialBoundError`, and a connection it still opens is closed. nats.js's `timeout` is the
  * bound's share for each configured server, at least `NATS_MIN_REDIAL_BOUND_MS` and at most the
  * bound, so a silent first server leaves the next one time to answer, and each socket the dial
  * still opens closes within its server's share. The connection that opens
  * gets back the whole timeout of `options` for its reconnects (`keepWholeTimeout`). nats.js itself
  * gives up on a first dial that fails (it drops the server unless `waitOnFirstConnect` is set, and
- * with that set it would dial forever, past any deadline of its caller's). The waits, the
+ * with it set to true it would dial forever, past any deadline of its caller's). The waits, the
  * broker-token backoff's included, the bounds and the budget's reading are `hooks.clock`'s, the
  * process's own unless a test hands it one (a test's `hooks.delay` may wait the waits instead);
  * nats.js's own timers stay the process's.
@@ -602,7 +633,7 @@ export async function connectNats(
       return nc;
     } catch (error) {
       failed = error;
-      const refusal = brokerRefusals?.refused(errorCode(error));
+      const refusal = brokerRefusals?.refused(error);
       if (refusal?.dropped === true) hooks.onTokenDropped?.(error, attempt);
       const waitMs = refusal?.waitMs ?? delayMs;
       if (
@@ -635,9 +666,10 @@ function keepWholeTimeout(nc: NatsConnection, timeout: number): void {
 }
 
 /**
- * The option patches/nats@2.29.3.patch reads in `ProtocolHandler._doDial`: once the signal is
- * aborted, the dial tries no further address and no further server. nats.js copies the options it
- * is given one level deep, so the connection's handler holds this signal itself.
+ * The option patches/@nats-io%2Fnats-core@3.5.0.patch reads in `ProtocolHandler._doDial`: once the
+ * signal is aborted, the dial looks up no further name and tries no further address and no further
+ * server. nats.js copies the options it is given one level deep (options.js `parseOptions`), so
+ * the connection's handler holds this signal itself.
  */
 interface AbandonOption {
   abandonSignal?: AbortSignal;

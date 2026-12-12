@@ -1,5 +1,5 @@
 import { until } from "@legion/test-fixtures/wait";
-import type { ConnectionOptions, NatsConnection } from "nats";
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import {
   connectNats,
   type NatsDialClock,
@@ -80,13 +80,17 @@ export function drivenDialClock(write: (step: string) => void): DrivenDialClock 
   };
 }
 
-/** How a promise settled: its value, or the error it was rejected with, read for its code and
- *  message. */
+/** How a promise settled: its value, or the error it was rejected with, read for its name, its
+ *  code and its message. */
 export type Outcome<T> =
   | { readonly value: T; readonly error?: undefined }
   | {
       readonly value?: undefined;
-      readonly error: { readonly code?: unknown; readonly message: string };
+      readonly error: {
+        readonly name?: unknown;
+        readonly code?: unknown;
+        readonly message: string;
+      };
     };
 
 /** `promise`'s outcome, which resolves either way. */
@@ -94,8 +98,24 @@ export async function outcomeOf<T>(promise: Promise<T>): Promise<Outcome<T>> {
   try {
     return { value: await promise };
   } catch (error) {
-    return { error: error as { code?: unknown; message: string } };
+    return { error: error as { name?: unknown; code?: unknown; message: string } };
   }
+}
+
+/** What a dial the server closed with no `-ERR` fails with: the client writes its CONNECT into
+ *  the closing socket, so the socket's own error (EPIPE or ECONNRESET) is usually what the close
+ *  carries, and nats.js's own `ConnectionError` saying the connection closed where it carries
+ *  none (`closedWith`). */
+export const CLOSED_DIAL_REASONS: readonly string[] = [
+  "ConnectionError: connection closed",
+  "EPIPE",
+  "ECONNRESET",
+];
+
+/** What a failed dial's close carried: the socket's code, else nats.js's error by its name and
+ *  text. */
+export function closedWith(error: Outcome<unknown>["error"]): string {
+  return typeof error?.code === "string" ? error.code : `${error?.name}: ${error?.message}`;
 }
 
 /** A `connectNats` run on a {@link DrivenDialClock}, and what it did. */

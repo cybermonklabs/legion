@@ -15,6 +15,7 @@ import {
 } from "@legion/envoy-client/transport"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { errors } from "@nats-io/nats-core"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
@@ -645,12 +646,7 @@ test("a first relay open that fails at the start is told only past the bound, an
   const first = new FakeNats()
   const second = new FakeNats()
   const notifier = new FakeNotifier()
-  await first.closeForGood(
-    Object.assign(new Error("'Authorization Violation'"), {
-      name: "NatsError",
-      code: "AUTHORIZATION_VIOLATION",
-    }),
-  )
+  await first.closeForGood(new errors.AuthorizationError("Authorization Violation"))
   const reopened = Promise.withResolvers<void>()
   const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const written: string[] = []

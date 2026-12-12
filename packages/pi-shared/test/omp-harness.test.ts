@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { timeLeft, until } from "@legion/test-fixtures/wait";
+import { errors } from "@nats-io/nats-core";
 import {
   isSelfCheck,
   newestMessage,
@@ -156,9 +157,15 @@ function relayRig(answer: (attempt: number) => Promise<{ readonly data: Uint8Arr
   };
 }
 
-/** nats.js's answer to a request no one has subscribed for: no responders, its code "503". */
+/** nats.js's answer to a request no one has subscribed for: its `RequestError` holding the
+ *  no-responders error of the server's 503 status as its cause. */
 function noResponders(): Promise<never> {
-  return Promise.reject(Object.assign(new Error("503"), { code: "503" }));
+  const subject = deliverSubject("ses_relay");
+  return Promise.reject(
+    new errors.RequestError(`no responders: '${subject}'`, {
+      cause: new errors.NoRespondersError(subject),
+    })
+  );
 }
 
 test("a frame goes again, as the one frame it is, until the session has subscribed, and the send answers its take", async () => {
@@ -202,12 +209,10 @@ test("a run that ended fails the send at once, while its request still waits", a
   expect(rig.sent).toHaveLength(1);
 });
 
-// Each request waits as long as the row has left, so nats.js ending one at its own timeout
-// (`code: "TIMEOUT"`) is the row's deadline arriving, and the frame is not sent again.
+// Each request waits as long as the row has left, so nats.js ending one at its own timeout (its
+// `TimeoutError`) is the row's deadline arriving, and the frame is not sent again.
 test("a request that ended at its own timeout is not sent again", async () => {
-  const rig = relayRig(() =>
-    Promise.reject(Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" }))
-  );
+  const rig = relayRig(() => Promise.reject(new errors.TimeoutError()));
   const sending = sendRelayFrame(rig.frame);
   // The first ask sends; the request's answer settles before the wait's next ask, so the two asks
   // after it each found the timeout and sent nothing.

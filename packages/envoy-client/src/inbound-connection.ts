@@ -5,7 +5,7 @@
 // a host describes its connection without importing the socket's implementation, and both hosts
 // read one contract (claude-envoy names it `ChannelConnection`, `../../claude-envoy/src/channel-topics.ts`).
 
-import type { DebugEvents, Events } from "nats";
+import type { Status } from "@nats-io/nats-core";
 import type { RelayHeaders } from "./relay-frame";
 
 /** A message on an inbound subscription: a nats.js `Msg` is one, and so is a relay socket's. */
@@ -25,7 +25,7 @@ export interface InboundSubscription extends AsyncIterable<InboundMessage> {
 /** A connection's status event, as nats.js names it; only its `type` is read (`disconnect`,
  *  `reconnect`), so a host that compares it against a name nats.js has none for fails to compile. */
 export interface InboundStatus {
-  readonly type: `${Events}` | `${DebugEvents}`;
+  readonly type: Status["type"];
 }
 
 /** The connection a session plugin holds its inbound messages over. */

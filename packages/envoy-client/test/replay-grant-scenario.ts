@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { agentStreamControlSubject } from "@legion/contracts";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
-import { createInbox, type NatsConnection } from "nats";
+import { createInbox, type NatsConnection } from "@nats-io/nats-core";
 import { type NatsServer, sessionReplySubject } from "./nats-server";
 
 /** The replay request, as Dispatch's `agentstream.NATS.Replay` sends it. */
@@ -110,7 +110,9 @@ export async function runReplayGrantScenario(scenario: ReplayGrantScenario): Pro
   const before = `${createInbox()}.1`;
   const arrived: string[] = [];
   const answers = requester.subscribe(before, {
-    callback: (_error, message) => arrived.push(message.string()),
+    callback: (_error, message) => {
+      arrived.push(message.string());
+    },
   });
   await requester.flush();
   const refused = (log: string) =>

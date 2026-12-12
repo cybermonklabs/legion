@@ -22,7 +22,8 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 
 // INFRA-1573 on the real binary: a phase worker takes its Envoy name once its first turn has
@@ -213,7 +214,7 @@ async function startWorker(options: {
   // No stream another suite left on this server may answer the frames
   // (`deleteRelayCapturingStreams`).
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   let receipt: Promise<unknown> | undefined;
   let relayedSeq = 0;
   const handOver = (sid: string): void => {
@@ -226,7 +227,7 @@ async function startWorker(options: {
       sessionID: sid,
       subject: `notifications.agent.${sid}`,
       seq: relayedSeq,
-      payload: codec.encode(
+      payload: encoder.encode(
         JSON.stringify({
           event_id: `evt-${key}`,
           source: "envoy",

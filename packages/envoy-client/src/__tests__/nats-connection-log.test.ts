@@ -1,15 +1,16 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { randomBytes, randomInt } from "node:crypto";
 import dns from "node:dns";
-import { connect, ErrorCode, NatsError, nkeys } from "nats";
+import { errors, nkeys } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { LoggableError, natsFailureReason } from "../errors";
 import { natsDialedAddress, natsDialFailure, natsServersForLog } from "../nats-connection";
 
 // What a log prints of a failed NATS dial: the servers by the setting that named them
 // (natsServersForLog), never by their text, and why the dial failed (natsFailureReason), an
-// allowlist: nats.js's code, nats-server's fixed refusal, or a message this package composed,
-// never the text nats.js, the runtime or a peer derived from what the servers were set to or from
-// what the client sent.
+// allowlist: nats.js's fixed words, nats-server's fixed refusal, or a message this package
+// composed, never the text nats.js, the runtime or a peer derived from what the servers were set to
+// or from what the client sent.
 //
 // Each URL's user info is joined here, so the source holds no credential-bearing URL for the push
 // leak check to find.
@@ -23,10 +24,12 @@ let resolverAsked: string[] = [];
 
 /**
  * A stand-in for node:dns's `syscall` call that answers every name as the system's resolver
- * answers one it cannot find, and keeps what it was asked. nats.js asks `resolve4` and `resolve6`
- * (`queryA`, `queryAaaa`) before its dial, and Bun's node:net asks `lookup` (`getaddrinfo`) for the
- * dial itself. Measured on Bun 1.4.4, each real answer is a DNSException `<syscall> ENOTFOUND
- * <name>`, with that code and syscall, so a stand-in's error names the server as a real one does.
+ * answers one it cannot find, and keeps what it was asked. nats.js asks `lookup` (`getaddrinfo`)
+ * for every address of a name before its dial (transport-node's `nodeResolveHost`), and Bun's
+ * node:net asks it again for the dial itself; `resolve4` and `resolve6` (`queryA`, `queryAaaa`) are
+ * stood in for too, so no lookup of a row reaches the machine's resolver. Measured on Bun 1.4.4,
+ * each real answer is a DNSException `<syscall> ENOTFOUND <name>`, with that code and syscall, so
+ * a stand-in's error names the server as a real one does.
  */
 function unresolved(syscall: string) {
   return (hostname: string, ...rest: unknown[]) => {
@@ -76,8 +79,8 @@ const carried = (error: unknown) =>
 const failureLine = (error: unknown) =>
   natsDialFailure(natsServersForLog("ENVOY_NATS_URL", 1), error, "no credential");
 
-/** A reason a log may print for a dial that failed at the transport: one code, or a syscall and
- *  its code. Nothing in it is any part of what the server was set to. */
+/** A reason a log may print for a dial that failed at the transport: one code, a syscall and its
+ *  code, or nats.js's fixed words of two. Nothing in it is any part of what the server was set to. */
 const CODE_REASON = /^(?:[a-z]+ )?[A-Za-z][A-Za-z0-9_]*$/;
 
 // Every spelling a red team found where nats.js dials, and its error then names, something a
@@ -113,10 +116,11 @@ describe("a failed dial's line holds no part of the server", () => {
     new URL(`http://Grüße${tokens.unicode}Secret`).hostname,
   ];
   // Each row names the calls the stand-in resolver must answer for its server. A server that is a
-  // name is resolved by nats.js (resolve4, resolve6) and looked up by Bun's node:net for the dial;
-  // one that is an address is looked up by neither. So a dial that goes around the stand-in, and so
-  // reaches the machine's resolver, fails its row rather than passing on a fast resolver.
-  const aName = ["getaddrinfo", "queryA", "queryAaaa"];
+  // name is looked up by nats.js before its dial, and the lookup's failure ends the dial before
+  // Bun's node:net looks it up again; one that is an address is looked up by neither. So a dial
+  // that goes around the stand-in, and so reaches the machine's resolver, fails its row rather than
+  // passing on a fast resolver.
+  const aName = ["getaddrinfo"];
   const anAddress: readonly string[] = [];
   const rows: [
     label: string,
@@ -188,19 +192,8 @@ describe("a failed dial's line holds no part of the server", () => {
       anAddress,
     ],
     // B1: a special scheme lowercases and punycodes the host before any rule on its case reads it.
-    ["a token under ws://", `ws://${tokens.special}:4222`, [tokens.special], aName],
-    ["a token under wss://", `wss://${tokens.special}:4222`, [tokens.special], aName],
     ["a token under http://", `http://${tokens.special}:4222`, [tokens.special], aName],
     ["a token under https://", `https://${tokens.special}:4222`, [tokens.special], aName],
-    ["a token under WS://", `WS://${tokens.special}:4222`, [tokens.special], aName],
-    ["a token under ws:// with no port", `ws://${tokens.special}`, [tokens.special], aName],
-    [
-      "a hyphenated token under wss://",
-      `wss://${tokens.specialHyphen}:4222`,
-      [tokens.specialHyphen],
-      aName,
-    ],
-    ["a Unicode name under ws://", unicodeHost("ws://"), unicodeSecrets, aName],
     // F6 and F5: a secret in one case, and the first half of a token split at its comma.
     ["a one-case token pasted as the server", `nats://${tokens.lower}:4222`, [tokens.lower], aName],
     [
@@ -219,6 +212,53 @@ describe("a failed dial's line holds no part of the server", () => {
     const line = failureLine(error);
     expect(line).toBe(
       `could not connect to NATS at the server ENVOY_NATS_URL names presenting no credential: ${reason}`
+    );
+    for (const secret of secrets) expect(line.toLowerCase()).not.toContain(secret.toLowerCase());
+  });
+
+  // nats.js 3's Node transport refuses a websocket server before it reads it (transport-node's
+  // `connect`, which names `wsconnect` instead), so no part of such a server reaches its error.
+  const websocketRows: [label: string, server: string, secrets: readonly string[]][] = [
+    [
+      "a token under ws:// is refused before nats.js reads it, and logs none of it",
+      `ws://${tokens.special}:4222`,
+      [tokens.special],
+    ],
+    [
+      "a token under wss:// is refused before nats.js reads it, and logs none of it",
+      `wss://${tokens.special}:4222`,
+      [tokens.special],
+    ],
+    [
+      "a token under WS:// is refused before nats.js reads it, and logs none of it",
+      `WS://${tokens.special}:4222`,
+      [tokens.special],
+    ],
+    [
+      "a token under ws:// with no port is refused before nats.js reads it, and logs none of it",
+      `ws://${tokens.special}`,
+      [tokens.special],
+    ],
+    [
+      "a hyphenated token under wss:// is refused before nats.js reads it, and logs none of it",
+      `wss://${tokens.specialHyphen}:4222`,
+      [tokens.specialHyphen],
+    ],
+    [
+      "a Unicode name under ws:// is refused before nats.js reads it, and logs none of it",
+      unicodeHost("ws://"),
+      unicodeSecrets,
+    ],
+  ];
+  test.each(websocketRows)("%s", async (_, server, secrets) => {
+    const error = await realFailure(server);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).name).toBe("InvalidArgumentError");
+    expect(resolverAsked).toEqual([]);
+    for (const secret of secrets) expect(carried(error)).not.toContain(secret.toLowerCase());
+    const line = failureLine(error);
+    expect(line).toBe(
+      "could not connect to NATS at the server ENVOY_NATS_URL names presenting no credential: 'servers' node client doesn't support websockets, use the 'wsconnect' function instead"
     );
     for (const secret of secrets) expect(line.toLowerCase()).not.toContain(secret.toLowerCase());
   });
@@ -272,16 +312,16 @@ async function refusedBy(answer: (connect: string) => string, token: string): Pr
 // What an operator still reads: each error nats.js and the runtime give a failed dial, as the line
 // prints it.
 describe("a failed dial's line says why it failed", () => {
-  test("a server that refuses the connection: CONNECTION_REFUSED", async () => {
+  test("a server that refuses the connection: connection refused", async () => {
     const error = await realFailure("nats://127.0.0.1:1");
     expect(failureLine(error)).toBe(
-      "could not connect to NATS at the server ENVOY_NATS_URL names presenting no credential: CONNECTION_REFUSED"
+      "could not connect to NATS at the server ENVOY_NATS_URL names presenting no credential: connection refused"
     );
   });
 
-  test("a server that never answers: TIMEOUT", async () => {
+  test("a server that never answers: timeout", async () => {
     const error = await realFailure(`nats://127.0.0.1:${mute.port}`, 500);
-    expect(natsFailureReason(error)).toBe("TIMEOUT");
+    expect(natsFailureReason(error)).toBe("timeout");
   });
 
   test("a server that does not parse: ERR_INVALID_URL, and its URL is not quoted", async () => {
@@ -310,14 +350,11 @@ describe("a failed dial's line says why it failed", () => {
       "Authorization Violation",
       "User Authentication Expired",
       "Account Authentication Expired",
+      "Authentication Timeout",
     ]) {
       const error = await refusedBy(() => `'${fixed}'`, canary());
       expect(natsFailureReason(error)).toBe(fixed);
     }
-    // nats.js ends a dial that saw this one with its own TIMEOUT, so it is built here as
-    // protocol.js `toError` builds it on an established connection.
-    const timedOut = new NatsError("'Authentication Timeout'", ErrorCode.AuthenticationTimeout);
-    expect(natsFailureReason(timedOut)).toBe("Authentication Timeout");
   });
 
   // S1: a peer that is no nats-server can fill the refusal with the CONNECT it was sent, the
@@ -337,32 +374,36 @@ describe("a failed dial's line says why it failed", () => {
     expect(line).not.toContain(token);
   });
 
-  test("any other text a server sent: withheld, under each code nats.js gives it", () => {
+  test("any other text a server sent: withheld, under each class nats.js gives it", () => {
     const echoed = canary();
-    for (const code of [
-      ErrorCode.AuthorizationViolation,
-      ErrorCode.AuthenticationExpired,
-      ErrorCode.AccountExpired,
-      ErrorCode.AuthenticationTimeout,
-      ErrorCode.ProtocolError,
+    for (const refusal of [
+      new errors.AuthorizationError(echoed),
+      new errors.UserAuthenticationExpiredError(echoed),
+      new errors.ProtocolError(echoed),
     ]) {
-      expect(natsFailureReason(new NatsError(`'${echoed}'`, code))).toBe(
+      expect(natsFailureReason(refusal)).toBe(
         "the server refused the connection (its text is withheld)"
       );
     }
-    const denied = new NatsError(
+    const denied = new errors.PermissionViolationError(
       `Permissions Violation for Subscription to "${echoed}"`,
-      ErrorCode.PermissionsViolation
+      "subscription",
+      echoed
     );
     expect(natsFailureReason(denied)).toBe(
       "the server refused a permission (its text is withheld)"
     );
   });
 
-  test("any other nats.js error: its code alone, whatever its text", () => {
+  test("any other nats.js error: its class alone, unless nats.js wrote its text in fixed words", () => {
     // nats.js's TLS errors carry the runtime's text (node_transport.js), a certificate's names in it.
-    const tls = new NatsError(`certificate names ${canary()}.example`, ErrorCode.Tls);
-    expect(natsFailureReason(tls)).toBe("TLS");
+    const tls = new errors.ConnectionError(`certificate names ${canary()}.example`);
+    expect(natsFailureReason(tls)).toBe("ConnectionError (message withheld)");
+    expect(natsFailureReason(new errors.ConnectionError("connection closed"))).toBe(
+      "connection closed"
+    );
+    expect(natsFailureReason(new errors.ClosedConnectionError())).toBe("closed connection");
+    expect(natsFailureReason(new errors.TimeoutError())).toBe("timeout");
   });
 
   test("this package's own reason: its message whole, and no cause kept", () => {

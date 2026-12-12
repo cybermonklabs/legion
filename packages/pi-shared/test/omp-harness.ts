@@ -246,10 +246,18 @@ function relayTakes(word: string): word is RelayTake {
   return relayAnswerMeaning(word)?.takes === true;
 }
 
-/** Whether `error` is nats.js's own request timeout (its `ErrorCode.Timeout`, `"TIMEOUT"`): the
- * request's own timer ran out before any answer came. */
+/** Whether `error` is nats.js's own request timeout (its `TimeoutError`): the request's own timer
+ * ran out before any answer came. Read by name, as this module imports nothing of nats.js. */
 function isRequestTimeout(error: unknown): boolean {
-  return (error as { readonly code?: unknown } | undefined)?.code === "TIMEOUT";
+  return error instanceof Error && error.name === "TimeoutError";
+}
+
+/** Whether `error` is nats.js's answer to a request no one has subscribed for: its `RequestError`
+ *  holding a `NoRespondersError` (named "NoResponders") as its cause, the server's 503 status. */
+function isNoResponders(error: unknown): boolean {
+  return (
+    error instanceof Error && error.cause instanceof Error && error.cause.name === "NoResponders"
+  );
 }
 
 /** The header set one send of `frame` carries: the stored subject, sequence, stream, delivery and
@@ -301,8 +309,8 @@ export async function sendRelayFrame(frame: RelayFrame): Promise<RelayTake> {
   let reply: { readonly answered: string } | { readonly error: unknown } | undefined;
   let lastError: unknown;
   const send = () => {
-    // nats.js refuses a timeout below 1 at once, with an error of its own ("timeout",
-    // ErrorCode.InvalidOption), and takes 0 as its default of a second. So each request is given
+    // nats.js refuses a timeout below 1 at once, with an error of its own (an
+    // `InvalidArgumentError`), and takes 0 as its default of a second. So each request is given
     // the whole milliseconds the row has left, and none is made once less than one is left, which
     // leaves the deadline to end the wait with the server's last answer as its cause.
     const left = Math.floor(timeLeft());
@@ -528,9 +536,9 @@ async function relayCapturingStreams(connection: RelayConnection): Promise<strin
         { timeout: 5_000 }
       );
     } catch (error) {
-      // nats.js names the server's no-responders status "503": a server without JetStream holds
-      // no stream, so none captures the subject.
-      if (names.length === 0 && error instanceof Error && "code" in error && error.code === "503") {
+      // nats.js answers the server's no-responders status with `isNoResponders`' error: a server
+      // without JetStream holds no stream, so none captures the subject.
+      if (names.length === 0 && isNoResponders(error)) {
         return names;
       }
       throw new Error(`list the NATS server's streams on ${subject}: ${String(error)}`);
@@ -549,8 +557,8 @@ async function relayCapturingStreams(connection: RelayConnection): Promise<strin
  * Deletes every JetStream stream on the server `connection` reaches that captures a session's
  * relay subject (`deliverSubject`), and answers their names. Every case that sends frames with
  * `sendRelayFrame` calls it once it holds its connection, before its first frame. The
- * connection's `request` rejects a request nobody answers with an error whose `code` is "503", as
- * nats.js does: a server without JetStream holds no stream, and nothing is deleted there.
+ * connection's `request` rejects a request nobody answers with nats.js's no-responders error
+ * (`isNoResponders`): a server without JetStream holds no stream, and nothing is deleted there.
  *
  * A stream whose subjects take a relay subject answers each frame itself, with its publish ack
  * (`{"stream":"ENVOY_NOTIFICATIONS","seq":2}`), beside the session that holds the subject, and a

@@ -574,7 +574,7 @@ topics_hold() {
 # NATS client this repository already depends on, from the checkout, so neither needs a `nats` CLI.
 nats_publish() {
   (cd "$root" && ESS_NATS_URL=$nats_url ESS_TOPIC=$1 ESS_BODY=$2 bun -e '
-    import { connect } from "nats";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     nc.publish(process.env.ESS_TOPIC, new TextEncoder().encode(process.env.ESS_BODY ?? ""));
     await nc.flush();
@@ -586,9 +586,10 @@ nats_publish() {
 # bucket holds no key for it.
 role_record() {
   (cd "$root" && ESS_NATS_URL=$nats_url ESS_ROLE=$1 bun -e '
-    import { connect } from "nats";
+    import { Kvm } from "@nats-io/kv";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
-    const kv = await nc.jetstream().views.kv("envoy_roles", { bindOnly: true });
+    const kv = await new Kvm(nc).open("envoy_roles");
     const entry = await kv.get(process.env.ESS_ROLE);
     if (entry !== null) process.stdout.write(new TextDecoder().decode(entry.value));
     await nc.close();
@@ -603,7 +604,7 @@ watch_exceptions() {
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
   (cd "$root" && ESS_NATS_URL=$nats_url ESS_OUT=$work/exceptions.jsonl exec bun -e '
     import { appendFileSync } from "node:fs";
-    import { connect } from "nats";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     for await (const message of nc.subscribe("notifications.envoy.exceptions.>")) {
       appendFileSync(process.env.ESS_OUT, `${message.subject}\n`);
@@ -1410,7 +1411,7 @@ watch_role_forwards() {
   (cd "$root" && ESS_NATS_URL=$nats_url ESS_SUBJECT="notifications.agent.$1" \
     ESS_OUT=$work/role-forwards.jsonl exec bun -e '
     import { appendFileSync } from "node:fs";
-    import { connect } from "nats";
+    import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     const subscription = nc.subscribe(process.env.ESS_SUBJECT);
     await nc.flush();

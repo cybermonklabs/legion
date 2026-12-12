@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The plugin's NATS client, in the Claude Code channel server and the Codex plugin, is nats.js v3
+  (`@nats-io/transport-node` and `@nats-io/nats-core` 3.5.0) in place of `nats` 2.29.3, through
+  `@legion/envoy-client`'s dial; a logged NATS failure names nats.js v3's own words
+  (`connection refused`, `timeout`) and nats-server's (`Authorization Violation`) in place of the
+  2.29 codes.
+time: 2026-12-12T02:12:34Z
+custom:
+  Issue: nats-js-v3

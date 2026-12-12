@@ -257,11 +257,11 @@ import {
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
+import { connect } from "@nats-io/transport-node";
 import * as host from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
-import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
@@ -420,7 +420,9 @@ function liveSessionSettings(live: LiveAgentSession | undefined): AgentStreamSet
   };
 }
 
-const codec = StringCodec();
+/** The UTF-8 bytes of what the plugin publishes, and the text of what it reads. */
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
 /**
  * The dial `dialNats` opens this session's NATS connection with: nats.js's own `connect` with the
@@ -1706,7 +1708,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     try {
       for await (const status of watched.status()) {
         if (connection !== watched) return;
-        if (status.type !== Events.Reconnect) continue;
+        if (status.type !== "reconnect") continue;
         // The connection answers again, and nats.js has sent every live subscription on it afresh,
         // so the next open pays its own bound rather than going on unconfirmed.
         unanswered.delete(watched);
@@ -3680,8 +3682,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // claude-envoy's channel flushes before every registration for the same reason.
   //
   // It is bounded, and the bound is paid once per connection, not once per open. A connection that
-  // is reconnecting rejects every pending round trip (`resetOutbound`,
-  // `nats/lib/nats-base-client/protocol.js`) and answers none until it is back, and with
+  // is reconnecting rejects every pending round trip (`resetOutbound`, nats-core's
+  // `protocol.js`) and answers none until it is back, and with
   // `maxReconnectAttempts: -1` it is never closed, so a confirmation that waited such a rejection
   // out would wait for the whole outage — and the reconcile pass's own contract (above its
   // `openRelay` call) is that only opening the relay needs NATS, while the registration and the
@@ -3951,7 +3953,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
       publish: (reply, body) => {
         if (connection === undefined) throw new Error("no NATS connection");
-        connection.publish(reply, codec.encode(body));
+        connection.publish(reply, encoder.encode(body));
       },
       persist: (snapshot) => {
         // Another session's transcript is not this relay's to write to: the change is appended
@@ -4167,7 +4169,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       pruneAgentStreams(agentStreamControlSession);
       ring = new AgentStreamPublisher({
         now: () => Date.now(),
-        publish: (subject, payload) => connection?.publish(subject, codec.encode(payload)),
+        publish: (subject, payload) => connection?.publish(subject, encoder.encode(payload)),
       });
       agentStreams.set(session, ring);
     }
@@ -4520,7 +4522,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (!current()) return;
     const answer = await ring.history(session, before);
     if (answer !== undefined && current()) {
-      transport.publish(reply, codec.encode(JSON.stringify(answer)));
+      transport.publish(reply, encoder.encode(JSON.stringify(answer)));
     }
   };
 
@@ -4546,7 +4548,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const encodeAgentStreamInterruptAnswer = (answer: AgentStreamInterruptAnswer): Uint8Array =>
-    codec.encode(JSON.stringify(answer));
+    encoder.encode(JSON.stringify(answer));
 
   const answerAgentStreamInterrupt = (
     session: string,
@@ -4832,7 +4834,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // payload parses cleanly and then throws on `.type`; a reply over the server's
         // max_payload throws out of the publish.
         try {
-          const parsed: unknown = JSON.parse(codec.decode(message.data));
+          const parsed: unknown = JSON.parse(decoder.decode(message.data));
           if (typeof parsed !== "object" || parsed === null) continue;
           const interrupt = parseAgentStreamInterrupt(parsed);
           if (interrupt !== null) {
@@ -4912,7 +4914,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           agentStreamViewerAttached = true;
           if (arming) ring.publishState(agentStreamFramesSubject(session));
           if (answer === undefined || reply === undefined) continue;
-          transport.publish(reply, codec.encode(answer));
+          transport.publish(reply, encoder.encode(answer));
         } catch (error) {
           warn(error);
         }

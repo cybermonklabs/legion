@@ -36,6 +36,7 @@ import {
 } from "@legion/test-fixtures/timer-record";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { timeLeft, until } from "@legion/test-fixtures/wait";
+import { errors } from "@nats-io/nats-core";
 
 // On the real Oh My Pi: a Legion role pane dispatches `deep-worker`, gets its
 // `task` call back while the subagent is still running, reads a message that arrives in the
@@ -307,9 +308,14 @@ async function natsRelay(
       waiting.set(reply, ({ word, noResponders }) => {
         clearTimeout(timer);
         if (noResponders) {
-          // The code nats.js gives the same answer, which `deleteRelayCapturingStreams` reads as a
-          // server with no JetStream.
-          answered.reject(Object.assign(new Error(`no responder on ${subject}`), { code: "503" }));
+          // The error nats.js gives the same answer, a `RequestError` holding its
+          // `NoRespondersError`, which `deleteRelayCapturingStreams` reads as a server with no
+          // JetStream.
+          answered.reject(
+            new errors.RequestError(`no responders: '${subject}'`, {
+              cause: new errors.NoRespondersError(subject),
+            })
+          );
           return;
         }
         answered.resolve({ data: new TextEncoder().encode(word) });

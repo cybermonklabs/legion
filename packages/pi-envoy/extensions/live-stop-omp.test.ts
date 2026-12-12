@@ -32,7 +32,8 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 
@@ -190,7 +191,7 @@ async function startSession() {
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const control = agentStreamControlSubject(sid);
   const subject = legacyAgentSubject(sid);
   const frames: AgentStreamTurnFrame[] = [];
@@ -201,7 +202,7 @@ async function startSession() {
         invalidFrame = error;
         return;
       }
-      const frame: unknown = JSON.parse(codec.decode(message.data));
+      const frame: unknown = JSON.parse(message.string());
       if (
         typeof frame !== "object" ||
         frame === null ||
@@ -219,12 +220,12 @@ async function startSession() {
   // real watch pings too. The tests await events rather than wait for a ping to pass.
   await connection.request(
     control,
-    codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }))
+    encoder.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }))
   );
   const ping = setInterval(() => {
     connection.publish(
       control,
-      codec.encode(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
+      encoder.encode(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
     );
   }, 5_000);
   cleanup.push(async () => {
@@ -295,7 +296,7 @@ async function startSession() {
         newHeaders: headers,
         sessionID: sid,
         subject,
-        payload: codec.encode(JSON.stringify(envelope)),
+        payload: encoder.encode(JSON.stringify(envelope)),
         seq,
         stopped: closed,
       });
@@ -321,12 +322,12 @@ async function startSession() {
     async interrupt(turnId: string) {
       // The extension publishes its settled turn frame before answering this request. A
       // successful answer therefore bounds both settlement and the reply from the real host.
-      const data = codec.encode(
+      const data = encoder.encode(
         JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
       );
       const answer = await connection.request(control, data, { timeout: STOP_LIMIT_MS });
-      const parsed = parseAgentStreamInterruptAnswer(JSON.parse(codec.decode(answer.data)));
-      if (parsed === null) throw new Error(`Invalid stop answer: ${codec.decode(answer.data)}`);
+      const parsed = parseAgentStreamInterruptAnswer(JSON.parse(answer.string()));
+      if (parsed === null) throw new Error(`Invalid stop answer: ${answer.string()}`);
       return parsed;
     },
     async waitForIdle() {

@@ -16,6 +16,7 @@ import type {
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
+import { errors } from "@nats-io/nats-core"
 import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
@@ -574,10 +575,11 @@ describe("the Codex live view", () => {
     const renewed = agentStreamControlSubject("s16")
     const takes = (taken: string): number =>
       nats.calls.filter((call) => call === `nats.subscribe ${taken}`).length
-    const refusal = Object.assign(new Error("Permissions Violation for Subscription"), {
-      name: "NatsError",
-      code: "PERMISSIONS_VIOLATION",
-    })
+    const refusal = new errors.PermissionViolationError(
+      "Permissions Violation for Subscription",
+      "subscription",
+      subject,
+    )
     expect(takes(subject)).toBe(1)
 
     const endedAt = performance.now()

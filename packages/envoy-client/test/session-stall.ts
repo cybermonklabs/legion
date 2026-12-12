@@ -25,7 +25,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { DELIVERY_CAPABILITIES, EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
 import { settled, span, until } from "@legion/test-fixtures/wait";
-import { connect, Events, type KV, type NatsConnection, StringCodec } from "nats";
+import { jetstream } from "@nats-io/jetstream";
+import { type KV, Kvm } from "@nats-io/kv";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import { createConsumerDelivery } from "../src/consumer-delivery";
 import { createDeliveryLedger } from "../src/delivery-ledger";
@@ -161,7 +164,6 @@ async function runSessionChild(config: ChildConfig): Promise<never> {
   const client = createEnvoyClient({ baseUrl: config.envoyUrl, fetch });
   const subject = legacyAgentSubject(config.sessionID);
   const nats = await connect({ servers: [config.natsUrl], name: config.sessionID });
-  const codec = StringCodec();
   // The ledger a host keeps of what it has already shown. Nothing is persisted: this child lives
   // once, so what it was shown is what it has said on stdout.
   const ledger = createDeliveryLedger({
@@ -190,7 +192,7 @@ async function runSessionChild(config: ChildConfig): Promise<never> {
       gap: (notice) => say({ event: "gap", message: notice.message }),
       log: (message, error) => say({ event: "failed", what: message, error: String(error) }),
     },
-    publish: (reply, body) => nats.publish(reply, codec.encode(body)),
+    publish: (reply, body) => nats.publish(reply, body),
     persist: () => true,
   });
   const relay = nats.subscribe(delivery.subject);
@@ -202,7 +204,7 @@ async function runSessionChild(config: ChildConfig): Promise<never> {
   // long enough for the server to drop the connection ends this way.
   void (async () => {
     for await (const status of nats.status()) {
-      if (status.type === Events.Reconnect) delivery.beginEpoch();
+      if (status.type === "reconnect") delivery.beginEpoch();
     }
   })();
   const register = async (): Promise<void> => {
@@ -537,7 +539,7 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     child = childStart.session;
     await childStart.started;
     nats = await connect({ servers: [started.natsUrl], name: "session-stall-observer" });
-    claims = await nats.jetstream().views.kv(ROLE_CLAIM_BUCKET, { bindOnly: true });
+    claims = await new Kvm(jetstream(nats)).open(ROLE_CLAIM_BUCKET);
   });
 
   afterAll(async () => {

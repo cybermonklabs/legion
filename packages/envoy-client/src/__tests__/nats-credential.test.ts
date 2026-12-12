@@ -20,8 +20,9 @@ import * as path from "node:path";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import type { NatsConnection, Status } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
-import { connect, Events, type NatsConnection } from "nats";
 import {
   awaitReady,
   buildGoBinaries,
@@ -511,6 +512,12 @@ async function closeWithin(connection: NatsConnection | undefined): Promise<void
   );
 }
 
+/** A status for a row's trace: its type, and for an error the class nats.js gave it, never the
+ *  server's text. */
+function statusNote(status: Status): string {
+  return status.type === "error" ? `${status.type} ${status.error.name}` : status.type;
+}
+
 describe.skipIf(!envoyStackEnabled)(
   "a session's connection to a hub behind the auth service",
   () => {
@@ -577,8 +584,8 @@ describe.skipIf(!envoyStackEnabled)(
           const reconnected: number[] = [];
           void (async () => {
             for await (const status of opened.status()) {
-              note(`status ${status.type} ${JSON.stringify(status.data)}`);
-              if (status.type === Events.Reconnect) reconnected.push(Date.now());
+              note(`status ${statusNote(status)}`);
+              if (status.type === "reconnect") reconnected.push(Date.now());
             }
           })();
           // Its own delivery channel is what the service grants a session.
@@ -634,7 +641,8 @@ describe.skipIf(!envoyStackEnabled)(
           // The broker is back: a token is traded and the connection is admitted again. It mints
           // tokens of a session's usual life again, so the keeper does not renew within the row:
           // with 3-second tokens it renews about every 1.5 s and reconnects to present each new
-          // token, and the round trip below raced that reconnect (NatsError DISCONNECT).
+          // token, and the round trip below raced that reconnect (nats.js's RequestError,
+          // connection disconnected).
           note("the broker is back");
           const back = Date.now();
           broker.state.seconds = 900;
@@ -693,8 +701,8 @@ describe.skipIf(!envoyStackEnabled)(
           const reconnected: number[] = [];
           void (async () => {
             for await (const status of opened.status()) {
-              note(`status ${status.type} ${JSON.stringify(status.data)}`);
-              if (status.type === Events.Reconnect) reconnected.push(Date.now());
+              note(`status ${statusNote(status)}`);
+              if (status.type === "reconnect") reconnected.push(Date.now());
             }
           })();
           const warnings: string[] = [];
@@ -727,7 +735,7 @@ describe.skipIf(!envoyStackEnabled)(
           expect(hub.refusals()).toBeGreaterThanOrEqual(2);
           expect(broker.state.minted.length).toBe(2);
           expect(warnings.join("\n")).toContain(
-            "refused the connection's live broker token (AUTHORIZATION_VIOLATION)"
+            "refused the connection's live broker token (Authorization Violation)"
           );
           for (const one of broker.state.minted)
             expect(warnings.join("\n")).not.toContain(one.value);
