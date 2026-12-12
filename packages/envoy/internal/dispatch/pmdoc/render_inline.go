@@ -23,10 +23,19 @@ type inlineContext struct {
 	// heading reports whether the run is a heading's text, whose trailing run of `#` would read
 	// as the heading's closing sequence.
 	heading bool
+	// paragraph reports whether the run is a paragraph's text, each line of which the browser
+	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
+	paragraph bool
 }
 
-func (r *renderer) inline(nodes []*Node, prefix string) {
+// setextInline writes a setext heading's children, each line of which may open a block.
+func (r *renderer) setextInline(nodes []*Node, prefix string) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
+}
+
+// paragraphInline writes a paragraph's children.
+func (r *renderer) paragraphInline(nodes []*Node, prefix string) {
+	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
 }
 
 // headingInline writes a heading's children. The `## ` is already on the line, so nothing in the
@@ -79,6 +88,69 @@ type lineCandidate struct {
 	closesTyped bool
 	// prefix is the prefix the textblock's lines are written at.
 	prefix string
+	// paragraph reports whether the line is a paragraph's, which the browser editor's reading
+	// refuses where it reads as a directive (refusedByTheBrowserReading).
+	paragraph bool
+}
+
+// markRun is a delimiter run the marks of an inline run wrote beside a text: where it stands in the
+// markdown, and whether it closes marks, opens them, or both, a fused run.
+type markRun struct {
+	start, end    int
+	opens, closes bool
+}
+
+// recordMarkRuns records the delimiter runs that the marks written from from to the markdown's end,
+// their closers ending at closed, wrote beside a text: the run they begin with and the run they end
+// with, where each is a run of `*` or `~`. A run between two of their links' or code spans' syntax
+// has punctuation on both sides, which lets it open and close alike.
+func (r *renderer) recordMarkRuns(from, closed int) {
+	written := r.b.Bytes()
+	to := len(written)
+	if from == to {
+		return
+	}
+	if char := written[from]; char == '*' || char == '~' {
+		end := from
+		for end < to && written[end] == char {
+			end++
+		}
+		r.markRuns = append(r.markRuns, markRun{start: from, end: end, closes: from < closed, opens: end > closed})
+		if end == to {
+			return
+		}
+	}
+	if char := written[to-1]; char == '*' || char == '~' {
+		start := to - 1
+		for start > from && written[start-1] == char {
+			start--
+		}
+		r.markRuns = append(r.markRuns, markRun{start: start, end: to, closes: start < closed, opens: to > closed})
+	}
+}
+
+// misflanked reports whether a delimiter run the marks of the inline run written from from wrote
+// beside a text (markRun) cannot open or close where it must: CommonMark and GFM let a run open
+// only where it is left-flanking and close only where it is right-flanking (flanks), which the
+// characters on its two sides decide, the start and end of a line counting as whitespace. A run
+// whose first writing holds one is read back, so finalResorts can write it again where it reads
+// back otherwise.
+func (r *renderer) misflanked(from int) bool {
+	written := r.b.Bytes()
+	for _, run := range r.markRuns {
+		before, after := ' ', ' '
+		if run.start > from {
+			before, _ = utf8.DecodeLastRune(written[:run.start])
+		}
+		if run.end < len(written) {
+			after, _ = utf8.DecodeRune(written[run.end:])
+		}
+		left, right := flanks(before, after)
+		if run.opens && !left || run.closes && !right {
+			return true
+		}
+	}
+	return false
 }
 
 // closesAfterPunctuation reports whether the markdown written so far ends in a delimiter run with
@@ -110,6 +182,55 @@ func opensBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 		}
 	}
 	return flankingNeutral(firstRune(nodes[index+1].Text))
+}
+
+// fusesRuns reports whether a text written under after, right after one written under before, is
+// written behind one fused delimiter run: the marks of before past shared close and those of after
+// past shared open, and the outermost of each, the last closed and the first opened, are written
+// with the same delimiter character, which the parser reads as one run.
+func fusesRuns(before, after []Mark, shared int) bool {
+	return shared < len(before) && shared < len(after) && markDelimiter(before[shared]) != 0 && markDelimiter(before[shared]) == markDelimiter(after[shared])
+}
+
+// writtenWith reports whether every one of marks is written with the delimiter run of delimiter,
+// so that the marks write one run of that character and nothing else.
+func writtenWith(marks []Mark, delimiter byte) bool {
+	for _, mark := range marks {
+		if markDelimiter(mark) != delimiter {
+			return false
+		}
+	}
+	return true
+}
+
+// fusesBeforePunctuation reports whether the text nodes[index], written under next, ends right
+// before a fused delimiter run (fusesRuns) that the text after it, written under following, opens
+// with whitespace or punctuation after it: the next text's own first character, or the syntax of
+// another mark opened inside the run. Such a run closes and opens only after whitespace or
+// punctuation too (flankingFused).
+func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bool {
+	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
+		return false
+	}
+	shared := sharedMarks(next, following)
+	if !fusesRuns(next, following, shared) || !writtenWith(next[shared:], markDelimiter(next[shared])) {
+		return false
+	}
+	return !writtenWith(following[shared:], markDelimiter(next[shared])) || flankingNeutral(firstRune(nodes[index+1].Text))
+}
+
+// delimiterRunAfter reports whether the markdown written right after the text nodes[index],
+// written under next, begins with a delimiter run: the innermost mark the text closes there, or,
+// where it closes none, the first mark the text after it, written under following, opens.
+func delimiterRunAfter(nodes []*Node, index int, next, following []Mark) bool {
+	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
+		return adjacentDelimiter(next) != 0
+	}
+	shared := sharedMarks(next, following)
+	if shared < len(next) {
+		return adjacentDelimiter(next) != 0
+	}
+	return shared < len(following) && markDelimiter(following[shared]) != 0
 }
 
 // opensLabel reports whether a `[` is written right after a text written under marks, the node
@@ -154,12 +275,18 @@ func (r *renderer) wwwMayFollow() bool {
 // raw HTML holds and a tag holds only inside a quoted value.
 //
 // A spelling that orders marks otherwise than as written is never kept once it fuses a delimiter
-// run, so its writing is thrown away here and in the search (inlineWithEscapes).
+// run (runSpelling.discardsFused), so its writing is thrown away here and in the search
+// (inlineWithEscapes) - except where the run's segments are recorded (runSegments), whose search
+// reads each segment the writing fused nothing in back on its own, and except a spelling of
+// finalResorts (flankingFused), which is kept fused, so the writing is finished.
 func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	from := r.b.Len()
+	r.textFrom = from
 	r.openers = r.openers[:0]
+	r.markRuns = r.markRuns[:0]
+	r.segments.reset(from)
 	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
-	if r.err != nil || fused && spelling.order != marksAsWritten {
+	if r.err != nil || fused && spelling.discardsFused() && r.segments == nil {
 		return fused
 	}
 	written := r.b.Bytes()
@@ -175,6 +302,8 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	}
 	r.b.Truncate(from)
 	r.escapedOpeners = escaped
+	r.markRuns = r.markRuns[:0]
+	r.segments.reset(from)
 	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
 	r.escapedOpeners = nil
 	return fused
@@ -343,12 +472,18 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	r.htmlLine = 0
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
+	segment := 0
 	for index, n := range nodes {
 		if r.err != nil {
 			return fused
 		}
 		switch n.Type {
 		case "text":
+			cuts := r.segments.cutsIn(index, segment)
+			first := r.segments.spellingOf(segment, spelling)
+			spelling = r.segments.spellingOf(segment+len(cuts), spelling)
+			textSegment := segment
+			segment += len(cuts)
 			wwwBare := !spelling.angleURLs
 			// A www link is written bare only where the character written before it is one a www
 			// URL may follow (wwwMayFollow); elsewhere its marks are written again with the link.
@@ -362,18 +497,26 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			for {
 				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
 				common = sharedMarks(active, next)
+				marksFrom := r.b.Len()
 				for i := len(active) - 1; i >= common; i-- {
 					r.closeInlineMark(active[i], escapePipes)
 				}
-				if common < len(active) && common < len(next) && markDelimiter(active[common]) != 0 && markDelimiter(active[common]) == markDelimiter(next[common]) {
+				closed := r.b.Len()
+				if fusesRuns(active, next, common) {
 					fused = true
+					r.segments.fuse(textSegment)
 				}
 				// A delimiter run the marks just closed, with nothing opened after it, stands
 				// before this text's first character.
-				flankFirst = spelling.flanking && len(active) != common && len(next) == common && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
+				afterRun := len(active) != common && len(next) == common && first.flanking ||
+					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
+				flankFirst = afterRun && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
 				for _, mark := range next[common:] {
-					r.openInlineMark(mark, nodes, index)
+					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
 				}
+				r.recordMarkRuns(marksFrom, closed)
+				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
+				flankFirst = flankFirst || first.flankingAll && wroteRun && !flankingNeutral(firstRune(n.Text))
 				if position.atLineStart && (len(active) != common || len(next) != common) {
 					position.afterMarker = true
 				}
@@ -407,32 +550,34 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
-			flankLast := spelling.flanking && opensBeforePunctuation(nodes, index, next, following) && !flankingNeutral(lastRune(n.Text))
+			beforeRun := spelling.flanking && opensBeforePunctuation(nodes, index, next, following) ||
+				spelling.flankingFused && fusesBeforePunctuation(nodes, index, next, following) ||
+				spelling.flankingAll && delimiterRunAfter(nodes, index, next, following)
+			flankLast := beforeRun && !flankingNeutral(lastRune(n.Text))
 			// The brackets rule follows the marks actually written, not hasLink: an autolink's
 			// link mark is stripped above. The verdict itself was taken when the link opened.
 			label := labelBracketsNone
 			if containsMark(next, "link") {
 				label = r.labelBrackets
 			}
-			r.writeInlineText(n, &position, prefix, escapeContext{
+			text := escapeContext{
 				footnoteLabels: r.footnoteLabels,
 				tableCell:      escapePipes,
-				schemeColons:   spelling.schemeColons && !hasLink || bareURL,
-				wwwDots:        spelling.wwwDots && !hasLink,
-				ats:            spelling.ats && !hasLink,
 				label:          label,
 				followed:       index+1 < len(nodes) || len(next) > 0,
 				beforeLabel:    index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]),
-				delimiters:     spelling.escapes,
 				heading:        context.heading,
+				paragraph:      context.paragraph,
 				marked:         len(next) > 0,
 				opener:         adjacentDelimiter(next[common:]),
 				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),
 				flankFirst:     flankFirst,
 				flankLast:      flankLast,
-				pairBackslash:  spelling.pairBackslash,
-				tildeBackslash: spelling.tildeBackslash,
-			})
+				cuts:           cuts,
+				segment:        textSegment,
+			}
+			text.spell(first, hasLink, bareURL)
+			r.writeInlineText(n, &position, prefix, text)
 		case "hardbreak":
 			r.closeMarks(active, escapePipes)
 			active = nil
@@ -459,9 +604,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// the spaces off it. HTML on which neither reader opens a block, such as `<i>`, stands
 			// at the line's start. The browser editor's writer spells the break so too
 			// (packages/proof-editor/src/hard-break-before-html.ts). The line is judged only where
-			// breakLineHTML holds the HTML: in a paragraph outside a table cell, after a hard break
-			// node, which a line feed in text the tree holds is not (writtenLineBreaks). In a
-			// heading of level 1 or 2 the HTML stands at the line's start as it is.
+			// breakLineHTML holds the HTML: in a paragraph outside a table cell or in a heading of
+			// level 1 or 2, which is written setext, its lines as a paragraph's, after a hard break
+			// node, which a line feed in text the tree holds is not (writtenLineBreaks).
 			if index+1 < len(nodes) && nodes[index+1].Type == "html" && r.breakLineHTML[nodes[index+1]] {
 				r.htmlLineAt = r.b.Len()
 			}
@@ -501,12 +646,13 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 // which goldmark can read as a paragraph. A lone `:::` at the prefix of the typed block around it
 // closes that block, which the line read on its own cannot show. A line the textblock goes on past,
 // at a line ending in its text or a hard break (continues), is judged with a line of text after
-// it: a task marker opens a list item only where the paragraph goes on. A line inline HTML opens
-// after a hard break is judged first, as a whole (indentHTMLLine). A line right after a line of
-// inline HTML that needs the paragraph above it (htmlLine) is read after that line as written, in
-// its containers, behind a paragraph line no table heads (htmlProbeHead): that line may stand four
-// columns in or continue its containers lazily, which no reading of the lines without their
-// containers' prefix keeps.
+// it: a task marker opens a list item only where the paragraph goes on. A paragraph's colon is
+// escaped, too, where the browser editor's reading refuses its line (refusedByTheBrowserReading).
+// A line inline HTML opens after a hard break is judged first, as a whole (indentHTMLLine). A line
+// right after a line of inline HTML that needs the paragraph above it (htmlLine) is read after that
+// line as written, in its containers, behind a paragraph line no table heads (htmlProbeHead): that
+// line may stand four columns in or continue its containers lazily, which no reading of the lines
+// without their containers' prefix keeps.
 func (r *renderer) endLine(continues bool) {
 	r.indentHTMLLine()
 	candidate := r.heldLineStart
@@ -519,7 +665,8 @@ func (r *renderer) endLine(continues bool) {
 	line := string(written[lineFrom:])
 	width := utf8.RuneLen(candidate.char)
 	escape := escaped(candidate.char)
-	if !candidate.closesTyped || !closesTypedBlock(line, candidate.prefix) {
+	refused := candidate.paragraph && candidate.char == ':' && r.refusedByTheBrowserReading(written, lineFrom, candidate)
+	if !refused && (!candidate.closesTyped || !closesTypedBlock(line, candidate.prefix)) {
 		readFrom, before := lineFrom, ""
 		if candidate.afterLine && lineFrom > 0 {
 			readFrom = markdownLineStart(written, lineFrom-1)
@@ -552,25 +699,65 @@ func (r *renderer) endLine(continues bool) {
 	r.b.Truncate(candidate.at)
 	r.b.WriteString(escape)
 	r.b.WriteString(tail)
-	// The openers after the escaped character are on its line, the last ones recorded.
-	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at > candidate.at; index-- {
-		r.openers[index].at += len(escape) - width
+	r.shiftOffsets(candidate.at, len(escape)-width)
+}
+
+// shiftOffsets moves by bytes each offset the inline run being written recorded past after - a
+// text `<` written as it is (openers), a delimiter run beside a text (markRuns) and a cut of a run
+// whose segments are recorded (runSegments.shift) - where the writer wrote by more bytes at after.
+// Each is recorded in the order it is written, so those past after are the last ones recorded.
+func (r *renderer) shiftOffsets(after, by int) {
+	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at > after; index-- {
+		r.openers[index].at += by
 	}
+	for index := len(r.markRuns) - 1; index >= 0 && r.markRuns[index].start > after; index-- {
+		r.markRuns[index].start += by
+		r.markRuns[index].end += by
+	}
+	r.segments.shift(after, by)
+}
+
+// refusedByTheBrowserReading reports whether Go's reading of a paragraph line as the browser
+// editor's parser reads it refuses the line just written, whose text the held colon at
+// candidate.at opens past the whitespace before it (paragraphDirectiveReason, browserLineReason).
+// That reading reads a paragraph's first line from where the paragraph's text starts, and a later
+// line from its start, a quote's marker included. To that reading a task item's paragraph's text
+// starts with the item's checkbox, which opens no directive, so a candidate on the first line, the
+// one the checkbox stands on, is never refused.
+func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, candidate *lineCandidate) bool {
+	readFrom := lineFrom
+	if !candidate.afterLine {
+		if r.checkboxEnd > lineFrom {
+			return false
+		}
+		readFrom = r.textFrom
+	}
+	opening := bytes.TrimLeftFunc(written[readFrom:], jsWhitespace)
+	if len(written)-len(opening) != candidate.at {
+		return false
+	}
+	_, refused := browserLineReason(string(opening))
+	return refused
 }
 
 func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
+	from := r.b.Len()
 	for i := len(marks) - 1; i >= 0; i-- {
 		r.closeInlineMark(marks[i], escapePipes)
 	}
+	r.recordMarkRuns(from, r.b.Len())
 }
 
-func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int) {
+func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool) {
 	if mark.Type == "link" {
 		r.labelBrackets = linkLabelBrackets(linkLabel(nodes, index, mark))
 	}
 	if mark.Type != "inlineCode" {
 		r.writeSyntax(openMark(mark))
 		return
+	}
+	if alone {
+		nodes, index = nodes[index:index+1], 0
 	}
 	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
 	r.writeSyntax(r.inlineCodeFence)
@@ -710,17 +897,22 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		textLineStart = 0
 	}
 	for byteOffset, char := range value {
+		if len(context.cuts) > 0 && context.cuts[0].offset == byteOffset {
+			context.segment++
+			r.segments.cutAt(r.b.Len()+byteOffset-segmentStart, context.segment, &context)
+			context.cuts = context.cuts[1:]
+		}
 		width := utf8.RuneLen(char)
 		context.textLineStart = textLineStart
 		context.afterMarker = position.afterMarker
 		escape := needsInlineEscape(value, byteOffset, char, context) || char == '<' && r.escapesOpener(node, byteOffset)
 		if lineStart >= 0 && r.heldLineStart == nil {
-			switch lineStartOf(value, lineStart, byteOffset, char, escape) {
+			switch lineStartOf(value, lineStart, byteOffset, char, escape, context.paragraph) {
 			case lineStartEscaped:
 				escape = true
 				lineStart = -1
 			case lineStartHeld:
-				r.holdLineStart(value[segmentStart:byteOffset], char, position, prefix, byteOffset == lineStart)
+				r.holdLineStart(value[segmentStart:byteOffset], char, position, prefix, byteOffset == lineStart, context.paragraph)
 				segmentStart = byteOffset
 				lineStart = -1
 			case lineStartAsIs:
@@ -770,7 +962,7 @@ func markdownLineStart(written []byte, offset int) int {
 	return 0
 }
 
-func (r *renderer) holdLineStart(before string, char rune, position *inlinePosition, prefix string, first bool) {
+func (r *renderer) holdLineStart(before string, char rune, position *inlinePosition, prefix string, first, paragraph bool) {
 	r.writeText(before)
 	typed := r.scope().typed
 	r.heldLineStart = &lineCandidate{
@@ -780,5 +972,6 @@ func (r *renderer) holdLineStart(before string, char rune, position *inlinePosit
 		firstOnLine: first && !position.afterMarker && r.checkboxEnd <= markdownLineStart(r.b.Bytes(), r.b.Len()),
 		closesTyped: typed != nil && (typed.prefix == prefix || typed.colons == 3 && typedFenceReach(typed.prefix, prefix)),
 		prefix:      prefix,
+		paragraph:   paragraph,
 	}
 }

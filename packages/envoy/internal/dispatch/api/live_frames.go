@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// The Live* and DeliveryLive* frames in packages/contracts/src/dispatch-api.ts describe what an
-// open page and Dispatch send each other over GET /ws/live, the page's one live socket. A page
+// packages/contracts/src/dispatch-api-live.ts defines the Live* and DeliveryLive* frame types
+// that an open page and Dispatch send over GET /ws/live, the page's live socket. A page
 // subscribes to views by kind. A delivery view is answered a snapshot (the matching
 // GET route's body and a revision per key), then only deltas: list items by id, map entries by
 // key, counts two levels deep, and the other fields whole. The events view is the event feed,

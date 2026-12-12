@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // joinedRun is a run of more underscore-joined segments (letters, digits, dots or hyphens, each
@@ -96,7 +97,7 @@ func recordParserInput(t *testing.T, ctx context.Context, database *store.Store)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { conn.Close(context.Background()) })
 	statements := []string{`create schema parser_input`}
 	for _, entry := range parserEntries(t, ctx, database) {
 		var params, args, records []string

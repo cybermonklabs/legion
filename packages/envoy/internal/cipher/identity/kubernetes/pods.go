@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,34 +16,23 @@ import (
 )
 
 // podVerifier verifies a projected service-account token with the shared internal/oidc verifier
-// (issuer, audience, signature, expiry, subject) and reads the pod UID claim from the payload that
-// verification's signature covers (oidc.Verifier.VerifyClaims), never from the token's text — the
-// check Hawk's token broker makes (_is_pod_bound). A pod's enrollment needs the token bound to its
-// pod (Verify); a service's token login reads the account and, when the token has one, its pod
-// (VerifyAccount).
-type podVerifier struct{ verifier *oidc.Verifier }
+// of the issuer its iss names (issuer, audience, signature, expiry, subject) and reads the pod UID
+// claim from the payload that verification's signature covers (oidc.Verifier.VerifyClaims), never
+// from the token's text — the check Hawk's token broker makes (_is_pod_bound). A pod's enrollment
+// needs the token bound to its pod (Verify); a service's token login reads the account and, when
+// the token has one, its pod (VerifyAccount).
+type podVerifier struct{ issuers issuerVerifiers }
 
-// PodVerifier verifies the cluster's projected tokens of any audience audiences lists, over the
-// issuer's one key set; nil on a provider that trusts no cluster and on an empty list, since a
-// verifier of no audience takes no token. A pod presents a token of one listed audience and is
-// judged as at a verifier of that audience alone (oidc.NewWithKeysFor).
+// PodVerifier verifies the projected tokens of any audience audiences lists, each against the
+// issuer it names, over that issuer's one key set; nil on a provider that trusts no cluster and on
+// an empty list, since a verifier of no audience takes no token. A pod presents a token of one
+// listed audience and is judged as at a verifier of that audience alone (oidc.NewWithKeysFor).
 func (p *Provider) PodVerifier(audiences []string) identity.PodVerifier {
-	verifier := p.verifier(audiences)
-	if verifier == nil {
+	issuers := p.verifier(audiences)
+	if issuers == nil {
 		return nil
 	}
-	return podVerifier{verifier: verifier}
-}
-
-// verifier is the one oidc verifier of audiences on the cluster's key set, judging exp on the
-// config's clock (Config.Clock), nil where the provider trusts no cluster or the list is empty.
-func (p *Provider) verifier(audiences []string) *oidc.Verifier {
-	if p.config.Issuer == "" || len(audiences) == 0 {
-		return nil
-	}
-	// NewWithKeysForOn refuses only an empty list, which is checked above.
-	verifier, _ := oidc.NewWithKeysForOn(p.config.Issuer, audiences, p.config.Keys, p.config.Clock)
-	return verifier
+	return podVerifier{issuers: issuers}
 }
 
 // VerifyAccount verifies raw as Verify does but accepts a token bound to no pod. Every error wraps
@@ -56,7 +46,7 @@ func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.Ac
 			} `json:"pod"`
 		} `json:"kubernetes.io"`
 	}
-	claims, err := v.verifier.VerifyClaims(ctx, raw, &registered, &private)
+	claims, issuer, err := v.issuers.VerifyClaims(ctx, raw, &registered, &private)
 	if err != nil {
 		return identity.AccountClaims{}, err
 	}
@@ -64,7 +54,10 @@ func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.Ac
 	if registered.IssuedAt != nil {
 		issuedAt = registered.IssuedAt.Time()
 	}
-	return identity.AccountClaims{Subject: claims.Subject, PodUID: private.Kubernetes.Pod.UID, Expiry: claims.Expiry, IssuedAt: issuedAt}, nil
+	return identity.AccountClaims{
+		Subject: claims.Subject, PodUID: private.Kubernetes.Pod.UID, Issuer: issuer.Name,
+		Expiry: claims.Expiry, IssuedAt: issuedAt,
+	}, nil
 }
 
 // Verify verifies a pod's own token, which must be bound to its pod.
@@ -76,28 +69,29 @@ func (v podVerifier) Verify(ctx context.Context, raw string) (identity.PodClaims
 	if claims.PodUID == "" {
 		return identity.PodClaims{}, fmt.Errorf("projected token is not bound to a pod")
 	}
-	return identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID}, nil
+	return identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer}, nil
 }
 
 // callerVerifier is the pod verifier as an API or NATS caller's: the account is the token's
 // subject, bound to a pod or not.
-type callerVerifier struct {
-	issuer string
-	pods   podVerifier
-}
+type callerVerifier struct{ pods podVerifier }
 
-// CallerVerifier verifies a service's projected token of any audience audiences lists; nil on a
-// provider that trusts no cluster and on an empty list.
+// CallerVerifier verifies a service's projected token of any audience audiences lists, each
+// against the issuer it names; nil on a provider that trusts no cluster and on an empty list.
 func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
-	verifier := p.verifier(audiences)
-	if verifier == nil {
+	issuers := p.verifier(audiences)
+	if issuers == nil {
 		return nil
 	}
-	return callerVerifier{issuer: p.config.Issuer, pods: podVerifier{verifier: verifier}}
+	return callerVerifier{pods: podVerifier{issuers: issuers}}
 }
 
 func (v callerVerifier) Kind() identity.Kind { return Kind }
-func (v callerVerifier) Issuer() string      { return v.issuer }
+
+// TakesIssuer reports whether iss is the URL of an issuer BROKER_K8S_OIDC_ISSUER names.
+func (v callerVerifier) TakesIssuer(iss string) bool {
+	return slices.ContainsFunc(v.pods.issuers, func(entry issuerVerifier) bool { return entry.issuer.URL == iss })
+}
 
 func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.Caller, error) {
 	claims, err := v.pods.VerifyAccount(ctx, raw)
@@ -106,23 +100,26 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 	}
 	return identity.Caller{
 		Account: identity.Account{Kind: Kind, Address: claims.Subject}, Subject: claims.Subject,
-		IssuedAt: claims.IssuedAt, Expiry: claims.Expiry,
+		Issuer: claims.Issuer, IssuedAt: claims.IssuedAt, Expiry: claims.Expiry,
 	}, nil
 }
 
 // pod answers the claims for a pod's Kubernetes service-account token. The token's own shape is
 // read first — the account it was minted for, and the pod it is bound to — and the entry for that
-// account second, so an operator reading the refusal learns which of the two to fix.
+// account second, so an operator reading the refusal learns which of the two to fix. The entry
+// must name the issuer that signed the token (tradeIssuer): the same account name in another
+// cluster is another ServiceAccount, so a token of an issuer the entry does not name is refused
+// (exchange.ErrIssuerNotNamed).
 //
 // A token carrying no pod uid is refused however the account is listed: Kubernetes mints such a
 // token to anyone holding the account's credentials, and it proves only that the account exists,
-// where a bound one proves Kubernetes minted it for one pod of this cluster. It does not prove
+// where a bound one proves Kubernetes minted it for one pod of its cluster. It does not prove
 // that pod still runs: the broker's exchange verifies the token offline against the issuer's
 // published keys and asks the cluster nothing, so a token whose pod has been deleted is exchanged
 // until its own expiry, which tolerance allows up to 24 hours ahead. What bounds the reach that
 // follows is the access token each exchange mints, which lives BROKER_ACCESS_TOKEN_SECONDS (15
 // minutes by default). That trades immediate revocation of a pod's token for needing no access to
-// the cluster's own interface.
+// a cluster's own interface.
 //
 // The principal is the account, not the pod: every pod of one account is one holder, so the
 // replacement pod of a rolling update, or a Legion session resumed in a relaunched pod, keeps
@@ -162,6 +159,10 @@ func (p *Provider) pod(token map[string]any, session string, projects []string) 
 	if err != nil {
 		return exchange.Claims{}, err
 	}
+	issuer, taken := p.tradeIssuer(token)
+	if issuers := listing.issuers(); !taken || !oidc.NamesIssuer(issuers, issuer) {
+		return exchange.Claims{}, fmt.Errorf("%w: the entry of %s names the issuers %q, and its token is of %q", exchange.ErrIssuerNotNamed, account, issuers, issuer)
+	}
 	name, err := exchange.ResolveSession(listing.fixed(), session, account)
 	if err != nil {
 		return exchange.Claims{}, err
@@ -183,6 +184,26 @@ func (p *Provider) pod(token map[string]any, session string, projects []string) 
 		claims.Instance = uid
 	}
 	return claims, nil
+}
+
+// tradeIssuer is the name of the exchange's issuer that signed token, a subject token the exchange
+// has checked, and true: its one issuer, whose URL the library held the token's iss to, or, of two
+// or more, the one whose URL the token's iss is, whose keys checked its signature (TokenTypes). A
+// provider whose exchange takes no issuer decides no trade the library lets through, and answers
+// the issuer of no name. A token whose iss no exchange issuer has answers that iss, and false.
+func (p *Provider) tradeIssuer(token map[string]any) (string, bool) {
+	issuers := p.config.ExchangeIssuers
+	switch len(issuers) {
+	case 0:
+		return "", true
+	case 1:
+		return issuers[0].Name, true
+	}
+	iss, _ := token["iss"].(string)
+	if name, ok := oidc.IssuerName(issuers, &iss); ok {
+		return name, true
+	}
+	return iss, false
 }
 
 // isLegionDaemon reports whether entry is a Legion daemon's own entry
@@ -212,6 +233,14 @@ func (l podListing) fixed() string {
 	return l.account.Session
 }
 
+// issuers is the names of the issuers whose tokens the listing's entry takes.
+func (l podListing) issuers() []string {
+	if l.readOnly {
+		return l.read.Issuers
+	}
+	return l.account.Issuers
+}
+
 // podEntry is the reading of a pod's identity that pod and Registration both begin with: the
 // pod uid the token must carry, refused first because a token bound to no pod proves only that
 // the account exists, and then the entry that lists the account, an account entry or a read
@@ -237,9 +266,10 @@ func (p *Provider) podEntry(account, uid string) (podListing, error) {
 // that daemon's own entry fixes (exchange.DaemonNamed). A read entry is always the third: it
 // fixes the session its token names. The first two refusals are podEntry, the one reading of a
 // pod's identity the exchange's decision makes too, so a registrar and the exchange that reads
-// its row refuse the same pods for the same reasons; what it does not decide is whether the name
-// belongs to the account, which only the claim on the name answers
-// (oauthstore.Store.BindSession).
+// its row refuse the same pods for the same reasons. What it does not decide is whether the name
+// belongs to the account, which only the claim on the name answers (oauthstore.Store.BindSession),
+// and whether the entry names the issuer of the token the pod exchanges, which pod decides on that
+// token.
 func (p *Provider) Registration(account, podUID, session string) error {
 	listing, err := p.podEntry(account, podUID)
 	if err != nil {

@@ -17,28 +17,21 @@ import (
 // askBlockIDs collects the id of every credited block tree holds (pmdoc.WalkCreditedBlocks): each
 // ask, decision and reading, the blocks whose author the room and the durable record keep from the
 // write that introduced them until a settlement reads it - an ask's to open its row, a decision's
-// and a reading's for the decided_by and authored_by its node takes (refs.DecisionFacts). It never
-// returns nil: a document with none still returns an empty map, which askBlockSources.author
-// reads as "no block is unindexed" rather than as an unknown baseline
-// (askBlockSources.observed). A nil map therefore comes from no walk of a tree, only from a
-// caller that could not read the document it meant to walk
-// (renderedReplica.spliceTouched, observeAskBlocksForUpdate). A refusal that reads the ask blocks
-// alone, against the open asks rows, walks them with openAskBlockIDs.
+// and a reading's for the decided_by and authored_by its node takes (refs.DecisionFacts). It skips
+// a block carrying no id, and never returns nil: a document with none still returns an empty map,
+// which askBlockSources.author reads as "no block is unindexed" rather than as an unknown baseline
+// (askBlockSources.observed). A nil map therefore comes from no walk of a tree, only from a caller
+// that knows no credited blocks of the document it meant to walk (a commit note whose state does
+// not render, observeAskBlocksForUpdate). A refusal that reads the ask blocks alone, against the
+// open asks rows, walks them with openAskBlockIDs.
 func askBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
-	addAskBlockIDs(ids, tree)
-	return ids
-}
-
-// addAskBlockIDs adds to ids the id of every credited block tree holds, skipping one carrying
-// none: what askBlockIDs collects for a whole document, for a caller that collects the credited
-// blocks of several trees into one set (renderedReplica.spliceTouched).
-func addAskBlockIDs(ids map[string]struct{}, tree *pmdoc.Node) {
 	pmdoc.WalkCreditedBlocks(tree, func(id string) {
 		if id != "" {
 			ids[id] = struct{}{}
 		}
 	})
+	return ids
 }
 
 // openAskBlockIDs collects the id of every ask block tree holds (pmdoc.WalkAskBlocks), and of no

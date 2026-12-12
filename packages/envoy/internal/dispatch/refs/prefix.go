@@ -10,9 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // prefixCandidateLimit bounds what one ResolvePrefix read loads, and what ResolvePrefixes loads
@@ -54,16 +56,16 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // and on a candidate of any other kind; a block candidate is a block of a document
 // (blockPrefixCandidates), which no correction marks.
 type Candidate struct {
-	Kind          string            `json:"kind"`
-	ID            string            `json:"id"`
-	Ref           string            `json:"ref"`
-	IssueKey      string            `json:"issue_key,omitempty"`
-	Document      string            `json:"document,omitempty"`
-	FirstLine     string            `json:"first_line,omitempty"`
-	FirstLineTree model.DisplayTree `json:"first_line_tree,omitempty"`
-	EditedAt      *time.Time        `json:"edited_at,omitempty"`
-	DeletedAt     *time.Time        `json:"deleted_at,omitempty"`
-	DeletedBy     *model.Actor      `json:"deleted_by,omitempty"`
+	Kind          string                   `json:"kind"`
+	ID            string                   `json:"id"`
+	Ref           string                   `json:"ref"`
+	IssueKey      string                   `json:"issue_key,omitempty"`
+	Document      string                   `json:"document,omitempty"`
+	FirstLine     string                   `json:"first_line,omitempty"`
+	FirstLineTree displaymodel.DisplayTree `json:"first_line_tree,omitempty"`
+	EditedAt      *time.Time               `json:"edited_at,omitempty"`
+	DeletedAt     *time.Time               `json:"deleted_at,omitempty"`
+	DeletedBy     *model.Actor             `json:"deleted_by,omitempty"`
 }
 
 type ErrPrefixAmbiguous struct {
@@ -123,7 +125,7 @@ type Scope struct {
 // It is its two halves composed: the read of the candidates (readPrefixCandidates) and the choice
 // among them (choosePrefixCandidate). Both callers that resolve one short id at a time read the
 // same candidates and choose by the same rule (pickPrefixCandidate): the resolver that rewrites a
-// body's short ids as it is indexed (text.Resolver.Items), for the source's writer, with the zero
+// body's short ids as it is indexed (mentions.Resolver.Items), for the source's writer, with the zero
 // Viewer and the owner the reference names, which reads the two halves itself
 // (Reader.resolveItem), and the API route that resolves one id for a person or a session through
 // this function, with the viewer it authenticated and, where its route names no owner, the whole
@@ -155,7 +157,7 @@ type Scope struct {
 // the answer to the caller who wrote it; the resolver never builds one, since it chooses among the
 // candidates by value (pickPrefixCandidate).
 //
-// prefix is an id written short as text.IsIDPrefix reads one: at least eight of the hex digits
+// prefix is an id written short as mentions.IsIDPrefix reads one: at least eight of the hex digits
 // and hyphens an id's lowercase text form is written with, compared without case, and never a
 // whole id, since an exact id needs no resolving and always wins. A value IsIDPrefix refuses is a
 // programming error at the call site - every caller reads the id out of a reference the same
@@ -180,7 +182,7 @@ func ResolvePrefix(ctx context.Context, q store.Queryer, who model.Actor, kind s
 }
 
 func readPrefixCandidates(ctx context.Context, q store.Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
-	if !text.IsIDPrefix(prefix) {
+	if !mentions.IsIDPrefix(prefix) {
 		return nil, nil
 	}
 	switch kind {

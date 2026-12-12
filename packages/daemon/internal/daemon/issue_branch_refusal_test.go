@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // scripted is a scripted answer of the GitHub stand-in (nextBranchGitHub.answer): the request of
@@ -233,8 +233,6 @@ func TestABranchRowGitHubRefusesForGoodEndsAndTellsItsArchitect(t *testing.T) {
 func TestABranchRowARetryMayPassRetriesAndTellsNobody(t *testing.T) {
 	t.Parallel()
 	atMerge := func() map[string]string { return map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead} }
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
 	for _, tc := range []struct {
 		name   string
 		refs   map[string]string
@@ -257,7 +255,7 @@ func TestABranchRowARetryMayPassRetriesAndTellsNobody(t *testing.T) {
 		{name: "a token the daemon could not mint", refs: atMerge(), from: mergedFrom("main"), cause: "mint the implement App token",
 			rig: func(r *nextBranchRig) { r.runner.tokens = refusingOwnerTokens{} }},
 		{name: "a GitHub that answered nothing", refs: map[string]string{"main": nextBaseHead}, cause: "connection refused",
-			rig: func(r *nextBranchRig) { r.runner.githubAPI = closed.URL }},
+			rig: func(r *nextBranchRig) { r.runner.githubAPI = "http://" + testport.Refused(r.t) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

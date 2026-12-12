@@ -38,15 +38,21 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// lensCatalogueRead is where a caller reads the ids a lens's kind may take, which a refusal of an
-// id the catalogue does not hold names.
-const lensCatalogueRead = "GET /api/v1/schema/blocks lists the catalogue's kinds under lens_kinds"
+// lensCatalogueRead names the answering version's read of the ids a lens's kind may take.
+func lensCatalogueRead(version apiVersion) string {
+	if version == apiV2 {
+		return "GET /api/v2/lens-kinds lists the catalogue's kinds"
+	}
+	return "GET /api/v1/schema/blocks lists the catalogue's kinds under lens_kinds"
+}
 
 // Codes of the reasoning routes' refusals of a body; INVALID_POINTER, a far end of the wrong
 // type, which a route answers as the store's pointer rules answer it (writeHandlerError); and
@@ -227,7 +233,7 @@ func lensKindNamed(ctx context.Context, q store.Queryer, who model.Actor, id str
 	}
 	if !found {
 		return model.GraphNode{}, errorf(apicode.InvalidPointer,
-			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, lensCatalogueRead)
+			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, lensCatalogueRead(contextAPIVersion(ctx)))
 	}
 	return node, nil
 }
@@ -252,8 +258,8 @@ type lensInvocationInput struct {
 	Actor *model.Actor `json:"actor"`
 	// On is the address of the node the lens is invoked on, which stands under the issue the
 	// path names (FindNodeUnderIssue): the issue itself, a document or a block of one, an ask, a
-	// comment or a message or a block of one, or another lens, a finding, a risk or a
-	// constraint of the issue.
+	// comment or a message or a block of one, a recorded result (`dispatch://result/<uuid>`) of a
+	// check of the issue, or another lens, a finding, a risk or a constraint of the issue.
 	On string `json:"on" required:"true"`
 	// Kind is the id of the lens_kind node of the catalogue the lens is of.
 	Kind string `json:"kind" required:"true"`
@@ -273,33 +279,64 @@ type lensInvocationInput struct {
 // lensFinding is one finding of a lens as a write answers it: a block node under the lens whose
 // id names the lens (graphstore.FindingID), the block id a random one, and whose address is the
 // lens's with that block id, `dispatch://lens/<uuid>#b-<block id>`. Its rank among the lens's
-// children is the order of its part_of tuple and no value of its own.
+// children is the order of its part_of tuple and no value of its own. Its text carries its display
+// tree beside it for a caller that sent `Dispatch-Trees: 1` (lensFinding.shape), and none
+// otherwise.
 type lensFinding struct {
-	Address    string           `json:"address"`
-	ID         string           `json:"id"`
-	BlockID    string           `json:"block_id"`
-	Lens       string           `json:"lens"`
-	Text       string           `json:"text"`
-	Author     *reasoningAuthor `json:"author"`
-	CreatedAt  time.Time        `json:"created_at"`
-	State      string           `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility string           `json:"visibility" enum:"project,author"`
+	Address    string                   `json:"address"`
+	ID         string                   `json:"id"`
+	BlockID    string                   `json:"block_id"`
+	Lens       string                   `json:"lens"`
+	Text       string                   `json:"text"`
+	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	Author     *reasoningAuthor         `json:"author"`
+	CreatedAt  time.Time                `json:"created_at"`
+	State      string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility string                   `json:"visibility" enum:"project,author"`
+}
+
+// texts walks the finding's text beside its tree field (textVisit).
+func (finding *lensFinding) texts(visit textVisit) {
+	visitTreeText(visit, &finding.TextTree, finding.Text)
+}
+
+// shape registers the finding's text (texts) with reader.
+func (finding *lensFinding) shape(reader *displayTreeReader) {
+	finding.texts(reader.text)
 }
 
 // lensInvoked is the lens a write invoked: its address, `dispatch://lens/<uuid>`, its kind, the
-// address of the node it stands on, and each finding it was written with, in order.
+// address of the node it stands on, and each finding it was written with, in order. Its verdict
+// and each finding's text carry their display tree beside them for a caller that sent
+// `Dispatch-Trees: 1` (lensInvoked.shape), and none otherwise.
 type lensInvoked struct {
-	Address     string           `json:"address"`
-	ID          string           `json:"id"`
-	Kind        string           `json:"kind"`
-	On          string           `json:"on"`
-	Verdict     *string          `json:"verdict"`
-	TriggeredBy *string          `json:"triggered_by"`
-	Author      *reasoningAuthor `json:"author"`
-	CreatedAt   time.Time        `json:"created_at"`
-	State       string           `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility  string           `json:"visibility" enum:"project,author"`
-	Findings    []lensFinding    `json:"findings"`
+	Address     string                   `json:"address"`
+	ID          string                   `json:"id"`
+	Kind        string                   `json:"kind"`
+	On          string                   `json:"on"`
+	Verdict     *string                  `json:"verdict"`
+	VerdictTree displaymodel.DisplayTree `json:"verdict_tree,omitempty"`
+	TriggeredBy *string                  `json:"triggered_by"`
+	Author      *reasoningAuthor         `json:"author"`
+	CreatedAt   time.Time                `json:"created_at"`
+	State       string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility  string                   `json:"visibility" enum:"project,author"`
+	Findings    []lensFinding            `json:"findings"`
+}
+
+// texts walks the lens's verdict, where it holds one, and each finding's text (lensFinding.texts),
+// each beside its tree field, in order (textVisit): the one list its shape registers and its write
+// stores.
+func (lens *lensInvoked) texts(visit textVisit) {
+	visitTreeTextOf(visit, &lens.VerdictTree, lens.Verdict)
+	for index := range lens.Findings {
+		lens.Findings[index].texts(visit)
+	}
+}
+
+// shape registers the lens's texts (texts) with reader.
+func (lens *lensInvoked) shape(reader *displayTreeReader) {
+	lens.texts(reader.text)
 }
 
 // newLens is the lens id of the catalogue kind whose id is kind, invoked on the node on, at the
@@ -393,13 +430,28 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.invokeLensFrom(w, r, input)
+}
+
+// invokeLensFrom is the shared write, naming the answering version's catalogue read in refusals.
+func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input lensInvocationInput) {
 	caller, ok := s.reasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
 	}
+	// The verdict and each finding are the lens's text and its findings', which a reference to
+	// one shows as the tree the server reads it into (refs' standing text), so each is read with
+	// line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+	if input.Verdict != nil {
+		verdict := pmdoc.LineFeeds(*input.Verdict)
+		input.Verdict = &verdict
+	}
+	for index, text := range input.Findings {
+		input.Findings[index] = pmdoc.LineFeeds(text)
+	}
 	if blankText(input.Kind) {
 		writeError(w, r, apicode.LensKindRequired,
-			"a lens carries exactly one kind: name the id of a lens_kind node in kind; "+lensCatalogueRead)
+			"a lens carries exactly one kind: name the id of a lens_kind node in kind; "+lensCatalogueRead(requestAPIVersion(r)))
 		return
 	}
 	if blankText(input.On) {
@@ -495,6 +547,11 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 	for index, text := range input.Findings {
 		answer.Findings = append(answer.Findings, findingWritten(written[index+1], text))
 	}
+	// The answer reads its texts where they stand, as a write's own answer does, before the write
+	// stores their trees behind its commit, so for a caller that asked for the trees the store
+	// finds those readings in the process's cache (priorityAnswer).
+	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
@@ -531,6 +588,8 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Read with line feeds alone, as a lens's own findings are (invokeLens).
+	input.Text = pmdoc.LineFeeds(input.Text)
 	if blankText(input.Text) {
 		writeError(w, r, apicode.FindingInput, "text is required: the finding's text")
 		return
@@ -576,7 +635,12 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, findingWritten(written[0], input.Text))
+	answer := findingWritten(written[0], input.Text)
+	// The answer reads its text where it stands before the write stores its tree behind its
+	// commit, as invokeLens does.
+	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	s.storeDisplayTrees(ctx, answer.ID, walkedTexts(answer.texts)...)
+	WriteJSON(w, http.StatusCreated, answer)
 }
 
 // --- POST /api/v1/issues/{key}/risks ------------------------------------------------------------
@@ -602,19 +666,18 @@ type riskInput struct {
 }
 
 // riskWritten is the risk a write wrote: its address, `dispatch://risk/<uuid>`, the lens it
-// stands under, its attributes, and the checks that prevent it, by address.
+// stands under, its three texts with their trees (riskTexts), and the checks that prevent it, by
+// address.
 type riskWritten struct {
-	Address      string           `json:"address"`
-	ID           string           `json:"id"`
-	Lens         string           `json:"lens"`
-	Heading      string           `json:"heading"`
-	EarlyWarning string           `json:"early_warning"`
-	Prevention   string           `json:"prevention"`
-	PreventedBy  []string         `json:"prevented_by"`
-	Author       *reasoningAuthor `json:"author"`
-	CreatedAt    time.Time        `json:"created_at"`
-	State        string           `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility   string           `json:"visibility" enum:"project,author"`
+	Address string `json:"address"`
+	ID      string `json:"id"`
+	Lens    string `json:"lens"`
+	riskTexts
+	PreventedBy []string         `json:"prevented_by"`
+	Author      *reasoningAuthor `json:"author"`
+	CreatedAt   time.Time        `json:"created_at"`
+	State       string           `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility  string           `json:"visibility" enum:"project,author"`
 }
 
 // writeRisk is POST /api/v1/issues/{key}/risks: one risk under a lens of the issue, with its
@@ -641,6 +704,14 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The heading is the risk's text, which a reference to it shows as the tree the server reads
+	// it into (refs' standing text), so it is read with line feeds alone (pmdoc.LineFeeds), as a
+	// comment's body is.
+	input.Heading = pmdoc.LineFeeds(input.Heading)
+	// The early warning and the prevention are stored with line feeds alone too, as every text a
+	// write stores is.
+	input.EarlyWarning = pmdoc.LineFeeds(input.EarlyWarning)
+	input.Prevention = pmdoc.LineFeeds(input.Prevention)
 	for _, required := range []struct{ name, value string }{
 		{"lens", input.Lens}, {"heading", input.Heading},
 		{"early_warning", input.EarlyWarning}, {"prevention", input.Prevention},
@@ -705,10 +776,16 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	node := written[0]
-	WriteJSON(w, http.StatusCreated, riskWritten{
+	answer := riskWritten{
 		Address: refs.StoreRef(graphstore.KindRisk, id), ID: id, Lens: cmp.Or(lens.Ref, input.Lens),
-		Heading: input.Heading, EarlyWarning: input.EarlyWarning, Prevention: input.Prevention,
+		riskTexts:   riskTexts{Heading: input.Heading, EarlyWarning: input.EarlyWarning, Prevention: input.Prevention},
 		PreventedBy: preventedBy, Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
-	})
+	}
+	// The answer reads its texts where they stand, as a write's own answer does, before the write
+	// stores their trees behind its commit, so for a caller that asked for the trees the store
+	// finds those readings in the process's cache (priorityAnswer).
+	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
+	WriteJSON(w, http.StatusCreated, answer)
 }

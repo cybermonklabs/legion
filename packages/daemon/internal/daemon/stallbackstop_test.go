@@ -666,7 +666,7 @@ func TestATreeArchitectsFailedStallOverAnUnconfirmedStopIsCopiedToTheController(
 
 // A tree architect's own stall whose replacement failed its claim over a stop the runtime
 // confirmed is the architect's alone: the controller answers the `worker-died` the failure sends
-// it (workflow's claimFailed; skill://legion-controller, the `worker-stalled` row) and does
+// it (workflow's claimFailed) and does
 // nothing on the stall's copy, so the copy would wake it for nothing (enqueueStallNotice).
 func TestATreeArchitectsFailedStallOverAConfirmedStopIsNotCopiedToTheController(t *testing.T) {
 	t.Parallel()

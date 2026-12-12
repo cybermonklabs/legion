@@ -45,7 +45,12 @@ import {
   executeDispatchTool,
 } from "./dispatch-execute";
 import { unstorableBytes } from "./dispatch-file-text";
-import { DispatchClient, DispatchWriteLandedError } from "./dispatch-http";
+import {
+  DispatchClient,
+  DispatchWriteLandedError,
+  finishedWriteText,
+  stillRunningText,
+} from "./dispatch-http";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
@@ -702,7 +707,7 @@ export async function runDispatchCli(
   // A call whose whole output is one JSON object (`printsJson`) prints the CLI's own lines on
   // standard error, so its standard output is the object alone. `dispatch api`'s are held until
   // its answer is known (`held`).
-  const wholeJson = printsJson(parsed.args);
+  const wholeJson = parsed.tool === "dispatch_delivery_rank" || printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);
     else if (parsed.tool === "dispatch_api") held.push(line);
@@ -745,6 +750,7 @@ export async function runDispatchCli(
         args: parsed.args,
         dryRun: true,
       });
+      for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       print(`${JSON.stringify(parsed.args, null, 2)}\n\n${result.text}`);
       return OK;
     } catch (error) {
@@ -913,6 +919,19 @@ export async function runDispatchCli(
       // in place of those read once the flags were read.
       ...defined("uploadBytes", uploadBytes ?? pathBytes),
       subscriptions,
+      onRunWait: ({ key, withinMs, toldRunning }) => {
+        const seconds = Math.ceil(withinMs / 1_000);
+        const minutes = Math.floor(seconds / 60);
+        const most =
+          minutes === 0
+            ? `${seconds} s`
+            : seconds % 60 === 0
+              ? `${minutes} min`
+              : `${minutes} min ${seconds % 60} s`;
+        io.stderr(
+          `dispatch: Dispatch ${stillRunningText(toldRunning)} this write under key ${key}, so this command waits up to ${most} for its outcome. Do not stop it: Dispatch finishes ${finishedWriteText(toldRunning)} either way, and a stopped command cannot tell whether it landed.\n`
+        );
+      },
     });
     text = result.text;
     body = result.body;
@@ -933,9 +952,8 @@ export async function runDispatchCli(
       notes.push(followNoticeText(followed, await subscriptions()));
     }
     entry = { tool, details: result.details };
-    // A write Dispatch refused did nothing, and `skill://dispatch` promises exit 1 for a
-    // refusal: a create the near-copy gate stopped exits 1, so a caller that reads the status
-    // is never told an issue was filed. Its text is the same either way.
+    // A create the near-copy gate stopped exits 1, so a caller that reads the status is never
+    // told an issue was filed. Its text is the same either way.
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
     // A 409 PARENT_STATUS_CONFLICT names each issue that holds the rule and what the refused

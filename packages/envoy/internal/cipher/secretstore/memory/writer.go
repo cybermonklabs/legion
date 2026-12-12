@@ -21,8 +21,6 @@ import (
 
 var ErrDenied = errors.New("the memory store refused the call")
 
-var errAnswerLost = errors.New("the answer to a call the memory store applied was lost")
-
 const readPermission = "read access to the memory secrets file"
 
 // Writer is the memory store's writer: the Store it opened over the memory secrets file, which it
@@ -138,7 +136,7 @@ func (w *Writer) didApply(call string) {
 }
 
 func lostAnswer(call string) error {
-	return secretstore.Failure{Call: call, Words: "the memory store applied the call and its answer was lost", Err: errAnswerLost}
+	return secretstore.Failure{Call: call, Words: "the memory store applied the call and its answer was lost"}
 }
 
 // edit changes the file under its lock: it reads the secrets, calls change with them, and, when
@@ -421,8 +419,8 @@ func (c *create) Unsettled() string {
 func (c *create) MadeBeforeValue() bool { return false }
 
 // An error edit answers after it replaced the file (the directory's sync, or the read of the file
-// back) follows a write the file may hold, so it is answered as secretstore.TagsUnknown; an error
-// from before the replacement wrote nothing and stays as it is.
+// back) follows a write the file may hold, so it is answered as secretstore.OutcomeUnknown; an
+// error from before the replacement wrote nothing and stays as it is.
 func (w *Writer) write(ctx context.Context, call string, change func(secrets []Secret) ([]Secret, error)) error {
 	ctx, cancel := w.deadline.Bound(ctx)
 	defer cancel()
@@ -432,14 +430,14 @@ func (w *Writer) write(ctx context.Context, call string, change func(secrets []S
 	}
 	if written, err := w.edit(ctx, change); err != nil {
 		if written {
-			return secretstore.TagsUnknown{Err: err}
+			return secretstore.OutcomeUnknown{Err: err}
 		}
 		return err
 	}
 	w.didApply(call)
 	if lost != nil {
 		lost.Store(true)
-		return lostAnswer(call)
+		return secretstore.OutcomeUnknown{Err: lostAnswer(call)}
 	}
 	return nil
 }
@@ -487,7 +485,7 @@ func (w *Writer) RemoveTags(ctx context.Context, id string, held secretstore.Hel
 }
 
 func (w *Writer) writeTags(ctx context.Context, id string, heldTags secretstore.HeldTags, change func(map[string]string)) error {
-	err := w.write(ctx, "tags", func(secrets []Secret) ([]Secret, error) {
+	return w.write(ctx, "tags", func(secrets []Secret) ([]Secret, error) {
 		i, err := held(secrets, id, false)
 		if err != nil {
 			return nil, err
@@ -503,10 +501,6 @@ func (w *Writer) writeTags(ctx context.Context, id string, heldTags secretstore.
 		secrets[i].Tags = tags
 		return secrets, nil
 	})
-	if errors.Is(err, errAnswerLost) {
-		return secretstore.TagsUnknown{Err: err}
-	}
-	return err
 }
 
 // Delete schedules the secret for deletion and answers the end of its recovery window,

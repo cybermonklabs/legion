@@ -407,6 +407,21 @@ func countRecords(p *listenerProcess, name string, match func(map[string]any) bo
 	return logRecords(p.Output.String(), name, match)
 }
 
+// logRecords counts the JSON records of logs whose msg is name and that match accepts.
+func logRecords(logs, name string, match func(map[string]any) bool) int {
+	count := 0
+	for line := range strings.SplitSeq(logs, "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil || record["msg"] != name {
+			continue
+		}
+		if match(record) {
+			count++
+		}
+	}
+	return count
+}
+
 // A listener built before the KV key check stored role claims, interests, sessions and CI records
 // under keys this one refuses to write (testnats.LegacyKeys), and every listener on that NATS reads
 // the first three buckets as it starts, and the CI bucket when it mounts the GitHub webhook route.
@@ -813,4 +828,39 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 
 	grant.Grant(t, append(grantBeforeKnownSessions(), bucketGrant(bus.KnownSessionBucket)...)...)
 	listener.WaitForOutput(t, "the known-session bucket is open")
+}
+
+func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
+	t.Parallel()
+	const machineID, sessionID = "no-task-reads", "ses_no_task_reads"
+	grant := testnats.ListenerGrant(t, machineID)
+	seed, public := testnats.User(t)
+	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
+	// The child takes its seed in its own environment; nothing in this process reads it.
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
+	listener.waitHealthy(t)
+
+	standIn := startSessionStandIn(t, granted.AdminURL, sessionID, answerDone)
+	postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
+	admin := testnats.Connect(t, granted.AdminURL)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream as the admin: %v", err)
+	}
+	subject := contracts.LegacyAgentSubject(sessionID)
+	item := listenerTestEnvelope(subject, "no-task-reads")
+	if _, err := js.Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatalf("store a message for the session: %v", err)
+	}
+	requireFrames(t, standIn.receive(t, 1), item)
+	listener.waitHealthy(t)
+	if output := listener.Output.String(); strings.Contains(strings.ToLower(output), "permissions violation") {
+		t.Fatalf("the server refused the listener a subject:\n%s", output)
+	}
 }

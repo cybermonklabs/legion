@@ -49,7 +49,14 @@ func (l keptLane) cursorSubject() string {
 // is returned even if discovery fails.
 func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) ([]keptLane, error) {
 	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepDrainWindow)
-	subjects, err := cfg.client.KeptRoleForLaneSubjects(readCtx, role)
+	var subjects map[string]uint64
+	var err error
+	for {
+		subjects, err = cfg.client.KeptRoleForLaneSubjects(readCtx, role)
+		if !errors.Is(err, bus.ErrRequestLostWithConnection) || readCtx.Err() != nil {
+			break
+		}
+	}
 	cancel()
 	lanes := make([]keptLane, 1, 1+len(subjects))
 	lanes[0].role = role
@@ -232,10 +239,10 @@ type keptRoleHandover struct {
 // listener's shutdown, which cancels ctx, is asked before the read and after it.
 //
 // The one failure carried out of nothing is a read's, or a walk's that forwarded nothing it did
-// not confirm, that this handover's own cancellation ended: the listener is shutting the sweep's
-// handovers down (sweepKeptRoleLanes), where an Error line would raise one on every deploy. A
-// deadline is not a shutdown, and this window usually ends inside a read, whose failure it carries
-// out as any other pass does.
+// not confirm, that this handover's own cancellation ended: the listener's shutdown cancels its
+// handovers (roleKeepGuards.end, sweepKeptRoleLanes), where an Error line would raise one on every
+// deploy. A deadline is not a shutdown, and this window usually ends inside a read, whose failure
+// it carries out as any other pass does.
 //
 // The handover reports the error of its last walk, the walk with no holder included, or, while
 // that walk has not failed, that of the read it was still retrying when its time ran out, so

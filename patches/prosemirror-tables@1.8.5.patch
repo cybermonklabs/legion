@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..44f8d3b5572f7bbc3b2f3e983e630c52567a44e9 100644
+index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..00e4ccb8a286e52cdc368cf0d9585dd542463b51 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -91,7 +91,7 @@ var TableMap = class {
@@ -11,7 +11,20 @@ index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..44f8d3b5572f7bbc3b2f3e983e630c52
  			seen[pos] = true;
  			if (col == rect.left && col && this.map[index - 1] == pos || row == rect.top && row && this.map[index - this.width] == pos) continue;
  			result.push(pos);
-@@ -790,7 +790,7 @@ function fixTables(state, oldState) {
+@@ -546,6 +546,12 @@ var CellSelection = class CellSelection extends prosemirror_state.Selection {
+ 			const rowContent = [];
+ 			for (let index = row * map.width + rect.left, col = rect.left; col < rect.right; col++, index++) {
+ 				const pos = map.map[index];
++				if (pos == 0) {
++					const rowNode = table.child(row);
++					const empty = (rowNode.firstChild ? tableNodeTypes(table.type.schema)[rowNode.firstChild.type.spec.tableRole] : rowNode.type.contentMatch.defaultType).createAndFill();
++					if (empty) rowContent.push(empty);
++					continue;
++				}
+ 				if (seen[pos]) continue;
+ 				seen[pos] = true;
+ 				const cellRect = map.findCell(pos);
+@@ -790,7 +796,7 @@ function fixTables(state, oldState) {
  	else if (oldState.doc != state.doc) changedDescendants(oldState.doc, state.doc, 0, check);
  	return tr;
  }
@@ -20,7 +33,7 @@ index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..44f8d3b5572f7bbc3b2f3e983e630c52
  	const map = TableMap.get(table);
  	if (!map.problems) return tr;
  	if (!tr) tr = state.tr;
-@@ -825,7 +825,7 @@ function fixTable(state, table, tablePos, tr) {
+@@ -825,7 +831,7 @@ function fixTable(state, table, tablePos, tr) {
  		}
  	}
  	let first, last;
@@ -29,7 +42,7 @@ index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..44f8d3b5572f7bbc3b2f3e983e630c52
  		if (first == null) first = i;
  		last = i;
  	}
-@@ -834,11 +834,10 @@ function fixTable(state, table, tablePos, tr) {
+@@ -834,11 +840,10 @@ function fixTable(state, table, tablePos, tr) {
  		const end = pos + row.nodeSize;
  		const add = mustAdd[i];
  		if (add > 0) {
@@ -43,7 +56,7 @@ index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..44f8d3b5572f7bbc3b2f3e983e630c52
  				if (node) nodes.push(node);
  			}
  			const side = (i == 0 || first == i - 1) && last == i ? pos + 1 : end - 1;
-@@ -2094,6 +2093,10 @@ function insertCells(state, dispatch, tableStart, rect, cells) {
+@@ -2094,6 +2099,10 @@ function insertCells(state, dispatch, tableStart, rect, cells) {
  		map = TableMap.get(table);
  		mapFrom = tr.mapping.maps.length;
  	}
@@ -54,7 +67,7 @@ index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..44f8d3b5572f7bbc3b2f3e983e630c52
  	if (growTable(tr, map, table, tableStart, right, bottom, mapFrom)) recomp();
  	if (isolateHorizontal(tr, map, table, tableStart, left, right, top, mapFrom)) recomp();
  	if (isolateHorizontal(tr, map, table, tableStart, left, right, bottom, mapFrom)) recomp();
-@@ -2628,7 +2631,9 @@ exports.ResizeState = ResizeState;
+@@ -2628,7 +2637,9 @@ exports.ResizeState = ResizeState;
  exports.TableMap = TableMap;
  exports.TableView = TableView;
  exports.__clipCells = clipCells;
@@ -131,7 +144,7 @@ index fa98976a623595a61f07a0e7a2a0c40a5883b521..3285b61fe89f4fcd5858e755d089294a
  //#region src/input.d.ts
  /**
 diff --git a/dist/index.js b/dist/index.js
-index 5b4ac25594ba5722409332b1e5c812f108c9bf11..150395a9085c80446047083ca1e933572b9f7d76 100644
+index 5b4ac25594ba5722409332b1e5c812f108c9bf11..19da647a711b3d7254849083cff759707bd263bc 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -91,7 +91,7 @@ var TableMap = class {
@@ -143,7 +156,20 @@ index 5b4ac25594ba5722409332b1e5c812f108c9bf11..150395a9085c80446047083ca1e93357
  			seen[pos] = true;
  			if (col == rect.left && col && this.map[index - 1] == pos || row == rect.top && row && this.map[index - this.width] == pos) continue;
  			result.push(pos);
-@@ -790,7 +790,7 @@ function fixTables(state, oldState) {
+@@ -546,6 +546,12 @@ var CellSelection = class CellSelection extends Selection {
+ 			const rowContent = [];
+ 			for (let index = row * map.width + rect.left, col = rect.left; col < rect.right; col++, index++) {
+ 				const pos = map.map[index];
++				if (pos == 0) {
++					const rowNode = table.child(row);
++					const empty = (rowNode.firstChild ? tableNodeTypes(table.type.schema)[rowNode.firstChild.type.spec.tableRole] : rowNode.type.contentMatch.defaultType).createAndFill();
++					if (empty) rowContent.push(empty);
++					continue;
++				}
+ 				if (seen[pos]) continue;
+ 				seen[pos] = true;
+ 				const cellRect = map.findCell(pos);
+@@ -790,7 +796,7 @@ function fixTables(state, oldState) {
  	else if (oldState.doc != state.doc) changedDescendants(oldState.doc, state.doc, 0, check);
  	return tr;
  }
@@ -152,7 +178,7 @@ index 5b4ac25594ba5722409332b1e5c812f108c9bf11..150395a9085c80446047083ca1e93357
  	const map = TableMap.get(table);
  	if (!map.problems) return tr;
  	if (!tr) tr = state.tr;
-@@ -825,7 +825,7 @@ function fixTable(state, table, tablePos, tr) {
+@@ -825,7 +831,7 @@ function fixTable(state, table, tablePos, tr) {
  		}
  	}
  	let first, last;
@@ -161,7 +187,7 @@ index 5b4ac25594ba5722409332b1e5c812f108c9bf11..150395a9085c80446047083ca1e93357
  		if (first == null) first = i;
  		last = i;
  	}
-@@ -834,11 +834,10 @@ function fixTable(state, table, tablePos, tr) {
+@@ -834,11 +840,10 @@ function fixTable(state, table, tablePos, tr) {
  		const end = pos + row.nodeSize;
  		const add = mustAdd[i];
  		if (add > 0) {
@@ -175,7 +201,7 @@ index 5b4ac25594ba5722409332b1e5c812f108c9bf11..150395a9085c80446047083ca1e93357
  				if (node) nodes.push(node);
  			}
  			const side = (i == 0 || first == i - 1) && last == i ? pos + 1 : end - 1;
-@@ -848,6 +847,7 @@ function fixTable(state, table, tablePos, tr) {
+@@ -848,6 +853,7 @@ function fixTable(state, table, tablePos, tr) {
  	}
  	return tr.setMeta(fixTablesKey, { fixTables: true });
  }
@@ -183,7 +209,7 @@ index 5b4ac25594ba5722409332b1e5c812f108c9bf11..150395a9085c80446047083ca1e93357
  
  //#endregion
  //#region src/utils/convert.ts
-@@ -2094,6 +2094,10 @@ function insertCells(state, dispatch, tableStart, rect, cells) {
+@@ -2094,6 +2100,10 @@ function insertCells(state, dispatch, tableStart, rect, cells) {
  		map = TableMap.get(table);
  		mapFrom = tr.mapping.maps.length;
  	}

@@ -273,13 +273,53 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 	return m, true, nil
 }
 
-// Claims is every claim of this daemon's project, as the store holds them.
-func (s *supervisor) Claims(ctx context.Context) ([]supervise.Claim, error) {
-	claims, err := s.store.Claims(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return ofProject(claims, s.project), nil
+// EveryClaimOfProject is every claim of this daemon's project, as the store holds them, read in
+// one statement (store.EveryClaimOfProject): the forwarder of the operator's list asked with no
+// parameter, one of the three answers that may read every claim of the project. Every other
+// reader reads the claims its answer names.
+func (s *supervisor) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
+	return s.store.EveryClaimOfProject(ctx, s.project)
+}
+
+// LiveClaims is every claim of this daemon's project that is not retired (store.LiveClaims).
+func (s *supervisor) LiveClaims(ctx context.Context) ([]supervise.Claim, error) {
+	return s.store.LiveClaims(ctx, s.project)
+}
+
+// IssueClaims is every claim of issue under this daemon's project, in any state
+// (store.IssueClaims).
+func (s *supervisor) IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error) {
+	return s.store.IssueClaims(ctx, s.project, issue)
+}
+
+// TreeLiveClaims is every claim of tree under this daemon's project that is not retired
+// (store.TreeLiveClaims).
+func (s *supervisor) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
+	return s.store.TreeLiveClaims(ctx, s.project, tree)
+}
+
+// ClaimOfProject is the claim of token where this daemon's project holds it
+// (store.ClaimOfProject).
+func (s *supervisor) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	return s.store.ClaimOfProject(ctx, s.project, token)
+}
+
+// GrantClaim is the claim of issue under this daemon's project that stands in tree and holds
+// session (store.GrantClaim).
+func (s *supervisor) GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	return s.store.GrantClaim(ctx, s.project, issue, tree, session)
+}
+
+// ClaimsPage is one page of this daemon's project's claims in byte order of their tokens
+// (store.ClaimsPage).
+func (s *supervisor) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	return s.store.ClaimsPage(ctx, s.project, after, limit)
+}
+
+// ReadClaim is the claim of token in any state, and false where no claim holds it
+// (store.ReadClaim).
+func (s *supervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	return s.store.ReadClaim(ctx, token)
 }
 
 // Step is one claim's step record as the store holds it, for the operator routes that answer one
@@ -489,14 +529,27 @@ const keepFinalBound = 30 * time.Second
 // place of a read at its end. The write runs on a goroutine of its own, so the pump waits on no
 // store. It is bounded by keepFinalBound, and a failure is logged. A step that needed the totals
 // then says that it does not know its counts.
+//
+// The frame can come before the claim write that records the launch's process, which adds the
+// launch's row with its profile: the shim says hello once its try's boot token is written, before
+// the runtime answers the start, and a harness can exit at once, or that write can fail. The row
+// this write then adds takes the profile the claim's machine built that launch on
+// (supervise.Machine.LaunchProfileAt), read as the frame arrives, and the claim write's insert
+// leaves the row as it stands. A launch the machine did not build — one an earlier daemon started —
+// gets a row with no profile, never one inferred from the current catalog. Its totals remain available and its
+// unknown profile never replaces the recorded transcript's own profile (supervise.Claim.SessionRun).
 func (s *supervision) keepFinal(final stream.FinalTotals) {
 	key := record.LaunchKey{Claim: final.Claim, Generation: final.Generation}
 	read := record.LaunchRead{Totals: final.Totals, At: s.plan.totalsClock.Now()}
+	profile := ""
+	if m, ok := s.supervisor.supervisedMachine(final.Claim); ok {
+		profile = m.LaunchProfileAt(final.Generation)
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
 		defer cancel()
 		if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().KeepFinal(ctx, tx, key, read)
+			return record.NewStore().KeepFinal(ctx, tx, key, read, profile)
 		}); err != nil {
 			s.log.Warn("worker stream: a launch's final totals were not kept, so a step it ended in does not know its counts",
 				"claim", string(final.Claim), "generation", final.Generation, "error", err)
@@ -555,12 +608,13 @@ func (s *supervisor) supervised() []*supervise.Machine {
 
 // supervisedMachine is the claim's machine, read without mu from members (supervisedMember),
 // for the readers that must not wait on a Create: every read of a claim through the outbox's
-// supervisedClaim, and the engine's reads of a step's agent and of its agents' totals (stepAgent,
-// readTotals). Create holds mu across the store's AdmitClaim, which waits on the fact lock
-// (intake.SerializeFacts), so a reader holding that lock and waiting on mu would wait on a Create
-// that waits on it, which nothing in PostgreSQL can see or break. A reader outside a fact's
-// transaction would wait out the Create's store write. A claim whose Create has not added its
-// machine yet is not found, as it was not found before that Create began.
+// supervisedClaim, the engine's reads of a step's agent and of its agents' totals (stepAgent,
+// readTotals), and the pump's read of a launch's profile (keepFinal). Create holds mu across the
+// store's AdmitClaim, which waits on the fact lock (intake.SerializeFacts), so a reader holding
+// that lock and waiting on mu would wait on a Create that waits on it, which nothing in
+// PostgreSQL can see or break. A reader outside a fact's transaction would wait out the Create's
+// store write. A claim whose Create has not added its machine yet is not found, as it was not
+// found before that Create began.
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {
 	m, ok := s.supervisedMember(token)
 	if !ok {
@@ -663,7 +717,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 			ArgsBytes: ev.ArgsBytes, ArgsHash: ev.ArgsHash, End: ev.End, ConnSequence: ev.ConnSequence}, nil
 	case stream.PromptResult:
 		return supervise.StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID,
-			AgentInvoked: ev.AgentInvoked, Error: ev.Error, Retryable: ev.Retryable,
+			AgentInvoked: ev.AgentInvoked, Status: ev.Status, Error: ev.Error, Retryable: ev.Retryable,
 			HTTPStatus: ev.HTTPStatus, Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome}, nil
 	case stream.LateRefusal:
 		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error, Outcome: ev.Outcome,
@@ -697,17 +751,6 @@ func claimOf(ev supervise.Event) claim.Token {
 		return ev.Claim
 	}
 	return ""
-}
-
-// ofProject is the claims of this daemon's project: a database two legions share holds both.
-func ofProject(claims []supervise.Claim, project string) []supervise.Claim {
-	var own []supervise.Claim
-	for _, c := range claims {
-		if c.Project == project {
-			own = append(own, c)
-		}
-	}
-	return own
 }
 
 // knownClaims is what the orphan sweep is told of: every claim that is not retired, with its

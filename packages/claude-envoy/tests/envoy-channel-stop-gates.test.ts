@@ -6,7 +6,6 @@ import { agentStreamControlSubject } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import { modSocketPath } from "../hooks/mod-protocol"
 import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
 import {
@@ -38,6 +37,7 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { type FakeMod, startFakeMod } from "./fake-mod"
+import { sessionModSocket } from "./mod-socket-scratch"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { PROCESS_WAIT_MS, ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 
@@ -657,8 +657,7 @@ test(
     })
     let mod: FakeMod | undefined
     try {
-      const socketPath = modSocketPath(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-      if (socketPath === undefined) throw new Error("the session names no mod socket")
+      const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
       const never = new Promise<never>(() => undefined)
       mod = await startFakeMod(socketPath, {
         sessionId,
@@ -705,8 +704,7 @@ test(
     })
     let mod: FakeMod | undefined
     try {
-      const socketPath = modSocketPath(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-      if (socketPath === undefined) throw new Error("the session names no mod socket")
+      const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
       mod = await startFakeMod(socketPath, {
         sessionId,
         answers: {

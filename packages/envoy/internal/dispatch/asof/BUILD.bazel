@@ -7,6 +7,7 @@ go_library(
         "answer.go",
         "asof.go",
         "bind.go",
+        "doc.go",
         "event_log.go",
         "shadows.go",
         "shadows_asks.go",
@@ -38,6 +39,9 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         ":asof",
         "//packages/envoy/internal/dispatch/deliveryrank",

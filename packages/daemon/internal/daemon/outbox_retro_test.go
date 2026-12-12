@@ -165,10 +165,10 @@ func (r *retroOutboxRig) openRetroOnEntry(issue record.Issue, agent claim.Token,
 	run := issue.Generation
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.MarkRunStarted(ctx, tx, issue.Key, run, issue.Tree, started.Add(-24*time.Hour)); err != nil {
+		if err := r.records.MarkRunStarted(ctx, tx, issue.Key, run, issue.Tree, started.Add(-24*time.Hour), true); err != nil {
 			return err
 		}
-		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, run, issue.Tree, started); err != nil {
+		if err := r.records.MarkRetroStarted(ctx, tx, issue.Key, run, started); err != nil {
 			return err
 		}
 		return r.records.OpenRetroAfterClose(ctx, tx, issue.Key, run, issue.Tree, started, started.Add(workflow.RetroAfterCloseBound), agent, entry)
@@ -671,7 +671,7 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 	takeHeldTask(r.ctx, t, machine, token)
 	endTurn(r.ctx, t, machine, token)
 
-	stored, err := r.st.Claims(r.ctx)
+	stored, err := r.st.EveryClaimOfProject(r.ctx, "legion")
 	if err != nil {
 		t.Fatalf("read the stored claims: %v", err)
 	}
@@ -947,7 +947,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	putOutboxIssue(t, pool, records, issue)
 	// An issue recorded mid-run stands for one the migration filled: its run's start is on record.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, time.Now().Add(-time.Hour).UTC())
+		return records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, time.Now().Add(-time.Hour).UTC(), true)
 	}); err != nil {
 		t.Fatalf("mark the run of %s started: %v", issue.Key, err)
 	}
@@ -1131,7 +1131,7 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			if got := machine.Claim(); got.Pending != nil || got.State != tc.free {
 				t.Fatalf("the implementer after the window = %s holding %+v, want it %s holding nothing", got.State, got.Pending, tc.free)
 			}
-			stored, err := r.st.Claims(r.ctx)
+			stored, err := r.st.EveryClaimOfProject(r.ctx, "legion")
 			if err != nil {
 				t.Fatalf("read the stored claims: %v", err)
 			}
@@ -1469,10 +1469,10 @@ func newRetroIdleRig(t *testing.T) (*idleRig, record.Issue, uint64) {
 	run := closed.Generation
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.issues.MarkRunStarted(ctx, tx, closed.Key, run, closed.Tree, started.Add(-24*time.Hour)); err != nil {
+		if err := rig.issues.MarkRunStarted(ctx, tx, closed.Key, run, closed.Tree, started.Add(-24*time.Hour), true); err != nil {
 			return err
 		}
-		if err := rig.issues.MarkRetroStarted(ctx, tx, closed.Key, run, closed.Tree, started); err != nil {
+		if err := rig.issues.MarkRetroStarted(ctx, tx, closed.Key, run, started); err != nil {
 			return err
 		}
 		return rig.issues.OpenRetroAfterClose(ctx, tx, closed.Key, run, closed.Tree, started, started.Add(workflow.RetroAfterCloseBound), rig.token, 0)

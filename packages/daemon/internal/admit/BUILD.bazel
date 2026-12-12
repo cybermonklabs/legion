@@ -1,4 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# These concurrency tests must run with the race detector.
+# keep
+OPERATION_RACE_TESTS = [
+    "TestConcurrentFactsKeepAdmissionPassStateSeparate",
+    "TestConcurrentUnclassifiedLogsAreDeduplicated",
+]
 
 go_library(
     name = "admit",
@@ -8,6 +15,7 @@ go_library(
         "architect_stall.go",
         "handlers.go",
         "judgement.go",
+        "owed_pass.go",
         "pass_record.go",
         "rank.go",
         "signal_gate.go",
@@ -81,6 +89,7 @@ go_test(
         "gate_steps_test.go",
         "generation_plan_test.go",
         "handed_over_decisions_test.go",
+        "handed_over_held_check_test.go",
         "handed_over_plan_test.go",
         "handover_repository_test.go",
         "hash_gate_test.go",
@@ -106,10 +115,14 @@ go_test(
         "look_task_retire_test.go",
         "lost_kept_decisions_test.go",
         "main_test.go",
+        "member_claims_test.go",
         "memory_test.go",
         "next_change_start_test.go",
         "next_change_write_test.go",
+        "operation_race_test.go",
         "operator_tree_test.go",
+        "owed_pass_outcome_test.go",
+        "owed_pass_test.go",
         "owed_start_test.go",
         "owner_status_write_test.go",
         "p0_bound_test.go",
@@ -151,6 +164,7 @@ go_test(
         "slot_kept_binding_ends_test.go",
         "slot_kept_children_first_test.go",
         "slot_kept_held_retro_test.go",
+        "slot_kept_other_repository_test.go",
         "slot_kept_past_review_test.go",
         "slot_kept_real_approval_test.go",
         "slot_kept_rollout_test.go",
@@ -168,6 +182,8 @@ go_test(
         "stopped_before_work_test.go",
         "stopped_worker_test.go",
         "tick_slots_test.go",
+        "todo_wake_restart_test.go",
+        "todo_wake_test.go",
         "tree_lifecycle_test.go",
         "tree_quiet_test.go",
         "tree_run_reads_test.go",
@@ -180,8 +196,13 @@ go_test(
         "waiting_slot_work_test.go",
         "worker_claim_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(OPERATION_RACE_TESTS),
+    ],  # keep
     data = [
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
+        "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/record:all_files",  # keep
@@ -198,8 +219,10 @@ go_test(
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/intake",
@@ -209,6 +232,7 @@ go_test(
         "//packages/daemon/internal/projection",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/reviewround",
+        "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/signals",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/migrations",
@@ -227,6 +251,17 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "admit_operation_race_test",
+    timeout = "short",
+    of = "admit_test",
+    args = [
+        "-test.run",
+        anchored(OPERATION_RACE_TESTS),
     ],
 )
 

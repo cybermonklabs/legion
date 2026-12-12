@@ -43,25 +43,9 @@
 -- claimSelect), so every claim read fails and the supervisor loads nothing. Rolling the image
 -- back therefore needs the three columns back first. This directory keeps no down migrations —
 -- migrations here are forward-only and no .down.sql file exists — so the way back is the eleven
--- statements below, run with the daemon stopped. docs/kubernetes.md carries the same block as the
--- step an operator runs, beside the other contracts' rollbacks, and the two say the same thing.
---
---   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   alter table phases add column if not exists assignment text not null default '';
---   alter table claims add column if not exists serving_assignment text not null default '';
---   alter table pending_task_deliveries add column if not exists assignment text not null default '';
---   update outbox set payload = payload - 'entry' - 'resendEntry'
---   where kind = 'supervise' and (payload ? 'entry' or payload ? 'resendEntry');
---   alter table phases drop column if exists entry;
---   alter table phases drop column if exists entry_task;
---   alter table phases drop column if exists entry_raised_at;
---   alter table claims drop column if exists given_entry;
---   alter table claims drop column if exists served_entry;
---   alter table pending_task_deliveries drop column if exists entry;
---   delete from schema_version where version = 20261111225552;
---   commit;
---   SQL
+-- statements of the one transaction that closes this header, its last paragraph
+-- (migrations.WayBack), run with the daemon stopped through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
 --
 -- The run prints BEGIN, three ALTER TABLEs, UPDATE <n> for the supervise rows whose payload
 -- carried either key, six ALTER TABLEs, DELETE 1 and COMMIT. A rerun prints a NOTICE for each of
@@ -162,6 +146,21 @@
 -- role's next start, which stamps both sides in one transaction. The entry columns are read by
 -- nothing in that daemon, which is why the recovery may drop them while it runs: the drop and the
 -- deleted version row are owed to the roll-forward alone.
+--
+-- begin;
+-- alter table phases add column if not exists assignment text not null default '';
+-- alter table claims add column if not exists serving_assignment text not null default '';
+-- alter table pending_task_deliveries add column if not exists assignment text not null default '';
+-- update outbox set payload = payload - 'entry' - 'resendEntry'
+-- where kind = 'supervise' and (payload ? 'entry' or payload ? 'resendEntry');
+-- alter table phases drop column if exists entry;
+-- alter table phases drop column if exists entry_task;
+-- alter table phases drop column if exists entry_raised_at;
+-- alter table claims drop column if exists given_entry;
+-- alter table claims drop column if exists served_entry;
+-- alter table pending_task_deliveries drop column if exists entry;
+-- delete from schema_version where version = 20261111225552;
+-- commit;
 alter table phases add column entry bigint not null default 0;
 alter table phases add column entry_task text not null default '';
 alter table phases add column entry_raised_at timestamptz;

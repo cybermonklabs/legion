@@ -9,9 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
-// deliveryFlagsSource is flags_source: whether stored failed-change flags fed the change failure
-// rate and time to restore. packages/contracts/src/dispatch-api.ts's DeliveryMeasuresResponse
-// declares its closed set, "none" | "stored"; this server writes only "none".
+// deliveryFlagsSource tells whether stored failed-change flags contributed to the change
+// failure rate and time to restore. Dispatch writes only "none". The generated
+// DeliveryMeasuresResponse schema describes flags_source as a string.
 type deliveryFlagsSource string
 
 // deliveryFlagsSourceNone is every answer while Dispatch stores no failed-change flags: the change
@@ -22,10 +22,9 @@ const deliveryFlagsSourceNone deliveryFlagsSource = "none"
 // deliveryMeasuresResponse is GET /api/v1/delivery/measures and GET /api/v2/delivery/measures,
 // one row served in both versions (OfINFRA979), and the timeline's `measures`: the measures
 // for the window over the pull requests the timeline's search and facets select, the targets,
-// whether each is met, the open P0 issues with no owner, and the timeline's freshness. Mirrors
-// packages/contracts/src/dispatch-api.ts's DeliveryMeasuresResponse exactly. It lives here rather
-// than beside the timeline's views in delivery/model.go because the measures package imports
-// delivery.
+// whether each is met, the open P0 issues with no owner, and the timeline's freshness.
+// The contracts package generates DeliveryMeasuresResponse from this Go type
+// (packages/contracts/scripts/gen-api.ts). This type stays here because measures imports delivery.
 type deliveryMeasuresResponse struct {
 	Window      delivery.DeliveryWindowView    `json:"window"`
 	ComputedAt  time.Time                      `json:"computed_at"`

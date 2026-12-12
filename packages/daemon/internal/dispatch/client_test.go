@@ -372,7 +372,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
 		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", LastSeq: 7,
 		Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
-		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{},
+		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{}, LinksKnown: true,
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
 	detailV2Body := issueRowFixture(t, http.StatusOK, "detail-v2.json")
@@ -586,6 +586,33 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 	}
 	if _, err := client.WebhookAppInstalled(context.Background(), "acme/older"); !Missing(err) {
 		t.Fatalf("WebhookAppInstalled on a Dispatch without the route = %v, want a 404 Missing reports", err)
+	}
+}
+
+// A project's default repository is what Dispatch's project list carries for it, read by its key:
+// a project with none carries no default_repo and reads as "", and a project the list does not
+// hold is an error naming it.
+func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects" {
+			t.Errorf("request = %s %s, want GET /api/v1/projects", r.Method, r.URL.Path)
+		}
+		assertBearer(t, r)
+		writeJSON(t, w, []map[string]any{
+			{"key": "ACME", "name": "Acme", "default_repo": "acme/widgets", "open_asks": 0, "gated_steps": nil, "proven_sessions": false},
+			{"key": "BARE", "name": "Bare", "open_asks": 2, "gated_steps": []string{"spec"}, "proven_sessions": true},
+		})
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+
+	for project, want := range map[string]string{"ACME": "acme/widgets", "BARE": ""} {
+		if repo, err := client.ProjectDefaultRepo(context.Background(), project); err != nil || repo != want {
+			t.Fatalf("ProjectDefaultRepo(%s) = %q, %v; want %q", project, repo, err, want)
+		}
+	}
+	if _, err := client.ProjectDefaultRepo(context.Background(), "GONE"); err == nil || !strings.Contains(err.Error(), "GONE") {
+		t.Fatalf("ProjectDefaultRepo of a project Dispatch does not list = %v, want an error naming it", err)
 	}
 }
 
@@ -987,10 +1014,11 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 }
 
 // A document's reviews are read as Dispatch lists them, newest first: each one's version, state,
-// actor, time and the reason it gave (none for an approval given with nothing beside it, whether
-// Dispatch sends a null or leaves the field out). The kind and the approval request Dispatch sends
-// beside them are read by nothing, so they are not decoded. A document Dispatch does not know is
-// its 404 (Missing).
+// actor, time, the reason it gave (none for an approval given with nothing beside it, whether
+// Dispatch sends a null or leaves the field out) and its kind, `person` on each. The answer holds
+// no `carries_version`, so CarryKnown is false on each, as on a review stored before Dispatch
+// recorded carries. The approval request Dispatch sends beside them is read by nothing, so it is
+// not decoded. A document Dispatch does not know is its 404 (Missing).
 func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -1021,10 +1049,12 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 		t.Fatalf("reviews: %v", err)
 	}
 	want := []Review{
-		{Version: 4, State: "approved", Actor: Actor{Kind: "user", ID: "alice"}, At: time.Date(2026, 11, 13, 18, 0, 0, 123456000, time.UTC)},
+		{Version: 4, State: "approved", Actor: Actor{Kind: "user", ID: "alice"}, At: time.Date(2026, 11, 13, 18, 0, 0, 123456000, time.UTC),
+			Kind: new("person")},
 		{Version: 3, State: "changes_requested", Actor: Actor{Kind: "user", ID: "alice"}, At: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC),
-			Reason: "name the rollback path"},
-		{Version: 2, State: "approved", Actor: Actor{Kind: "session", ID: "ses_architect"}, At: time.Date(2026, 11, 11, 6, 0, 0, 0, time.UTC)},
+			Reason: "name the rollback path", Kind: new("person")},
+		{Version: 2, State: "approved", Actor: Actor{Kind: "session", ID: "ses_architect"}, At: time.Date(2026, 11, 11, 6, 0, 0, 0, time.UTC),
+			Kind: new("person")},
 	}
 	if !reflect.DeepEqual(reviews, want) {
 		t.Fatalf("reviews = %#v, want %#v", reviews, want)
@@ -2065,8 +2095,8 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
-		"WebhookAppInstalled", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince",
-		"Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank"}
+		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "IssueEvent", "ProjectEvent",
+		"MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank"}
 	listed := map[string]string{}
 	for _, read := range reads {
 		listed[read] = "the list of reads"

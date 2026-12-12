@@ -52,14 +52,19 @@ The run writes its reusable evidence to `packages/envoy/out/e2e/`:
   status and `time_total`
 - `bus-down-client-error.json` — the `EnvoySendUnconfirmedError` the real client raised for it
 
-The OS chooses the NATS and listener ports, and each URL is built from the port
-its own process reports. `E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly:
-it is used as given, and one already in use fails the run with `address already
-in use`. The session opens no port: it registers with none, which a listener
-now refuses above 0, and takes its messages from its own NATS consumer. The
-NATS server is a process of this checkout's own build, stopped on exit with the
-listener and the two fake clients. CI runs it as the `envoy-e2e-local` job of
-`.github/workflows/ci.yaml` on every change its `envoy_e2e_local` filter matches.
+The OS chooses the NATS and listener ports, and each URL is built from the address
+its own process reports. natsd listens on a loopback address it claims for itself
+(a `127.a.b.c` other than 127.0.0.1 on Linux, 127.0.0.1 elsewhere), so no client of
+another stack on the machine reaches it. `E2E_NATS_PORT` or `E2E_PORT` sets a port
+explicitly: it is used as given. An `E2E_PORT` already in use fails the run with
+`address already in use`. An `E2E_NATS_PORT` another program holds on 127.0.0.1
+does not stop the run on Linux, where natsd serves that port on its own address;
+off Linux it fails the same way. The session opens no port: it registers with
+none, which a listener now refuses above 0, and takes its messages from its own
+NATS consumer. The NATS server is a process of this checkout's own build,
+stopped on exit with the listener and the two fake clients. CI runs it as the
+`envoy-e2e-local` job of `.github/workflows/ci.yaml` on every change that reaches
+a file the run reads (`//.github/ci/jobs:envoy-e2e-local_steps` holds them).
 
 ## e2e-refill.sh
 
@@ -137,12 +142,18 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
 Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
 `INVALID <reason>` when the run missed the window it was there to observe (no poll inside the read,
 a scan that finished before the interruption, a read that began before the bucket was filled, a
-self-health tick inside the read of `recreate-live`), which is never a pass. `recreate-live` runs an
-`INVALID` shape again, up to three attempts (above). It exits 0 when every verdict passes, 1 on a
-`FAIL`, and 4 on an `INVALID` with no `FAIL`. `--listener-bin` and `--natsd-bin` run other builds,
-such as the merge base's for a negative control. The evidence (each scenario's listener and NATS
-logs and every poll, one JSON line each) goes to `--out` (default `$TMPDIR/envoy-e2e-refill`).
+self-health tick inside the read of `recreate-live`), which is never a pass.
+`recreate-live` runs an `INVALID` shape again, up to three attempts (above).
+It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
+`--listener-bin` and `--natsd-bin` run other builds, such as the merge base's listener for a negative control.
+A natsd given with `--natsd-bin` must honor `-a` and `-p`:
+the run claims its address, passes it with `-a` at each start, and refuses a server that reports another host.
+The evidence (each scenario's listener and NATS logs and every poll, one JSON line each) goes to `--out`
+(default `$TMPDIR/envoy-e2e-refill`).
 `E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports.
+NATS listens on a loopback address the run claims for itself
+(`lib/nats-host.sh`: a `127.a.b.c` on Linux, 127.0.0.1 elsewhere) and is restarted on that address,
+so its URLs in the output name that address.
 
 A record's set and variant are in what the listener keeps of it: the session id names the set, a
 session row's title (`refill <set> <index> v<n>`) and an interest row's directory
@@ -159,8 +170,14 @@ A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
 `dev-broker.sh` starts the local broker stack.
 See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
 Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
-It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
+`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`;
+it prints the commands to preserve its databases and move them to a container with the setting.
+The broker script waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
+
+`lib/rig-banner.sh` reads this script's banner, and `dev-stack.sh`'s and `dev-airlock.sh`'s, from the banner's own block of the log alone, once its last line is written, and refuses a log that holds the banner's first line twice.
+`approve-check.sh` reads its `dev-stack.sh` banner through that reader but leaves `PATH` unchanged.
+A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if an earlier step failed.
 
 `dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
 CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
@@ -791,6 +808,7 @@ packages/envoy/scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hookt
 packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/
 packages/envoy/scripts/forced-order.sh -C packages/daemon -server 2.15.3 ./internal/testnats/
 packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/testnats/hooktest/
+packages/envoy/scripts/forced-order.sh -timeout 25m ./internal/bus/
 ```
 
 It copies nats-server's module at the version it runs out of the module cache, applies
@@ -804,9 +822,11 @@ absolute `use` paths, so every other module version is the one CI's own build li
 module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`;
 2.15.3 raises `antithesis-sdk-go`, `klauspost/compress`, `nats-io/jwt` and `nats-io/nkeys`
 to the releases its `go.mod` requires); for a module with no workspace, on a copy of the
-module's `go.mod`. A workspace that does not use the module, or that holds a replace, is
-refused, and so is a module whose `go.mod` replaces nats-server, since the hooked copy would
-take the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
+module's `go.mod`. A workspace that does not use the module, or that replaces a module with a
+directory, is refused.
+Replacements whose targets are module versions remain in the copied workspace.
+A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
+the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.1 and 2.15.3: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
@@ -836,22 +856,23 @@ on a compile error. It fails, naming the package, when a package declares no `Te
 test, or runs none because every one skipped. The script reads each package's verdict from its own
 events and replaces a skip-only package's `ok` with `FAIL`.
 
-`GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`. `forced-order.test.sh` checks nine cases:
-five refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty
-`-C`, and a module that replaces nats-server), verbose test output with no gotestsum summary, two
-passing packages with interleaved events, a skip-only package whose `ok` event follows another
-package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
-another package's output chunk with no newline.
+`-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
+An empty flag value is refused.
+Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
+`forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
 `ci.yaml`'s `envoy-go-race` job runs that test and three forced-order targets.
 The refusal harness, linked-server target and v2.15.3 target can run concurrently; the exclusive v2.10.29 target runs alone after them.
-The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./cmd/listener/` and `./internal/dispatch/legion/`.
+The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's two regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting` wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
-The v2.15.3 target runs hooktest and listener; listener's row holds `dedupe.reset`.
-The v2.10.29 target runs hooktest alone, since that version has no `dedupe.reset`, so the listener row would skip there and leave a package whose every forced-order test skipped.
+The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
+It needs no Postgres service.
+The v2.15.3 target runs hooktest, `./internal/bus/`, `./consumernames/` and listener; listener's row holds `dedupe.reset`.
+Both targets give `-timeout 12m`, since every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
+The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
 Its `daemon-go` job runs the script with `-C packages/daemon`, with no `-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
 When `go.mod` moves to a nats-server with no hooks, both unversioned runs fail until the hooks are ported.
-Each package keeps its 10-minute deadline; the Envoy job also caps each complete target at 900 seconds and the job at 45 minutes.
+The v2.10.29 target keeps the 10-minute deadline; the Envoy job also caps each complete target at 900 seconds and the job at 45 minutes.
 `.github/ci-notes/ci-job-envoy-go-race.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
@@ -867,20 +888,31 @@ what they did, so a live run that ran nothing cannot read as a pass. Run it from
 ```bash
 BROKER_GCP_LIVE_PROJECT=<project number> BROKER_GCP_LIVE_KMS_KEY=<key name> \
   scripts/store-live-check.sh gcp
+BROKER_ONEPASSWORD_LIVE_VAULT=<test vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-write token> \
+  OP_SERVICE_ACCOUNT_TOKEN_READONLY=<read-only token> scripts/store-live-check.sh onepassword
 ```
 
-The store is named by its registry id. Today the one store with live tests is `gcp`
-(`go test -tags gcplive -run Live ./internal/cipher/secretstore/gcp/`), whose
-`TestGCPLiveRunsTheStoreContract` and `TestGCPLiveRunsTheWriterContract` make each contract
+The store is named by its registry id. Two stores have live tests. `gcp`
+(`go test -tags gcplive -run Live ./internal/cipher/secretstore/gcp/`) runs
+`TestGCPLiveRunsTheStoreContract` and `TestGCPLiveRunsTheWriterContract`, which make each contract
 case's secrets under a random `broker-live-<hex>-` prefix of that project and delete them when
 the case ends. The writer contract signs in from the environment, as `agent-secrets` does, and
-arms its lost answers and refusals between the writer and the wire.
+arms its lost answers and refusals between the writer and the wire. `onepassword`
+(`go test -tags onepasswordlive -run Live ./internal/cipher/secretstore/onepassword/`) runs
+`TestOnePasswordLiveRunsTheStoreContract` and `TestOnePasswordLiveRunsTheWriterContract` against
+the vault `BROKER_ONEPASSWORD_LIVE_VAULT` names, under a random `cipher-live-<hex>-` title prefix,
+beside its read-only token's denial and its two concurrent-write cases. The tests refuse the
+vault named `Agent`, by name or by id, and the `op` case needs `op` on `PATH`. Each store's run
+gets a `go test -timeout` of its own: `gcp` 10 minutes, `go test`'s default, and `onepassword`
+30 minutes. Its store contract waits out the store's read lag, and a run against the test vault
+took 907 s, so the default would cut it off as a failure.
 
 It prints `passed=N skipped=M failed=K`, each skipped or failed test's name, how many cases
 of each of the store's two live contracts passed, and where the event stream is kept
 (`STORE_LIVE_CHECK_EVENTS`, else a file of its own). It exits 0 only when N is above zero, M
 and K are both zero, and each live contract (`TestGCPLiveRunsTheStoreContract` and
-`TestGCPLiveRunsTheWriterContract` for `gcp`) passed with its store's level and at least one
+`TestGCPLiveRunsTheWriterContract` for `gcp`, `TestOnePasswordLiveRunsTheStoreContract` and
+`TestOnePasswordLiveRunsTheWriterContract` for `onepassword`) passed with its store's level and at least one
 case, so a run of some other live test alone, or of one contract alone, a contract renamed or
 deleted, is no pass. A skip counts as a failure because a
 live test skips when its variables are unset, which is the shape a live run fails in: the
@@ -892,47 +924,10 @@ a run whose store variables are unset is refused by name before go test runs.
 passed, with each contract's cases counted and its events kept, also with no events path set;
 one of another live test alone; one of the read contract alone; one of the contract with no
 case; one with a skip; one with a failed case; one that wrote no event; one with the store's
-variables unset; one naming no store; and one naming a store with no live tests.
-
-## store-forms-check.sh
-
-Runs every secret form of `agent-secrets` against a running broker on one store, the surface
-check of the CLI and the broker reading the same store:
-
-```bash
-packages/envoy/scripts/store-forms-check.sh --store memory
-DEV_BROKER_GCP_PREFIX=projects/<number>/secrets/<id prefix> DEV_BROKER_GCP_KMS_KEY_NAME=<key name> \
-  packages/envoy/scripts/store-forms-check.sh --store gcp
-```
-
-It starts `dev-broker.sh` in that store's mode, takes its banner's exports, enrolls a pod session
-under the stack's registrar (`dev-airlock-stands enroll-pod`, as the banner's own example does)
-whose key directory `AGENT_SECRETS_KEY_DIR` names, and with the `agent-secrets` the stack built
-runs, on a fresh name `STORE_CHECK_<hex>`: `secret create` (the value piped in), `show`, `list
---json`, `set`, `retag --tier human`, `delete` and `restore`. Each write's reread is signed with
-that session, so the broker answers it with what it now serves, and a write's row needs that
-answer: `broker: serving ...` after create, set, retag and restore, `broker: ... is deleted in
-...` after delete. A reread the broker only accepted (HTTP 202, `broker: rereading ...`), its
-answer to an unsigned call, fails the row. The row also reads the write's effect back: `secret
-show --json` shows the tier retag set, the deletion delete scheduled and restore cleared (a
-restore only after a deletion is read), and the store itself, read without the CLI (the memory
-secrets file, or Secret Manager through `gcloud`), holds the value create and set wrote. `show`
-and `list --json` must name the secret. It prints `PASS <row>` (a write's with what it observed)
-or `FAIL <row>: <why>` per form and `store-forms-check: <n> rows ran, <m> passed`, and exits 0
-only when all seven passed; a stack that printed no banner, or that the session could not be
-enrolled in, runs no row and exits 1. `--control vanished` removes the secret behind the CLI's
-back after `create` (memory: from the file the broker follows; gcp: `gcloud secrets delete`), and
-the run must then fail on `show`. The GCP run leaves its secret deleted in Secret Manager's own
-sense (an expire time 30 days out); `gcloud secrets delete` removes it outright. It needs bash,
-jq and setsid (the stack runs in a session of its own), what `dev-broker.sh` needs, and for
-`--store gcp` gcloud; a missing one of jq, setsid or gcloud is refused by name, exit 2, before
-anything starts.
-`store-forms-check.test.sh` holds it to eight controls behind stand-ins for `dev-broker.sh`,
-`dev-airlock-stands` and `agent-secrets` on `PATH`, which `envoy-go-checks` runs as "Isolation
-test for store-forms-check.sh": a full pass on the broker's answers, a failed `show`, a banner
-without its exports, the vanished control, writes that change nothing, writes that take effect
-while the broker only accepts each reread, a stack the session cannot be enrolled in, and a
-machine without setsid.
+variables unset; one naming no store; one naming a store with no live tests; and the
+`onepassword` row's own: a run of both its contracts, which also reads that the stub `go` was
+given `-timeout 30m`, one of its read contract alone, one whose live tests skipped, and one with
+its three variables unset.
 
 ## aws-moto-check.sh
 
@@ -1085,7 +1080,7 @@ listener's name (Dispatch, the Legion daemon, every plugin) can reach either.
 Every tick the probe resolves the name with `getent ahostsv4` (or takes the
 tasks' addresses from `--targets`) and asks each address, and the name itself,
 for `/healthz` and `GET /v1/sessions`. It needs bash, curl, getent and sed only
-(no jq), so it also runs inside a listener task over `aws ecs execute-command`.
+(no jq), so it also runs inside a listener task over `aws ecs execute-command` (with `ecsExec: true`).
 
 ```bash
 ENVOY_TOKEN_FILE=<path to the listener bearer> \
@@ -1544,8 +1539,9 @@ delete the code that reads both):
   to the stream, which its grant (`notifications.>`) and the stream's subjects let it store. Until
   the switch every reader takes both forms. After it no session consumer filters the old form, so
   such a message is stored, acknowledged to the listener and never delivered: lost, with no error
-  to anyone. Its durable `listener-<machine>` on the stream names it to a reading (`UNKNOWN`)
-  until the durable lapses, 7 days after the listener last used it (`cmd/listener/durable.go`).
+  to anyone. Its durable `listener-<machine>` on the stream (`listener-<machine>~<random>` in the
+  fresh naming mode) names it to a reading (`UNKNOWN`) until the durable lapses, 7 days after the
+  listener last used it (`cmd/listener/durable.go`).
   (a3) holds the user it connects as to a listener pin, so a listener the pins run is behind only
   when that pin is, and then the gate shuts; one run outside the pins under that user is not seen.
 - **A session whose consumer is gone** (deregistered, swept, or unpulled past its inactive
@@ -1652,9 +1648,15 @@ What it reads, all of it read-only:
   nobody named, or one offline, asleep or restarting at the reading, is never left out of the count
   while its durable lasts (7 days unbound); the line says to name it with `--listener` if it runs
   outside the cluster, or its `NATS_URLS` with `--bus-alias` if it runs in the cluster and dials the
-  bus by another address. A listener container on another bus that serves as the machine of a
-  listener the reading read prints `UNKNOWN`, naming both: that machine's durable can be either's,
-  so the one read does not show what the other counted. So does one whose `ENVOY_MACHINE_ID` is no
+  bus by another address. In the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`) the durable is
+  `listener-<machine>~<random>`, and the gate reads its machine from its metadata `envoy.logical`,
+  which names the durable `listener-<machine>`, never from the name past its `~`; a fresh name
+  whose `envoy.logical` is missing or names another durable than the one before its last `~` prints
+  `UNKNOWN` by its name, since no listener takes such a consumer. A Legion daemon's
+  `legion-go-<project>-dispatch` is read the same way under a fresh name. A listener container on
+  another bus that serves as the machine of a listener the reading read prints `UNKNOWN`, naming
+  both: that machine's durable can be either's, so the one read does not show what the other
+  counted. So does one whose `ENVOY_MACHINE_ID` is no
   literal value (set through `valueFrom` or `envFrom`, holding a `$(VAR)` reference Kubernetes
   expands, or not set), whose machine the gate cannot read; set it as a literal value. A literal
   machine is read trimmed of white space, as the listener reads it. A listener container that lists
@@ -1785,6 +1787,10 @@ it is restored, whether or not the restore succeeded. `DISPATCH_CORPUS_CONTAINER
 `DISPATCH_CORPUS_DATABASE` (default `dispatch_corpus`) name the copy. Run again while the container
 holds the database, it prints the URL and restores nothing; `docker rm -f -v <container>` deletes the
 copy and its data volume.
+A stopped corpus container created without `pg_textsearch.compress_segments=off` is not started.
+Choose another `DISPATCH_CORPUS_CONTAINER` and port to restore a new copy without deleting the old one.
+`corpus-copy.test.sh` checks both paths with stand-in storage and Docker commands.
+CI runs it as `//packages/envoy/scripts:corpus_copy_test`.
 
 `corpus-copy.sh` restores the dump with `restore-dispatch-dump.sh <dump-file> [database-name]`,
 which restores one dump on any server: into a database of its own on the server
@@ -1823,30 +1829,38 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and builds each part as that commit's own image build does:
-`bun install --frozen-lockfile`, the contracts' `gen:go` and `build`, `bun run build:web`, the
+`bun install --frozen-lockfile --ignore-scripts`, the contracts' explicit `gen:go` and `build`, `bun run build:web`, the
 commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
-with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. `bun run build:web` is stamped
-with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
+with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
+The install runs no lifecycle hook; the later commands generate and build their own inputs.
+`bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir>
 ```
 
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
 `git merge-base HEAD origin/main`, so it needs `origin/main` and the tags fetched. `--commit HEAD`
-builds the current branch the same way. The script refuses a commit that is not an ancestor of
-`HEAD`, and a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
+builds the current branch the same way.
+Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
+A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
 assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
 the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
-its servers. `<dir>` must be absent or empty, or already
-hold a complete build of the same commit, which the script leaves as it is. It then holds
-`envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
+its servers.
+`<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
+A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
-the commit, and `COMMIT`, the full sha, written last. Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to
-run the two-build test.
+the commit, and `COMMIT`, the full sha, written last.
+Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
+
+`--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.
+`--repo <git-dir>` requires `--web-only` and archives `--commit` from that repository instead of the checkout, bypassing the ancestor-of-`HEAD` check.
+For a shallow scratch repository, fetch the requested SHA into it before running the script.
+`COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
 sha the script would build, which CI's `dispatch-two-builds` job (`.github/workflows/ci.yaml`) keys
@@ -1854,6 +1868,211 @@ its cache of the build by before it builds.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
+```
+
+## build-released-scalar-client.sh
+
+Builds a small scalar introspection client from the source of an actual released Envoy, and with
+`--with-broker` that release's broker too.
+Run the build and the compiled-process tests on CI or a build Job, not in a shared issue pod.
+Give that runner `TMPDIR` on its build storage and a dedicated test Postgres server in `LEGION_TEST_PG_DSN`.
+The tests create isolated databases through the broker's existing `storetest` fixture.
+They never use a session-store database.
+
+The script takes one of two selections:
+
+- `--previous-release` takes the newest `legion-envoy-v*` tag in the history of
+  `git merge-base HEAD origin/main`, through `build-dispatch-build.sh --previous-release --resolve`
+  and its ancestry rule.
+
+- `--commit <release-tag-or-sha>` takes an explicit release: a commit that at least one
+  `legion-envoy-v*` tag points at.
+  It need not be an ancestor of the checkout, so a release that production serves can be tested
+  from any candidate.
+  The script refuses a commit that no release tag points at.
+  Fetch the tag by its exact name first: `git fetch --no-tags origin "refs/tags/<tag>:refs/tags/<tag>"`.
+
+`--resolve` prints the selected commit and builds nothing.
+The script extracts the selected module with `git archive`.
+It copies the test-only driver from `cmd/cipherd/testdata/released-scalar-client/main.go` into that archive.
+`GOWORK=off` keeps the build from substituting this checkout's packages.
+The driver links that release's `ciphertoken.New`, `Verifier.Verify` and `Verifier.Lapsed`,
+including actual HTTP introspection, OAuth response checks and DPoP verification.
+There is no copied decoder, Dispatch build, web build or JavaScript install.
+The driver records spent proof IDs and targets in memory rather than accepting every proof.
+Its source lives under `testdata`, not in an ordinary Go package, and no CI job runs it.
+
+Run these commands from the repository root on that runner.
+Run them once for each release that a production caller of the introspection route serves, and
+once for the fixed pre-expansion release `legion-envoy-v35.132.0`.
+A production caller's release is the commit its Ready backends' image digests name, read from the
+deployment, not a tag name:
+
+```sh
+root=$PWD
+release=${DEPLOYED_RELEASE:?Set the measured deployed release tag}
+export GOCACHE=${GOCACHE:-$TMPDIR/go-build} GOMODCACHE=${GOMODCACHE:-$TMPDIR/go-mod}
+git fetch --no-tags origin "refs/tags/$release:refs/tags/$release"
+released=$(mktemp -d "$TMPDIR/released-scalar-client.XXXXXX")
+captures=$(mktemp -d "$TMPDIR/scalar-captures.XXXXXX")
+bash packages/envoy/scripts/build-released-scalar-client.sh --commit "$release" --with-broker --out "$released"
+BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="$released" \
+  BROKER_TEST_SCALAR_CAPTURE_DIR="$captures" \
+  go -C packages/envoy test -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
+  -run '^(TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer|TestThePreviousScalarProducerResponse)$'
+```
+
+A pass prints `--- PASS` for both tests.
+`ok`, a compiled binary or `SKIP` is no evidence.
+Omit `--with-broker` when only the candidate-broker compatibility test is needed.
+With that flag the directory also holds the selected release's real `envoy-broker`.
+The output directory must be empty and under `TMPDIR`.
+The script removes only its extracted `src` directory.
+It defaults unset Go caches to `TMPDIR/go-build` and `TMPDIR/go-mod`.
+`COMMIT` and `RELEASE` identify the source linked into the probe and are checked against its output.
+
+The first test starts this tree's compiled broker on an isolated database.
+It confirms that the response contains bounded `valid_for`, then sends live and revoked tokens
+through the released client's real verifier.
+The live row must preserve the session's identity, projects and scope, and the revoked row must
+return `not_active`.
+A second compiled broker, with the project-access check on, answers three people: one with a future
+not-held deadline, one held, and one whose deadline passed.
+The released verifier must keep its own behaviour for each: it verifies all three, it reports the
+held caller as held, and its own `Lapsed` judges only the passed deadline as lapsed, so no reader
+of that release takes it as a fresh admission.
+The test logs the candidate binary's VCS revision and modified flag, and the client's version and commit.
+
+The second test starts the released broker on another isolated database and captures four of its
+actual scalar answers: live, inactive (a revoked token), held, and a future not-held deadline.
+It logs, for each, whether `valid_for` is present, and holds the released verifier to its own
+producer's live, held and deadline answers.
+A release that omits validity does not thereby satisfy a strict reader.
+Read the reported release and commit, and count a skipped test as no evidence.
+
+With `BROKER_TEST_SCALAR_CAPTURE_DIR` set, the tests write each answer they capture to that
+directory as JSON: `candidate-live.json` from the first test, and `previous-live.json`,
+`previous-inactive.json`, `previous-held.json` and `previous-deadline.json` from the second.
+Each holds `producer_release`, `producer_commit`, `candidate_commit`, `shape`, `request`,
+`sent_unix` (the measured send time of that request, in seconds), `http_status`,
+`validity_present` and the whole decoded `response`.
+An answer holds no token, caller credential, proof or key.
+Give each release a capture directory of its own.
+Never make an old answer by deleting `valid_for` from a current one.
+With the variable unset, the tests write nothing.
+
+The probe accepts one JSON object on standard input: `broker_url`, `account_token`,
+`key_pkcs8` (base64-encoded PKCS8 DER), and `tokens` (an array of access-token strings).
+The Go fixture generates those values and supplies them only through an in-memory stdin pipe.
+It creates no credential file and passes no credential in arguments or logs.
+Do not save or print this input, or put it in shell arguments.
+The executable writes only release stamps, outcome names, nonsecret caller identities and the
+release's own `Lapsed` judgment.
+
+### The negative controls of the scalar validity checks
+
+Each control runs one named command against a copy of one source file, which a Go overlay puts in
+place of the file, in a scratch directory of its own.
+No checkout file changes.
+`ENVOY_TEST_GO_OVERLAY` reaches the broker binaries the `cmd/cipherd` tests build
+(`internal/cmdtest`), so the tests' own expectations stay as written.
+The oauth boundary test takes Go's own `-overlay`.
+Define these once, from the repository root on the build runner:
+
+```sh
+root=$PWD
+# mutate <dir> <source> <old> <new>: write <dir>/<file> with the one copy of <old> replaced by <new>,
+# and <dir>/overlay.json naming it. It refuses a source that holds <old> other than once.
+mutate() {
+  python3 - "$@" <<'PY'
+import json, pathlib, sys
+out, source, old, new = sys.argv[1:]
+text = pathlib.Path(source).read_text()
+if text.count(old) != 1:
+    sys.exit(f"mutate: {source} holds {text.count(old)} copies of the text to replace, want exactly one")
+copy = pathlib.Path(out, pathlib.Path(source).name)
+copy.write_text(text.replace(old, new))
+pathlib.Path(out, "overlay.json").write_text(json.dumps({"Replace": {source: str(copy)}}))
+PY
+}
+introspect=$root/packages/envoy/internal/cipher/oauth/introspect.go
+wire=$root/packages/envoy/internal/cipher/oauthwire/oauthwire.go
+scalar_api() {
+  BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" go -C "$root/packages/envoy" test -count=1 -v -parallel=1 -timeout=10m \
+    ./cmd/cipherd -run '^(TestTheBinaryBoundsScalarValidity|TestTheBinaryRevokesOneOfItsOwnAccessTokens)$'
+}
+boundary() {
+  go -C "$root/packages/envoy" test "$@" -count=1 -v ./internal/cipher/oauth \
+    -run '^TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown$'
+}
+released_live() {
+  BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="${released:?}" \
+    go -C "$root/packages/envoy" test -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
+    -run '^TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer$'
+}
+```
+
+Each control makes its copy, runs its command, which must fail, and removes its directory.
+A build, setup or transport failure is not the witness: read the failing assertion's line.
+Each command must pass again without the overlay.
+
+```sh
+# No validity: the post-check assignment is gone. The live session, machine and personless rows
+# carry no valid_for and fail.
+m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
+mutate "$m" "$introspect" $'\tanswer.ValidFor = new(validFor(answer, time.Now()))\n' ''
+ENVOY_TEST_GO_OVERLAY="$m/overlay.json" scalar_api; echo "exit $?"
+rm -rf -- "$m"
+
+# The deadline ignored: validFor drops the not-held deadline bound. The earlier-deadline row keeps
+# its exact not_held_until but holds longer than it.
+m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
+mutate "$m" "$introspect" $'\tif answer.NotHeldUntil != 0 {\n\t\tleft = min(left, time.Unix(answer.NotHeldUntil, 0).Sub(now))\n\t}\n' ''
+ENVOY_TEST_GO_OVERLAY="$m/overlay.json" scalar_api; echo "exit $?"
+rm -rf -- "$m"
+
+# Counted before the hold: an answer that names a person is counted before the hold gate's
+# verdict is mapped onto it. The earlier-deadline row holds eight seconds, and the passed-deadline
+# row holds more than zero.
+m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
+mutate "$m" "$introspect" $'\treturn HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))\n' \
+  $'\tanswer.ValidFor = new(validFor(answer, time.Now()))\n\treturn HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))\n'
+python3 - "$m/introspect.go" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
+old = "\tanswer.ValidFor = new(validFor(answer, time.Now()))\n\treturn answer, nil\n}"
+if text.count(old) != 1:
+    sys.exit("expected one post-check assignment")
+path.write_text(text.replace(old, "\tif answer.ValidFor == nil {\n\t\tanswer.ValidFor = new(validFor(answer, time.Now()))\n\t}\n\treturn answer, nil\n}"))
+PY
+ENVOY_TEST_GO_OVERLAY="$m/overlay.json" scalar_api; echo "exit $?"
+rm -rf -- "$m"
+
+# Rounded up: a positive fraction of a second counts as a whole one. The 3.999-second rows hold 4
+# and the half-second rows hold 1.
+m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
+mutate "$m" "$introspect" $'\treturn int64(left / time.Second)\n' $'\treturn int64((left + time.Second - 1) / time.Second)\n'
+boundary -overlay="$m/overlay.json"; echo "exit $?"
+rm -rf -- "$m"
+
+# A missing old member: the producer writes jkt under another name. The released verifier refuses
+# the live row with its own key_mismatch, through the unchanged probe. It needs $released from
+# the commands above.
+m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
+mutate "$m" "$wire" '`json:"jkt,omitempty"`' '`json:"missing_jkt,omitempty"`'
+ENVOY_TEST_GO_OVERLAY="$m/overlay.json" released_live; echo "exit $?"
+rm -rf -- "$m"
+
+scalar_api; echo "exit $?"
+boundary; echo "exit $?"
+released_live; echo "exit $?"
+```
+
+After every run, remove the release's two exact directories created above:
+
+```sh
+rm -rf -- "$released" "$captures"
 ```
 
 ## Measuring the related-item check on a project's duplicates

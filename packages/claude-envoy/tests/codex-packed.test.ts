@@ -22,10 +22,10 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // The Codex plugin's package, `@sjawhar/codex-envoy`, built and packed as release.yaml's
 // claude_envoy_build builds and packs it (scripts/build.ts --codex-out, then `bun pm pack` of that
-// directory), and read back. Its `dispatch` tool ends a command after 120 s, which
-// `dispatch login --device` outlasts while it waits for a person's approval, so the package ships
-// the `dispatch` command a terminal runs: bin/dispatch, the installed plugin's own, which is also
-// the package's npm `bin`. The release's check of the packed tarball,
+// directory), and read back. Its `dispatch` tool refuses `dispatch login`, whose device form waits
+// for a person's approval, so the package ships the `dispatch` command a terminal runs:
+// bin/dispatch, the installed plugin's own, which is also the package's npm `bin`. The release's
+// check of the packed tarball,
 // .github/scripts/release-codex-envoy-check-packed.sh, runs here over that tarball and over
 // copies of it each lacking one thing that check holds it to.
 const packageRoot = resolve(import.meta.dir, "..")

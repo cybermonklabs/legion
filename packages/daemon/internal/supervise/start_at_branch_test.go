@@ -14,8 +14,8 @@ import (
 
 // nextChangeAt is where a task of a next change of the implementer's issue, written before the
 // generation's start at the branch ran, starts the working copy: the issue's branch, which the
-// daemon moved to the head of main, and the final head its last pull request merged, which the
-// shim's frame requires (shimwire.StartAtBranch).
+// daemon moved to the head of main, and the final head of the merge the change starts from, which
+// the shim's frame requires (shimwire.StartAtBranch).
 var nextChangeAt = runtime.StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: strings.Repeat("0", 39) + "3"}
 
 // movedTo is what the shim answers a start that moved the working copy from the merged head O to

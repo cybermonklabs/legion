@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 // WokenLoop is one change-driven background loop: the work a timer loop would redo every period
@@ -26,7 +27,9 @@ type WokenLoop struct {
 	// and non-blocking send coalesce any number of changes into one signal. A signal that
 	// arrives while a pass runs stays in that buffer and earns one pass after it, so a change the
 	// running pass read too early is still served, and any number of changes during a pass earn
-	// that one pass. Nil is a loop that runs only at start and when its passes ask to.
+	// that one pass. So does a signal already in the buffer when the loop starts, as a Hub's
+	// usually is once its LISTEN is up: the boot pass takes no wake, and the wake earns one pass
+	// after it. Nil is a loop that runs only at start and when its passes ask to.
 	Wake <-chan struct{}
 	// MinGap is the least time from the start of one pass to the start of the next, whatever woke
 	// it: wakes that arrive sooner collapse into the one pass at the end of the gap, so a loop under
@@ -44,7 +47,10 @@ type WokenLoop struct {
 	// held attempt's Retry wait): clock.Real when nil, and production runs on the real clock. A
 	// test sets a clocktest.Fake, which moves the loop past a gap or a due time only when the test
 	// moves it.
-	Clock clock.Clock
+	Clock interface {
+		Now() time.Time
+		NewTimer(time.Duration) clock.Timer
+	}
 	// Waiting, when set, is told each time the loop is about to wait: at is the moment its one
 	// timer is armed for, with ok true; or the zero time with ok false when nothing is owed or
 	// due, so the loop holds no timer and waits for a wake alone - its rest, which it reports
@@ -70,6 +76,11 @@ type WokenLoop struct {
 // due time a pass returned, never sooner than loop.MinGap after the start of the pass before it.
 // Between those it holds no timer and makes no statement, so a loop with nothing to do costs
 // nothing - the point of the shape, against RunJittered's pass every period whatever changed.
+//
+// The boot pass runs before the loop takes any wake, so a wake already waiting when RunWoken
+// starts always earns one pass after the boot pass, at most one pass more, once, at boot. Taking
+// that wake beside the boot pass's timer, which has already fired, would leave it to chance whether
+// the boot pass served it or it earned a pass of its own.
 //
 // A leased loop runs each pass under Exclusive with no period and no due time (the zero time),
 // which is mutual exclusion and nothing else: no period is read or recorded, so no tick can be
@@ -124,7 +135,10 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 	if l.Lease != "" && l.Retry <= 0 {
 		panic("duty: a leased WokenLoop needs a positive Retry")
 	}
-	c := orReal(l.Clock)
+	c := l.Clock
+	if c == nil {
+		c = clock.Real()
+	}
 	var (
 		// owed is whether a pass is owed regardless of any due time: the boot pass, a wake, or an
 		// attempt whose pass did not run.
@@ -144,6 +158,9 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			timer.Stop()
 		}
 	}()
+	// wake is nil until the boot attempt has fired, so the boot pass never takes a wake that
+	// was waiting when the loop started, and that wake earns a pass after it.
+	var wake <-chan struct{}
 	for {
 		var fire <-chan time.Time
 		at, ok := nextAttempt(owed, due, notBefore)
@@ -178,12 +195,13 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-l.Wake:
+		case <-wake:
 			owed = true
 			continue
 		case <-fire:
 			armed = time.Time{}
 		}
+		wake = l.Wake
 		if ctx.Err() != nil {
 			return
 		}
@@ -238,16 +256,17 @@ func later(a, b time.Time) time.Time {
 // until it is Reset: the retry of a pass that met something whose end no wake announces
 // (legionfacts.Run's pass whose safe horizon held an event back),
 // so a brief one is retried soon after it ends and a long one costs one retry per Max once the
-// waits have grown to it. A new Backoff's first Next is First.
+// waits have grown to it. A new Backoff's first Next is First. It keeps the wait it last gave; the
+// doubling is Dispatch's one (retry.Backoff), which reads a Max below First as First.
 type Backoff struct {
 	First, Max time.Duration
 	wait       time.Duration
 }
 
 // Next is the wait before the next retry: First after a Reset, then twice the wait before it,
-// never more than Max.
+// never more than Max, or First when Max is below it.
 func (b *Backoff) Next() time.Duration {
-	b.wait = min(max(2*b.wait, b.First), b.Max)
+	b.wait = retry.Backoff{Base: b.First, Cap: b.Max}.Next(b.wait)
 	return b.wait
 }
 

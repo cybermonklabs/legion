@@ -3,10 +3,11 @@ package kvwatch_test
 import (
 	"context"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A reconnect hook passes its run's context to Rewatch, and that context ends once the run is over
@@ -15,27 +16,39 @@ import (
 // living in the run's context would end as the hook returned, leave the cache frozen with a
 // terminal error, and wait for the listener's self-health rebuild to notice.
 func TestAWatcherARewatchInstalledOutlivesTheRunThatInstalledIt(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	logger, records := jsonLogger(t)
 	into := newSeen()
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithLogger(logger))
+	w := kvwatch.New("test cache", kv, into, answeredRewatch(t), kvwatch.WithLogger(logger))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
 
-	conn := testnats.Connect(t, uri)
-	t.Cleanup(conn.Close)
+	conn, _ := bucket(t, uri)
 	run, end := context.WithCancel(context.Background())
+	t.Cleanup(end)
 	if err := w.Rewatch(run, conn); err != nil {
-		end()
-		t.Fatalf("rewatch: %v", err)
+		t.Fatalf("the replacing Rewatch: %v", err)
 	}
-	end()
-	// Time for a watcher that lives in the run's context to end, so a write below cannot beat it.
-	time.Sleep(time.Second)
+	eventually(t, "the replacement's read to complete", w.Following)
+	ending := make(chan uint64, 1)
+	go func() {
+		ending <- goroutinetest.ID()
+		end()
+	}()
+	id := testwait.Receive(t, "the goroutine ending the run", ending)
+	returned(t, "the run's cancellation to return", id)
+	testwait.Until(t, "any cancellation callbacks to return", func() ([]string, bool) {
+		children := startedIn(id, "")
+		return children, len(children) == 0
+	})
 	if err := w.Err(); err != nil {
 		t.Fatalf("the watcher ended with the run that installed it: %v", err)
+	}
+	if !w.Following() {
+		t.Fatal("the copy stopped following its bucket with the run that installed its watcher")
 	}
 	if _, err := w.KV().Put("after-the-run", []byte("1")); err != nil {
 		t.Fatalf("put: %v", err)

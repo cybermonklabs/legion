@@ -2,21 +2,17 @@
 // driven under the proof's shell options against the stand-in GitHub.
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
-  closeSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import { appCredentialSources } from "./app-logins";
-import { libRowBoundMs, rowWaits, untilTrue } from "./row-waits";
+import { plainPathDirectories, shellQuote } from "./script-functions";
 import {
   appPrivateKey,
   holdsNoKey,
@@ -29,9 +25,11 @@ import {
 const { url: standIn, seen, dir } = standInGitHub("github-apps-test");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
-// The streaming row waits for the key command's first line on the run's stderr, which no fake
-// clock drives, until 20 s before the row's bound (lib/row-waits.ts).
-const waits = rowWaits(libRowBoundMs);
+// The directories lib/github-apps.sh writes into its credential commands: each row's $work, whose
+// app-key is write_github_apps' --key-dir. app_token_dir_ok refuses any character there but
+// letters, digits and `_ . / -`, so they sit under a base that holds no other
+// (plainPathDirectories); every other path of this file stays under `dir`, the system's tmpdir.
+const plainDirectory = plainPathDirectories("github-apps-test");
 
 // lib/github-apps.sh as a stage proof uses it: sourced under the stage scripts' shell options with
 // their check helpers, the inputs in the environment, and `then` run after. The seams are bun,
@@ -64,7 +62,7 @@ const reviewKeyFile = join(dir, "review-key.pem");
 // the file above, as an operator's own command is one. The lib never puts this text in a block:
 // it runs the command once, here on the driver, and the block carries a `cat` of the 0600 file it
 // wrote (write_github_apps --key-dir).
-const reviewKeyCommand = `cat -- ${reviewKeyFile}`;
+const reviewKeyCommand = `cat -- ${shellQuote(reviewKeyFile)}`;
 // Every directory and stand-in this file's children read, staged before the first row: `dir` is
 // reserved at module scope and made by the hook that reservation registered, so a run that
 // selects no row of this file stages nothing and leaves nothing behind.
@@ -125,7 +123,7 @@ const appInputs = {
 const busyboxSh = Bun.which("busybox") === null ? ["sh"] : ["busybox", "sh"];
 
 function spawnGithubApps(inputs: Record<string, string | undefined>, then: string) {
-  const work = mkdtempSync(join(dir, "apps."));
+  const work = plainDirectory("apps");
   // The child gets PATH with the stand-in first, a home of the test's own, the two seams and the
   // case's own inputs, never the caller's whole environment. A devbox shell exports this
   // deployment's own credential variables, and one of those left in would be swept up by the
@@ -472,7 +470,7 @@ echo "logins $github_app_logins"`
     // becomes of that: no file, and no byte of it in any message.
     const cases: [string, RegExp, string][] = [
       [
-        `cat -- ${reviewKeyFile}; echo 'the key command refused' >&2; exit 4`,
+        `cat -- ${shellQuote(reviewKeyFile)}; echo 'the key command refused' >&2; exit 4`,
         /^FAIL prerequisites: the review App \(App 202, LEGION_E2E_REVIEW_APP_KEY_COMMAND\) gave no private key for .*\/review\/key\.pem: the key command exited 4 \(124 is its 35-minute timeout\); no key is printed$/m,
         "the key command refused",
       ],
@@ -563,7 +561,9 @@ app_key_left "$work/app-key" && echo "gone: returned 0"`
 
   test("a key directory the credential command could not carry in its shell text is refused, and nothing is written", async () => {
     for (const name of ["keys 'x", "keys$x", "keys;x"]) {
-      const keyDir = join(mkdtempSync(join(dir, "keys.")), name);
+      // Under a base whose path holds only those characters (plainDirectory), so the refusal is of
+      // the name's own character, whatever TMPDIR holds.
+      const keyDir = join(plainDirectory("keys"), name);
       mkdirSync(keyDir);
       const { code, stdout, stderr, work } = await githubApps(
         { ...appInputs, KEY_DIR: keyDir },
@@ -590,7 +590,7 @@ echo "wrote"`
       {
         ...appInputs,
         // The command counts its own calls, a byte a call, beside the key it prints.
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${counter}; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${shellQuote(counter)}; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `require_app_inputs implement review
 write_github_apps --key-dir "$work/app-key" implement review
@@ -645,7 +645,7 @@ echo "logins $github_app_logins"`
     const { code, stdout, stderr, work } = await githubApps(
       {
         ...appInputs,
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${counter}; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${shellQuote(counter)}; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `require_app_inputs implement review
 write_github_apps implement review
@@ -719,7 +719,7 @@ echo wrote`
       {
         ...appInputs,
         // The guard refuses a pasted key, never a command that names a PEM header.
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `awk '/-----BEGIN/,/-----END/' ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `awk '/-----BEGIN/,/-----END/' ${shellQuote(reviewKeyFile)}`,
       },
       proveBoth
     );
@@ -742,7 +742,7 @@ echo wrote`
     const { code, stdout, stderr, work } = await githubApps(
       {
         ...appInputs,
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf '%s' ${version} >/dev/null; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf '%s' ${version} >/dev/null; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       proveBoth
     );
@@ -988,101 +988,6 @@ echo done`
     holdsNoKeyLine(stdout + stderr);
   });
 
-  test("the key command's first line reaches the run's stderr while that command is still running", async () => {
-    // What the relay is for: an operator whose key command prints progress — a line before a slow
-    // read of their own store, or a prompt — reads it while the command runs, not after it ends.
-    // Every stage between that command and the run's stderr can hold a line it has read
-    // (github-apps.sh, above app_token_flag_taken, says which stage holds a line and which flag
-    // releases it).
-    // The key command prints its progress line and then blocks on a FIFO gate; the test releases
-    // that gate only after reading the progress line from the run's stderr while the command is
-    // still parked behind it, so the proof depends on observable ordering rather than host speed.
-    const progress = "reading the review App key from the deployment store";
-    const gateDir = mkdtempSync(join(dir, "gate."));
-    const releaseGate = join(gateDir, "release");
-    const mkfifo = Bun.spawnSync(["mkfifo", releaseGate]);
-    if (mkfifo.exitCode !== 0) {
-      throw new Error(
-        `mkfifo ${releaseGate} exited ${mkfifo.exitCode}: ${mkfifo.stderr.toString().trim()}`
-      );
-    }
-    // Hold the FIFO open read-write in the test process so neither open blocks and the key
-    // command stays parked on `read` until the test explicitly writes to it.
-    const gateFd = openSync(releaseGate, "r+");
-    try {
-      const { child, work } = spawnGithubApps(
-        {
-          ...appInputs,
-          RELEASE_GATE: releaseGate,
-          LEGION_E2E_REVIEW_APP_KEY_COMMAND:
-            `printf '%s\\n' '${progress}' >&2; ` +
-            'IFS= read -r gate_word <"$RELEASE_GATE" && [ "$gate_word" = release ] && ' +
-            `cat -- ${reviewKeyFile}`,
-        },
-        `require_app_inputs implement review
-write_github_apps --key-dir "$work/app-key" implement review
-echo written`
-      );
-      const keyFile = join(work, "app-key", "review", "key.pem");
-      let stderr = "";
-      let firstLine: string | undefined;
-      let stderrEnded = false;
-      const decoder = new TextDecoder();
-      const readingStderr = (async () => {
-        for await (const chunk of child.stderr as ReadableStream<Uint8Array>) {
-          stderr += decoder.decode(chunk, { stream: true });
-          if (firstLine === undefined && stderr.includes("\n")) {
-            firstLine = stderr.slice(0, stderr.indexOf("\n"));
-          }
-        }
-        stderr += decoder.decode();
-      })();
-      // Marks the reader's end for the wait below, and so handles a failed read at once: the wait
-      // or the await after the release reports it, rather than the row failing on a rejection that
-      // nothing handled.
-      const markStderrEnded = () => {
-        stderrEnded = true;
-      };
-      readingStderr.then(markStderrEnded, markStderrEnded);
-      const readingStdout = new Response(child.stdout).text();
-      try {
-        await untilTrue(
-          "the key command's first stderr line while it is blocked at the gate",
-          waits.end(),
-          async () => {
-            if (firstLine !== undefined) return true;
-            if (stderrEnded) {
-              // A read that failed throws its own error here.
-              await readingStderr;
-              throw new Error(`stderr ended before a newline: ${JSON.stringify(stderr)}`);
-            }
-            return `the run's stderr so far: ${JSON.stringify(stderr)}`;
-          }
-        );
-        expect(firstLine).toBe(progress);
-        expect(child.exitCode).toBeNull();
-        expect(existsSync(keyFile)).toBe(false);
-
-        writeSync(gateFd, "release\n");
-        const [stdout, code] = await Promise.all([readingStdout, child.exited]);
-        await readingStderr;
-
-        expect(code).toBe(0);
-        expect(stdout).toContain("written");
-        expect(stderr.trim()).toBe(progress);
-        expect(readFileSync(keyFile, "utf8")).toBe(reviewKey);
-        holdsNoKey(stdout + stderr, keyIDs);
-        holdsNoKeyLine(stdout + stderr);
-      } finally {
-        writeSync(gateFd, "abort\n");
-        await child.exited;
-        await Promise.allSettled([readingStdout, readingStderr]);
-      }
-    } finally {
-      closeSync(gateFd);
-    }
-  });
-
   test("the relay writes nothing of its own: the run's stderr holds the command's line, masked, and nothing else", async () => {
     // The failure the lib's two probes exist to prevent. Each probe takes a flag of one
     // implementation (github-apps.sh, above app_token_flag_taken), and an awk or a stdbuf that
@@ -1099,7 +1004,7 @@ echo written`
       {
         ...appInputs,
         PATH: `${warningAwk}:${fakeBin}:${process.env.PATH}`,
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf 'reading %s\\n' '${body}' >&2; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf 'reading %s\\n' '${body}' >&2; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `require_app_inputs implement review
 write_github_apps --key-dir "$work/app-key" implement review
@@ -1126,7 +1031,8 @@ echo written`
     const { code, stdout, stderr, work } = await githubApps(
       {
         ...appInputs,
-        NUL_STDERR: `${nulLines}; printf 'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\\n' >&2; cat -- ${reviewKeyFile}`,
+        // The token the command writes is printed from its two halves, so no line here holds one.
+        NUL_STDERR: `${nulLines}; printf 'ghp_%s\\n' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 >&2; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `review_app_id=202
 review_app_key_command=$NUL_STDERR

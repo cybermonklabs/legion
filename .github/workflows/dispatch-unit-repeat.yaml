@@ -10,13 +10,15 @@ name: Dispatch unit suite repeated
 # seed. Three legs a lane make nine legs a run.
 #
 # What a leg publishes. Its report goes to the step summary. The leg prints one `::error`
-# annotation for each failure that belongs to no row, then one for each failing row. GitHub keeps
-# at most 10 error annotations a step: its REST "Check runs" page says "GitHub Actions are limited
-# to 10 warning annotations and 10 error annotations per step". So the leg prints at most 10
-# errors. When there are more failures, the tenth error says how many more report.md lists. The
-# artifact holds report.md, report.json, junit.xml and bun.log, which is Bun's whole output. The
-# leg fails when a row failed, when Bun exited non-zero, when it read no testcase, when a failure
-# belongs to no row, or when it reached its deadline.
+# annotation for each failure that belongs to no row, then one per file whose runs are projected
+# past the deadline, then one per file running at the stop, then one per file a worker died in,
+# then one per failing row, and one `::notice` with the totals. GitHub keeps at most 10 error
+# annotations a step: its REST "Check runs" page says "GitHub Actions are limited to 10 warning
+# annotations and 10 error annotations per step". So the leg prints at most 10 errors. When there
+# are more failures, the tenth error says how many more report.md lists. The artifact holds
+# report.md, report.json, junit.xml and bun.log, which is Bun's whole output. The leg fails when a
+# row failed, when Bun exited non-zero, when it read no testcase, when a failure belongs to no row,
+# when it reached its deadline, or when a test file's runs could not end by it.
 #
 # A leg's deadline. The step runs the tool under `timeout` with a deadline inside the step's
 # budget, so a leg that hangs or runs long is stopped by a signal the tool reads: its report and
@@ -28,6 +30,14 @@ name: Dispatch unit suite repeated
 # Bun's test process killed from outside, as the out-of-memory killer kills one, is named by the
 # file and the row it was in.
 # why: .github/ci-notes/dispatch-unit-repeat.md#a-legs-deadline-and-what-a-stopped-leg-names
+#
+# A file that cannot end by the deadline. Bun runs every run of a test file one after another in
+# one worker, so one slow file can hold a leg past its deadline while every row passes. The step
+# gives the tool the same deadline as `timeout`, and the tool stops the leg as soon as one file's
+# ended runs project its runs past it (its latest ended run, then each run to come as fast as its
+# fastest), naming the file, its runs ended, its fastest run and the projection; a file whose
+# projection stays inside the deadline does not trigger a stop of the leg.
+# why: .github/ci-notes/dispatch-unit-repeat.md#a-file-whose-runs-cannot-end-by-the-deadline
 #
 # Why a workflow of its own. GitHub starts a `schedule` from the default branch alone, and offers
 # `workflow_dispatch` only once the default branch holds the file, which it does. So
@@ -135,8 +145,6 @@ jobs:
         # step's own start around `timeout`, rests on no reading: it sits behind the deadline and
         # the kill-after, so it decides nothing. A budget is a hang guard only, and decides no
         # verdict. The head says why a web or harness leg runs 20 times and a web-cold leg once.
-        # packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts holds each budget to
-        # exactly its rule over the measurement beside it.
         # why: .github/ci-notes/dispatch-unit-repeat.md#the-budgets-measured-from-cis-own-runs
         include:
           - lane: web
@@ -165,7 +173,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
+      # The web lanes read the generated API types; the harness lane reads the assembled document.
+      - name: Generate Dispatch API types
+        run: bun packages/contracts/scripts/gen-api.ts
       # As ci-job-dispatch-ui.yaml's step of this name, for its reason:
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
@@ -195,13 +206,6 @@ jobs:
       # `ci` is a throwaway password, the one every `postgres:` service of this repository's
       # workflows uses. It opens a database on this runner that nothing else reaches: the server
       # listens on the loopback alone, and the runner is discarded after the job.
-      #
-      # e2e/__tests__/second-global-setup.test.ts stays skipped, as it is in CI. It starts two
-      # whole stacks, each a Postgres with the pgvector extension that migration 0072 needs
-      # (e2e/harness-postgres.ts), a Go server and the fakes, and the hook it drives refuses a
-      # run without Chromium. It runs only where DISPATCH_E2E_PG_BIN or DISPATCH_E2E_PG_IMAGE
-      # names a Postgres, and this job sets neither: the runner's PostgreSQL has no pgvector, and
-      # the job builds no server and installs no browser.
       - name: Start PostgreSQL for the harness rows that need a database
         if: matrix.lane == 'harness'
         run: |
@@ -222,6 +226,10 @@ jobs:
       # to a child it waits for. `timeout` passes it on to `bun run`, and so to the tool.
       # why: .github/ci-notes/dispatch-unit-repeat.md#a-legs-deadline-and-what-a-stopped-leg-names
       #
+      # `--deadline` gives the tool the same deadline_seconds, which it holds each test file's
+      # projected runs to, so it stops a leg that cannot end in time before `timeout` would.
+      # why: .github/ci-notes/dispatch-unit-repeat.md#a-file-whose-runs-cannot-end-by-the-deadline
+      #
       # GitHub's runners set CI already. The step writes it too, so the environment the rows run
       # under does not rest on the runner's: Bun's test runner reads it, and under it writes no
       # new snapshot (Bun's snapshot documentation).
@@ -230,7 +238,7 @@ jobs:
         run: >-
           exec timeout --foreground --signal=TERM --kill-after=60 ${{ matrix.deadline_seconds }}
           bun run test:repeat --lane ${{ matrix.lane }} --reruns ${{ matrix.reruns }}
-          --out "$RUNNER_TEMP/unit-repeat"
+          --deadline ${{ matrix.deadline_seconds }} --out "$RUNNER_TEMP/unit-repeat"
         working-directory: packages/dispatch
         env:
           CI: "true"

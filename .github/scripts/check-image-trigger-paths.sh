@@ -60,16 +60,16 @@
 #   * GATES are an ALLOWLIST: unknown means refused, never ungated. A gate resolves to outputs
 #     of ci.yaml's changes job's Bazel answer tested `== 'true'` and joined by `||`, to event
 #     terms, or to terms that cannot narrow by path, or it is refused. That answer is a step
-#     that runs bazel/bazel-select.sh (selector_step). The `changes` output such a test names
+#     that runs the native configured planner (planner_step). The `changes` output such a test names
 #     is read WHOLE, never searched for a `steps.<id>.outputs.<name>` inside it: a reference a
 #     term this check has not read decides reaches the job narrower than its answer, and
 #     crediting the job with the answer's whole coverage would assert a build the gate does not
 #     start. Two shapes are read (output_filter): the PLAIN one, where the reference is a `||`
-#     disjunct of its own — `${{ steps.select.outputs.x }}`, and the shape of ci.yaml's outputs, `${{
-#     steps.scope.outputs.every_job && 'true' || steps.select.outputs.x }}`, whose earlier disjunct can
-#     only hand the job the string 'true' — and the NARROWED one, where the reference is the last
-#     `&&` conjunct of its disjunct, `${{ <term> && steps.select.outputs.x || 'false' }}`, the shape
-#     of the held-back outputs of `.github/workflows/ci.yaml#changes`. A narrowed output runs the job on fewer changes than its
+#     disjunct of its own — `${{ steps.select.outputs.x }}`, the shape of ci.yaml's outputs, and the
+#     widened form `${{ <term> && 'true' || steps.select.outputs.x }}`, whose earlier disjunct can
+#     only hand the job the string 'true' — and the NARROWED one, where the
+#     reference is the last `&&` conjunct of its disjunct,
+#     `${{ <term> && steps.select.outputs.x || 'false' }}`. A narrowed output runs the job on fewer changes than its
 #     answer selects, so it is admitted only for a job whose every `docker/build-push-action`
 #     step publishes nothing (step_publishes): there a change the answer selects publishes no
 #     image either way, so no pin can name the commit it skipped. Other selector-output shapes
@@ -92,10 +92,10 @@
 #     `|| 'false'` fallback. It must read no selector step. Every step reference must name the
 #     exact scope script pinned by DISPATCH_SCOPE_RUN below: the policy may negate only its
 #     two_builds_alone and formal_models_deep outputs, which that script sets to true only on
-#     workflow_dispatch and leaves empty on every path event. Widening disjuncts may also read
-#     its every_job output, and must end in 'true'. Unknown terms and unverified steps are
-#     refused. Such a policy cannot skip a path event, so every build input is checked against
-#     the workflow's triggers directly, with no Bazel filter.
+#     workflow_dispatch and leaves empty on every path event. Widening disjuncts read the same
+#     two outputs and must end in 'true'. Unknown terms and unverified steps are refused. Such a
+#     policy cannot skip a path event, so every build input is checked against the workflow's
+#     triggers directly, with no Bazel filter.
 #     One more term is
 #     admitted beside the answers, in a job's `if:` only: a
 #     CALL MODE, `inputs.<name> == ''`, exactly the empty literal, on a <name> the workflow's
@@ -165,11 +165,10 @@
 # triggers whose event is still admitted - for a calling job, the CALLER's triggers, since a
 # called workflow sees its caller's event. Any other use of github.event_name is refused.
 # A top-level `&&` conjunct `needs.<job>.outputs.pull_request == 'true'` is an event term too: that
-# output is the changes job's statement that the run selects as a pull request, which only a
-# `pull_request` event and a `workflow_dispatch` naming as-pull-request-labels make
-# (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), so of the events coverage is
-# owed on it admits `pull_request` alone. It is read so only where that output is exactly the
-# `pull_request` output of a step that runs `bazel/bazel-select.sh event-fields`; any other is refused.
+# output is the changes job's literal pull-request event expression, which only a `pull_request`
+# event makes true, so of the events coverage is owed on it admits `pull_request` alone. It is
+# read so only where that output is exactly the literal native event expression; any unrelated
+# output is refused.
 # `!github.event.pull_request.draft` as a top-level `&&` conjunct of neutral terms skips only a
 # draft's run; it is path-neutral while every `pull_request` and `pull_request_target` trigger
 # that runs its holder - its own workflow's and each `workflow_call` caller's - lists
@@ -230,10 +229,14 @@ cd "$(dirname "$0")/../.."
 # repository this check inspects. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
 # __pycache__ in the tree.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel python3 <<'PY'
+import ast
+import functools
 import json
 import posixpath
 import re
+import shlex
 import sys
+import warnings
 from pathlib import Path
 
 import bazel_patterns
@@ -255,9 +258,8 @@ from workflow_paths import (
 )
 
 WORKFLOWS = Path(".github/workflows")
-# The script the changes job selects its jobs with: a step that runs it is the
-# job's answer for the jobs it gates (selector_step).
-SELECTOR_SCRIPT = "bazel/bazel-select.sh"
+# The existing native configured planner is the upstream graph-admission producer.
+PLANNER_TARGET = "//tools/bazelci/cmd/bazel-shards"
 # What a test target's data hold that is no input of an image build: every test target holds the
 # Bazel pins (bazel/sh/defs.bzl), and the image target is a test of the build, not its context.
 PINS = "//:bazel_pins"
@@ -318,6 +320,95 @@ def step_files(job_name: str) -> set[str]:
         sources, _ = bazel_query(f'kind("source file", deps(//.github/ci/jobs:{job_name}_steps))')
         STEP_TARGETS[job_name] = source_paths(sources or [])
     return STEP_TARGETS[job_name]
+
+
+# The image target of a build that copies a directory whole may hold that directory by its
+# context_tree: bazel/tree-aggregates.sh writes one for each directory its CONTEXT_TREES names,
+# listing the context_files of every Bazel package under it, which are every file of the package
+# but those bazel/go/defs.bzl's CONTEXT_EXCLUDED matches. A package added under such a directory is
+# in no list until the script runs again, so the refusal of a file the target's data miss names the
+# script where the file is one that list can hold (data_remedy). Both lists are read from those two
+# files, which keep them.
+TREE_AGGREGATES = "bazel/tree-aggregates.sh"
+CONTEXT_RULES = "bazel/go/defs.bzl"
+
+
+def bash_array(text: str, name: str) -> list[str] | None:
+    """The words of the array `name=( ... )` that a line of the bash script `text` starts, as bash
+    splits them (quotes, comments), or None where no line assigns one or the closing parenthesis
+    is missing. A quote that does not close raises ValueError."""
+    start = re.search(rf"^{name}=\(", text, re.M)
+    if start is None:
+        return None
+    lexer = shlex.shlex(text[start.end() :], posix=True, punctuation_chars="()")
+    lexer.whitespace_split = True  # a word ends at white space or a parenthesis alone
+    words = []
+    for word in lexer:
+        if word == ")":
+            return words
+        words.append(word)
+    return None
+
+
+def starlark_strings(text: str, name: str) -> list[str] | None:
+    """The list of strings a top-level `name = [...]` of the Starlark file `text` assigns, or None
+    where it assigns no such list. A file Python's grammar does not parse, or a value that is no
+    literal, raises."""
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == name for target in node.targets
+        ):
+            value = ast.literal_eval(node.value)
+            if isinstance(value, list) and all(isinstance(each, str) for each in value):
+                return value
+            return None
+    return None
+
+
+@functools.cache
+def context_trees() -> tuple[list[str], list[re.Pattern]] | None:
+    """(the directories CONTEXT_TREES names, CONTEXT_EXCLUDED's patterns as regexes), or None where
+    either file or either list is missing, which leaves every refusal its remedy of the data. So
+    does any failure to read, decode or parse either file, or to compile a pattern, whatever it
+    raises, and any warning those steps give, which this turns into a failure rather than print:
+    the remedy is advice, and the refusal and every later problem must print as they would without
+    it."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            trees = bash_array(Path(TREE_AGGREGATES).read_text(encoding="utf-8"), "CONTEXT_TREES")
+            rules = Path(CONTEXT_RULES).read_text(encoding="utf-8")
+            excluded = starlark_strings(rules, "CONTEXT_EXCLUDED")
+            if trees is None or excluded is None:
+                return None
+            return trees, [glob_regex(pattern) for pattern in excluded]
+    except Exception:
+        return None
+
+
+# Read once, here, before any workflow or Dockerfile: changing a warnings filter clears Python's
+# record of the warnings already printed, so a first read inside the build loop would let a warning
+# an earlier build printed print again.
+context_trees()
+
+
+def data_remedy(path: str) -> str:
+    """The remedy of a refusal for `path`, a file an image target's data miss: the script for a file
+    under a context tree whose path below the tree CONTEXT_EXCLUDED does not match, and the data
+    alone for any other."""
+    remedy = "add it to that target's data"
+    lists = context_trees()
+    if lists is None:
+        return remedy
+    trees, excluded = lists
+    tree = next((each for each in trees if path.startswith(f"{each}/")), None)
+    if tree is None or any(regex.fullmatch(path[len(tree) + 1 :]) for regex in excluded):
+        return remedy
+    return (
+        f"{path} is under {tree}, whose context_tree lists the context_files of every Bazel package "
+        f"under it: for a file of a package that list does not hold yet, run {TREE_AGGREGATES}, and "
+        f"add any other such file to that target's data"
+    )
 
 
 class Selected:
@@ -397,12 +488,8 @@ RESULT_TERM = re.compile(r"needs\.([\w-]+)\.result\s*(==|!=)\s*'([A-Za-z_]+)'", 
 EVENT_TERM = re.compile(r"github\.event_name\s*(==|!=)\s*'([\w-]+)'", re.I)
 # The event term that reads the changes job's pull_request output (the header's paragraph on event
 # terms): true on a run that selects as a pull request. Read so only where the output is
-# EVENT_OUTPUT's.
+# the literal native event expression.
 PULL_REQUEST_TERM = re.compile(r"needs\.([\w-]+)\.outputs\.pull_request\s*==\s*'true'", re.I)
-# The verb of SELECTOR_SCRIPT that reads the event rather than the change, and the one shape of the
-# changes job's pull_request output PULL_REQUEST_TERM is read through.
-EVENT_VERB = "event-fields"
-EVENT_OUTPUT = re.compile(r"\$\{\{\s*steps\.([\w-]+)\.outputs\.pull_request\s*\}\}")
 # A CALL MODE (the GATES paragraph above): `inputs.<name> == ''`, exactly the empty literal, so
 # `== ''''` (GitHub's escaped quote, the one-quote string) is not one. Neutral only for the input
 # names call_inputs admits for the job's own workflow, the `modes` gate_outputs is handed.
@@ -579,12 +666,11 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 
 # THE ONE DATA HATCH FOR A GATE. Every gate this check reads as a shape answers one question:
 # which CHANGES reach the build. A gate that answers another question is refused, because a
-# build a trigger does not cover is a commit no pin can name — and that refusal is right for
-# every gate but one kind, the kind that reads the published image itself and skips the build
-# only where the image a pin names was already built from the inputs the trigger covers. Such
-# a gate cannot hide a changed input: the input is what it reads. This check cannot tell that
-# kind from any other by its shape, so it is admitted as data, one entry per gate, like
-# NOT_A_BUILD_STEPS above.
+# build a trigger does not cover is a commit no pin can name. Under the general rule, an
+# admitted gate reads the published image itself and skips the build only where the image a
+# pin names was already built from the inputs the trigger covers. Such a gate cannot hide a
+# changed input: the input is what it reads. This check cannot tell that kind from any other
+# by its shape, so it is admitted as data, one entry per gate, like NOT_A_BUILD_STEPS above.
 #
 # An entry is (workflow file, job id, the term's exact text, the argument for it). The term is
 # matched whole, with runs of whitespace collapsed, against one top-level `&&` conjunct of the
@@ -593,10 +679,25 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 # entry and is read by a person. Every other conjunct beside it is read by the rules above, so
 # the filter gate of a job that has one stays readable and stays checked.
 #
-# AN ENTRY'S ARGUMENT MUST PROVE THREE THINGS, in its own words, for a later reader:
-# what the term reads, that the thing the trigger exists to guarantee is already true wherever
-# the term is false, and which other gate catches the case where it is not. An entry that
-# excuses no gate fails this check rather than rotting into an exemption nobody reviews again.
+# EXCEPT FOR THE ONE NAMED EXCEPTION BELOW, AN ENTRY'S ARGUMENT MUST PROVE THREE THINGS, in its
+# own words, for a later reader: what the term reads, that the thing the trigger exists to
+# guarantee is already true wherever the term is false, and which other gate catches the case
+# where it is not. An entry that excuses no gate fails this check rather than rotting into an
+# exemption nobody reviews again.
+#
+# THE SOLE EXCEPTION is .github/workflows/worker-image.yaml's build entry. Its term is a
+# tag-ownership rule, not a provenance proof. Its argument must prove instead that:
+#   * a release build keeps an image only after verifying main's attestation for the built
+#     commit under the consumers' policy and the image's version label against the release;
+#   * a non-release run keeps the image the commit's sha- tag names without that proof and
+#     attests nothing it did not build;
+#   * merge groups and calls with publish=false skip the kept step, leaving the term true,
+#     and still build and probe the tree that lands or the daily full run's commit;
+#   * release naming and deployment pinning still require attestation verification:
+#     .github/workflows/release.yaml's worker_image_release before it tags or names a digest,
+#     and the hand-pin verification in docs/kubernetes.md, "Pin by digest, never by tag".
+# No other entry may claim this exception; a second exception requires a reviewed edit of
+# this header.
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     # (workflow file, job id, the gate term's exact text, the argument for it)
     (
@@ -611,8 +712,10 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
         "two are equal, that is, only where the package already serves, under the digest every "
         "consumer pins, an image built from this very recipe. The callers in "
-        ".github/workflows/ci.yaml run the complete native job on every change, with no path "
-        "filter or reached-target gate, so every change to a recipe input reaches this comparison. "
+        ".github/workflows/ci.yaml are Bazel-gated: each image target holds its Dockerfile, "
+        "and its caller's _steps target holds its complete context, this workflow, "
+        ".github/ci-images.yaml and .github/scripts/ci_images.py, so every change to a recipe "
+        "input reaches this comparison. "
         "The caller supplies the Dockerfile, context and job name; the shared workflow holds "
         "the build step, its labels, outputs, platforms, provenance, build arguments and the "
         "pins of the action and BuildKit image. The recipe hash includes that workflow and "
@@ -625,6 +728,38 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "platform is missing or carries any other sha256 than the tree's recipe. A head "
         "whose recipe moved while its build was skipped is refused rather than merging quietly. "
         "Any failure of the prepare job's registry read leaves the term true and the build runs.",
+    ),
+    (
+        ".github/workflows/worker-image.yaml",
+        "build",
+        "steps.kept.outputs.digest == ''",
+        "the term reads the digest the build job's kept step writes, which "
+        ".github/scripts/worker-image-keep-tag.sh writes only where the registry already holds "
+        "the tag this build would push, $IMAGE:sha-<12 hex of BUILT_SHA> (the meta step's "
+        "tags). A non-release run keeps that digest without reading attestations or labels, and "
+        "attests nothing. Only a release build verifies the consumers' terms: signed by this "
+        "workflow at refs/heads/main, for source ref refs/heads/main and source digest BUILT_SHA, "
+        "on a GitHub-hosted runner, with org.opencontainers.image.version equal to the release's "
+        "version; otherwise only that release build may move an existing tag. "
+        "The kept step skips on merge_group and when publish is false, so the term is true "
+        "for both ci.yaml calls: its worker-image job builds and probes the reached merge "
+        "group or daily full run's commit whatever the registry holds. Where the term "
+        "is false, a non-release run deliberately reuses the commit's existing tag, not a proof "
+        "of its provenance, and adds no attestation claiming it built that image. This keeps a "
+        "dispatch from replacing a release's image in the interval between its push and its "
+        "attestation. A release keeps only an image main attested for this commit with the "
+        "release's version label, and worker_image_release verifies the digest again before "
+        "naming it. Deployment hand-pins still require the attestation verification in "
+        "docs/kubernetes.md, \"Pin by digest, never by tag\". "
+        "The attestation's signer, source ref and source digest come from the signing "
+        "run's OIDC token, which no edit of the workflow can change. A changed input still "
+        "builds and probes in its merge group; a non-release run keeps an existing tag without "
+        "turning it into main's attested build. The script fails the job, so no digest is handed "
+        "on, on a failed tag read whose last line is not buildx's exact not-found line for that "
+        "tag, on a digest that is not sha256:<64 hex>, and, on a release build, on an attestations "
+        "read GitHub answers with neither 200 nor 404, on a verify that fails with any last line "
+        "but gh's three for attestations none of which passes the terms, or on a failed labels "
+        "read, so a read it cannot make never reads as an image to keep.",
     ),
 ]
 gate_excusals: list[str] = []
@@ -839,6 +974,9 @@ def classify_run_step(step: dict) -> list[tuple[str, bool]]:
     return found
 
 NON_BUILDING_ACTIONS = {
+    # Its post step runs .github/actions/setup-bazel/remote-cache.sh drain, which reads
+    # bazel-remote's log and directory and builds nothing.
+    "./.github/actions/remote-cache-drain",
     "actions/attest-build-provenance",
     "actions/cache",
     "actions/cache/restore",
@@ -1191,7 +1329,7 @@ def gating_filters(
             problems.append(
                 f"::error::{describe} builds or calls an image, and its if: tests "
                 f"needs.{term.group(1)}.outputs.pull_request, which is not the pull_request output "
-                f"of a step that runs {SELECTOR_SCRIPT} {EVENT_VERB}, so this check cannot read it as "
+                "of the literal pull-request event expression, so this check cannot read it as "
                 f"the run's event; hand the job that output, or test github.event_name"
             )
             return [], set(PATH_EVENTS)
@@ -1221,7 +1359,7 @@ def gating_filters(
             problems.append(
                 f"::error::{describe} builds or calls an image and is gated on "
                 f"needs.{needed}.outputs.{output}, which is not the changes job's Bazel answer (the "
-                f"output of a step that runs {SELECTOR_SCRIPT}) in a shape this check can read, nor a "
+                f"output of a step that runs {PLANNER_TARGET} plan) in a shape this check can read, nor a "
                 f"dispatch-only policy over the scope step DISPATCH_SCOPE_RUN pins; hand the job that "
                 f"answer, or drop the gate"
             )
@@ -1265,12 +1403,12 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
     shapes are read:
 
       * PLAIN, the reference being the whole disjunct: `${{ steps.select.outputs.x }}`, and
-        `${{ <term> && 'true' || steps.select.outputs.x }}`, the shape ci.yaml's
-        every-job term writes. An earlier disjunct may only widen, which `widening`
+        `${{ <term> && 'true' || steps.select.outputs.x }}`. An earlier disjunct may only
+        widen, which `widening`
         holds it to: `||` yields the first truthy operand, so one whose own last conjunct is
         the literal `'true'` either falls through to the reference or hands the job 'true',
         and the answer reaches the job's `if:` unnarrowed either way, whatever the
-        <term> reads (ci.yaml's reads another step's output, `steps.scope.outputs.every_job`).
+        <term> reads, another step's output among them.
         The term is "".
       * NARROWED, the reference being the LAST conjunct of its disjunct:
         `${{ <term> && steps.select.outputs.x || 'false' }}`, the shape of a held-back
@@ -1288,7 +1426,7 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
     expression = str((upstream.get("outputs") or {}).get(output, "")).strip()
     if not (expression.startswith("${{") and expression.endswith("}}")):
         return None
-    filter_ids = {str(s.get("id")) for s in selector_steps(upstream)}
+    filter_ids = {str(s.get("id")) for s in planner_steps(upstream)}
 
     disjuncts = [unwrap(part) for part in split_top(unwrap(expression), "||")]
     holders = [index for index, part in enumerate(disjuncts) if filter_reference(part, filter_ids)]
@@ -1309,7 +1447,7 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
 def widening(disjunct: str) -> bool:
     """True when a `||` disjunct before the reference can only widen the output: its value,
     when truthy, is the string 'true', which the job's `if:` tests for. `<term> && 'true'`
-    (ci.yaml's every-job term) and a bare `'true'` are the two."""
+    and a bare `'true'` are the two."""
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
 
 
@@ -1327,9 +1465,11 @@ if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* 
   echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
   exit 1
 fi
-[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
-[ "$GITHUB_EVENT_NAME" != schedule ] || v=true
-echo "every_job=$v" >> "$GITHUB_OUTPUT"
+# The base step needs the commit main pointed at before the push a dispatch of main tests.
+if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]; then
+  echo "::error::a dispatch of main must name migration-base, the commit main pointed at before the push it tests; main-bypass-check.yaml passes it" >&2
+  exit 1
+fi
 echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
 echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
 [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
@@ -1347,7 +1487,7 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
     expression = str((upstream.get("outputs") or {}).get(output, "")).strip()
     if not (expression.startswith("${{") and expression.endswith("}}")):
         return False
-    filter_ids = {str(s.get("id")) for s in selector_steps(upstream)}
+    filter_ids = {str(s.get("id")) for s in planner_steps(upstream)}
     if filter_reference(expression, filter_ids):
         return False
     disjuncts = [unwrap(part) for part in split_top(unwrap(expression), "||")]
@@ -1369,8 +1509,7 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
             if policy and not negated:
                 return False
             reference = STEP_OUTPUT.fullmatch(unwrap(term[1:]) if negated else term)
-            allowed = dispatch_flags if policy else dispatch_flags | {"every_job"}
-            if not reference or reference.group(2) not in allowed:
+            if not reference or reference.group(2) not in dispatch_flags:
                 return False
             step_ids.add(reference.group(1))
     for step_id in step_ids:
@@ -1392,29 +1531,21 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
     return True
 
 
-def selector_step(step) -> bool:
-    """True for a step of ci.yaml's changes job that is its Bazel answer for the jobs it gates: one
-    that runs SELECTOR_SCRIPT, but for its EVENT_VERB, which reads the event and answers nothing of
-    the change."""
+def planner_step(step) -> bool:
+    """A configured-plan invocation supplies the graph-admission outputs."""
     run = str(step.get("run", "")) if isinstance(step, dict) else ""
-    return SELECTOR_SCRIPT in run and f"{SELECTOR_SCRIPT} {EVENT_VERB}" not in run
+    return PLANNER_TARGET in run and re.search(r"\bplan(?:\s|$)", run) is not None
 
 
 def pull_request_output(document: dict, needed: str) -> bool:
-    """True when job <needed>'s pull_request output is EVENT_OUTPUT's shape, naming a step of that
-    job that runs SELECTOR_SCRIPT's EVENT_VERB: the one output PULL_REQUEST_TERM is read through."""
+    """Recognize the native event expression; no removed event-fields producer is needed."""
     upstream = (document.get("jobs") or {}).get(needed) or {}
-    found = EVENT_OUTPUT.fullmatch(str((upstream.get("outputs") or {}).get("pull_request", "")).strip())
-    return bool(found) and any(
-        isinstance(step, dict) and str(step.get("id")) == found.group(1)
-        and f"{SELECTOR_SCRIPT} {EVENT_VERB}" in str(step.get("run", ""))
-        for step in upstream.get("steps") or []
-    )
+    expression = re.sub(r"\s+", "", str((upstream.get("outputs") or {}).get("pull_request", "")))
+    return expression == "${{github.event_name=='pull_request'&&'true'||''}}"
 
 
-def selector_steps(job: dict) -> list[dict]:
-    """The steps of a job whose outputs a gate may read: its Bazel answer (selector_step)."""
-    return [s for s in job.get("steps") or [] if selector_step(s)]
+def planner_steps(job: dict) -> list[dict]:
+    return [step for step in job.get("steps") or [] if planner_step(step)]
 
 
 documents = {
@@ -2000,7 +2131,7 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
                     f"::error file={label.split()[0]}::{label} does not cover {name}: "
                     f"{uncovered[0]}{more} built into the image and no source file of the data of "
                     f"{', '.join(image[0])}, the build's image target, so a commit touching only that "
-                    f"reaches no target of the job and builds no image; add it to that target's data"
+                    f"reaches no target of the job and builds no image; {data_remedy(uncovered[0])}"
                 )
             else:
                 problems.append(
@@ -2066,18 +2197,22 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         (
             'short="${BUILT_SHA::12}"',
             'version_label="sha-$short"',
+            'release_version=""',
             'if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then',
             'version_label="$LEGION_VERSION"',
+            'release_version="$LEGION_VERSION"',
             'fi',
             '{',
             'echo "built_sha=$BUILT_SHA"',
             'echo "version_label=$version_label"',
+            'echo "release_version=$release_version"',
             'echo "tags=${IMAGE}:sha-${short}"',
             '} >> "$GITHUB_OUTPUT"',
         ),
         "computes the image's tags and labels from the built commit and the caller's "
-        "legion_version input, and writes them to $GITHUB_OUTPUT for the push: it reads the "
-        "event context and no file at all",
+        "legion_version input, and whether this run is a release build, and writes them to "
+        "$GITHUB_OUTPUT for the kept step and the push: it reads the event context and no file "
+        "at all",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "record",
@@ -2099,8 +2234,9 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
             'echo "Pin \\`runtime.kubernetes.image\\` to the digest reference above; the daemon refuses a tag."',
             '} >> "$GITHUB_STEP_SUMMARY"',
         ),
-        "publishes what the push produced — the digest the build step output, as this job's "
-        "outputs and as the run's summary: it reads earlier steps' outputs and no file at all",
+        "publishes the digest the build step pushed, or the one the kept step read under the "
+        "commit's tag where the build skipped, as this job's outputs and as the run's summary: "
+        "it reads earlier steps' outputs and no file at all",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "contract_order",

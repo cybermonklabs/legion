@@ -6,20 +6,24 @@
 # once under -race, then runs the named tests of `pattern` below in three parallel samples through
 # go tool test2json from gcp/: once under a TMPDIR whose name holds a space, once under one that
 # holds a single quote and once under one that holds a question mark, each with GOTMPDIR unset.
+# Within a sample, each named test runs in its own process, one after another.
 #
 # Before any sample starts, the script copies the reader into the record and uses that frozen
-# copy to judge every sample. It hashes the script, the original and copied reader, and the two
-# fixtures, then checks the hashes after the last sample.
-# A sample matches only when the package built, every named test gave one result, none skipped,
-# each passed, no other test ran, nothing panicked and test2json's status agrees. Anything else, a
-# compile or setup failure, a named test that failed, skipped, gave no result or two, or a
-# failure outside the named tests, makes the run fail, naming the sample, the test and why.
+# copy to judge each test's native event stream alone, with a one-element test list.
+# It hashes the script, the original and copied reader, and the two fixtures, then checks the
+# hashes after the last run.
+# A sample matches only when the package built and all its test runs match: the named test gave
+# one passing result, no test or subtest skipped, no other test ran, nothing panicked, the package
+# passed once and test2json exited 0. A compile or setup failure, or any run that does not match,
+# makes the proof fail, naming the sample, the test and why.
 #
 # Usage: scripts/quoted-path-control.sh, from any directory, with no argument. It needs jq,
 # sha256sum and go. The samples read ENVOY_TEST_SHELL from the caller's environment.
 #
-# Each sample runs with -test.timeout=90s, set from envoy-infra-build run 47579106172, where the 12
-# named tests took 8.62 s combined and the longest, 2.29 s. The three samples run at once.
+# Each test process runs with its own -test.timeout=90s, set from envoy-infra-build run
+# 47579106172, where the 12 named tests took 8.62 s combined and the longest, 2.29 s.
+# The shell helpers reserve the last 30 s of that deadline to report failures, so each test has
+# its own work cutoff about 60 s after its process starts. The three samples run at once.
 #
 # Exits 0 when every sample matched, 1 when one did not, the build failed or a frozen file changed
 # during the run, and 2 when it could not run: an argument, a missing tool or a sample that could not be started.
@@ -28,9 +32,9 @@
 # "Upload the go test events" uploads with the job's other events; elsewhere it is a new
 # directory under TMPDIR, named at the end. It holds expected.tsv (every named test must pass),
 # reader.jq (the frozen reader), frozen.sha256, build.stdout and build.stderr (the one compile),
-# statuses.tsv (each sample's test2json status and verdict), seconds (the measured total wall time),
-# verdict, and per sample under samples/: its raw events (<sample>.jsonl), stderr, exit, command
-# and reading.
+# statuses.tsv (each test run's test2json status and verdict), seconds (the measured total wall
+# time), verdict, and one set per test under samples/<forcing>-head/: <test>.jsonl (native events),
+# <test>.stderr, <test>.exit, <test>.command and <test>.reading.
 set -euo pipefail
 SECONDS=0
 
@@ -66,7 +70,6 @@ reader="$here/quoted-path-control.jq"
 names=${pattern#'^('}
 names=${names%')$'}
 IFS='|' read -ra tests <<<"$names"
-tests_json=$(jq -cn '$ARGS.positional' --args "${tests[@]}")
 
 if [ -n "${RUNNER_TEMP:-}" ]; then
 	record="$RUNNER_TEMP/go-test-events/quoted-path-control"
@@ -92,9 +95,9 @@ mkdir -p "$record/samples"
 
 test_bin="$scratch/gcp.test"
 build_args=(-c -race -o "$test_bin" ./gcp)
-test_args=(-test.timeout=90s -test.count=1 -test.v -test.run="$pattern")
+test_args=(-test.timeout=90s -test.count=1 -test.v)
 
-# Freeze the reader before any sample starts; every sample's reading uses this copy.
+# Freeze the reader before any sample starts; every test run's reading uses this copy.
 hashed=("$here/quoted-path-control.sh" "$reader")
 cp "$reader" "$record/reader.jq"
 reader="$record/reader.jq"
@@ -110,9 +113,11 @@ hashed+=("$reader")
 	printf 'build\tgo test'
 	printf ' %q' "${build_args[@]}"
 	printf '\n'
-	printf 'command\tgo tool test2json -p %q -t %q' "$package" "$test_bin"
-	printf ' %q' "${test_args[@]}"
-	printf '\n'
+	for test in "${tests[@]}"; do
+		printf 'command\tgo tool test2json -p %q -t %q' "$package" "$test_bin"
+		printf ' %q' "${test_args[@]}" "-test.run=^$test$"
+		printf '\n'
+	done
 	printf '# forcing\ttest\texpected\n'
 	for forcing in "${forcings[@]}"; do
 		for test in "${tests[@]}"; do
@@ -131,23 +136,26 @@ if ! (cd "$module" && go test "${build_args[@]}") >"$record/build.stdout" 2>"$re
 	exit 1
 fi
 
-# run_sample <forcing>: the forcing's one sample, its events, stderr, status and command kept.
+# run_sample <forcing>: run each test alone, keeping its events, stderr, status and command.
 run_sample() {
 	local forcing=$1 id="$1-head"
-	local tmp
+	local tmp test prefix status
 	tmp="$scratch/$id/$(component "$forcing")"
-	mkdir -p "$tmp"
-	{
-		printf 'cd %q && unset GOTMPDIR && export TMPDIR=%q && go tool test2json -p %q -t %q' \
-			"$module/gcp" "$tmp" "$package" "$test_bin"
-		printf ' %q' "${test_args[@]}"
-		printf '\n'
-	} >"$record/samples/$id.command"
-	local status=0
-	(cd "$module/gcp" && unset GOTMPDIR && export TMPDIR="$tmp" && go tool test2json -p "$package" -t "$test_bin" "${test_args[@]}") \
-		>"$record/samples/$id.jsonl" 2>"$record/samples/$id.stderr" || status=$?
-	printf '%s\n' "$status" >"$record/samples/$id.exit"
-	say "$id: go tool test2json exited $status"
+	mkdir -p "$tmp" "$record/samples/$id"
+	for test in "${tests[@]}"; do
+		prefix="$record/samples/$id/$test"
+		{
+			printf 'cd %q && unset GOTMPDIR && export TMPDIR=%q && go tool test2json -p %q -t %q' \
+				"$module/gcp" "$tmp" "$package" "$test_bin"
+			printf ' %q' "${test_args[@]}" "-test.run=^$test$"
+			printf '\n'
+		} >"$prefix.command"
+		status=0
+		(cd "$module/gcp" && unset GOTMPDIR && export TMPDIR="$tmp" && go tool test2json -p "$package" -t "$test_bin" "${test_args[@]}" "-test.run=^$test$") \
+			>"$prefix.jsonl" 2>"$prefix.stderr" || status=$?
+		printf '%s\n' "$status" >"$prefix.exit"
+		say "$id/$test: go tool test2json exited $status"
+	done
 }
 
 # The three samples, one per forcing, run at once.
@@ -160,27 +168,34 @@ for pid in "${pids[@]}"; do
 	wait "$pid" || cannot "a sample could not be started; its files under $record/samples say how far it got"
 done
 
-# Read every sample with the frozen reader, requiring every named test to pass.
+# Read each native stream alone with the frozen reader, requiring its one named test to pass.
 mismatched=0
-printf '# sample\tforcing\tgo test status\tverdict\n' >"$record/statuses.tsv"
+printf '# sample\tforcing\ttest\tgo test status\tverdict\n' >"$record/statuses.tsv"
 for forcing in "${forcings[@]}"; do
 	id="$forcing-head"
-	status=$(cat "$record/samples/$id.exit")
-	jq -rRn --argjson tests "$tests_json" --arg exit "$status" \
-		--arg package "$package" -f "$reader" "$record/samples/$id.jsonl" >"$record/samples/$id.reading" ||
-		printf 'run\tmismatch\tjq could not read the events\nsample\tmismatch\n' >>"$record/samples/$id.reading"
-	verdict=$(awk -F'\t' '$1 == "sample" { print $2 }' "$record/samples/$id.reading")
-	[ "$verdict" = match ] || {
-		verdict=mismatch
-		mismatched=$((mismatched + 1))
-	}
-	printf '%s\t%s\t%s\t%s\n' "$id" "$forcing" "$status" "$verdict" >>"$record/statuses.tsv"
-	say "$id (head under the $forcing forcing, go test exited $status): $verdict"
-	sed 's/^/  /' "$record/samples/$id.reading"
-	if [ "$verdict" != match ] && [ -s "$record/samples/$id.stderr" ]; then
-		say "$id's stderr, its last 40 lines:"
-		tail -n 40 "$record/samples/$id.stderr" | sed 's/^/  /'
-	fi
+	sample_verdict=match
+	for test in "${tests[@]}"; do
+		prefix="$record/samples/$id/$test"
+		status=$(cat "$prefix.exit")
+		tests_json=$(jq -cn '$ARGS.positional' --args "$test")
+		jq -rRn --argjson tests "$tests_json" --arg exit "$status" \
+			--arg package "$package" -f "$reader" "$prefix.jsonl" >"$prefix.reading" ||
+			printf 'run\tmismatch\tjq could not read the events\nsample\tmismatch\n' >>"$prefix.reading"
+		verdict=$(awk -F'\t' '$1 == "sample" { print $2 }' "$prefix.reading")
+		[ "$verdict" = match ] || {
+			verdict=mismatch
+			sample_verdict=mismatch
+		}
+		printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$forcing" "$test" "$status" "$verdict" >>"$record/statuses.tsv"
+		say "$id/$test (head under the $forcing forcing, go test exited $status): $verdict"
+		sed 's/^/  /' "$prefix.reading"
+		if [ "$verdict" != match ] && [ -s "$prefix.stderr" ]; then
+			say "$id/$test's stderr, its last 40 lines:"
+			tail -n 40 "$prefix.stderr" | sed 's/^/  /'
+		fi
+	done
+	[ "$sample_verdict" = match ] || mismatched=$((mismatched + 1))
+	say "$id (head under the $forcing forcing): $sample_verdict"
 done
 
 frozen=held

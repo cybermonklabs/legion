@@ -685,7 +685,9 @@ func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
 // end was never dated (compactStart): a turn whose agent died would otherwise stay open until one
 // of those, and every later death of the relaunched agent — idle, with nothing pending — would be
 // charged against it, failing a claim that is doing nothing wrong. Each death after this one is
-// judged on the turn it finds, as the first was.
+// judged on the turn it finds, as the first was. The record of the process's end keeps the turn it
+// closed (closeEndedTurn), so a report that finds the process running after all opens that turn
+// again as it was (reportedProcess).
 func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 	if slices.Contains(unready, m.claim.State) {
 		return false
@@ -703,7 +705,7 @@ func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 		return false
 	}
 	m.claim.Budgets.Deaths++
-	m.claim.LastTurnEnd = m.deps.Clock.Now()
+	m.closeEndedTurn()
 	m.log.Warn("supervise: the agent died with work outstanding", "outcome", string(o), "deaths", m.claim.Budgets.Deaths,
 		"limit", m.deps.Limits.LaunchFailures, "pending", pendingID(m.claim.Pending), "turnOpen", open)
 	return m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures

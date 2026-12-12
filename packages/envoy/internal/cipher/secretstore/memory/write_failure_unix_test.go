@@ -108,7 +108,7 @@ func TestMemoryWriteFailureAfterReplacement(t *testing.T) {
 				if replaced != 1 {
 					t.Fatalf("AfterReplace ran %d times; want once, after the write's rename", replaced)
 				}
-				var unknown secretstore.TagsUnknown
+				var unknown secretstore.OutcomeUnknown
 				if !secretstore.Unknown(err) || !errors.As(err, &unknown) {
 					t.Fatalf("the write answered %v; want an error whose outcome is open (secretstore.Unknown)", err)
 				}

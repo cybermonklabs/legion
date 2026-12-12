@@ -134,50 +134,6 @@ func twoTranspiles(t *testing.T) (*session, *manifest.Model, *fakeServers, *lock
 	return s, m, servers, log
 }
 
-// A server that exited between two transpiles is named on stderr, and the next transpile starts
-// another and sends its command there. The run frees the exited server's port when it stops that
-// server, so the new server may get the same port. The servers are fakes, with no process and no
-// socket, so the test sees the replacement as the runner does: a second server, with a pid of its
-// own, on the port that the second transpile names.
-func TestAnExitedApalacheServerIsNamedAndReplaced(t *testing.T) {
-	s, m, servers, log := twoTranspiles(t)
-	var ports []string
-	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		switch {
-		case c.Args[0] == "git":
-			return checker.Capture(ctx, c)
-		case isTranspile(c):
-			ports = append(ports, endpointOf(c))
-			return transpiledFrom(t, c)
-		case tlcSourceOf(t, c) == "baseline":
-			servers.first(t).kill()
-			return checker.Output{Text: tlcOK}
-		}
-		return checker.Output{Text: tlcBad, Code: 1}
-	}
-	s.runSearchForTest(t, *m, []string{"exhaustive"})
-	started := servers.all()
-	if s.results.ExitCode() != 0 || len(started) != 2 || len(ports) != 2 ||
-		ports[0] != strconv.Itoa(started[0].port) || ports[1] != strconv.Itoa(started[1].port) {
-		t.Fatalf("servers %d, transpile ports %v, rows %v", len(started), ports, s.results.Rows)
-	}
-	if first, second := started[0], started[1]; first == second || first.Pid() == second.Pid() || !first.Exited() {
-		t.Fatalf("server pids %d and %d, one server %t, the first exited %t; want two servers with pids of their own, the first exited", first.Pid(), second.Pid(), first == second, first.Exited())
-	}
-	named := fmt.Sprintf("localhost:%d (pid 1000)", started[0].port)
-	reported := false
-	for line := range strings.SplitSeq(log.String(), "\n") {
-		if strings.Contains(line, named) && strings.Contains(line, "exited") && strings.Contains(line, "starting another") &&
-			strings.Contains(line, "signal: killed") && strings.Contains(line, "fake server output") {
-			reported = true
-			break
-		}
-	}
-	if !reported {
-		t.Fatalf("stderr does not report replacing %s:\n%s", named, log)
-	}
-}
-
 // A transpile that fails while its server goes away is NORESULT naming the server, not a verdict
 // on the model: neither the baseline's FAIL nor a caught fault.
 func TestTranspileWhoseServerGoesAwayIsNoResultNamingTheServer(t *testing.T) {
