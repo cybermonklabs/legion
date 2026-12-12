@@ -124,8 +124,13 @@ No production or shared-template setting changes.
 
 `storetest.BulkFixture`, `hotReadFixtureOn`, `newAccountingFixture` and `accountingObstructions` log each ordered setup operation through one helper, `storetest.SetupStages`.
 A line starts `setup_stage event=start`, then `event=done` or `event=failed`, with the fixed `scope` and `name` of the stage, a sequence number local to its fixture operation and a UTC timestamp.
-A done line adds the elapsed time and, for a SQL statement, the command tag and its row count; derivation reports the number of keys it was given beside the tag.
-A failed line adds the elapsed time and the SQLSTATE only.
+A done line adds the elapsed time, its timing classification and, for a SQL statement, the command tag and its row count; derivation reports the number of keys it was given beside the tag.
+A failed line adds the elapsed time, its timing classification and the SQLSTATE only.
+For `Exec`, `timing=operation` marks elapsed time from after its start log and start-checkpoint acknowledgement until the operation returns.
+For `Run`, `timing=instrumented_end_to_end` marks elapsed time from before its start log until its callback returns.
+That interval includes its own start checkpoint and any nested stages' checkpoint waits; it is not an execution-only measurement.
+The start timestamp still precedes its checkpoint, and the done or failed timestamp precedes its own checkpoint.
+Whole-test time and its timeout include all checkpoint storage waits, including completion checkpoints.
 No line holds SQL text, a bound value or an error message, since those can carry fixture rows.
 A stage with a start line and no done or failed line was interrupted, and a run that holds one is incomplete.
 When `SETUP_STAGE_CHECKPOINT` is non-empty, it names an executable that must durably store and acknowledge each stage line by exiting successfully.

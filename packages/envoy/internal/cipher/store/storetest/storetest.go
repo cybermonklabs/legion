@@ -550,6 +550,12 @@ func (s *SetupStages) run(name string, tagged bool, rows int64, run func() (pgco
 	}
 	start := time.Now()
 	log(name != "derive_batch", "setup_stage event=start scope=%s seq=%d name=%s at=%s", s.scope, seq, name, start.UTC().Format(time.RFC3339Nano))
+	timing := "instrumented_end_to_end"
+	if tagged {
+		// SQL elapsed excludes its own start checkpoint; Run includes nested instrumentation.
+		timing = "operation"
+		start = time.Now()
+	}
 	tag, err := run()
 	end := time.Now()
 	if err != nil {
@@ -558,19 +564,19 @@ func (s *SetupStages) run(name string, tagged bool, rows int64, run func() (pgco
 		if errors.As(err, &postgres) && postgres.Code != "" {
 			sqlstate = postgres.Code
 		}
-		log(true, "setup_stage event=failed scope=%s seq=%d name=%s at=%s elapsed=%s sqlstate=%s",
-			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), sqlstate)
+		log(true, "setup_stage event=failed scope=%s seq=%d name=%s at=%s elapsed=%s timing=%s sqlstate=%s",
+			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), timing, sqlstate)
 		return err
 	}
 	if tagged {
 		if rows < 0 {
 			rows = tag.RowsAffected()
 		}
-		log(true, "setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s rows=%d tag=%s",
-			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), rows, tag.String())
+		log(true, "setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s timing=%s rows=%d tag=%s",
+			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), timing, rows, tag.String())
 	} else {
-		log(true, "setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s",
-			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start))
+		log(true, "setup_stage event=done scope=%s seq=%d name=%s at=%s elapsed=%s timing=%s",
+			s.scope, seq, name, end.UTC().Format(time.RFC3339Nano), end.Sub(start), timing)
 	}
 	return nil
 }

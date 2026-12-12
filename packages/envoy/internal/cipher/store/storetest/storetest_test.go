@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -164,6 +165,121 @@ func TestSetupStagesLogsCompletionAndSafeFailure(t *testing.T) {
 		if !slices.Equal(checkpointed, want) {
 			t.Fatalf("Run completion or failure was not acknowledged before return: got %q, want %q", checkpointed, want)
 		}
+	})
+
+	for _, row := range []struct {
+		name   string
+		tagged bool
+		err    error
+	}{
+		{name: "exec", tagged: true},
+		{name: "run"},
+		{name: "failed_exec", tagged: true, err: original},
+		{name: "failed_run", err: plain},
+		{name: "derive_batch", tagged: true},
+	} {
+		t.Run("elapsed_attribution_"+row.name, func(t *testing.T) {
+			// Bubble time separates checkpoint and execution waits without wall-clock bounds.
+			synctest.Test(t, func(t *testing.T) {
+				const checkpointTime = 5 * time.Second
+				const executionTime = 3 * time.Second
+				recorder := &setupStageRecorder{TB: t}
+				stages := NewSetupStages(recorder, "contract")
+				var checkpointed []string
+				stages.checkpoint = func(line string) error {
+					time.Sleep(checkpointTime)
+					checkpointed = append(checkpointed, line)
+					return nil
+				}
+				startWait := checkpointTime
+				startCheckpoints := 1
+				if row.name == "derive_batch" {
+					startWait = 0
+					startCheckpoints = 0
+				}
+				began := time.Now()
+				exec := setupStageExec(func(context.Context, string, ...any) (pgconn.CommandTag, error) {
+					if len(recorder.lines) != 1 || len(checkpointed) != startCheckpoints ||
+						time.Since(began) != startWait {
+						t.Fatalf("execution preceded start acknowledgement: logs %q, checkpoints %q, waited %s",
+							recorder.lines, checkpointed, time.Since(began))
+					}
+					time.Sleep(executionTime)
+					return pgconn.NewCommandTag("INSERT 0 37"), row.err
+				})
+				var err error
+				if row.tagged {
+					err = stages.Exec(row.name, exec, "select 1")
+				} else {
+					err = stages.Run(row.name, func() error {
+						_, err := exec(t.Context(), "")
+						return err
+					})
+				}
+				if err != row.err {
+					t.Fatalf("stage returned %v, want unchanged error %v", err, row.err)
+				}
+				if got, want := time.Since(began), startWait+executionTime+checkpointTime; got != want {
+					t.Fatalf("whole stage took %s, want execution and checkpoint waits %s", got, want)
+				}
+				if len(recorder.lines) != 2 || len(checkpointed) != startCheckpoints+1 ||
+					checkpointed[len(checkpointed)-1] != recorder.lines[1] {
+					t.Fatalf("completion preceded checkpoint acknowledgement: logs %q, checkpoints %q", recorder.lines, checkpointed)
+				}
+				if want := " at=" + began.UTC().Format(time.RFC3339Nano); !strings.HasSuffix(recorder.lines[0], want) {
+					t.Fatalf("start timestamp changed: %q, want suffix %q", recorder.lines[0], want)
+				}
+				completed := began.Add(startWait + executionTime)
+				elapsed, timing := executionTime, "operation"
+				if !row.tagged {
+					elapsed += startWait
+					timing = "instrumented_end_to_end"
+				}
+				want := " at=" + completed.UTC().Format(time.RFC3339Nano) + " elapsed=" + elapsed.String()
+				if !strings.Contains(recorder.lines[1], want+" ") && !strings.HasSuffix(recorder.lines[1], want) {
+					t.Fatalf("elapsed attribution or completion timestamp changed: %q, want %q",
+						recorder.lines[1], want)
+				}
+				if !strings.Contains(recorder.lines[1], " timing="+timing+" ") &&
+					!strings.HasSuffix(recorder.lines[1], " timing="+timing) {
+					t.Fatalf("elapsed lost its timing classification: %q, want %s", recorder.lines[1], timing)
+				}
+			})
+		})
+	}
+
+	t.Run("nested_run_elapsed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			recorder := &setupStageRecorder{TB: t}
+			stages := NewSetupStages(recorder, "contract")
+			var checkpointed []string
+			stages.checkpoint = func(line string) error {
+				time.Sleep(5 * time.Second)
+				checkpointed = append(checkpointed, line)
+				return nil
+			}
+			began := time.Now()
+			if err := stages.Run("outer", func() error {
+				return stages.Exec("inner", setupStageExec(func(context.Context, string, ...any) (pgconn.CommandTag, error) {
+					time.Sleep(3 * time.Second)
+					return pgconn.NewCommandTag("INSERT 0 37"), nil
+				}), "select 1")
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(recorder.lines) != 4 || !slices.Equal(checkpointed, recorder.lines) {
+				t.Fatalf("nested stages lost acknowledged order: logs %q, checkpoints %q", recorder.lines, checkpointed)
+			}
+			if !strings.Contains(recorder.lines[2], " elapsed=3s timing=operation ") {
+				t.Fatalf("nested SQL elapsed includes checkpoint waits: %q", recorder.lines[2])
+			}
+			if !strings.HasSuffix(recorder.lines[3], " elapsed=18s timing=instrumented_end_to_end") {
+				t.Fatalf("Run elapsed excludes its own or nested checkpoint waits: %q", recorder.lines[3])
+			}
+			if got := time.Since(began); got != 23*time.Second {
+				t.Fatalf("whole nested stage took %s, want execution plus all four checkpoint waits", got)
+			}
+		})
 	})
 
 	for _, event := range []string{"start", "done", "failed"} {
