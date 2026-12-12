@@ -1,5 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test", "test_tags")  # keep
 load(":test_groups.bzl", "GROUPS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
 go_library(
@@ -1181,35 +1182,76 @@ go_test_part(
     env_inherit = ["HOME"],
 )
 
-# The step-models-chain job's live tests, which only the e2e build tag compiles
+# The step-models chain's live tests, which only the e2e build tag compiles
 # (`step_models_live_test.go`, `late_completion_live_test.go` and `live_agent_proof_test.go`'s
-# `installProofPlugins`): gotags builds this part, and everything it links, with it, as the job's
-# --config=e2e did. Kept off daemon_test for the same reason.
+# `installProofPlugins`). The inner is the package's go_test compiled with the tag, and
+# everything it links with it (go_tagged_inner), taken from daemon_plugin_pack_test's inner: the
+# chain reads the plugin-pack files too, and holds no more of daemon_test's data than that, so a
+# change to that data alone does not select this run. Kept off daemon_test for the same reason as
+# the plugin-pack tests.
 # keep
-go_test_part(
+go_tagged_inner(
+    name = "daemon_step_models_chain_test_inner",
+    of = "daemon_plugin_pack_test",
+    tag = "e2e",
+)
+
+_STEP_MODELS_CHAIN_DEADLINE = 2400
+
+# The public test runs the inner through step-models-chain-run.sh, under the deadline: the runner
+# gives the chain an evidence directory of its own in the test's undeclared outputs, which the leg
+# keeps (LEGION_E2E_STEP_MODELS_EVIDENCE, with the daemon's log in it, LEGION_E2E_DAEMON_LOG), and
+# fails the target unless the chain wrote a nonempty passed.txt there, which it writes only where
+# it neither failed nor skipped. It carries every attribute of the run, daemon_test's tags among
+# them (no-sandbox and requires-network for the host go its tests run in the checkout, x86_64 for
+# the pinned Oh My Pi, built for linux-x64 alone), and the inner's data
+# (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
+# changes to its package's directory. The inner's -test.timeout is a minute inside the deadline,
+# for the goroutine dump Go prints at it, as bazel/go/defs.bzl gives a wrapper's inner.
+# keep
+deadline_test(
     name = "daemon_step_models_chain_test",
-    of = "daemon_test",
+    src = "step-models-chain-run.sh",
     args = [
+        "$(rootpath :daemon_step_models_chain_test_inner)",
+        "-test.timeout=%ds" % (_STEP_MODELS_CHAIN_DEADLINE - 60),
         "-test.run",
         anchored(STEP_MODELS_CHAIN),
         "-test.v",
     ],
     data = _PLUGIN_PACK_DATA + [
+        ":all_files",
         ":commands_go_srcs",
+        ":daemon_step_models_chain_test_inner",
         "//:.bun-version",
+        "//:bazel_pins",
         "//packages/claude-envoy:tree",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
-    deadline = 2400,
+    deadline = _STEP_MODELS_CHAIN_DEADLINE,
+    env = {"GO_TEST_RUN_FROM_BAZEL": "1"},
     env_inherit = [
         "HOME",
-        "LEGION_E2E_DAEMON_LOG",
-        "LEGION_E2E_STEP_MODELS_EVIDENCE",
         "TESTCONTAINERS_RYUK_DISABLED",
     ],
-    gotags = ["e2e"],
+    tags = test_tags([
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ]),
+)
+
+# step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
+# empty one fails naming the file, an evidence directory the caller names does not count, an
+# inner that fails fails with its status and nothing checked, and evidence already in the outputs
+# fails before the inner runs.
+# keep
+harness_test(
+    name = "step_models_chain_run_test",
+    src = "step-models-chain-run.test.sh",
+    data = ["step-models-chain-run.sh"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
