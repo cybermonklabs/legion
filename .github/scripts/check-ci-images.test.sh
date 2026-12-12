@@ -171,20 +171,6 @@ jobs:
       - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
 YAML
-  # The stale-entry check rejects a fixture that leaves either smoke-job entry unused.
-  cat > "$root/.github/workflows/ci-job-envoy-smoke.yaml" <<'YAML'
-name: CI job envoy-smoke
-on: [workflow_call]
-jobs:
-  envoy-smoke:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: docker run --rm "$ENVOY_SMOKE_IMAGE" ls
-      - uses: ./.github/actions/pull-test-images
-        with:
-          images: |
-            ${{ steps.base-images.outputs.images }}
-YAML
   cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
 name: Pull the images tests start
 description: Pull the images the tests start.
@@ -259,6 +245,12 @@ YAML
   cat > "$root/.github/scripts/dispatch-browser-visual-suite.sh" <<YAML
 #!/usr/bin/env bash
 export DISPATCH_E2E_PG_IMAGE=$REGISTRY@$NATS
+YAML
+  # The shape of the real dispatch-e2e-prepare.sh, which CI's reach names: the host legs'
+  # Postgres image, pulled by its literal reference.
+  cat > "$root/.github/scripts/dispatch-e2e-prepare.sh" <<YAML
+#!/usr/bin/env bash
+docker pull $REGISTRY@$NATS
 YAML
   cat > "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh" <<YAML
 #!/usr/bin/env bash
@@ -1141,15 +1133,48 @@ check "fails" "$(is "$status" 1)"
 check "names the variable" "$(contains "$out" 'IMAGE_FROM names image here')"
 check "says what to delete" "$(contains "$out" 'Delete the entry')"
 
-echo "case: an IMAGE_FROM expression is only part of the pull input"
-root=$(fixture image-from-step-input-stale)
-printf '            %s\n' "$REGISTRY@$NATS" >> "$root/.github/workflows/ci-job-envoy-smoke.yaml"
+echo "case: an expression is only part of the pull input"
+# No IMAGE_FROM entry names a step input any more (the two it held were the deleted envoy-smoke
+# workflow's), so this case's own workflow holds the input: an expression line beside a literal is
+# read line by line, and the expression line is no image this check can read.
+root=$(fixture image-from-step-input-part)
+cat > "$root/.github/workflows/pull-images.yaml" <<YAML
+name: Pull images
+on: [workflow_call]
+jobs:
+  pull:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: |
+            \${{ steps.base-images.outputs.images }}
+            $REGISTRY@$NATS
+YAML
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "rejects the expression line as an unreadable image" \
   "$(contains "$out" "this pull-test-images action's images input is .*steps\.base-images\.outputs\.images.*cannot read")"
-check "names the unused step input, its source, and what to delete" \
-  "$(contains "$out" "ci-job-envoy-smoke\.yaml${colon}1: IMAGE_FROM names steps\.base-images\.outputs\.images here,.*step input uses it .*packages/envoy/docker/Dockerfile.*Delete the entry\.")"
+check "and takes the literal line beside it for the row it names" \
+  "$(is "$(contains "$out" "$NATS.*cannot read")" false)"
+
+echo "case: a whole pull input that is an expression IMAGE_FROM does not record"
+root=$(fixture image-from-step-input-unrecorded)
+cat > "$root/.github/workflows/pull-images.yaml" <<'YAML'
+name: Pull images
+on: [workflow_call]
+jobs:
+  pull:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: ${{ steps.base-images.outputs.images }}
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "rejects the expression as an unreadable image" \
+  "$(contains "$out" "this pull-test-images action's images input is .*steps\.base-images\.outputs\.images.*cannot read")"
 
 echo "case: a FROM that is neither a stage nor an ARG"
 root=$(fixture from-undeclared)

@@ -431,14 +431,6 @@ IMAGE_FROM = {
         "ghcr.io/cybermonklabs/legion-worker:sha-<head> to its digest; worker-image.yaml builds it "
         "from that commit, and .github/ci-images.yaml pins no copy of it to compare"
     ),
-    (".github/workflows/ci-job-envoy-smoke.yaml", "steps.base-images.outputs.images"): (
-        "the base-images step reads the FROM arguments of packages/envoy/docker/Dockerfile, "
-        "which this check reads in that file"
-    ),
-    (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
-        "the local tag the envoy-smoke job's own build loaded (the job sets it to "
-        "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
-    ),
 }
 
 NO_CI_JOB = "no CI job runs it"
