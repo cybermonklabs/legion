@@ -107,8 +107,14 @@ func New(cfg Config) (*Engine, error) {
 	if queueBound == 0 {
 		queueBound = QueueBound
 	}
-	if workers < 0 || queueBound < 0 {
-		return nil, fmt.Errorf("engine: workers %d and queue bound %d must not be negative", cfg.Workers, cfg.QueueBound)
+	if workers < 1 || workers > Workers {
+		return nil, fmt.Errorf("engine: workers %d exceed the Workers bound of %d or are negative", cfg.Workers, Workers)
+	}
+	if queueBound < 1 || queueBound > QueueBound {
+		return nil, fmt.Errorf("engine: queue bound %d exceeds QueueBound %d or is negative", cfg.QueueBound, QueueBound)
+	}
+	if len(cfg.Messages) > PumpBatch {
+		return nil, fmt.Errorf("engine: %d message handlers exceed PumpBatch %d", len(cfg.Messages), PumpBatch)
 	}
 	log, now := cfg.Log, cfg.Now
 	if log == nil {
