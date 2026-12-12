@@ -1041,6 +1041,14 @@ func TestAnIssuesNoticeRunsWhileItsLifecycleRowBlocksOnTheRuntime(t *testing.T) 
 		return attempts == 1
 	}
 	testwait.Eventually(t, "the notice ran beside the blocked start", ran)
+	// The row's attempt commits before its lane lists again and arms the timer of the row's first
+	// step (runLane), and a list that ran after the advance below would find the row due and run
+	// it with no timer armed, so the test moves the clock only once the lane is waiting on that
+	// timer.
+	testwait.Eventually(t, "the notice's lane armed its first step", func() bool {
+		live, _ := tree.clock.armed(record.RoleWaitBackoff(0))
+		return live == 1
+	})
 	if attempts, _ := tree.publisher.snapshot(); attempts != 0 {
 		t.Fatalf("the notice published %d times to an architect whose launch has not registered, want 0", attempts)
 	}
