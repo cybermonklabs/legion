@@ -3157,17 +3157,21 @@ tells nothing: that completion decides the issue.
     already applied. So it may apply an event created within the hour before the consumer
     existed, which the boot's listing had covered; applying it reads the issue back. Each event
     applies through the live path's preparations; one that keeps failing is given up alone, as a
-    record `legion intake replay` takes. An event of an issue older than the newest event of that
-    issue the daemon applied is skipped: a Dispatch fact applies its own event's issue, so an
-    older one would set the issue back. An event created before the window and not applied is
-    one Dispatch held back more than an hour: the repair does not apply it, counts it in the
-    gap's note as created before the window, and closes the gap as given up, so `legion state`
-    shows it; read that issue's state in Dispatch. A page of the log Dispatch answers with an
-    error is read again in smaller pages, down to the one event whose read fails, which is tried
-    again as a failing message is and then given up alone, with
-    `intake: coverage repair gave up an event of Dispatch's global log that cannot be read; the
-    repair goes on past it` (an error line with `consumer`, `epoch`, `event`, `attempts` and
-    `error`); its record keeps no payload, and `legion intake replay` reads the event again. The
+    record `legion intake replay` takes. An issue event (created, updated or closed) older than
+    the newest issue event of that issue the daemon applied is skipped: a Dispatch fact applies
+    its own event's issue, so an older one would set the issue back. Any other event of the issue,
+    an ask's answer or a document's approval, applies whatever its sequence, since Dispatch orders
+    its events per owner. An event created before the window and not applied, of a kind the
+    consumer would apply (an event of this project's, or of a watched issue of another), is one
+    Dispatch held back more than an hour: the repair does not apply it, counts it in the gap's note
+    as created before the window, and closes the gap as given up, so `legion state` shows it; read
+    that issue's state in Dispatch. A page of the log Dispatch answers with an error is read again
+    in smaller pages, down to the run of events whose reads fail, which is tried again as a failing
+    message is, each try counted on its record, and then given up, with `intake: coverage repair
+    gave up a run of Dispatch's global log that cannot be read; the repair goes on past it` (an
+    error line with `consumer`, `epoch`, `after`, `through`, `attempts` and `error`). Its record's
+    subject names the run's events (`dispatch-log:<first>-<last>`, or `dispatch-log:<id>` for
+    one), and `legion intake replay` reads the run again and applies each of its events. The
     fetch starts again when the gap resolves. A consumer whose epoch knows no
     Dispatch event (one carried from the release before epochs were kept, or the first epoch of
     one created on a stream with no Dispatch message) cannot be repaired from the log: intake
@@ -3192,7 +3196,7 @@ tells nothing: that completion decides the issue.
   Dispatch's global log, the GitHub start read, NATS or the database. It is tried again after
   `retry_in`, which doubles from the nak delay to 5 minutes. A Dispatch gap is never given up for
   this: while no read of Dispatch's log answers, its fetch waits, and the lines repeat until
-  Dispatch answers. When the reads answer but one event's does not, the `error` names that event,
+  Dispatch answers. When the reads answer but a run of events' do not, the `error` names the run,
   and after the bound it is given up alone (above). Check that the daemon reaches Dispatch's
   `GET /api/v1/events/log`.
 - **`intake: coverage repair gave up; the gap is closed with what it lost`** (an error line with
@@ -3204,11 +3208,12 @@ tells nothing: that completion decides the issue.
 - **`intake: a coverage gap is resolved`** (an info line, or a warning with `given_up=true`, with
   `consumer`, `epoch`, `given_up` and `note`). The note says what the repair did: for Dispatch,
   the range of the global log it read and how many events applied, applied already and were
-  given up, then, where there were any, how many were skipped as older than an applied event of
-  their issue and how many were created before the window and not applied; for GitHub, what the
+  given up, then, where there were any, how many issue events were skipped as older than an
+  applied event of their issue and how many were created before the window and not applied; for
+  GitHub, what the
   start read covered or why it gave up; for the listener wake,
   how many stream messages cannot be read again. A gap closed as given up (a GitHub give-up, a
-  Dispatch event given up or created before the window, or a listener-wake range) is shown by
+  Dispatch event or run given up or created before the window, or a listener-wake range) is shown by
   `legion state` for a day after
   it closed, as `coverage given up at <time>: stream <from>–<to> (<reason>): <note>`
   (`consumers[].givenUpGap` in `--json`); a Dispatch event it gave up is also an open give-up

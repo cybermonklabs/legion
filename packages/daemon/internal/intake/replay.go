@@ -170,21 +170,10 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	var decoded decodedMessage
 	var err error
 	if given.Origin == record.IntakeOriginRepair {
-		payload := given.Payload
-		if len(payload) == 0 {
-			// A repair record with no payload is of an event no read of Dispatch's global log
-			// answered (giveUpUnreadable): it is read again now, and an id the log no longer holds
-			// is no fact.
-			page, err := g.spec.ReadDispatchLog(ctx, int64(given.StreamSeq)-1, 1)
-			if err != nil {
-				return g.failed(ctx, replayed, fmt.Errorf("read event %d of Dispatch's global log again: %w", given.StreamSeq, err))
-			}
-			var head repairEvent
-			if len(page) == 0 || json.Unmarshal(page[0], &head) != nil || head.ID != int64(given.StreamSeq) {
-				return g.noFact(ctx, replayed, caller)
-			}
-			payload = page[0]
+		if run, ok := unreadableRunOf(given); ok {
+			return g.replayUnreadableRun(ctx, given, run, caller)
 		}
+		payload := given.Payload
 		var event repairEvent
 		if err := json.Unmarshal(payload, &event); err != nil {
 			return g.failed(ctx, replayed, err)
@@ -229,6 +218,85 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		return g.noFact(ctx, replayed, caller)
 	}
 	return replayed
+}
+
+// replayUnreadableRun replays given, the record of run, events of Dispatch's global log no read of
+// which answered (unreadableRunMessage). It reads the run again, applies each of its events but
+// the last as the repair does, each in a transaction of its own that leaves the record open
+// (applyRepairEvent), and replays the last as a record of that one event, whose close the record
+// takes (replayOne). An event an earlier replay applied is a duplicate by its mark. A read that
+// fails, and an event that fails, leave the record open with that error; a run of which the log
+// holds no event now is no fact.
+func (g *GiveUps) replayUnreadableRun(ctx context.Context, given record.IntakeFailure, run unreadableRun, caller string) ReplayedGiveUp {
+	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
+	var events []json.RawMessage
+	for after := run.after; after < run.through; {
+		page, err := g.spec.ReadDispatchLog(ctx, after, repairPage)
+		if err != nil {
+			return g.failed(ctx, replayed, fmt.Errorf("read Dispatch's global log again after event %d: %w", after, err))
+		}
+		past := false
+		for _, raw := range page {
+			var event repairEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return g.failed(ctx, replayed, fmt.Errorf("decode an event of Dispatch's global log after event %d: %w", after, err))
+			}
+			if event.ID <= after {
+				return g.failed(ctx, replayed, fmt.Errorf("Dispatch's global log event %d does not follow event %d", event.ID, after))
+			}
+			if event.ID > run.through {
+				past = true
+				break
+			}
+			events, after = append(events, raw), event.ID
+		}
+		if past || len(page) < repairPage {
+			break
+		}
+	}
+	if len(events) == 0 {
+		return g.noFact(ctx, replayed, caller)
+	}
+	for _, raw := range events[:len(events)-1] {
+		if err := g.applyRepairEvent(ctx, given, raw); err != nil {
+			return g.failed(ctx, replayed, err)
+		}
+	}
+	last := given
+	last.Payload = events[len(events)-1]
+	return g.replayOne(ctx, last, caller)
+}
+
+// applyRepairEvent applies raw, an event of Dispatch's global log, as a repair applies it
+// (storedDispatchFact, applyStored), in a transaction of its own that leaves given's record open.
+// An event that is no fact here, another project's that does not decode among them, applies
+// nothing.
+func (g *GiveUps) applyRepairEvent(ctx context.Context, given record.IntakeFailure, raw json.RawMessage) error {
+	var event repairEvent
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return err
+	}
+	kind, key := event.kind(g.spec.Project)
+	decoded, err := storedDispatchFact(g.spec, kind, key, raw)
+	if err != nil {
+		if kind == foreignKind {
+			return nil
+		}
+		return fmt.Errorf("decode event %d of the run: %w", event.ID, err)
+	}
+	if decoded.Fact == nil {
+		return nil
+	}
+	log := func(level slog.Level, line string, attributes ...any) {
+		g.spec.Logger.Log(context.Background(), level, line,
+			append(attributes, "subject", storetext.Text(given.Subject), "event", event.ID, "replay", given.ID)...)
+	}
+	work, cancel := context.WithTimeout(ctx, g.spec.HandlerLimit)
+	defer cancel()
+	if outcome := applyStored(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped); outcome.kind == outcomeNak {
+		return fmt.Errorf("apply event %d of the run: %w", event.ID, outcome.err)
+	}
+	return nil
 }
 
 // noFact closes replayed's record as a replay that found no fact in its message, in a statement

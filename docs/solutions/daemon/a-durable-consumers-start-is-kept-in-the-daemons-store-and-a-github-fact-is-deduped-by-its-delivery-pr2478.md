@@ -23,14 +23,17 @@ module: packages/daemon
   events of different issues out of id order; `processed_events` drops what applied already. Its
   low bound is the window below the consumer's chain start too, not the chain start: an event
   created before the consumer and published after it is the consumer's to apply. Skip, though, an
-  issue's event older than one of that issue already applied (`dispatch_issues.applied_seq`): a
-  Dispatch fact applies its own event's issue, and an unrecorded issue has no record to fence an
-  older one. Count an event created before the window and close the gap as given up, never skip
+  issue event (created, updated, closed) older than an issue event of that issue already applied
+  (`dispatch_issues.applied_seq`): a Dispatch fact applies its own event's issue, and an
+  unrecorded issue has no record to fence an older one. Never skip any other event by that
+  sequence: it measures issue events alone, and Dispatch orders per owner, so an ask's answer or
+  a document's approval below it is still news. Count an event created before the window that the
+  consumer would apply (decoded as its live delivery is) and close the gap as given up, never skip
   it in silence.
   GitHub gaps use the daemon's start read, counting a pull request GitHub answers 404 or 410 for as
   covered. Never give a Dispatch gap up while no read of its log answers: its events would be lost
-  with no record; back off and keep the gate shut. Give up only a failing event, or the one event a
-  failing page narrows to, each with its own record.
+  with no record; back off and keep the gate shut. Give up only a failing event, or the whole run
+  of events a failing page narrows to, each with its own record that counts its tries.
   A GitHub repair that keeps failing is given up, and the state shows the given-up gap for a day.
   A Dispatch gap with no event cursor stops intake; the restart's boot listing and catch-up cover it.
 - Start a durable's fetch and register its stop under the mutex that closes its gate: a gap closed

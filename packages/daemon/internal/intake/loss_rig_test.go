@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,6 +61,29 @@ func (h *dispatchHistory) issueEvent(id int64, key string, at time.Time) json.Ra
 		fields["created_at"] = at.UTC().Format(time.RFC3339Nano)
 		if payload, ok := fields["payload"].(map[string]any); ok {
 			payload["key"] = key
+		}
+	})
+}
+
+// fixtureEvent is the event a captured fixture of testdata/dispatch holds (ask-answered.json,
+// say), as Dispatch stores it, made event id of key, whose seq is id, created now.
+func (h *dispatchHistory) fixtureEvent(fixture string, id int64, key string) json.RawMessage {
+	h.t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "dispatch", fixture))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var envelope struct {
+		Payload string `json:"payload"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		h.t.Fatalf("decode the envelope of %s: %v", fixture, err)
+	}
+	return editedJSON(h.t, []byte(envelope.Payload), func(fields map[string]any) {
+		fields["id"], fields["seq"], fields["issue_key"] = id, id, key
+		fields["created_at"] = nowStamp()
+		if payload, ok := fields["payload"].(map[string]any); ok {
+			payload["issue_key"] = key
 		}
 	})
 }
@@ -236,16 +261,22 @@ func failingSeqWrites(fail func(seq int64) error) Handler {
 
 // mirroredSeqWrites is seqWrites that, for each Dispatch issue it applies, also raises the issue's
 // applied sequence in the fact's own transaction, the write blockers.Mirror makes in the daemon
-// (record.Store.PutDispatchIssue of an applied reading).
+// (record.Store.PutDispatchIssue of an applied reading), and records every other fact as its type
+// (intake.DispatchAskClosed, say).
 func mirroredSeqWrites() Handler {
 	writes := seqWrites()
 	return handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
-		if issue, ok := fact.(DispatchIssue); ok {
-			project, _, _ := strings.Cut(issue.Key, "-")
-			if err := record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: project, Seq: issue.Seq,
-				Status: record.Carry(issue.Status), Applied: true}); err != nil {
+		switch fact := fact.(type) {
+		case DispatchIssue:
+			project, _, _ := strings.Cut(fact.Key, "-")
+			if err := record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: fact.Key, Project: project, Seq: fact.Seq,
+				Status: record.Carry(fact.Status), Applied: true}); err != nil {
 				return Result{}, err
 			}
+		case ForeignIssue, ProjectUpdated:
+		default:
+			_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, fmt.Sprintf("%T", fact))
+			return Result{}, err
 		}
 		return writes.Apply(ctx, tx, fact)
 	})
