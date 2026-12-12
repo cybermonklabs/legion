@@ -163,8 +163,16 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
       result = value;
     }
     return withWriteRecipients(
-      { text: JSON.stringify(result, null, 2), details: { setting: name, value: result } },
-      payload
+      {
+        text: JSON.stringify(
+          object !== null && Object.hasOwn(object, "write_recipients") ? payload : result,
+          null,
+          2
+        ),
+        details: { setting: name, value: result },
+      },
+      payload,
+      { json: true }
     );
   } catch (error) {
     throw refusalWithCode(error);

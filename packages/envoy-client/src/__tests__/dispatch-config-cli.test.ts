@@ -15,6 +15,7 @@ let refusal: boolean;
 let rejectReads: boolean;
 let legionIssue: string | undefined;
 let writeReply: "html" | "invalid-json" | "empty-200" | "json-202" | undefined;
+let recipients: boolean;
 let requests: { method: string; path: string; body: unknown }[];
 
 beforeEach(() => {
@@ -24,6 +25,7 @@ beforeEach(() => {
   rejectReads = false;
   legionIssue = undefined;
   writeReply = undefined;
+  recipients = false;
   requests = [];
   server = Bun.serve({
     hostname: "127.0.0.1",
@@ -78,6 +80,21 @@ beforeEach(() => {
         return new Response(null, { status: 200 });
       if (request.method === "PUT" && writeReply === "json-202")
         return Response.json({ accepted: true }, { status: 202 });
+      if (recipients && request.method === "PUT") {
+        current = body.state_url;
+        return Response.json({
+          project: "CORE",
+          state_url: current,
+          write_recipients: { known: true, items: [], event_ids: [] },
+        });
+      }
+      if (recipients && request.method === "DELETE") {
+        current = null;
+        return Response.json({
+          value: null,
+          write_recipients: { known: true, items: [], event_ids: [] },
+        });
+      }
       if (request.method === "PUT") current = body.state_url;
       if (request.method === "DELETE") {
         current = null;
@@ -153,6 +170,30 @@ describe("dispatch config through the CLI", () => {
     const after = await run("config", "get", "legion-daemon", "--project", "CORE");
     expect(after.code).toBe(0);
     expect(after.stdout).not.toContain("https://daemon.internal.example");
+  });
+
+  test("set and unset return JSON with write recipients", async () => {
+    recipients = true;
+    const set = await run(
+      "config",
+      "set",
+      "legion-daemon",
+      "https://daemon.internal.example",
+      "--project",
+      "CORE"
+    );
+    expect(set.code).toBe(0);
+    expect(JSON.parse(set.stdout)).toEqual({
+      project: "CORE",
+      state_url: "https://daemon.internal.example",
+      write_recipients: { known: true, items: [], event_ids: [] },
+    });
+    const unset = await run("config", "unset", "legion-daemon", "--project", "CORE");
+    expect(unset.code).toBe(0);
+    expect(JSON.parse(unset.stdout)).toEqual({
+      value: null,
+      write_recipients: { known: true, items: [], event_ids: [] },
+    });
   });
 
   test.each(["block", "warn"] as const)(
