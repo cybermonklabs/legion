@@ -147,8 +147,10 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
   `with-tools.sh` recomputes these facts before the native command and refuses a missing or stale identity rather than substituting a new one after Bazel has keyed the test.
   The database-skips and Stage 1 targets declare this tool and inherit the carrier.
 
-- `omp_release` declares the original release archive retained by `.github/actions/install-omp` with `retain-archive: 'true'`.
-  That opt-in exports `LEGION_OMP_RELEASE_ARCHIVE`; default installer users still discard the archive.
+- `omp_release` declares the original release archive retained by `.github/actions/install-omp` with `retain-archive: 'true'` or `archive-only: 'true'`.
+  Both modes export `LEGION_OMP_RELEASE_ARCHIVE`.
+  Archive-only mode verifies and retains the archive without unpacking, installing or executing OMP, so graph-only callers can run on arm64.
+  Default installer users still discard the archive.
   `@omp_release` copies those local bytes without downloading, extracting or repacking them, checks their SHA-256 against the worker Dockerfile and reads the release layout from `.omp-pin`.
   A missing archive or a digest mismatch fails repository materialization before native tests.
   `with_tools` supplies its declared release directory as a percent-encoded `SKILL_SCENARIOS_OMP_RELEASES=file://…` URI, including spaces, reserved characters and non-ASCII path bytes.

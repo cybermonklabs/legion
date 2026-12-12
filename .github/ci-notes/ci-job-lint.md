@@ -11,11 +11,15 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 lint queues its twenty-nine independent check commands through the harness pool, longest first,
 each multi-line script an exported shell function as in envoy-go-build, in two groups.
 Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step,
-the base-commit fetch and setup-bazel: the install gives them node_modules; the bun.lock check rewrites
-bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a merge group the base
-step finds main's commit under the group and fetches it; the fetch step fetches each base commit
-the daemon API contract check, ShellCheck and the quality report compare with that the checkout
-lacks; and setup-bazel puts bazel on the PATH. The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
+the base-commit fetch, verified archive-only preparation and setup-bazel.
+The install gives them node_modules.
+The bun.lock check rewrites bun.lock, which check-playwright-version.sh and the tree-wide scans read.
+On a merge group the base step finds main's commit under the group and fetches it.
+The fetch step fetches each base commit the daemon API contract check, ShellCheck and the quality report compare with that the checkout lacks.
+Archive-only preparation retains the verified linux-x64 OMP archive before whole-graph queries reach `@omp_release`, without installing or executing OMP.
+It is always-run lint work, independent of `go_notices` selection.
+Setup-bazel puts bazel on the PATH.
+The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
 no pooled command fetches with a depth. Five are queued after setup-go and the `go-notices` restore,
 since every command that runs `go` takes the PATH and cache they leave. The daemon API contract
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
@@ -46,6 +50,7 @@ so its record reads as that harness's verdict (`.github/scripts/go_cpu_record.py
 As plain steps after the boundary step, the four ran after every other step: on 40 pull-request
 runs they took 3.4 minutes at the median, the image trigger check 198 seconds of it, while the
 pool had already ended its last command.
+Those readings predate archive-only preparation and the wrapper inventory extension.
 
 The steps after the commands that run go are queued are plain steps, and they run while the pool works.
 The boundary step, the quality report's build and the report's worktree step come next, and the

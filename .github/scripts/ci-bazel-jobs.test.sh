@@ -827,7 +827,8 @@ def every_test_target_in_a_unit():
     if not expressions:
         problems.append(".github/ci/configurations.json names no configured population")
         return
-    unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
+    population = " + ".join(expressions)
+    unheld, error = query(f"tests(//...) except ({population})")
     if unheld is None:
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return
@@ -835,7 +836,7 @@ def every_test_target_in_a_unit():
     unheld = set(unheld)
     # Read assigned wrappers too, not just the labels left outside the configured populations.
     # query_rules follows only their test edges and refuses missing executable declarations.
-    wrappers = f'kind("service_test", ({" + ".join(expressions)}))'
+    wrappers = f'kind("service_test", ({population}))'
     rules = coverage.query_rules(f"set({' '.join(sorted(unheld))}) + {wrappers}") if unheld else {}
     executables = {rule["test"] for rule in rules.values() if rule["kind"] == "service_test"}
     native_held = {
@@ -854,7 +855,7 @@ def every_test_target_in_a_unit():
         job, path = held
         if path not in Path(f".github/workflows/ci-job-{job}.yaml").read_text():
             problems.append(f"{label}: no unit holds it, and {job}'s steps no longer run {path}")
-    for label in sorted(set(ALWAYS_RUN_STEPS) - set(unheld)):
+    for label in sorted(set(ALWAYS_RUN_STEPS) - unheld):
         problems.append(f"{label}: a unit holds it now, so ALWAYS_RUN_STEPS names it for nothing")
 
 
@@ -871,7 +872,6 @@ def service_wrapper_unit_coverage():
     orphan = "//scripts/sessions:unassigned_inner"
     unrelated = deepcopy(records[1])
     unrelated["rule"]["name"] = orphan
-    unrelated["rule"]["attribute"].append({"name": "tags", "stringListValue": ["manual"]})
     records.append(unrelated)
 
     def control(name, evidence, configured, missing, rows=(), refused=None):
@@ -1030,8 +1030,6 @@ for mode in modes:
     print(f"timing: case {mode} start", file=timing, flush=True)
     try:
         problems.clear()
-        if mode == "every-test-target-in-a-unit":
-            service_wrapper_unit_coverage()
         CASES[mode]()
         (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
         (out_dir / f"{mode}.status").write_text("1" if problems else "0")
@@ -1100,7 +1098,7 @@ run_case() {
 
 cases=("$@")
 if [ "${#cases[@]}" -eq 0 ]; then
-  cases=(every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
+  cases=(every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit service-wrapper-unit-coverage every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
 fi
 
 py_cases=()

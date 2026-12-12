@@ -97,7 +97,7 @@ go_workspace_proxy = repository_rule(
 def _omp_release_impl(rctx):
     archive = rctx.getenv("LEGION_OMP_RELEASE_ARCHIVE")
     if not archive:
-        fail("omp_release requires LEGION_OMP_RELEASE_ARCHIVE from install-omp with retain-archive: 'true'")
+        fail("omp_release requires LEGION_OMP_RELEASE_ARCHIVE from install-omp with retain-archive: 'true' or archive-only: 'true'")
     rctx.watch(rctx.path(archive))
     for label in [rctx.attr.pin, rctx.attr.dockerfile, rctx.attr._materializer]:
         rctx.watch(rctx.path(label))

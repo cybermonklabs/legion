@@ -353,9 +353,10 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
     uv, which only x86_64 jobs install (envoy-smoke, daemon-go, tool-fallback). A tool that has
     one is installed from its `-aarch64` row there, as changie (test and tooling-checks), crane
     (ci-images), mise and jj (pi-shared) and elan (formal-models) are;
-  * the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
+  * execution of the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
     daemon-go, plugin-pack, step-models-chain, pi-envoy and pi-legion (pi-legion-build installs
-    none, and runs on arm64);
+    none, and runs on arm64). Lint also stays on arm64: it uses install-omp's
+    archive-only mode to retain the verified linux-x64 archive without executing it;
   * a browser: dispatch-browser and dispatch-browser-pr (the container of
     their shard and alone legs is an image built for linux/amd64 alone), dispatch-two-builds and
     docs (Playwright's Chromium on the runner's own libraries);
@@ -1986,9 +1987,13 @@ and typechecks of `scripts/dispatch`, `scripts/github-apps` and `scripts/session
 typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and of the TypeScript drivers in
 `scripts/e2e` beside it.
 Each is a Bazel target of the `tooling-checks/tooling-checks` unit.
-They are builds, lints and typechecks, which a pull request runs whatever their time, and they
-come to 1.0 minutes at the 90th percentile
+The unit also includes `//bazel/tools:go_workspace_proxy_test`, `//bazel/sh:checkout_test`,
+`//bazel/sh:defs_test` and `//bazel/tools:omp_release_test`.
+These four targets and the guide layout check are tests, distinct from the builds, lints and typechecks.
+The builds, lints and typechecks run on a pull request whatever their time.
+The recorded 1.0-minute 90th percentile is historical
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+That reading does not measure the current test population.
 The job shares `ci-job-test.yaml` with the test job
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file) and fails open as that job does
 (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).

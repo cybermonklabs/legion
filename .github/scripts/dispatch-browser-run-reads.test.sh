@@ -358,11 +358,10 @@ happy_page() {
     "20|dispatch-browser-pr / merge|null"
 }
 
-# outer_page: one attempt of a run in which ci.yaml is itself a called workflow, as the jobs API
-# named run 46163941895's, read 2026-11-28: the now-retired .github/workflows/large-pr-lanes.yaml
-# called ci.yaml through its approval job, so
-# every job of the run is named under `approval / `, ci.yaml's own as `approval / <job>` or
-# `approval / <job> / <its job>` and this workflow's as `approval / <caller> / <job>`. Beside this
+# outer_page: one attempt of ci.yaml called through a job named approval, as the jobs API
+# named run 46163941895's jobs, read 2026-11-28. Every job is named under `approval / `,
+# ci.yaml's own as `approval / <job>` or `approval / <job> / <its job>` and this workflow's
+# as `approval / <caller> / <job>`. Beside this
 # lane's jobs it holds sibling callers' legs and the pull-request lane's ask-card job under the
 # same outer name. Those jobs hold the filter to the caller's whole segment even when another
 # caller's name starts with this lane's.
