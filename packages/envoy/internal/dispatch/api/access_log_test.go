@@ -1582,7 +1582,7 @@ func TestTheDocumentSocketNamesTheBuildBrowserAndTab(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created).PrimaryArtifactID
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	const build, browser, tab = "/assets/index-doc.js", "browser-0123456789abcdef", "tab-0123456789abcdef"
 	schemaVersion := strconv.Itoa(pmdoc.SchemaVersion())
 	query := url.Values{
