@@ -2203,10 +2203,13 @@ func (c *memoryProofComponent) decode(ctx context.Context, shape memoryProofShap
 				processing = context.WithValue(processing, memoryProofCheckpointKey{}, checkpoint)
 				body := raw[i]
 				var projected contracts.Envelope
+				var encodedEnvelope []byte
 				if stage.pending {
 					projected, err = cilane.Envelope(shape.Event, memoryProofID(3, i), body)
 					if errors.Is(err, cilane.ErrUnprojectable) {
 						err = nil
+					} else if err == nil {
+						encodedEnvelope, err = json.Marshal(projected)
 					}
 				} else {
 					d := intaketest.Delivery(shape.Route, memoryProofID(3, i), body)
@@ -2238,6 +2241,7 @@ func (c *memoryProofComponent) decode(ctx context.Context, shape memoryProofShap
 				<-release
 				runtime.KeepAlive(body)
 				runtime.KeepAlive(projected)
+				runtime.KeepAlive(encodedEnvelope)
 			})
 		}
 		for range raw {
@@ -3167,6 +3171,14 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	terms = append(terms, accountingTerm{"incoming durable messages, sender metadata and progress contexts", "existing 1,000 GitHub + 100 Slack durable bounds, worst inline body plus 4 KiB per delivery", durableBuffers})
 	clientBuffers := uint64(2*(8<<20) + (32 << 20))
 	terms = append(terms, accountingTerm{"NATS client read/write/reconnect and subscription framing buffers", "conservative 48 MiB reservation, durable payloads charged separately", clientBuffers})
+	pendingDrainSDK := uint64(2*pending.DrainBytes) + uint64(pending.DrainBatch)*4096
+	terms = append(terms, accountingTerm{"pending CI drain batch queued SDK messages and inline raw bodies", "twice pending.DrainBytes pull byte budget for message buffers and parsed headers, plus 4 KiB per copy up to pending.DrainBatch", pendingDrainSDK})
+	pendingDrainEnvelope := uint64(2 * stores.LargestMessage)
+	terms = append(terms, accountingTerm{"pending CI drain in-hand encoded envelope and publish buffer", "conservative 2 * stores.LargestMessage envelope encoding bound beside the measured github/pending-ci raw-body, projection and JSON-encode peak in decodeTotal", pendingDrainEnvelope})
+	pendingDrainWork := uint64(pending.DrainBatch)*4096 + (64 << 10)
+	terms = append(terms, accountingTerm{"pending CI drain heartbeat and serial work state", "batchProgress state, per-copy slots up to pending.DrainBatch, delivery metadata and bounded contexts", pendingDrainWork})
+	pendingDrainReplies := uint64(64 << 10)
+	terms = append(terms, accountingTerm{"pending CI drain outstanding JetStream replies", "conservative 64 KiB bound for fetch control frames, publish ack, AckSync, consumer info and pending-body delete replies", pendingDrainReplies})
 	// Every term appended so far is heap allocation; later terms account for
 	// stacks, runtime system memory and non-heap reserves separately.
 	var heap uint64
@@ -3177,8 +3189,9 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	// maximum goroutine stack size. Keep a separate conservative reserve for
 	// all 32 refresh workers and their 32 bus.Bounded request children.
 	refreshStacks := uint64(4*held.RefreshReadsPerRoute) * (8 << 20)
-	stacks := max(uint64(64<<20), 2*observed.Stack+uint64(admission.IncomingGitHubLimit+admission.HeldGitHubLimit+admission.IncomingSlackLimit+admission.HeldSlackLimit+1)*(8<<20)) + refreshStacks
-	terms = append(terms, accountingTerm{"runtime stacks, including refresh workers/request children and recursive decoding", "existing conservative stack reserve plus 8 MiB for each refresh worker and request child; no small-stack-cache maximum assumption", stacks})
+	pendingDrainStacks := uint64(2) * (8 << 20)
+	stacks := max(uint64(64<<20), 2*observed.Stack+uint64(admission.IncomingGitHubLimit+admission.HeldGitHubLimit+admission.IncomingSlackLimit+admission.HeldSlackLimit+1)*(8<<20)) + refreshStacks + pendingDrainStacks
+	terms = append(terms, accountingTerm{"runtime stacks, including refresh workers/request children, pending drain heartbeat and recursive decoding", "existing conservative stack reserve plus 8 MiB each for refresh workers, request children, pending drain pull and batch heartbeat; no small-stack-cache maximum assumption", stacks})
 	runtimeBytes := max(uint64(64<<20), 2*observed.Runtime)
 	terms = append(terms, accountingTerm{"runtime spans, caches, GC metadata and other runtime allocations", "twice measured runtime system allocations, at least 64 MiB", runtimeBytes})
 	nonHeap := max(uint64(64<<20), 2*observed.NonHeap)

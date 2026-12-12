@@ -111,5 +111,9 @@ body: |-
   and restore the usual registration budgets before each row's run end.
   Intake delivery tests wait for the processor's post-acknowledgement processed and held
   counters to reach their exact expected values.
+  Pending CI drain pulls copies in byte-budgeted batches (`DrainBytes` and `DrainBatch`) instead
+  of one copy per fetch so backlogs empty without per-copy pull round trips, while keeping
+  publication and confirmed acknowledgement serial, protecting every queued copy from
+  acknowledgement expiry and keeping failed-lane probing at one copy per `ProbeInterval`.
 custom:
   Issue: pr7752

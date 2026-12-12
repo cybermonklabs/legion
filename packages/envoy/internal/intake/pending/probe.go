@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -20,11 +22,10 @@ import (
 // failed pull, as the delivery durables' pulls wait.
 const maxPullBackoff = time.Minute
 
-// Run pulls the pending durable envoy-intake-ci-pending until ctx ends: one copy at a time, in the
-// order the stream stored them, each published and acknowledged under work before the next is
-// taken (take), so a copy taken before ctx ended is processed to its end unless work ends too. A
-// pull that finds the durable gone marks it absent, so no more copies are made, and binds it again
-// after a backoff.
+// Run pulls the pending durable envoy-intake-ci-pending until ctx ends, in byte-budgeted batches
+// in stored order. Each copy is published and acknowledged under work before the next is taken
+// (take), so copies taken before ctx ended finish unless work ends too. A pull that finds the
+// durable gone marks it absent, so no more copies are made, and binds it again after a backoff.
 func (l *Lane) Run(ctx, work context.Context) {
 	for failures := 1; ctx.Err() == nil; failures++ {
 		err := l.pull(ctx, work)
@@ -51,8 +52,8 @@ func (l *Lane) absent() {
 	}
 }
 
-// pull binds the pending durable and takes its copies until ctx ends or a pull fails, each copy
-// it took under work.
+// pull binds the pending durable and takes its copies until ctx ends or a pull fails. It finishes
+// every batch already in hand under work and joins its progress acknowledgements before returning.
 func (l *Lane) pull(ctx, work context.Context) error {
 	js := l.config.Bus.JS()
 	info, err := js.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable, nats.Context(ctx))
@@ -70,13 +71,17 @@ func (l *Lane) pull(ctx, work context.Context) error {
 		ackWait = stores.AckWait
 	}
 	for {
+		l.mu.Lock()
+		batch := DrainBatch
+		if l.state == failed {
+			batch = 1
+		}
+		l.mu.Unlock()
 		waiting, cancel := context.WithTimeout(ctx, pullWait)
-		msgs, err := sub.Fetch(1, nats.Context(waiting))
+		msgs, err := sub.Fetch(batch, nats.Context(waiting), nats.PullMaxBytes(DrainBytes))
 		cancel()
-		for _, msg := range msgs {
-			if err := l.take(work, msg, ackWait); err != nil {
-				return err
-			}
+		if err := l.takeBatch(work, msgs, ackWait); err != nil {
+			return err
 		}
 		switch {
 		case ctx.Err() != nil:
@@ -90,6 +95,25 @@ func (l *Lane) pull(ctx, work context.Context) error {
 			return fmt.Errorf("pull from the durable %s: %w", bus.IntakeCIPendingDurable, err)
 		}
 	}
+}
+
+// takeBatch protects queued copies as well as the copy being taken. take retries a failed
+// publication in place at the probe's pace, so later copies remain protected behind it and never
+// publish first. An error leaves the unacknowledged suffix to the durable. Progress is sent in
+// stored order, so the suffix's acknowledgement waits also expire in that order after release.
+func (l *Lane) takeBatch(ctx context.Context, msgs []*nats.Msg, ackWait time.Duration) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	progress := startProgress(msgs, ackWait)
+	defer progress.stop()
+	for _, msg := range msgs {
+		if err := l.take(ctx, msg); err != nil {
+			return err
+		}
+		progress.complete()
+	}
+	return nil
 }
 
 // drained is the pull's turn when it found no copy to take: where the durable holds none, the
@@ -132,9 +156,7 @@ func (l *Lane) expireFailure() {
 // try waits for the probe's pace (awaitProbe); a try that fails is made again at the next. It
 // returns an error once ctx has ended or the acknowledgement failed, leaving the copy to the
 // durable.
-func (l *Lane) take(ctx context.Context, msg *nats.Msg, ackWait time.Duration) error {
-	stop := keepInProgress(msg, ackWait)
-	defer stop()
+func (l *Lane) take(ctx context.Context, msg *nats.Msg) error {
 	var (
 		d    delivery.Delivery
 		body string
@@ -238,22 +260,75 @@ func (l *Lane) acknowledge(ctx context.Context, msg *nats.Msg, d delivery.Delive
 	return nil
 }
 
-// keepInProgress sends msg's progress acknowledgement each third of ackWait until stop is called,
-// so a copy the probe holds is not given again. It runs on the wall clock, since the
-// acknowledgement wait it holds off is the server's.
-func keepInProgress(msg *nats.Msg, ackWait time.Duration) (stop func()) {
-	ticker := time.NewTicker(ackWait / 3)
-	done := make(chan struct{})
+// headOnlyProgress restricts batch heartbeats to the copy currently in take when set by a test
+// for the negative control. Outside tests it stays false and every unfinished copy in the batch
+// is kept in progress.
+var headOnlyProgress atomic.Bool
+
+// SetHeadOnlyProgressForTest restricts progress acknowledgements to the head copy of each batch
+// until the returned restore function runs. It is for tests alone.
+func SetHeadOnlyProgressForTest(on bool) (restore func()) {
+	previous := headOnlyProgress.Swap(on)
+	return func() { headOnlyProgress.Store(previous) }
+}
+
+// batchProgress keeps every unfinished copy of a fetched batch in progress on the wall clock,
+// since the acknowledgement wait it holds off is the server's. One goroutine serves the whole
+// batch and stop joins it before returning, so no progress acknowledgement can outlive pull.
+type batchProgress struct {
+	mu     sync.Mutex
+	msgs   []*nats.Msg
+	next   int
+	done   chan struct{}
+	joined chan struct{}
+}
+
+func startProgress(msgs []*nats.Msg, ackWait time.Duration) *batchProgress {
+	p := &batchProgress{
+		msgs:   msgs,
+		done:   make(chan struct{}),
+		joined: make(chan struct{}),
+	}
+	interval := max(ackWait/3, time.Millisecond)
+	ticker := time.NewTicker(interval)
 	go func() {
+		defer close(p.joined)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				_ = msg.InProgress()
-			case <-done:
+				p.beat()
+			case <-p.done:
 				return
 			}
 		}
 	}()
-	return func() { close(done) }
+	return p
+}
+
+func (p *batchProgress) beat() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.next >= len(p.msgs) {
+		return
+	}
+	if headOnlyProgress.Load() {
+		_ = p.msgs[p.next].InProgress()
+		return
+	}
+	for _, msg := range p.msgs[p.next:] {
+		_ = msg.InProgress()
+	}
+}
+
+func (p *batchProgress) complete() {
+	p.mu.Lock()
+	p.msgs[p.next] = nil
+	p.next++
+	p.mu.Unlock()
+}
+
+func (p *batchProgress) stop() {
+	close(p.done)
+	<-p.joined
 }
