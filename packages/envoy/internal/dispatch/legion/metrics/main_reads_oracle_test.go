@@ -365,8 +365,11 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	database := openBeforeIssueSessions(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 
-	// Seed pre-trigger history before issue_sessions and its triggers exist.
-	fixture := legiontest.SeedOneTree(t, database.Pool, now)
+	// Seed pre-trigger history before issue_sessions and its triggers exist. The schema stops
+	// before 20261212100000_stores_moved, whose plan and step types the workflow store's writers
+	// need since the store move, so the history goes in without the plans and the run SeedOneTree
+	// writes through them; none of the four reads reads a plan or a run.
+	fixture := legiontest.SeedOneTreeBeforeTheStoresMove(t, database.Pool, now)
 
 	// Find issues the daemon reports nothing of (the board's PhaseWorkOf walk climbs onto these).
 	current, err := legion.ReadCurrent(ctx, database.Pool, fixture.Project)

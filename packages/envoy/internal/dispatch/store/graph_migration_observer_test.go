@@ -635,14 +635,17 @@ func TestTheMigrationObserverRefusesAJointFilenameSpoof(t *testing.T) {
 	set := graphMigrationSet(t, "testdata/graph_migration", file)
 	path := "migrations/" + file
 	set[path].Data = []byte(strings.ReplaceAll(string(set[path].Data), file, "another.up.sql"))
+	before := readGraphProtocolRecord(t, ctx, db)
 	_, err := runObservedGraphMigrations(ctx, db, set)
 	if err == nil || !strings.Contains(err.Error(), "runner-supplied filename") {
 		t.Fatalf("joint marker/service spoof returned %v, want independent filename refusal", err)
 	}
-	var identities, nodes, heads int
+	after := readGraphProtocolRecord(t, ctx, db)
+	var nodes int
 	var recorded bool
-	if err := db.Pool.QueryRow(ctx, `select (select count(*) from graph_transactions), (select count(*) from graph_nodes where id in ('graph-probe-type', 'graph-probe-value')), (select count(*) from graph_node_heads), exists (select from schema_migrations where name = $1)`, file).Scan(&identities, &nodes, &heads, &recorded); err != nil || identities+nodes+heads != 0 || recorded {
-		t.Fatalf("spoof left identities=%d nodes=%d heads=%d recorded=%v: %v", identities, nodes, heads, recorded, err)
+	if err := db.Pool.QueryRow(ctx, `select (select count(*) from graph_nodes where id in ('graph-probe-type', 'graph-probe-value')), exists (select from schema_migrations where name = $1)`, file).Scan(&nodes, &recorded); err != nil || after != before || nodes != 0 || recorded {
+		t.Fatalf("spoof left identities=%d nodes=%d heads=%d beside the %d identities and %d heads the migrated database held, digests %q then %q, recorded=%v: %v",
+			after.identities-before.identities, nodes, after.heads-before.heads, before.identities, before.heads, before.digest, after.digest, recorded, err)
 	}
 }
 

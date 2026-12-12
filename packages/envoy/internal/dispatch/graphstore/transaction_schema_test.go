@@ -172,6 +172,9 @@ func TestTheProtocolDerivesADocumentBeforeTakingAnyLock(t *testing.T) {
 		for _, documents := range [][]string{{}, {"wrong"}, {"d#x"}} {
 			t.Run(fmt.Sprintf("%s/%v", kind, documents), func(t *testing.T) {
 				db := storetest.Open(t)
+				// The migrated database holds the record of its own graph-writing migrations
+				// (20261212100000_stores_moved's identity and heads among them).
+				before := protocolRecordOf(t, db)
 				tx := schemaTx(t, db)
 				id := "d"
 				if kind == "block" {
@@ -184,13 +187,38 @@ func TestTheProtocolDerivesADocumentBeforeTakingAnyLock(t *testing.T) {
 				_, err := schemaOpen(tx, documents, modes, []string{kind}, []string{id})
 				requireSchemaCode(t, err, "GX006")
 				_ = tx.Rollback(context.Background())
-				var heads, gates int
-				if err := db.Pool.QueryRow(context.Background(), `select (select count(*) from graph_node_heads), (select count(*) from graph_document_gates)`).Scan(&heads, &gates); err != nil || heads != 0 || gates != 0 {
-					t.Fatalf("refusal left heads=%d gates=%d: %v", heads, gates, err)
+				if after := protocolRecordOf(t, db); after != before {
+					t.Fatalf("refusal left heads=%d gates=%d identities=%d beside the %+v the migrated database held, then %+v", after.heads-before.heads, after.gates-before.gates, after.identities-before.identities, before, after)
 				}
 			})
 		}
 	}
+}
+
+// protocolRecord counts and digests the rows of graph_transactions, graph_document_gates,
+// graph_node_heads and graph_commit_positions of a database. A migrated database already holds what
+// its own graph-writing migrations left - the identity and the node heads of
+// 20261212100000_stores_moved among them - so a refusal is held to leaving these rows as they were
+// before it: as many, and each unchanged.
+type protocolRecord struct {
+	identities, gates, heads, positions int
+	digest                              string
+}
+
+func protocolRecordOf(t *testing.T, db *store.Store) protocolRecord {
+	t.Helper()
+	var record protocolRecord
+	if err := db.Pool.QueryRow(context.Background(), `
+		select (select count(*) from graph_transactions), (select count(*) from graph_document_gates),
+		       (select count(*) from graph_node_heads), (select count(*) from graph_commit_positions),
+		       coalesce((select md5(string_agg(t::text, ',' order by t.id)) from graph_transactions t), '') || ' ' ||
+		       coalesce((select md5(string_agg(g::text, ',' order by g.document_id)) from graph_document_gates g), '') || ' ' ||
+		       coalesce((select md5(string_agg(h::text, ',' order by h.kind, h.id)) from graph_node_heads h), '') || ' ' ||
+		       coalesce((select md5(string_agg(p::text, ',' order by p.commit_position)) from graph_commit_positions p), '')`,
+	).Scan(&record.identities, &record.gates, &record.heads, &record.positions, &record.digest); err != nil {
+		t.Fatalf("read the graph protocol's record: %v", err)
+	}
+	return record
 }
 
 func TestTheProtocolRefusesASavepointAndRepeatableRead(t *testing.T) {
@@ -223,6 +251,9 @@ func TestTheInertCloseRefusesEveryEarlyFiring(t *testing.T) {
 			t.Run(constraint+"/"+when, func(t *testing.T) {
 				db := storetest.Open(t)
 				ctx := context.Background()
+				// The migrated database holds the record of its own graph-writing migrations
+				// (20261212100000_stores_moved's identity and heads among them).
+				before := protocolRecordOf(t, db)
 				tx := schemaTx(t, db)
 				fire := "set constraints " + constraint + " immediate"
 				if when == "before open" {
@@ -250,9 +281,8 @@ func TestTheInertCloseRefusesEveryEarlyFiring(t *testing.T) {
 					t.Fatal(err)
 				}
 				_ = tx.Rollback(ctx)
-				var n int
-				if err := db.Pool.QueryRow(ctx, `select (select count(*) from graph_transactions) + (select count(*) from graph_node_heads) + (select count(*) from graph_commit_positions)`).Scan(&n); err != nil || n != 0 {
-					t.Fatalf("early close left %d rows: %v", n, err)
+				if after := protocolRecordOf(t, db); after != before {
+					t.Fatalf("early close left %+v where the migrated database held %+v", after, before)
 				}
 			})
 		}

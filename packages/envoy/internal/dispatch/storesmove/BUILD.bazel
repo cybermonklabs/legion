@@ -24,17 +24,23 @@ go_library(
 
 go_test(
     name = "storesmove_test",
-    srcs = ["storesmove_test.go"],
+    srcs = [
+        "moved_writers_test.go",
+        "storesmove_test.go",
+    ],
     embed = [":storesmove"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/storesmove/storesmovetest",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

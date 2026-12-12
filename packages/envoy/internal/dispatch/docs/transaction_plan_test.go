@@ -36,6 +36,7 @@ func ledgerIdentityProof(t *testing.T, independent bool) error {
 	t.Helper()
 	ctx := context.Background()
 	db := storetest.Open(t)
+	held := graphIdentitiesOf(t, db)
 	var beforeCommit string
 	ctx = store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -92,21 +93,58 @@ func ledgerIdentityProof(t *testing.T, independent bool) error {
 	if first == "" || first != second || first != beforeCommit {
 		return fmt.Errorf("ledger batches used %q, %q and %q; want one nonempty identity", first, second, beforeCommit)
 	}
-	var identities, positions, protocol int
+	var positions, protocol int
 	var discovery, serviceName string
-	if err := db.Pool.QueryRow(ctx, `select (select count(*) from graph_transactions), (select count(*) from graph_commit_positions), protocol, discovery, service from graph_transactions where id = $1::uuid`, first).Scan(&identities, &positions, &protocol, &discovery, &serviceName); err != nil {
+	if err := db.Pool.QueryRow(ctx, `select (select count(*) from graph_commit_positions), protocol, discovery, service from graph_transactions where id = $1::uuid`, first).Scan(&positions, &protocol, &discovery, &serviceName); err != nil {
 		t.Fatal(err)
 	}
-	if identities != 1 || positions != 0 || protocol != 0 || discovery != "scan" || serviceName != "ledger-plan-test" {
-		return fmt.Errorf("identity metadata: rows=%d positions=%d protocol=%d discovery=%q service=%q", identities, positions, protocol, discovery, serviceName)
+	added, kept := held.since(t, db)
+	if added != 1 || !kept || positions != 0 || protocol != 0 || discovery != "scan" || serviceName != "ledger-plan-test" {
+		return fmt.Errorf("identity metadata: rows=%d beside the %d the migrated database held (kept unchanged: %v) positions=%d protocol=%d discovery=%q service=%q", added, len(held.ids), kept, positions, protocol, discovery, serviceName)
 	}
 	return nil
+}
+
+// graphIdentities is the ids of the graph identities a database holds and the md5 of their rows. A
+// migrated database already holds the identities of its own graph-writing migrations
+// (20261212100000_stores_moved's among them), so a test counts the identities a write adds beside
+// them, and holds those it found to rows unchanged.
+type graphIdentities struct {
+	ids    []string
+	digest string
+}
+
+func graphIdentitiesOf(t *testing.T, db *store.Store) graphIdentities {
+	t.Helper()
+	var held graphIdentities
+	if err := db.Pool.QueryRow(context.Background(), `
+		select coalesce(array_agg(t.id::text order by t.id), '{}'::text[]), coalesce(md5(string_agg(t::text, ',' order by t.id)), '')
+		from graph_transactions t`).Scan(&held.ids, &held.digest); err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+// since reads how many identities db holds that held did not, and whether the rows held named are
+// all there and unchanged.
+func (held graphIdentities) since(t *testing.T, db *store.Store) (added int, kept bool) {
+	t.Helper()
+	if err := db.Pool.QueryRow(context.Background(), `
+		select count(*) filter (where not (t.id::text = any(coalesce($1::text[], '{}')))),
+		       coalesce(md5(string_agg(t::text, ',' order by t.id) filter (where t.id::text = any(coalesce($1::text[], '{}')))), '') = $2::text
+		from graph_transactions t`, held.ids, held.digest).Scan(&added, &kept); err != nil {
+		t.Fatal(err)
+	}
+	return added, kept
 }
 
 func TestALedgerRefusesAnInvalidNonzeroGraphWriter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := storetest.Open(t)
+	// The migrated database holds the identities of its own graph-writing migrations
+	// (20261212100000_stores_moved's among them), so the write is held to adding none.
+	held := graphIdentitiesOf(t, db)
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -126,9 +164,8 @@ func TestALedgerRefusesAnInvalidNonzeroGraphWriter(t *testing.T) {
 	if err := ledger.Commit(ctx); !errors.Is(err, store.ErrGraphWriterMissing) {
 		t.Fatalf("invalid writer = %v; want ErrGraphWriterMissing rather than a docs fallback", err)
 	}
-	var identities int
-	if err := db.Pool.QueryRow(ctx, `select count(*) from graph_transactions`).Scan(&identities); err != nil || identities != 0 {
-		t.Fatalf("invalid writer stored %d identities, %v; want none", identities, err)
+	if added, kept := held.since(t, db); added != 0 || !kept {
+		t.Fatalf("invalid writer stored %d identities beside the %d the migrated database held (kept unchanged: %v); want none", added, len(held.ids), kept)
 	}
 }
 

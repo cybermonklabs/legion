@@ -207,6 +207,7 @@ func TestAMigrationWriterMustNameItsOwnFile(t *testing.T) {
 	db := openTestStore(t)
 	for _, setting := range []string{"", "another.up.sql"} {
 		t.Run("setting="+setting, func(t *testing.T) {
+			before := readGraphProtocolRecord(t, ctx, db)
 			tx, err := db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -223,9 +224,9 @@ func TestAMigrationWriterMustNameItsOwnFile(t *testing.T) {
 				t.Fatalf("reserved migration kind refusal=%v; want GX005", err)
 			}
 			_ = tx.Rollback(ctx)
-			var n int
-			if err := db.Pool.QueryRow(ctx, `select count(*) from graph_transactions`).Scan(&n); err != nil || n != 0 {
-				t.Fatalf("refused migration left %d identities: %v", n, err)
+			if after := readGraphProtocolRecord(t, ctx, db); after != before {
+				t.Fatalf("refused migration left %d identities beside the %d the migrated database held, digests %q then %q",
+					after.identities-before.identities, before.identities, before.digest, after.digest)
 			}
 		})
 	}

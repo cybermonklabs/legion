@@ -18,6 +18,9 @@ func TestANonEnabledTransactionKeepsItsSavepointWrites(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			ctx := context.Background()
 			db := storetest.Open(t)
+			// The migrated database holds the identities of its own graph-writing migrations
+			// (20261212100000_stores_moved's among them), so the transaction is held to adding none.
+			identities := planTableRecord(t, db, "graph_transactions")
 			top, err := db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -53,9 +56,11 @@ func TestANonEnabledTransactionKeepsItsSavepointWrites(t *testing.T) {
 			if outcome == "commit" {
 				want = 1
 			}
-			var identities int
-			if err := db.Pool.QueryRow(ctx, `select (select count(*) from graph_nodes where kind='person' and id='legacy-savepoint'), (select count(*) from graph_transactions)`).Scan(&nodes, &identities); err != nil || nodes != want || identities != 0 {
-				t.Fatalf("after %s: nodes=%d identities=%d error=%v; want %d and no graph identity", outcome, nodes, identities, err, want)
+			if err := db.Pool.QueryRow(ctx, `select count(*) from graph_nodes where kind='person' and id='legacy-savepoint'`).Scan(&nodes); err != nil || nodes != want {
+				t.Fatalf("after %s: nodes=%d error=%v; want %d", outcome, nodes, err, want)
+			}
+			if after := planTableRecord(t, db, "graph_transactions"); after != identities {
+				t.Fatalf("after %s: graph_transactions at %s, where the migrated database held %s; want no graph identity", outcome, after, identities)
 			}
 		})
 	}

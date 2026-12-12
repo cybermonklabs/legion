@@ -251,6 +251,9 @@ func TestAGraphOpenRefusesAForeignOrSavepointTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := storetest.Open(t)
+	// The migrated database holds the identities of its own graph-writing migrations
+	// (20261212100000_stores_moved's among them), so the refusals are held to adding none.
+	before := planTableRecord(t, db, "graph_transactions")
 	conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -276,9 +279,8 @@ func TestAGraphOpenRefusesAForeignOrSavepointTransaction(t *testing.T) {
 	if err := store.EnableGraphTransaction(nested, store.ServiceGraphWriter("nested")); !errors.Is(err, store.ErrGraphWriteInSavepoint) {
 		t.Fatalf("savepoint open = %v; want ErrGraphWriteInSavepoint", err)
 	}
-	var count int
-	if err := db.Pool.QueryRow(ctx, `select count(*) from graph_transactions`).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("refused opens left %d identities: %v", count, err)
+	if after := planTableRecord(t, db, "graph_transactions"); after != before {
+		t.Fatalf("refused opens left graph_transactions at %s; the migrated database held %s", after, before)
 	}
 }
 
@@ -376,6 +378,19 @@ func planTableCounts(t *testing.T, db *store.Store) map[string]int64 {
 	return counts
 }
 
+// planTableRecord reads a table's row count and the md5 of its rows. A migrated database already
+// holds the record its own graph-writing migrations left - the identity and the node heads of
+// 20261212100000_stores_moved among them - so a refusal is held to the rows it found, as many and
+// each unchanged, rather than to none.
+func planTableRecord(t *testing.T, db *store.Store, table string) string {
+	t.Helper()
+	var record string
+	if err := db.Pool.QueryRow(context.Background(), "select count(*) || ' rows, md5 ' || coalesce(md5(string_agg(r::text, ',' order by r::text)), '') from "+table+" r").Scan(&record); err != nil {
+		t.Fatalf("read %s: %v", table, err)
+	}
+	return record
+}
+
 func TestAnOpenRefusesADocumentNodeWithoutItsDocument(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"artifact", "block"} {
@@ -383,6 +398,13 @@ func TestAnOpenRefusesADocumentNodeWithoutItsDocument(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%v", kind, documents), func(t *testing.T) {
 				ctx := context.Background()
 				db := storetest.Open(t)
+				// The migrated database holds the record of its own graph-writing migrations
+				// (20261212100000_stores_moved's identity and heads among them).
+				locks := []string{"graph_document_gates", "graph_node_heads", "graph_transactions"}
+				before := make(map[string]string, len(locks))
+				for _, table := range locks {
+					before[table] = planTableRecord(t, db, table)
+				}
 				tx := planTx(t, db)
 				id := "d"
 				if kind == "block" {
@@ -396,9 +418,10 @@ func TestAnOpenRefusesADocumentNodeWithoutItsDocument(t *testing.T) {
 				err := tx.QueryRow(ctx, `select public.graph_tx_open('{"kind":"service","service":"missing-document-test"}', $1::text[], $2::text[], $3::text[], $4::text[])::text`, documents, modes, []string{kind}, []string{id}).Scan(&identity)
 				requirePlanCode(t, err, "GX006")
 				_ = tx.Rollback(ctx)
-				var locks int
-				if err := db.Pool.QueryRow(ctx, `select (select count(*) from graph_document_gates) + (select count(*) from graph_node_heads) + (select count(*) from graph_transactions)`).Scan(&locks); err != nil || locks != 0 {
-					t.Fatalf("refused open left %d gates, heads or identities: %v", locks, err)
+				for _, table := range locks {
+					if after := planTableRecord(t, db, table); after != before[table] {
+						t.Fatalf("refused open left %s at %s; the migrated database held %s", table, after, before[table])
+					}
 				}
 			})
 		}

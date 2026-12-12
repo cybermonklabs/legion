@@ -201,6 +201,10 @@ type Spec struct {
 	// pull requests are written whole, and the Fixture's fields that come from the observations
 	// are read off the ones written (readObservations).
 	Coalesce int
+	// withoutWorkflow leaves out the plans and the run PlannedTree and CheckedTree write through
+	// the workflow store's writers, for a database those writers cannot write
+	// (SeedOneTreeBeforeTheStoresMove).
+	withoutWorkflow bool
 }
 
 // spacing is how long before the tree after it each tree opens.
@@ -356,10 +360,11 @@ const (
 )
 
 // SeedOneTree writes the history the checks of main's pass and main's four reads of events run
-// over (legionfacts' TestAPassWritesMainsFactsAndFilings, legion/metrics'
-// TestEachFactsReadAnswersMainsRows): Seed's nine trees with every shape a Spec turns on, joined
-// into one tree of at least 54 issues, so that a pass after an event on any issue of it computes
-// every issue of it, and each read that pass sends answers all of them at once.
+// over (legionfacts' TestAPassWritesMainsFactsAndFilings, and, without its plans and its run,
+// legion/metrics' TestEachFactsReadAnswersMainsRows through SeedOneTreeBeforeTheStoresMove):
+// Seed's nine trees with every shape a Spec turns on, joined into one tree of at least 54 issues,
+// so that a pass after an event on any issue of it computes every issue of it, and each read that
+// pass sends answers all of them at once.
 //
 // The nine trees are Spec.Trees' seven, the oldest three of which the sampler never saw
 // (Spec.Unobserved), then Spec.PlannedTree's and Spec.CheckedTree's, which it never saw either,
@@ -378,10 +383,29 @@ const (
 // first is the one tree's root, and every later one now hangs under it.
 func SeedOneTree(t testing.TB, pool *store.Pool, now time.Time) Fixture {
 	t.Helper()
+	return seedOneTree(t, pool, now, false)
+}
+
+// SeedOneTreeBeforeTheStoresMove writes SeedOneTree's history less the plans and the run its
+// planned and checked trees write through workflowstore.PutPlan and PutStep, into a database whose
+// migrations stop before 20261212100000_stores_moved. Since the move of dispatch://INFRA-1098's R32
+// those writers write the graph store, under the plan and step types that migration creates and the
+// graph transaction protocol before it, so they write nothing into such a database; the release
+// before kept its plans and runs in workflow_nodes and workflow_tuples, which the boot's move
+// carries. Every issue, event, handoff, observation, pull request and tree link is SeedOneTree's,
+// so a check that reads the events and issue_sessions alone reads the same history.
+func SeedOneTreeBeforeTheStoresMove(t testing.TB, pool *store.Pool, now time.Time) Fixture {
+	t.Helper()
+	return seedOneTree(t, pool, now, true)
+}
+
+// seedOneTree is SeedOneTree, less its plans and its run where withoutWorkflow.
+func seedOneTree(t testing.TB, pool *store.Pool, now time.Time, withoutWorkflow bool) Fixture {
+	t.Helper()
 	fixture := Seed(t, pool, Spec{
 		Now: now, Trees: oneTreeTrees, Unobserved: oneTreeUnobserved,
 		Queued: true, InBacklogOrIcebox: true, Merged: true, Filings: true, AwaitingChildren: true,
-		DeploymentStep: true, PlannedTree: true, CheckedTree: true,
+		DeploymentStep: true, PlannedTree: true, CheckedTree: true, withoutWorkflow: withoutWorkflow,
 	})
 	if err := joinTrees(t.Context(), pool, fixture); err != nil {
 		t.Fatalf("join the trees of %s into one: %v", fixture.Project, err)
@@ -1428,7 +1452,7 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	// the project's daemon session at the moment its run's work started, and then each run of
 	// Spec.CheckedTree's checker as the daemon writes it: its start at the moment it started, and
 	// its end, failed and returned to the implementer's step, at the moment it ended.
-	if len(s.rows.planIssues) > 0 {
+	if len(s.rows.planIssues) > 0 && !s.spec.withoutWorkflow {
 		daemon := model.Actor{Kind: "session", ID: ciphertoken.LegionDaemonSessionPrefix + s.spec.Project}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			for index, issue := range s.rows.planIssues {

@@ -38,6 +38,7 @@ package legionfacts
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -283,6 +284,11 @@ func (c *consumer) computedAt(t *testing.T) time.Time {
 // tablesAfter reads every row of issue_facts and of issue_filings after the pass named pass, each
 // with every column as jsonb renders it, in key order under the C collation, in a transaction
 // whose time zone is UTC, so a row reads the same whatever the server's collation and zone.
+//
+// It reads each issue_facts row's plan_tuples and run_tuples as main counts them (movedBaseTuples):
+// less the visibility and the state tuple of each plan node and run of the row's issue, which the
+// move of dispatch://INFRA-1098's R32 gives them and main's store never held. A database whose
+// graph store holds no plan node and no run, as main's does, reads every row as it stands.
 func (c *consumer) tablesAfter(t *testing.T, pass string) passTables {
 	t.Helper()
 	ctx := t.Context()
@@ -311,8 +317,14 @@ func (c *consumer) tablesAfter(t *testing.T, pass string) passTables {
 		if _, err := tx.Exec(ctx, `set local time zone 'UTC'`); err != nil {
 			return err
 		}
+		if err := requireMovedBaseTuples(ctx, tx); err != nil {
+			return err
+		}
 		var err error
-		if tables.Facts, err = read(tx, `select to_jsonb(f)::text from issue_facts f order by f.project_key collate "C", f.issue_key collate "C"`); err != nil {
+		if tables.Facts, err = read(tx, `select (to_jsonb(f) || jsonb_build_object(
+				'plan_tuples', f.plan_tuples - `+movedBaseTuples("plan", "f.issue_key")+`,
+				'run_tuples', f.run_tuples - `+movedBaseTuples("step", "f.issue_key")+`))::text
+			from issue_facts f order by f.project_key collate "C", f.issue_key collate "C"`); err != nil {
 			return fmt.Errorf("read issue_facts: %w", err)
 		}
 		if tables.Filings, err = read(tx, `select to_jsonb(f)::text from issue_filings f order by f.issue_key collate "C"`); err != nil {
@@ -323,6 +335,57 @@ func (c *consumer) tablesAfter(t *testing.T, pass string) passTables {
 		t.Fatalf("read the rows after the %s pass: %v", pass, err)
 	}
 	return tables
+}
+
+// movedBaseTuples is the SQL term that counts what the move of dispatch://INFRA-1098's R32 adds to
+// the tuples of the nodes of kind nodeKind ("plan" or "step") of the issue whose key the SQL
+// expression issue gives, over main's count of them (workflowstore.PlanTuplesOf, RunTuplesOf): two
+// for each asserted part_of of such a node into the issue, the unit those counts read by. The move
+// keeps a plan and a run as nodes of the graph store, each holding its visibility and its state as
+// tuples: graphstore states both of every node it writes (graphstore.QueueWrite), once, when
+// workflowstore.putNode makes the node, and the boot's copy states both of each run and plan it
+// moves (storesmove/copy.go's readNodes). Main's workflow store kept both as columns of the node's
+// row and no tuple, so main's plan_tuples and run_tuples hold none of them. requireMovedBaseTuples
+// holds each node to exactly those two.
+func movedBaseTuples(nodeKind, issue string) string {
+	return `2 * (select count(*) from graph_tuples part
+		where part.to_kind = 'issue' and part.to_id = ` + issue + ` and part.kind = 'part_of'
+			and part.from_kind = '` + nodeKind + `' and part.asserted)`
+}
+
+// requireMovedBaseTuples fails unless each plan node and run that an asserted part_of ties to an
+// issue holds exactly one visibility tuple and one state tuple, so the two that movedBaseTuples
+// takes off a row's counts for each node are those and nothing a pass could have missed reading.
+func requireMovedBaseTuples(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `
+		select part.from_kind || ' ' || part.from_id,
+			(select count(*) from graph_tuples b where b.from_kind = part.from_kind and b.from_id = part.from_id and b.kind = 'visibility'),
+			(select count(*) from graph_tuples b where b.from_kind = part.from_kind and b.from_id = part.from_id and b.kind = 'state')
+		from graph_tuples part
+		where part.to_kind = 'issue' and part.kind = 'part_of' and part.from_kind in ('plan', 'step') and part.asserted
+		order by 1`)
+	if err != nil {
+		return fmt.Errorf("read the base attributes of the plan nodes and runs: %w", err)
+	}
+	defer rows.Close()
+	var wrong []string
+	for rows.Next() {
+		var node string
+		var visibility, state int64
+		if err := rows.Scan(&node, &visibility, &state); err != nil {
+			return fmt.Errorf("read the base attributes of the plan nodes and runs: %w", err)
+		}
+		if visibility != 1 || state != 1 {
+			wrong = append(wrong, fmt.Sprintf("%s holds %d visibility and %d state tuples", node, visibility, state))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the base attributes of the plan nodes and runs: %w", err)
+	}
+	if len(wrong) > 0 {
+		return fmt.Errorf("each plan node and run must hold one visibility tuple and one state tuple, which main's counts lack: %s", strings.Join(wrong, "; "))
+	}
+	return nil
 }
 
 // onePasses runs the consumer's own pass twice on SeedOneTree's history with WriteOneTreeCases'

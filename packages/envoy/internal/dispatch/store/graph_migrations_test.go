@@ -255,6 +255,45 @@ func graphMigrationSet(t *testing.T, dir string, names ...string) fstest.MapFS {
 	return set
 }
 
+// graphProtocolRecord is what the graph transaction protocol keeps of every transaction that
+// opened, counted and digested: its identities (graph_transactions), its document gates and its
+// node heads. A migrated test database already holds the record its own graph-writing migrations
+// left - the identity of 20261212100000_stores_moved and the heads of its 37 nodes among them - so
+// a test of what one more migration leaves compares the record after it with the record before
+// it, and the digests hold it to rows unchanged as well as to their number.
+type graphProtocolRecord struct {
+	identities, gates, heads int
+	digest                   string
+}
+
+func readGraphProtocolRecord(t *testing.T, ctx context.Context, db *Store) graphProtocolRecord {
+	t.Helper()
+	return readGraphProtocolRecordBeside(t, ctx, db, "")
+}
+
+// readGraphProtocolRecordBeside reads the record without what the migration file applied wrote:
+// its identity, the heads its transaction locked and the gates of the documents it holds. A test of
+// a migration that applied compares this with the record before it, so the migration is held to
+// leaving every row it did not write as it was. An empty applied leaves out nothing.
+func readGraphProtocolRecordBeside(t *testing.T, ctx context.Context, db *Store, applied string, documents ...string) graphProtocolRecord {
+	t.Helper()
+	var record graphProtocolRecord
+	if err := db.Pool.QueryRow(ctx, `
+		with own as (select xid from graph_transactions where $1::text <> '' and service = 'migration:' || $1::text),
+		identities as (select t from graph_transactions t where not exists (select from own where own.xid = t.xid)),
+		gates as (select g from graph_document_gates g where not (g.document_id = any(coalesce($2::text[], '{}')))),
+		heads as (select h from graph_node_heads h where not exists (select from own where own.xid = h.locked_xid))
+		select (select count(*) from identities), (select count(*) from gates), (select count(*) from heads),
+		       coalesce((select md5(string_agg(t::text, ',' order by (t).id)) from identities), '') || ' ' ||
+		       coalesce((select md5(string_agg(g::text, ',' order by (g).document_id)) from gates), '') || ' ' ||
+		       coalesce((select md5(string_agg(h::text, ',' order by (h).kind, (h).id)) from heads), '')`,
+		applied, documents,
+	).Scan(&record.identities, &record.gates, &record.heads, &record.digest); err != nil {
+		t.Fatalf("read the graph protocol's record: %v", err)
+	}
+	return record
+}
+
 // The real runner (Store.MigrateSet) refuses a graph-writing migration that declares an artifact
 // or block node without its derived document, empty or wrong, and a block whose document is read
 // past its first '#': the open refuses it (GX006) before any gate or head, and nothing of it,
@@ -273,26 +312,38 @@ func TestTheRunnerRefusesAMigrationNodeWithoutItsDocument(t *testing.T) {
 		t.Run(fixture, func(t *testing.T) {
 			t.Parallel()
 			db := openTestStore(t)
+			before := readGraphProtocolRecord(t, ctx, db)
 			err := db.MigrateSet(ctx, graphMigrationSet(t, "testdata/graph_migration_census", fixture))
 			var pgErr *pgconn.PgError
 			if err == nil || (!errors.As(err, &pgErr) && !strings.Contains(err.Error(), "GX006")) || (pgErr != nil && pgErr.Code != "GX006") {
 				t.Fatalf("runner applied %s: %v; want the open's GX006 refusal", fixture, err)
 			}
-			var identities, gates, heads int
+			after := readGraphProtocolRecord(t, ctx, db)
 			var recorded bool
-			if err := db.Pool.QueryRow(ctx, `select (select count(*) from graph_transactions), (select count(*) from graph_document_gates), (select count(*) from graph_node_heads), exists (select from schema_migrations where name = $1)`, fixture).Scan(&identities, &gates, &heads, &recorded); err != nil || identities+gates+heads != 0 || recorded {
-				t.Fatalf("refused %s left identities=%d gates=%d heads=%d recorded=%v: %v", fixture, identities, gates, heads, recorded, err)
+			if err := db.Pool.QueryRow(ctx, `select exists (select from schema_migrations where name = $1)`, fixture).Scan(&recorded); err != nil || after != before || recorded {
+				t.Fatalf("refused %s left identities=%d gates=%d heads=%d beside the %d, %d and %d the migrated database held, digests %q then %q, recorded=%v: %v",
+					fixture, after.identities-before.identities, after.gates-before.gates, after.heads-before.heads,
+					before.identities, before.gates, before.heads, before.digest, after.digest, recorded, err)
 			}
 		})
 	}
 	db := openTestStore(t)
 	const admitted = "20261211191000_direct.up.sql"
+	before := readGraphProtocolRecord(t, ctx, db)
 	if err := db.MigrateSet(ctx, graphMigrationSet(t, "testdata/graph_migration_census", admitted)); err != nil {
 		t.Fatalf("runner refused %s: %v", admitted, err)
 	}
-	var discovery, gate, head string
-	if err := db.Pool.QueryRow(ctx, `select t.discovery, (select document_id from graph_document_gates), (select kind || '/' || id from graph_node_heads) from graph_transactions t where t.service = 'migration:' || $1`, admitted).Scan(&discovery, &gate, &head); err != nil || discovery != "noted" || gate != "d" || head != "block/d#x#y" {
-		t.Fatalf("applied %s: discovery=%s gate=%s head=%s: %v", admitted, discovery, gate, head, err)
+	// The migration adds one identity, the gate of its document d and the head of its one node, and
+	// leaves every row of the record it did not write as the migrated database held it.
+	after := readGraphProtocolRecord(t, ctx, db)
+	if beside := readGraphProtocolRecordBeside(t, ctx, db, admitted, "d"); beside != before ||
+		after.identities-before.identities != 1 || after.gates-before.gates != 1 || after.heads-before.heads != 1 {
+		t.Fatalf("applied %s: identities=%d gates=%d heads=%d beside the %+v the migrated database held, and left %+v of it",
+			admitted, after.identities-before.identities, after.gates-before.gates, after.heads-before.heads, before, beside)
+	}
+	var discovery, head string
+	if err := db.Pool.QueryRow(ctx, `select t.discovery, (select h.kind || '/' || h.id from graph_node_heads h where h.locked_xid = t.xid) from graph_transactions t where t.service = 'migration:' || $1`, admitted).Scan(&discovery, &head); err != nil || discovery != "noted" || head != "block/d#x#y" {
+		t.Fatalf("applied %s: discovery=%s head=%s: %v", admitted, discovery, head, err)
 	}
 }
 
@@ -437,13 +488,19 @@ func TestAGraphMigrationRunsThroughPlainPoolExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before := readGraphProtocolRecord(t, ctx, db)
 	if err := execGraphFixture(ctx, db.Pool, string(text)); err != nil {
 		t.Fatal(err)
 	}
 	var discovery string
 	var identities, notedTuples, positions, links int
-	if err := db.Pool.QueryRow(ctx, `select discovery, (select count(*) from graph_transactions), (select count(*) from graph_tuples where from_id in ('graph-probe','graph-probe#lazy')), (select count(*) from graph_commit_positions), (select count(*) from graph_tuple_transactions) from graph_transactions where service='migration:20261211190000_direct.up.sql'`).Scan(&discovery, &identities, &notedTuples, &positions, &links); err != nil || discovery != "noted" || identities != 1 || notedTuples != 2 || positions != 0 || links != 0 {
-		t.Fatalf("plain Exec: discovery=%s identities=%d tuples=%d positions=%d links=%d: %v", discovery, identities, notedTuples, positions, links, err)
+	if err := db.Pool.QueryRow(ctx, `select discovery, (select count(*) from graph_transactions), (select count(*) from graph_tuples where from_id in ('graph-probe','graph-probe#lazy')), (select count(*) from graph_commit_positions), (select count(*) from graph_tuple_transactions) from graph_transactions where service='migration:20261211190000_direct.up.sql'`).Scan(&discovery, &identities, &notedTuples, &positions, &links); err != nil || discovery != "noted" || identities-before.identities != 1 || notedTuples != 2 || positions != 0 || links != 0 {
+		t.Fatalf("plain Exec: discovery=%s identities=%d beside the %d the migrated database held, tuples=%d positions=%d links=%d: %v",
+			discovery, identities-before.identities, before.identities, notedTuples, positions, links, err)
+	}
+	// Every row of the record the fixture did not write is as the migrated database held it.
+	if beside := readGraphProtocolRecordBeside(t, ctx, db, "20261211190000_direct.up.sql", "graph-probe"); beside != before {
+		t.Fatalf("plain Exec changed the record the migrated database held: %+v, then %+v beside its own rows", before, beside)
 	}
 }
 
@@ -720,15 +777,17 @@ func TestTheRunnerRefusesAMissingOrMismatchedMigrationMarker(t *testing.T) {
 		t.Run(file, func(t *testing.T) {
 			t.Parallel()
 			db := openTestStore(t)
+			before := readGraphProtocolRecord(t, ctx, db)
 			err := db.MigrateSet(ctx, graphMigrationSet(t, "testdata/graph_migration_census", file))
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) || pgErr.Code != "GX005" {
 				t.Fatalf("runner marker refusal=%v; want GX005", err)
 			}
-			var identities int
+			after := readGraphProtocolRecord(t, ctx, db)
 			var recorded bool
-			if err := db.Pool.QueryRow(ctx, `select (select count(*) from graph_transactions), exists (select from schema_migrations where name = $1)`, file).Scan(&identities, &recorded); err != nil || identities != 0 || recorded {
-				t.Fatalf("refused marker left identities=%d recorded=%v: %v", identities, recorded, err)
+			if err := db.Pool.QueryRow(ctx, `select exists (select from schema_migrations where name = $1)`, file).Scan(&recorded); err != nil || after != before || recorded {
+				t.Fatalf("refused marker left identities=%d beside the %d the migrated database held, digests %q then %q, recorded=%v: %v",
+					after.identities-before.identities, before.identities, before.digest, after.digest, recorded, err)
 			}
 		})
 	}
