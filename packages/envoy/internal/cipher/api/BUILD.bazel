@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "detached.go",
         "edge.go",
+        "grantlog_limits.go",
+        "grantlog_minute.go",
         "handlers_enroll.go",
         "handlers_grantlog.go",
         "handlers_introspect.go",
@@ -96,6 +98,8 @@ go_test(
         "existence_test.go",
         "expired_requests_test.go",
         "github_app_field_test.go",
+        "grantlog_limits_test.go",
+        "grantlog_minute_test.go",
         "grantlog_pages_test.go",
         "grantlog_test.go",
         "grantlog_workpool_test.go",
@@ -141,6 +145,7 @@ go_test(
         "project_repositories_test.go",
         "r9_answer_test.go",
         "redact_record_test.go",
+        "refusal_audit_test.go",
         "refusal_record_test.go",
         "release_command_test.go",
         "renew_liveness_test.go",
@@ -177,7 +182,9 @@ go_test(
         "-test.skip",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/cipher/audit:testdata/refusal-source-inventory.json",
+    ],  # keep
     embed = [":api"],
     # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
@@ -232,6 +239,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/cipher",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",

@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 )
 
@@ -36,11 +38,16 @@ type GrantLogSecret struct {
 	Decision string `json:"decision" source:"broker"`
 }
 
-// GrantLogEvent is one row of the broker's audit table, joined to everything a quarterly access
-// review has to read beside it: who the session was, who the broker verified it to be, what it
-// asked for and who answered. The grant-log route's response is this shape — each event is this
-// struct as its JSON tags name it, so the route adds no second vocabulary — and
-// LogGrantEvent writes the same fields as one INFO line at the moment the broker decides.
+// GrantLogEvent is one row of the broker's audit table with the facts frozen for it, everything a
+// quarterly access review has to read beside the row: who the session was, who the broker
+// verified it to be, what it asked for and who answered, as they stood when the facts were
+// frozen. A row the broker appends freezes them in its own transaction (the row's facts column,
+// audit.Facts); a row an older broker wrote with none has them frozen once afterwards by the
+// expansion's backfill (BackfillAuditFacts), and FactsFrozenAt says when. No enrollment, request
+// or launcher credential is read as it is now, so a later change to those rows changes no event.
+// The grant-log route's response is this shape — each event is this struct as its JSON tags name
+// it, so the route adds no second vocabulary — and LogGrantEvent writes the same fields as one
+// INFO line at the moment the broker decides.
 //
 // A field the row does not have is empty or zero: a row with no enrollment carries no person and
 // no session, a row with no request carries no state, approver or secrets. Raw carries the row's
@@ -51,8 +58,7 @@ type GrantLogSecret struct {
 // four). The reason a session signed, the decision's detail, which the model judge may have
 // written, and Raw, which can hold a session's and a model's text, are answered and logged as a
 // record projection holds them (projected): redacted of every credential of a known shape, Raw by
-// its kind's shape (audit.ProjectDetail). The rows and the request they are read from are left
-// as they are.
+// its kind's shape (audit.ProjectDetail). The rows they are read from are left as they are.
 type GrantLogEvent struct {
 	// ID is the audit row's own id, which is also the paging cursor: GrantLogQuery.After.
 	ID int64 `json:"id,omitzero"`
@@ -71,16 +77,19 @@ type GrantLogEvent struct {
 	RequestID string `json:"request_id,omitzero" source:"broker"`
 	// GrantID is the grant the row names, empty for a row that names none.
 	GrantID string `json:"grant_id,omitzero" source:"broker"`
+	// SourceGeneration is the audit generation the row belongs to (audit.source_generation):
+	// ids repeat across generations, so the generation and the id together name the row.
+	SourceGeneration string `json:"source_generation,omitzero" source:"broker"`
 	// Session is the enrollment's own identity: its kind, its session id and its runtime id.
 	Session GrantLogSession `json:"session,omitzero"`
 	// Person is the operator the enrollment was made for (enrollments.operator): the person of a
 	// person's machine session, box or sign-in session, and the person of a pod whose login
 	// BROKER_POD_OPERATORS mapped to that person. It is empty for any other pod and for a machine's
-	// own session. It reads the enrollment's row and not the person the policy reads now, so it
-	// keeps naming that person after the setting drops the pod's account or maps it to another
-	// person.
+	// own session. It is frozen from the enrollment's row and not the person the policy reads
+	// now, so it keeps naming that person after the setting drops the pod's account or maps it to
+	// another person.
 	Person string `json:"person,omitzero" source:"operator"`
-	// Service is the service the broker VERIFIED for the request, read from the request's own
+	// Service is the service the broker VERIFIED for the request, frozen from the request's own
 	// request.created audit row: the service account the enrollment proved still named this
 	// service when the request was decided. It is what the policy decided under.
 	Service string `json:"service,omitzero" source:"broker"`
@@ -92,7 +101,8 @@ type GrantLogEvent struct {
 	// Secrets are the request's secrets and each one's decision, in name order; empty for a row
 	// that names no request.
 	Secrets []GrantLogSecret `json:"secrets,omitzero"`
-	// State is the request's state now: pending, granted, denied, cancelled or expired.
+	// State is the request's state when the row's facts were frozen: pending, granted, denied,
+	// cancelled or expired.
 	State string `json:"state,omitzero" source:"broker"`
 	// Approver is the login the request's record allows to decide it (requests.allowed_approver),
 	// or record.AnyoneApprover for a shared secret; empty when the policy decided the request
@@ -112,6 +122,10 @@ type GrantLogEvent struct {
 	// nothing. The model judge's refusal is its model's words, so it is answered and logged
 	// redacted (projected).
 	Detail string `json:"detail,omitzero" source:"model"`
+	// FactsFrozenAt is when the expansion's backfill froze the facts of a row an older broker
+	// wrote with none (audit_facts_backfill.frozen_at), and zero for a row that holds facts of its
+	// own, frozen in the transaction that appended it.
+	FactsFrozenAt time.Time `json:"facts_frozen_at,omitzero"`
 	// Raw is the audit row's own detail object, projected by its kind (audit.ProjectDetail), so a
 	// kind this type says nothing about is still readable and no text a session or a model wrote
 	// passes through unredacted, whenever its row was written.
@@ -137,6 +151,11 @@ type GrantLogQuery struct {
 // out.
 var ErrGrantLogLimit = errors.New("store: the grant log is read a page at a time: Limit must be positive")
 
+// ErrAuditFactsMissing refuses a grant-log page containing a row with SQL NULL facts and no
+// matching one-time backfill. ReadGrantLog names that row's generation and id, returns no events
+// and never reconstructs its facts from live rows.
+var ErrAuditFactsMissing = errors.New("store: an audit row has no frozen facts")
+
 // MaxGrantLogPage is the largest page the grant log is read in: the route holds every larger
 // limit at it (api's grantLogLimit is this constant), and ReadGrantLog sizes its slice for it
 // before it has read a row. The limit itself stays the caller's — it is what the SQL's `limit $4`
@@ -147,34 +166,57 @@ var ErrGrantLogLimit = errors.New("store: the grant log is read a page at a time
 // this one reads its rows through append, which is the cheaper of the two mistakes.
 const MaxGrantLogPage = 1000
 
-// readGrantLog is the one SQL read behind the grant log. It is ordered by id and filtered on at,
-// and it keeps that numeric cursor although the expansion indexes (at, id): this reader's page
-// and cursor are the route's contract. Ordered by id with `id > after` paging, Postgres reads
-// the primary-key index forward from the cursor and stops at the page's limit, so reading a
-// closed period costs one forward pass over the table in total
-// rather than one per page: only the first page walks the rows older than Since, and only the
-// last page walks past Until to the end. Audit ids come from a bigserial when a row is inserted,
-// so id order is the order the rows took their ids, which is neither the order their transactions
-// committed in nor, between transactions, the order of their at.
+// readGrantLog is the one SQL read behind the grant log, a legacy page: the period's rows past a
+// numeric id cursor, at most the limit of them, answered in id order. Its materialized page
+// subquery applies both bounds of the period and `id > after`, orders, and takes the limit, all
+// before the backfill join, so the join reads the page's own rows and no others.
 //
-// What it joins beside each row is the grant log's join (grantLogFactsColumns), the same SQL
-// AppendAudit freezes a new row's facts from. A row that names no enrollment (every
-// launcher_credential.* kind) keeps its own detail in raw and nothing else.
-const readGrantLog = `select a.id, a.at, a.kind, a.actor,
+// The page's order is that of the one btree_gist index audit_legacy_id_gist, on (at, id,
+// (id >> 32), (id & 4294967295::bigint)): the distance of the id's high 32 bits from the
+// cursor's, then the distance of its low 32 bits from zero. A GiST scan of that index answers it
+// with no sort, held by its index conditions to the period and to the ids past the cursor. For
+// every id past the cursor the high half is at least the cursor's, so the first distance grows
+// with the high half and, where it is equal, the low half decides: the order is the ids' own.
+// The plain `id <-> after` would ask the same of one key, but btree_gist computes a GiST distance
+// in float8, whose 53 bits cannot tell some ids above 2^53 apart: the scan ties them and may
+// answer the larger first, so a page could end on the larger id and the next page's cursor pass
+// over the smaller. Each half is below 2^32, so each of the two distances is exact. The page's
+// rows are then answered in id order whatever plan read them.
+//
+// Audit ids come from a bigserial when a row is inserted, so id order is the order the rows took
+// their ids, which is neither the order their transactions committed in nor, between
+// transactions, the order of their at.
+//
+// Each row supplies its own facts, including an explicit empty object or JSON null. Only SQL
+// NULL facts read the one-time backfill, joined by generation, id and at so the same read works
+// on the partitioned source. No live identity or state table participates in this read.
+const readGrantLog = `with page as materialized (
+		select id, at, kind, actor, enrollment_id, request_id, grant_id, source_generation, facts, detail
+		from audit
+		where at >= $1 and at < $2 and id > $3::bigint
+		order by (id >> 32) <-> ($3::bigint >> 32), (id & 4294967295::bigint) <-> 0::bigint
+		limit $4
+	)
+	select a.id, a.at, a.kind, a.actor,
 		coalesce(a.enrollment_id::text, ''), coalesce(a.request_id::text, ''), coalesce(a.grant_id::text, ''),
-		` + grantLogFactsColumns + `, a.detail
-	from audit a
-	` + grantLogFactsJoins + `
-	where a.at >= $1 and a.at < $2 and a.id > $3
-	order by a.id
-	limit $4`
+		a.source_generation::text, coalesce(a.facts, b.facts), b.frozen_at,
+		a.facts is null and b.audit_id is null, a.detail
+	from page a
+	left join lateral (
+		select b.facts, b.frozen_at, b.audit_id
+		from audit_facts_backfill b
+		where a.facts is null
+			and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at)
+		offset 0
+	) b on true
+	order by a.id`
 
-// ReadGrantLog answers the audit rows of q's period in id order, as the access review reads
-// them: every grant and every refusal the broker recorded, each naming its session, that
-// session's person, the service the broker verified for it, the secrets it asked for, the
-// decision and who decided. It is the one read behind the grant-log route; readGrantLog says why
-// it is ordered by id and filtered on at. Each event is answered as a record projection holds it
-// (projected): a row's detail that is no JSON fails the read, naming the row, rather than being
+// ReadGrantLog answers the audit rows of q's period in id order with their frozen facts, from
+// each row's own facts column or its one-time legacy backfill. It reads no live identity or state
+// table. A selected row with missing facts fails the whole page with ErrAuditFactsMissing, naming
+// only its generation and id. It is the one read behind the grant-log route; readGrantLog says
+// how it selects and orders a page, and why. Each event is answered as a record projection holds
+// it (projected): a row's detail that is no JSON fails the read, naming the row, rather than being
 // answered unredacted.
 //
 // A page holds at most q.Limit rows; the caller reads the next page with After set to the last
@@ -206,20 +248,32 @@ func ReadGrantLog(ctx context.Context, st *Store, q GrantLogQuery) ([]GrantLogEv
 	events := make([]GrantLogEvent, 0, min(q.Limit, MaxGrantLogPage))
 	for rows.Next() {
 		var ev GrantLogEvent
-		var secrets, raw []byte
-		// The row's own columns, then grantLogFactsColumns in their order, then its detail.
+		var facts, raw []byte
+		var frozenAt pgtype.Timestamptz
+		var missing bool
 		if err := rows.Scan(&ev.ID, &ev.At, &ev.Kind, &ev.Actor,
-			&ev.EnrollmentID, &ev.RequestID, &ev.GrantID,
-			&ev.Session.Kind, &ev.Session.SessionID, &ev.Session.RuntimeID,
-			&ev.Person, &ev.ClaimedService, &ev.Service,
-			&ev.State, &ev.Approver, &ev.DecidedBy, &ev.LifetimeSeconds, &ev.Reason, &ev.Detail,
-			&secrets, &raw); err != nil {
+			&ev.EnrollmentID, &ev.RequestID, &ev.GrantID, &ev.SourceGeneration,
+			&facts, &frozenAt, &missing, &raw); err != nil {
 			return nil, err
 		}
-		if len(secrets) > 0 {
-			if err := json.Unmarshal(secrets, &ev.Secrets); err != nil {
-				return nil, err
-			}
+		if missing {
+			return nil, fmt.Errorf("%w: %s/%d", ErrAuditFactsMissing, ev.SourceGeneration, ev.ID)
+		}
+		// The facts decode as audit.Facts, so a key that is no fact is ignored as before, but the
+		// secrets decode straight into the event's own type: the outer field hides the embedded one
+		// for the same key, and the slice is decoded once and never copied.
+		var f struct {
+			audit.Facts
+			Secrets []GrantLogSecret `json:"secrets,omitzero"`
+		}
+		if err := json.Unmarshal(facts, &f); err != nil {
+			return nil, err
+		}
+		ev.Session, ev.Person, ev.Service, ev.ClaimedService = GrantLogSession(f.Session), f.Person, f.Service, f.ClaimedService
+		ev.Secrets, ev.State, ev.Approver, ev.DecidedBy = f.Secrets, f.State, f.Approver, f.DecidedBy
+		ev.LifetimeSeconds, ev.Reason, ev.Detail = f.LifetimeSeconds, f.Reason, f.Detail
+		if frozenAt.Valid {
+			ev.FactsFrozenAt = frozenAt.Time
 		}
 		ev.Raw = json.RawMessage(raw)
 		events = append(events, ev)
@@ -276,7 +330,7 @@ const GrantLogMessage = "broker: grant log"
 // pipeline keeps.
 func LogGrantEvent(log *slog.Logger, ev GrantLogEvent) {
 	ev, _ = ev.projected()
-	attrs := make([]any, 0, 19)
+	attrs := make([]any, 0, 21)
 	add := func(key string, value any) { attrs = append(attrs, slog.Any(key, value)) }
 	text := func(key, value string) {
 		if value != "" {
@@ -294,6 +348,7 @@ func LogGrantEvent(log *slog.Logger, ev GrantLogEvent) {
 	text("enrollment_id", ev.EnrollmentID)
 	text("request_id", ev.RequestID)
 	text("grant_id", ev.GrantID)
+	text("source_generation", ev.SourceGeneration)
 	if ev.Session != (GrantLogSession{}) {
 		add("session", ev.Session)
 	}
@@ -311,6 +366,9 @@ func LogGrantEvent(log *slog.Logger, ev GrantLogEvent) {
 	}
 	text("reason", ev.Reason)
 	text("detail", ev.Detail)
+	if !ev.FactsFrozenAt.IsZero() {
+		add("facts_frozen_at", ev.FactsFrozenAt)
+	}
 	text("raw", string(ev.Raw))
 	log.Info(GrantLogMessage, attrs...)
 }

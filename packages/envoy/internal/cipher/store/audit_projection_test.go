@@ -126,15 +126,12 @@ type projectionHarness struct {
 func newProjectionHarness(t *testing.T) *projectionHarness {
 	t.Helper()
 	ctx := context.Background()
-	databaseURL := testDatabaseURL(t)
+	databaseURL := expandedDatabaseURL(t)
 	admin, err := Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(admin.Close)
-	if err := admin.MigrateAll(ctx); err != nil {
-		t.Fatalf("migrate every embedded migration: %v", err)
-	}
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
 		t.Fatal("the test database's URL does not parse")

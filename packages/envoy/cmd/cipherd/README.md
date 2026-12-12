@@ -158,6 +158,17 @@ no position verified before its history changed is trusted.
 A sealed generation is held to neither check, since a restored history may no longer hold the row
 its cursor names.
 
+The internal `store.ReadPublicEvents` source reads a bounded time-ordered range or one unfinished event through a single SCROLL portal.
+It resolves frozen facts in that selection and reuses `audit.NewPublicEvent` for projection and reconstruction.
+`Window` and `Rewind` work only within the callback.
+Callers stage output until the read returns successfully, after native cleanup.
+`audit.EncodePublicCursor` and `DecodePublicCursor` bind exact request times, event identities, the public recipe, and structural/output coordinates in a private binary record.
+`store.ReadPublicCursor` and `PublicEvent.Resume` reconstruct those coordinates from the event's beginning through the same portal.
+`Checkpoint` reads the source to confirm that the event is unfinished.
+The cursor contains no parser state and proves no prior delivery.
+Archive projection v1 still reads inline facts only.
+This source API adds no HTTP paging mode.
+
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
 the numbered files, whose series closed at `0060_onepassword_describe_requests.up.sql` (recorded once in
 `migrationid`), keep their ids, names and identities.
@@ -190,6 +201,36 @@ Its three indexes, (`at`, `id`), (`source_generation`, `xact_id`, `id`) and the 
 (`source_generation`, `id`) of rows with no `xact_id`, are concurrent builds that `migrate`
 applies.
 
+`20261209133738_btree_gist` is transactional: it creates the trusted extension `btree_gist` where it is missing, as the login that applies it, which needs CREATE on the database and no superuser.
+It creates nothing else and grants nothing; its objects go to the migration's current schema, and an installation found in another schema must be on the serving `search_path`.
+The marked `20261209133739_audit_legacy_id_gist` then builds one GiST index on audit, (`at`, `id`, `(id >> 32)`, `(id & 4294967295::bigint)`), with the same concurrent runner, so `migrate` applies it.
+The legacy grant-log page (`GET /v1/grant-log`, `store.ReadGrantLog`) keeps its numeric `after` and `next_after`, its id order, its limit, its empty-page cursor and its short-page end.
+Its materialized page subquery applies both period bounds and `id > after`, orders by `(id >> 32) <-> (after >> 32)` and then `(id & 4294967295) <-> 0`, and takes the limit before it joins backfilled facts, and the page's rows are answered in id order.
+btree_gist computes a GiST distance in float8, so the plain `id <-> after` ties some ids above 2^53, and a page could end on the larger and skip the smaller; each 32-bit half's distance is exact.
+The page's `<->` is the extension's operator, so this release reads the grant log only of a database that holds `btree_gist`.
+
+`store.AppendAudit(ctx, tx, positions, events...)` is the one audit writer and uses only the caller's transaction.
+A nil `positions` keeps the non-capturing path: no `RETURNING` and no discarded position decoding.
+A nonnil output receives the actual `(at, id)` returned by that INSERT, sorted by insertion id to associate each position with its input event.
+A captured position alone does not prove that the transaction committed.
+
+The private request machine commits a decided `request.refused` or `grant.release_refused` row with the SQL changes that decision requires.
+These include broker-moved pending-request cancellations for `REQUEST_PENDING`, and the credential-values path's grant endings.
+A definite refusal append or COMMIT failure rolls back that joint state.
+Replay/JTI writes, retained Dispatch person/hold/project answers and already committed obsolete-candidate endings remain independent.
+Successful-reuse cleanup and the shared direct-airlock grant endings retain their separate audited transactions.
+The shared `requests.Machine.endGrant` updates the grant and appends its actual release-recheck `grant.revoked` row.
+Credential values supplies its already locked deciding transaction; independent airlock and reuse callers supply their wrapper's separate transaction.
+Ending lines are written only after known durability.
+
+A lost refusal COMMIT reply remains `store.ErrAuditOutcomeUnknown`.
+The store makes one request-pool reconciliation read under the original caller context, using only the INSERT's captured `(at, id)` position or paired batch and checking the refusal kind and answer identifier there.
+It reads each position as an ordered selection on `audit_at_id` bounded above and below by that same `(at, id)`, so the read stays on that btree while the temporary `audit_legacy_id_gist` also indexes `(at, id)`, and reads no later row.
+Only a visible matching row confirms durability; absence, cancellation or a failed read proves no rollback.
+The operation is never replayed, and later confirmation does not replace the original unknown outcome.
+These private APIs do not enable canonical refusal HTTP bodies, status codes or 503 integration.
+The public handlers currently map both private audit-error outcomes to HTTP 500 `INTERNAL`.
+
 Serving also opens one Store-owned work pool, capped at four connections, alongside its request
 pool and dedicated LISTEN connection.
 Grant-log reads use only the work pool; saturation or connection failure never borrows request
@@ -198,6 +239,37 @@ Both pools keep the configured connection hooks and the 30-second idle-in-transa
 which a database-URL `idle_in_transaction_session_timeout` overrides.
 The existing metrics endpoint exposes `broker_db_pool_max_connections{pool="request|work"}`
 from the actual pool configurations.
+
+The store also provides disposable period marks in `audit_marks`, separate from audit rows and frozen facts.
+`WriteAuditMark` first reads the database clock in a completed statement.
+It then starts a fresh READ COMMITTED transaction and elects it through the canonical `AuditMark()` lock.
+It locks the active generation through `audit_source_generation()` and stores its own allocated transaction id with the earlier time.
+`AuditPeriodClosed` uses one short work-pool statement.
+An active-generation mark must be later than the period end, with a transaction id no greater than the snapshot's `xmin`.
+`PruneAuditMarks` removes marks older than 24 hours across generations.
+It keeps the newest time, including ties, and changes no audit row or frozen fact.
+All three operations use the Store-owned work pool and never borrow request capacity.
+Every serving process runs the mark tick, `store.AuditMarker`, which `main` starts beside the serving clock on the serving context.
+It writes a mark and then prunes at once and every 10 seconds of the broker's time unit, so `BROKER_TEST_SECOND` scales it as it scales the sweeper, whether or not the export bucket is set and whether or not anything reads the grant log.
+Each tick is bounded by half its interval, so a tick held on a lock or a dead connection gives back its election and its connection before the next tick is due.
+A step that fails is tried again at the next tick and never sooner: its first failure is one WARN line and its next success one INFO line.
+The tick runs through the drain, while the pod still answers pages, and stops when serving ends, before the store closes; it adds no setting.
+`GET /v1/grant-log` answers a period only once `AuditPeriodClosed` proves it closed, that is once every transaction that could still write a row of the period has ended, and refuses any other `400 PERIOD_NOT_CLOSED`.
+The page reads that closure in a statement of its own once it holds its page-build place and before its read, so the page bound covers every work connection a page takes, the closure read's included, and pages beyond the bound leave the audit exporter's connections alone.
+While every transaction takes at most 10 seconds, a period closes within about 30 seconds of its end.
+The tick, the prune and the closure read need SELECT, INSERT and DELETE on `audit_marks`; a serving role receives them only from the canonical rights policy, and no migration of this release grants them.
+A broker whose login neither owns the table nor holds those rights logs the first failure of each step at WARN, once, with no repeat until that step succeeds again, and answers every grant-log page `500 INTERNAL`.
+
+Each process carries the verified caller account beside its configured policy entry.
+Its grant-log page bucket is keyed by that account's provider kind and address, not the shared policy name: five pages a second, burst twenty, one take per page or event-part page.
+Only configured accounts get buckets; the route does not yet consult this bucket while its canonical refusal is unavailable.
+The existing address bucket and page-build bound keep their refusals.
+`GET /v1/grant-log` counts each answer when the handler writes its status, with no database call, and writes an INFO JSON `broker: grant-log minute` record (`format=grant-log-minute/v1`) after every UTC minute and once after a clean API drain; a `HEAD` of the route, which the GET pattern also serves, counts nothing.
+These records alone go to standard output through the broker's CloudHandler and placeholder mask; other broker logs remain on standard error.
+Each record carries a fresh process `incarnation`, the host name as `pod` (`os.Hostname`, the pod name in Kubernetes), UTC `started_at` and `minute`, the build release as `commit`, a gapless `sequence` from 1, `clean_stop`, `accounts` and running `total_answers`.
+`accounts` is a JSON array with one object for each configured verified account keyed in that minute, sorted by `kind` and then `account`, so equal counts write the same bytes; a minute that keyed none writes `[]`.
+Each object holds `kind`, `account`, `pages`, `refused_429`, `other`, `pages_total`, `refused_429_total` and `other_total`; an unverified or unconfigured answer adds only to `total_answers`.
+No token, policy alias, source address, requested period, query or caller text is retained in the counter or its records.
 
 `envoy-broker audit-facts backfill` freezes into `audit_facts_backfill` the facts of every audit
 row whose own `facts` is SQL NULL, the row an older broker wrote, in every source generation:

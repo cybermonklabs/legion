@@ -131,7 +131,7 @@ func TestTheRotationExitsTellTheCallerWhatChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
-	if err := store.AppendAudit(ctx, writer, audit.TokenLogin{Actor: "launcher:held", CredentialID: "held", Service: "s", Subject: "sub",
+	if err := store.AppendAudit(ctx, writer, nil, audit.TokenLogin{Actor: "launcher:held", CredentialID: "held", Service: "s", Subject: "sub",
 		KeyThumbprint: "tp", Expires: time.Now().Add(time.Hour), TokenExpires: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}

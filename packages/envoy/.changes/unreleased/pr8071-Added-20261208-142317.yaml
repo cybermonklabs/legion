@@ -1,0 +1,42 @@
+kind: Added
+body: |
+  The audit store provides generation-scoped period marks, transaction-horizon closure reads,
+  and expired-mark pruning through its separate work pool. Pruning keeps the newest mark and
+  changes no audit row or frozen fact. Every broker process now writes a mark and prunes at start
+  and every 10 seconds, and `GET /v1/grant-log` answers a period only once a committed mark later
+  than its end proves every transaction that could write it ended, in place of the one-hour rule;
+  otherwise it answers `PERIOD_NOT_CLOSED`. Each tick step (mark, prune) logs one WARN line at its
+  first failure and one INFO line once it succeeds again.
+  Partition-retention proofs compare generation, timestamp and row ID together, so repeated
+  numeric IDs cannot hide a missing or changed retained tuple.
+  The isolated partition oracle selects its reviewed stage before catalog inspection, requires the
+  support or cleanup GiST layout, and traverses retired rows through the bounded store source.
+  A minimum-rights fixture exercises mark reads, inserts and pruning, refuses updates and
+  truncation, and proves conversion preservation without claiming production rights integration.
+  An internal public-event source selects a bounded time-ordered range or an exact unfinished
+  event once, resolves frozen facts there, and keeps projection and reconstruction in one
+  work-pool SCROLL operation. Native cleanup finishes before the source operation returns.
+  A private binary cursor binds exact request times and event positions. Resume reconstructs
+  and checks those positions from the immutable event instead of trusting saved parser state.
+  Archive projection v1 remains inline-only, and no new HTTP paging mode is enabled.
+  Each decided refusal of a session's `POST /v1/requests` or `POST /v1/grants/{id}/values`
+  after its proof writes one `request.refused` or `grant.release_refused` audit row, holding the
+  refusal's `code`, `stage` and `answer_id`, in the transaction that decides it, with its grant
+  log line after the commit. A pending-request refusal's cancellations and a release's own grant
+  end commit with that row; airlock ends and the cleanup before a reused grant keep their own
+  transactions. A definite refusal append or commit failure changes nothing it decided and releases no
+  value or grant. A lost commit answer stays an unknown outcome: one exact-row read under the
+  request's own deadline, no retry, and a found row does not change that answer. A release's new
+  airlock placeholders and `proxy` delivery commit only with its `grant.used` row.
+  The legacy grant-log page keeps its numeric cursor, id order, limit and completion, and orders
+  its materialized page by the distances of the id's high and low 32 bits through one btree_gist
+  GiST index on (at, id, id >> 32, id & 4294967295), which two new migrations create: inside
+  btree_gist the plain id distance is float8 and misorders ids above 2^53.
+  The broker preserves each API caller's verified principal and has a bounded, independent
+  grant-log bucket per configured principal (five pages a second, burst twenty), not yet consulted
+  by the route while its canonical refusal is unavailable. Each process writes credential-free
+  counts of `GET /v1/grant-log` answers per minute, with running totals, as INFO JSON on stdout
+  after each UTC minute and once after a clean API drain; a HEAD of the route counts nothing.
+time: 2026-12-08T14:23:17Z
+custom:
+  Issue: pr8071

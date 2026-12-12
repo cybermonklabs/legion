@@ -337,8 +337,9 @@ func TestMainRefusesAnAirlockTestSettingInProduction(t *testing.T) {
 }
 
 // TestBrokerSchedulersUseTheConfiguredTimeUnit pins that both newBrokerSweeper and newServingClock
-// derive their intervals and NotServingAfter from cfg.SweepSeconds * cfg.TimeUnit(), keeping
-// production's seconds when TestSecond is unset and scaling all three together when set.
+// derive their intervals and NotServingAfter from cfg.SweepSeconds * cfg.TimeUnit(), and that
+// newAuditMarker ticks every 10 of cfg.TimeUnit(), keeping production's seconds when TestSecond is
+// unset and scaling all four together when set.
 func TestBrokerSchedulersUseTheConfiguredTimeUnit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -347,6 +348,7 @@ func TestBrokerSchedulersUseTheConfiguredTimeUnit(t *testing.T) {
 		wantSweep      time.Duration
 		wantClock      time.Duration
 		wantNotServing time.Duration
+		wantMarks      time.Duration
 	}{
 		{
 			name:           "unset keeps seconds",
@@ -354,13 +356,15 @@ func TestBrokerSchedulersUseTheConfiguredTimeUnit(t *testing.T) {
 			wantSweep:      5 * time.Second,
 			wantClock:      5 * time.Second,
 			wantNotServing: 15 * time.Second,
+			wantMarks:      10 * time.Second,
 		},
 		{
-			name:           "50ms scales sweeper, clock and not-serving threshold",
+			name:           "50ms scales sweeper, clock, not-serving threshold and mark tick",
 			cfg:            config.Config{TestSecond: 50 * time.Millisecond, SweepSeconds: 1},
 			wantSweep:      50 * time.Millisecond,
 			wantClock:      50 * time.Millisecond,
 			wantNotServing: 150 * time.Millisecond,
+			wantMarks:      500 * time.Millisecond,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -375,6 +379,9 @@ func TestBrokerSchedulersUseTheConfiguredTimeUnit(t *testing.T) {
 			}
 			if clock.NotServingAfter != tc.wantNotServing {
 				t.Errorf("newServingClock().NotServingAfter = %s, want %s", clock.NotServingAfter, tc.wantNotServing)
+			}
+			if marker := newAuditMarker(tc.cfg, nil); marker.Interval != tc.wantMarks {
+				t.Errorf("newAuditMarker().Interval = %s, want %s", marker.Interval, tc.wantMarks)
 			}
 		})
 	}

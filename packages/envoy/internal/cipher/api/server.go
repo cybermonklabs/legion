@@ -217,6 +217,10 @@ type Deps struct {
 	// GrantLogPageWait is an API test's page wait. Zero uses api.GrantLogPageWait.
 	// Register panics on a wait below zero (newGrantLogPages).
 	GrantLogPageWait time.Duration
+	// GrantLogMinutes counts each GET /v1/grant-log answer when its status is written. cmd/cipherd
+	// starts its minute loop and writes its stop record after serving has drained; nil counts
+	// nothing for a mux whose caller wires no process-level minute records.
+	GrantLogMinutes *GrantLogMinutes
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
@@ -295,6 +299,9 @@ type server struct {
 	ownOnlyLogged *ratelimit.Keyed
 	// grantLogPages bounds the GET /v1/grant-log pages this process builds at once.
 	grantLogPages *grantLogPages
+	// grantLogAccountPages holds the configured principals' page buckets, not yet consulted by
+	// the route while its canonical refusal is unavailable.
+	grantLogAccountPages *grantLogAccountPages
 	// clock is Deps.Clock, clock.Real() when it names none (Deps.timers).
 	clock clock.Clock
 }
@@ -347,19 +354,20 @@ func Register(mux *http.ServeMux, deps Deps) {
 	}
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
-		deps:            deps,
-		launcherLimiter: newLauncherLimiter(limits, address),
-		rereadLimiter:   rereadLimiter,
-		rereadOverall:   rereadBucket,
-		tokenLimiter:    ratelimit.NewKeyed(token),
-		accountLimiter:  ratelimit.NewKeyed(account),
-		holdFloors:      newRecordFloors(),
-		holdRowFloor:    deps.NATSHold.RowFloor,
-		address:         address,
-		repositoryCalls: newCallsInFlight(maxRepositoryCallsInFlight),
-		ownOnlyLogged:   ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
-		clock:           deps.timers(),
-		grantLogPages:   newGrantLogPages(deps.GrantLogPageBound, deps.GrantLogPageWait, deps.GrantLogPages, deps.timers()),
+		deps:                 deps,
+		launcherLimiter:      newLauncherLimiter(limits, address),
+		rereadLimiter:        rereadLimiter,
+		rereadOverall:        rereadBucket,
+		tokenLimiter:         ratelimit.NewKeyed(token),
+		accountLimiter:       ratelimit.NewKeyed(account),
+		holdFloors:           newRecordFloors(),
+		holdRowFloor:         deps.NATSHold.RowFloor,
+		address:              address,
+		repositoryCalls:      newCallsInFlight(maxRepositoryCallsInFlight),
+		ownOnlyLogged:        ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
+		clock:                deps.timers(),
+		grantLogPages:        newGrantLogPages(deps.GrantLogPageBound, deps.GrantLogPageWait, deps.GrantLogPages, deps.timers()),
+		grantLogAccountPages: newGrantLogAccountPages(deps.APIAccounts),
 	}
 	if s.holdRowFloor == nil {
 		s.holdRowFloor = &signedrecord.Floor{}
@@ -395,7 +403,17 @@ func Register(mux *http.ServeMux, deps Deps) {
 // outlasts it ends the request as context.DeadlineExceeded, the broker's own failure, and a
 // caller that leaves first still ends it as context.Canceled.
 func (s *server) handle(route apiRoute) http.HandlerFunc {
+	// The grant-log row's answers are counted in the process's minute records (GrantLogMinutes),
+	// and no other row's. The mux serves HEAD through the row's GET pattern too, and only a GET
+	// answer counts, so each request's own method is checked as well.
+	var minutes *GrantLogMinutes
+	if route.Method == http.MethodGet && route.Pattern == grantLogPath {
+		minutes = s.deps.GrantLogMinutes
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if minutes != nil && r.Method == http.MethodGet {
+			w = &grantLogMinuteWriter{ResponseWriter: w, minutes: minutes}
+		}
 		if route.Handler.bound > 0 {
 			ctx, cancel := s.clock.WithTimeout(r.Context(), route.Handler.bound)
 			defer cancel()
@@ -460,6 +478,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		if !ok {
 			return caller{}, false
 		}
+		noteGrantLogPrincipal(w, who.principal)
 		// Being listed is not being allowed: the caller's name answers which powers it holds and
 		// this row declares the one it needs, so a caller listed for introspection alone never
 		// relays a person's decision. ACCOUNT_NOT_LISTED and this are different facts — an
@@ -627,7 +646,7 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 // refuseHeldLauncher is launcherAuth's hold step: refuseHeld of the person the machine login's
 // credential names as its operator, none for a service's login.
 func (s *server) refuseHeldLauncher(w http.ResponseWriter, r *http.Request, who caller) bool {
-	return s.refuseHeld(w, r, derefOr(who.launcher.Operator, ""))
+	return s.refuseHeld(w, r, derefOr(who.launcher.Operator, ""), "")
 }
 
 // refuseHeldProof is sessionAuth's hold step: refuseHeldSession of the session's enrollment.
@@ -655,7 +674,7 @@ func (s *server) refuseHeldSession(w http.ResponseWriter, r *http.Request, enrol
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the enrollment's operator", err)
 		return true
 	}
-	return s.refuseHeld(w, r, operator)
+	return s.refuseHeld(w, r, operator, enrollmentID)
 }
 
 // refuseHeld asks the hold gate (Deps.Hold) whether Dispatch holds person, the operator a
@@ -667,7 +686,7 @@ func (s *server) refuseHeldSession(w http.ResponseWriter, r *http.Request, enrol
 // enrollment, a service's login) is asked nothing, and neither is anyone on a broker with no
 // gate. The codes are written here, not taken from hold.Verdict.Refusal, because broker-refgen
 // reads each refusal's code from writeError's own argument.
-func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person string) bool {
+func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person, enrollmentID string) bool {
 	if person == "" {
 		return false
 	}
@@ -675,6 +694,19 @@ func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person strin
 	case hold.Served:
 		return false
 	case hold.Held:
+		var err error
+		if enrollmentID != "" {
+			switch r.Pattern {
+			case "POST /v1/requests":
+				err = s.deps.Machine.RecordHeldRequest(r.Context(), enrollmentID, person, "MEMBERSHIP_HELD")
+			case "POST /v1/grants/{id}/values":
+				err = s.deps.Machine.RecordHeldRelease(r.Context(), enrollmentID, person, "MEMBERSHIP_HELD")
+			}
+		}
+		if err != nil {
+			writeInternal(w, "record a held credential refusal", err)
+			return true
+		}
 		writeError(w, http.StatusForbidden, "MEMBERSHIP_HELD", v.Words())
 	default:
 		slog.Error("broker: whether Dispatch holds a person cannot be read, so their credential is refused", "person", person, "error", v.Err)
@@ -702,7 +734,7 @@ func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	if !issuerNamed(w, verified, listed.Issuers, "ACCOUNT_NOT_LISTED", "BROKER_API_ACCOUNTS entry") {
 		return caller{}, false
 	}
-	return caller{account: listed}, true
+	return caller{account: listed, principal: verified.Account}, true
 }
 
 // edgeListenerCaller authenticates an edge listener's own identity token for authenticate, the

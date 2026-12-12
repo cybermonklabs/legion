@@ -220,7 +220,7 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 		unproved("source-state", err)
 	}
 	event := f.event(enrollment)
-	if err := store.AppendAudit(r.ctx, tx, event); err != nil {
+	if err := store.AppendAudit(r.ctx, tx, nil, event); err != nil {
 		unproved("append", err)
 	}
 	var g, xid string

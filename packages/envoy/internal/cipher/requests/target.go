@@ -49,13 +49,13 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 	profile := served.Profile
 	if profile == nil || profile.GitHub == nil {
 		if target.Account != "" {
-			return nil, fmt.Errorf("%w: %s has no github block, so it names no GitHub account or repository a target could narrow", ErrTargetRefused, name)
+			return nil, refuse("TARGET_REFUSED", "target", fmt.Errorf("%w: %s has no github block, so it names no GitHub account or repository a target could narrow", ErrTargetRefused, name))
 		}
 		return nil, nil
 	}
 	block := profile.GitHub
 	if block.Value == githubname.ValueApp && target.Account != "" {
-		return nil, fmt.Errorf("%w: %s: the App's JSON Web Token is the whole App's, and no target narrows it", ErrTargetRefused, name)
+		return nil, refuse("TARGET_REFUSED", "target", fmt.Errorf("%w: %s: the App's JSON Web Token is the whole App's, and no target narrows it", ErrTargetRefused, name))
 	}
 	minted := served.Type() == policy.TypeGitHubInstallations
 	scope := &secrets.GitHubScope{Accounts: block.Accounts, Permissions: block.Permissions, Value: block.Value}
@@ -65,7 +65,7 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 			if minted {
 				form = "ACCOUNT"
 			}
-			return nil, fmt.Errorf("%w: %s releases one account's bare token, and the profile names %s: name one with --target %s", ErrTargetRefused, name, profileWords(block), form)
+			return nil, refuse("TARGET_REFUSED", "target", fmt.Errorf("%w: %s releases one account's bare token, and the profile names %s: name one with --target %s", ErrTargetRefused, name, profileWords(block), form))
 		}
 		scope.Repositories = block.Repositories
 		return scope, nil
@@ -79,7 +79,7 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 		}
 	}
 	outside := func() error {
-		return fmt.Errorf("%w: %s: the target %s is outside the profile, which names %s", ErrTargetRefused, name, target.String(), profileWords(block))
+		return refuse("TARGET_REFUSED", "target", fmt.Errorf("%w: %s: the target %s is outside the profile, which names %s", ErrTargetRefused, name, target.String(), profileWords(block)))
 	}
 	// An account the profile names no repository of is refused too. ParseProfiles refuses such a
 	// profile, so this guards only one built some other way, and it must: an empty reached is the
@@ -93,7 +93,7 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 		return scope, nil
 	}
 	if minted {
-		return nil, fmt.Errorf("%w: %s: name the account alone, --target %s", ErrTargetRepositoriesRefused, name, target.Account)
+		return nil, refuse("TARGET_REPOSITORIES_REFUSED", "target", fmt.Errorf("%w: %s: name the account alone, --target %s", ErrTargetRepositoriesRefused, name, target.Account))
 	}
 	// The target's repositories as account/name entries, each the profile's own entry for it
 	// where the profile names repositories. Two names of the target that differ only in case give

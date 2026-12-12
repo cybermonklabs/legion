@@ -1,8 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,6 +28,13 @@ const appendAudit = `insert into audit (kind, enrollment_id, request_id, grant_i
 		with ordinality as r(kind, enrollment_id, request_id, grant_id, actor, detail, times, facts, n)
 	order by r.n`
 
+// AuditPosition is the actual position returned by an audit INSERT. It is not
+// evidence that the transaction committed.
+type AuditPosition struct {
+	At time.Time
+	ID int64
+}
+
 // AppendAudit writes one audit row for each of events, in that order, in tx, the transaction of
 // the change the rows record, so the change and its rows commit together or not at all. It is the
 // broker's one writer of the audit table. It uses tx alone: it takes no connection of its own and
@@ -34,7 +44,11 @@ const appendAudit = `insert into audit (kind, enrollment_id, request_id, grant_i
 // again after a later change, as enroll's handOver does. An event that writes no row
 // (audit.Event.Row), and one that names an enrollment or a request with no row in tx
 // (ErrAuditFactsSourceMissing), fail the call before anything is written.
-func AppendAudit(ctx context.Context, tx pgx.Tx, events ...audit.Event) error {
+// A nil positions output keeps the Exec-only path, with no RETURNING or position
+// decoding. A nonnil output is replaced only after the INSERT succeeds, with the
+// actual positions sorted by insertion ID to match events. RETURNING order is
+// not used to associate rows with events; each returned timestamp is preserved.
+func AppendAudit(ctx context.Context, tx pgx.Tx, positions *[]AuditPosition, events ...audit.Event) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -60,8 +74,24 @@ func AppendAudit(ctx context.Context, tx pgx.Tx, events ...audit.Event) error {
 			return err
 		}
 	}
-	_, err = tx.Exec(ctx, appendAudit, kinds, enrollments, requests, grants, actors, details, times, facts)
-	return err
+	if positions == nil {
+		_, err = tx.Exec(ctx, appendAudit, kinds, enrollments, requests, grants, actors, details, times, facts)
+		return err
+	}
+	inserted, err := tx.Query(ctx, appendAudit+" returning at, id", kinds, enrollments, requests, grants, actors, details, times, facts)
+	if err != nil {
+		return err
+	}
+	captured, err := pgx.AppendRows(make([]AuditPosition, 0, n), inserted, pgx.RowToStructByPos[AuditPosition])
+	if err != nil {
+		return err
+	}
+	if len(captured) != n {
+		return fmt.Errorf("store: the audit INSERT returned %d positions for %d events", len(captured), n)
+	}
+	slices.SortFunc(captured, func(a, b AuditPosition) int { return cmp.Compare(a.ID, b.ID) })
+	*positions = captured
+	return nil
 }
 
 // freezeFacts is the facts each of rows freezes, as JSON (audit.FreezeFacts of its event): the

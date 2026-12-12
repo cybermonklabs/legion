@@ -1337,7 +1337,7 @@ The broker evaluates every name
 (`packages/envoy/internal/cipher/requests/machine_state.go`):
 
 - A name the policy does not serve, even after the reread above, refuses the whole request with
-  `UNKNOWN_SECRET`, and nothing is recorded. A secret `agent-secrets secret create` made and has not
+  `UNKNOWN_SECRET` and records a `request.refused` audit row, but creates no request or grant. A secret `agent-secrets secret create` made and has not
   yet filled, in the ten minutes it waits for its value, refuses the request with `PENDING_VALUE`
   instead, which is not final: ask again once its owner has stored the value. A source asked for
   by its own name while a profile of another name uses it refuses the request with `403`
@@ -2797,7 +2797,12 @@ them, even where a later call's answer did not parse; a refused request carries 
 `launcher_credential.token_login` (a service's token login: the `credential_id`, its `service`, the
 token's `subject`, the `pod_uid` the token is bound to when it is, the URL of the `issuer` that
 signed a Kubernetes token, the login's `key_thumbprint`, the credential's `expires_at` and the
-token's own `token_expires_at`). Each row names its actor:
+token's own `token_expires_at`), and `request.refused` and
+`grant.release_refused` (one row for each decided refusal of a session's `POST /v1/requests` or
+`POST /v1/grants/{id}/values` after its proof: the refusal's `code`, the `stage` that decided it
+and the `answer_id` of the broker's answer; a release's row names the grant only where the grant
+is the session's own, and a refusal the policy already records in `request.created` writes no
+second row). Each row names its actor:
 `human:<email>` for a decision a person made on the broker's approval page or a change Dispatch
 made for its signed-in person, `session:<enrollment id>` for
 a session's own, `launcher:<credential id>` for one
@@ -2819,21 +2824,45 @@ session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`, and a GitHub toke
 given back, as for any release that fails. An end of the session that comes during that last
 check waits for it.
 
+A decided refusal of a session's request or release writes its row in the transaction that decides
+it. A request refused because one of its names is still pending cancels, in that same transaction,
+the requests signed for another broker address that the decision ended, and a release that ends
+its grant writes the end and its `grant.revoked` row there too. The airlock proxy's own ends, and
+the end of a live grant that a new request would have reused, stay transactions of their own. A
+definite refusal append or COMMIT failure rolls back the joint decision and returns no value or
+new grant. The private store API distinguishes `store.ErrAuditUnavailable` from a lost COMMIT
+reply, `store.ErrAuditOutcomeUnknown`. For the latter, the broker looks once for the exact
+refusal position, kind and answer id under the original request context, without replay.
+Only a visible match confirms durability; absence or a failed read proves no rollback, and even
+a confirmed row does not change the unknown response outcome.
+Both private audit errors currently reach the public handlers as HTTP 500 `INTERNAL`;
+canonical audit-error bodies and HTTP 503 mappings await wire integration.
+A session's release stages its new airlock placeholders and `proxy` delivery with `grant.used`.
+A definite failure rolls those new writes back, but a lost COMMIT reply may leave all of them
+committed even though the caller receives no values. Earlier or concurrent committed winners stay.
+
 A quarterly **access review** reads those rows over `GET /v1/grant-log`, the one route the caller
 name `access-review` reaches (`BROKER_API_ACCOUNTS`; the names `dispatch` and `listener` do not
 reach it, and the route changes nothing). It answers every `audit` row of a closed period, in the
 order the rows were written, each event naming the session that asked, the person behind it, the
 service the broker verified for that session and the one its credential claimed, the secrets and
 how each was decided, the approver, who decided, the lifetime, the reason the session signed, and
-the detail of a refusal. A period's end must be at least an hour ago, so that every row of it has
-committed before the review reads it. Each decision and each grant end is also one INFO line in
-the broker's log, `broker: grant log`, so a period can be read from the log pipeline without the
-database.
+the detail of a refusal. A period is closed, and answered, only once every transaction that could
+still write a row of it has ended, since an audit id is handed out when a row is inserted and not
+when it commits. Every broker process proves that with a period mark every 10 seconds: a period is
+closed by a mark of the active audit generation that is later than the period's end and older than
+every transaction still open. Until such a mark exists the period is refused
+`400 PERIOD_NOT_CLOSED`; while transactions take at most 10 seconds, a period closes within about
+30 seconds of its end. A mark of an earlier audit generation closes nothing, so once a moved or
+restored database rotates to a generation of its own, no mark copied with it closes a period.
+Each decision and each grant end is also one INFO line in the broker's log, `broker: grant log`,
+so a period can be read from the log pipeline without the database.
 
 Each broker process builds at most one grant-log page at a time.
 This bound of 1, with the two-second wait below, is the adopted value, measured in [CI run 48073437478](https://github.com/cybermonklabs/legion/actions/runs/48073437478).
 The allowed maximum remains three, leaving the audit exporter at least one connection of the four-connection work pool they share.
 A page holds its place from before its read until its answer is written.
+It reads its period's closure inside that place, in one short statement before its read, so the bound covers every work-pool connection a page takes.
 A page that finds every place taken waits up to 2 seconds for one, and is then refused `429 RATE_LIMITED` with the same answer and `Retry-After` as a listed caller whose address has spent its request bucket.
 [Operating the broker](/legion/broker/operate/#what-to-run) says what the bound counts and how its values are set.
 

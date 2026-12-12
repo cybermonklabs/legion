@@ -318,8 +318,8 @@ func (s *projectionSource) ReadSpans(ctx context.Context, at audit.SpanPosition,
 
 // projectionFill is one source operation's native state: its connection, transaction and cursor,
 // and, for a caller fill, the header's counts, where the cursor stands and the window, the spans
-// of its last FETCH. A run (AuditProjectionRun) uses its connection, transaction, cursor and
-// cleanup alone.
+// of its last FETCH. The public source also uses these checked windows, with fixed provenance
+// columns (public). A run (AuditProjectionRun) uses its native lifecycle and cleanup alone.
 type projectionFill struct {
 	conn *pgxpool.Conn
 	tx   pgx.Tx
@@ -331,6 +331,9 @@ type projectionFill struct {
 	// cursor is the portal the transaction declares: auditProjectionCursor, or a run's
 	// auditProjectionRunCursor.
 	cursor string
+	// public is non-nil only for a public source: its current row's fixed facts provenance.
+	// Archive FETCHes still require exactly auditProjectionColumns columns.
+	public *publicEventHeader
 	// stopWatch stops the caller's cancellation watch. cancelOnce shares a single native cancel
 	// request and cleanup deadline between that watch and a failed read; watched closes when
 	// the request finishes.
@@ -490,7 +493,7 @@ func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, d
 	if f.position != row-1 {
 		f.position = -1
 		f.sent++
-		tag, err := f.tx.Exec(f.statements, "move absolute "+strconv.FormatInt(row-1, 10)+" in "+auditProjectionCursor)
+		tag, err := f.tx.Exec(f.statements, "move absolute "+strconv.FormatInt(row-1, 10)+" in "+f.cursor)
 		if err != nil {
 			return 0, err
 		}
@@ -502,7 +505,7 @@ func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, d
 	f.windowSpans = 0
 	f.data = f.data[:0]
 	clear(f.window[:])
-	got, err := f.fetch("fetch forward "+strconv.FormatInt(want, 10)+" from "+auditProjectionCursor, func(i int, r *projectionRow) error {
+	got, err := f.fetch("fetch forward "+strconv.FormatInt(want, 10)+" from "+f.cursor, func(i int, r *projectionRow) error {
 		if int64(i) >= want {
 			return errors.New("store: a projection FETCH answered more rows than it asked for")
 		}
@@ -673,6 +676,12 @@ func checkSpanContinuity(spans []audit.ProjectionSpan, first, count int64) error
 func (f *projectionFill) fetch(sql string, each func(int, *projectionRow) error) (int, error) {
 	var row projectionRow
 	return f.fetchRaw(sql, func(n int, raw [][]byte) error {
+		if f.public != nil {
+			if err := f.public.checkProvenance(raw); err != nil {
+				return err
+			}
+			raw = raw[:auditProjectionColumns]
+		}
 		if err := row.decode(raw, f.identity); err != nil {
 			return err
 		}
@@ -692,6 +701,10 @@ func (f *projectionFill) fetch(sql string, each func(int, *projectionRow) error)
 // a large row's fill sends thousands of FETCHes, so a second round trip for each would double
 // that wait. Open refuses a database URL that turns the description cache off.
 func (f *projectionFill) fetchRaw(sql string, each func(int, [][]byte) error) (n int, err error) {
+	types := auditProjectionColumnTypes[:]
+	if f.public != nil {
+		types = publicEventColumnTypes[:]
+	}
 	f.sent++
 	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeCacheDescribe, pgx.QueryResultFormats{pgx.BinaryFormatCode})
 	if err != nil {
@@ -708,12 +721,12 @@ func (f *projectionFill) fetchRaw(sql string, each func(int, [][]byte) error) (n
 		// arrives, so a cancelled FETCH reports its server error, not an absent description.
 		if n == 0 {
 			fields := rows.FieldDescriptions()
-			if len(fields) != auditProjectionColumns {
-				return 0, fmt.Errorf("store: the projection cursor answers %d columns, want %d", len(fields), auditProjectionColumns)
+			if len(fields) != len(types) {
+				return 0, fmt.Errorf("store: the projection cursor answers %d columns, want %d", len(fields), len(types))
 			}
 			for i, field := range fields {
-				if field.DataTypeOID != auditProjectionColumnTypes[i] || field.Format != pgx.BinaryFormatCode {
-					return 0, fmt.Errorf("store: the projection cursor's column %d is type %d in format %d, want type %d in binary", i, field.DataTypeOID, field.Format, auditProjectionColumnTypes[i])
+				if field.DataTypeOID != types[i] || field.Format != pgx.BinaryFormatCode {
+					return 0, fmt.Errorf("store: the projection cursor's column %d is type %d in format %d, want type %d in binary", i, field.DataTypeOID, field.Format, types[i])
 				}
 			}
 		}

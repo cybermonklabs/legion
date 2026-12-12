@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "auditpartitiontest",
     srcs = [
+        "contract.go",
         "keep.go",
         "partition.go",
         "runtime.go",
@@ -26,5 +27,11 @@ go_library(
 go_test(
     name = "auditpartitiontest_test",
     srcs = ["partition_test.go"],
+    data = ["//packages/envoy:tree"],  # keep
     embed = [":auditpartitiontest"],
+    deps = [
+        "//packages/envoy/internal/cipher/store",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )

@@ -108,7 +108,7 @@ func TestTheServingRightsInventoryCoversTheExpansion(t *testing.T) {
 		return err
 	}
 	if err := as(true, func(sp pgx.Tx) error {
-		return AppendAudit(ctx, sp, loginEvent(credential),
+		return AppendAudit(ctx, sp, nil, loginEvent(credential),
 			audit.EnrollmentCreated{EnrollmentID: enrollment, Actor: "launcher:" + credential, EnrollmentKind: "pod", RuntimeID: "pod-uid-1", Thumbprint: "tp-1"})
 	}); err != nil {
 		t.Fatalf("the serving role's append: %v", err)
@@ -118,6 +118,23 @@ func TestTheServingRightsInventoryCoversTheExpansion(t *testing.T) {
 		t.Errorf("the serving role's enrollment.created row froze runtime %q, %v; want its enrollment's", frozen, err)
 	}
 
+	if err := as(false, func(sp pgx.Tx) error {
+		var positions []AuditPosition
+		const answerID = "serving-refusal-answer"
+		if err := AppendAudit(ctx, sp, &positions, audit.RequestRefused{
+			EnrollmentID: enrollment, Actor: "session:" + enrollment,
+			Detail: audit.RefusalDetail{AnswerID: answerID, Code: "REQUEST_PENDING", Stage: "pending"},
+		}); err != nil {
+			return err
+		}
+		visible, err := auditRefusalVisible(ctx, sp, positions, audit.KindRequestRefused, answerID)
+		if err == nil && !visible {
+			return errors.New("the serving role could not observe its captured exact refusal position")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("the serving role's captured-position refusal read: %v", err)
+	}
 	for name, statement := range map[string]string{
 		"the legacy selection": `select id, at from audit where source_generation = $1 and xact_id is null and id > 0 order by id limit 100`,
 		"the xid selection": `select id, at, xact_id from audit where source_generation = $1 and (xact_id, id) > ('0'::xid8, 0)

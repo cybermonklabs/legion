@@ -21,20 +21,21 @@ func readTrimmed(path string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-// readPodToken reads a projected pod token, the file --pod-token-file names, trimmed, and refuses
-// an empty value. Its errors name the file by that flag in place of its path: a flag meant for a
-// credential's path is where a person who pasted the credential itself puts it, so the path is
-// never printed, and the system's reason prints through redact.File, which drops it. The caller
-// never converts a blank file into a bodyless renewal: a pod given --pod-token-file either sends
-// a token or makes no request.
-func readPodToken(path string) (string, error) {
+// readProjectedToken reads and trims a projected token from the file that flag names.
+// It refuses an empty value and keeps no token between calls.
+// Each call reads the file again because the kubelet rotates projected tokens.
+//
+// Errors name flag, never path. A person can paste a credential where a file path belongs.
+// redact.File removes the path from system errors too.
+// A caller given a token file either sends a token or makes no request.
+func readProjectedToken(path, flag string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("read the file --pod-token-file names: %w", redact.File(err))
+		return "", fmt.Errorf("read the file %s names: %w", flag, redact.File(err))
 	}
 	token := strings.TrimSpace(string(data))
 	if token == "" {
-		return "", errors.New("the token file --pod-token-file names is empty")
+		return "", errors.New("the token file " + flag + " names is empty")
 	}
 	return token, nil
 }

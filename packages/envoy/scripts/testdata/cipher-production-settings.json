@@ -1,0 +1,62 @@
+{
+  "label": "sanitized production metadata with documented-default comparison values",
+  "captured_at": "2026-12-08T11:48:04Z",
+  "private_original": "dispatch://INFRA-8229/artifact/prerequisite-inputs-tar-gz@v1",
+  "capture_commands": {
+    "description": "gcloud sql instances describe \"$SQL_INSTANCE\" --project=\"$SQL_PROJECT\" --impersonate-service-account=\"$METADATA_READER_SERVICE_ACCOUNT\" --format='json(databaseVersion,settings.tier,settings.databaseFlags,settings.dataDiskSizeGb,settings.edition,settings.availabilityType,settings.dataDiskType)'",
+    "instance_shape": "gcloud sql instances describe \"$SQL_INSTANCE\" --project=\"$SQL_PROJECT\" --impersonate-service-account=\"$METADATA_READER_SERVICE_ACCOUNT\" --format='json(instanceType,masterInstanceName,replicaNames,databaseVersion,settings.tier,settings.databaseFlags,settings.dataDiskSizeGb)'"
+  },
+  "command_placeholders": "Private instance, project and read-identity values are omitted. Original exact commands and applied-declaration evidence remain in the private issue artifact.",
+  "metadata_observation": {
+    "databaseVersion": "POSTGRES_18",
+    "instanceType": "CLOUD_SQL_INSTANCE",
+    "settings": {
+      "availabilityType": "REGIONAL",
+      "dataDiskSizeGb": "10",
+      "dataDiskType": "PD_SSD",
+      "edition": "ENTERPRISE",
+      "tier": "db-custom-2-7680"
+    }
+  },
+  "absent_metadata_fields": ["settings.databaseFlags", "masterInstanceName", "replicaNames"],
+  "metadata_limitations": "databaseFlags is absent, not an explicit empty array. No runtime SQL or pg_settings read was made.",
+  "compared_instance": {
+    "postgres_major": 18,
+    "tier": "db-custom-2-7680",
+    "cpu": 2,
+    "memory_mib": 7680,
+    "basis": "POSTGRES_18 metadata and the declared db-custom-2-7680 tier, not measured CPU or memory."
+  },
+  "applied_declaration": {
+    "source_commit": "ddd5560f6e32176619c31b44a1a7e5f24e5e4152",
+    "source_file": "broker/cipher.go",
+    "source_symbol": "declareCipherDatabase",
+    "applied_at": "2026-12-08T11:23:34Z",
+    "databaseVersion": "POSTGRES_18",
+    "tier": "db-custom-2-7680",
+    "initial_disk_gib": 10,
+    "database_flags": "not declared"
+  },
+  "disk_comparison_basis": "The captured current settings.dataDiskSizeGb is the string 10. The committed declaration's initial disk is 10 GiB. temp_file_limit is derived from the initial disk, never from the current disk or later automatic resizing.",
+  "documented_defaults": {
+    "source": "https://cloud.google.com/sql/docs/postgres/flags",
+    "values": {
+      "work_mem": "4MB",
+      "idle_in_transaction_session_timeout": "0",
+      "shared_buffers": "2560MB",
+      "max_connections": "400",
+      "temp_file_limit": "1048576kB"
+    },
+    "derivation": {
+      "work_mem": "The documented default is 4 MB.",
+      "idle_in_transaction_session_timeout": "The documented default is 0 ms; the comparison value is 0.",
+      "shared_buffers": "One third of the tier's 7680 MiB is 2560 MiB, expressed as the PostgreSQL setting 2560MB.",
+      "max_connections": "The documented default for a primary with 7.5 to less than 15 GB memory is 400. The captured instanceType is CLOUD_SQL_INSTANCE and masterInstanceName is absent.",
+      "temp_file_limit": "10% of the declared initial 10 GiB disk is 1 GiB, equal to the documented minimum of 1048576 kB. The comparison value is 1048576kB."
+    },
+    "limitations": "These are documented-default derivations for comparison, not runtime measurements or observed effective PostgreSQL values."
+  },
+  "revalidation": "Fresh metadata and documented-default revalidation at the final head is required immediately before merge. This dated fixture is not a current merge-gate result.",
+  "equality_result": "NOT_EVALUATED",
+  "c_prerequisites": "NOT_EVALUATED"
+}

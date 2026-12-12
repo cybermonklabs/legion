@@ -206,14 +206,14 @@ func gitHubAppCandidates(set *policy.Set, name string) (candidates []string, own
 // (ErrGitHubAppFieldRefused) both routes answer, so neither admits what the other refuses.
 func (m *Machine) checkGitHubAppField(set *policy.Set, name string, requester policy.Requester) ([]string, error) {
 	if !m.gitHubAppFieldSecret(name) {
-		return nil, gitHubAppFieldRefused("BROKER_GITHUB_APP_FIELD_SECRETS does not name " + name + ", so no release of it is handed over outside the airlock")
+		return nil, refuse("GITHUB_APP_FIELD_REMOVED", "authorization", gitHubAppFieldRefused("BROKER_GITHUB_APP_FIELD_SECRETS does not name "+name+", so no release of it is handed over outside the airlock"))
 	}
 	candidates, owner := gitHubAppCandidates(set, name)
 	if len(candidates) == 0 {
-		return nil, gitHubAppFieldRefused(name + " is no github-app profile the field may narrow")
+		return nil, refuse("GITHUB_APP_FIELD_REMOVED", "authorization", gitHubAppFieldRefused(name+" is no github-app profile the field may narrow"))
 	}
 	if !m.gitHubAppFieldServes(requester, owner) {
-		return nil, gitHubAppFieldRefused("this requester is served no github_app field: BROKER_GITHUB_APP_FIELD_REQUESTERS does not name it and it does not own " + name)
+		return nil, refuse("GITHUB_APP_FIELD_REMOVED", "authorization", gitHubAppFieldRefused("this requester is served no github_app field: BROKER_GITHUB_APP_FIELD_REQUESTERS does not name it and it does not own "+name))
 	}
 	return candidates, nil
 }
@@ -224,13 +224,9 @@ func (m *Machine) checkGitHubAppField(set *policy.Set, name string, requester po
 // narrowing's target. Where none is, and where the gate refuses, the request is refused
 // (ErrGitHubAppFieldRefused): there is no wider path. A name served as a profile of another
 // source is refused too: a released client names the stored secret.
-func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
+func (m *Machine) gitHubAppProfile(set *policy.Set, requester policy.Requester, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
 	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {
-		return "", gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
-	}
-	requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
-	if err != nil {
-		return "", err
+		return "", refuse("GITHUB_APP_FIELD_REMOVED", "authorization", gitHubAppFieldRefused(name+" is a profile of "+served.Profile.Source+", and the field narrows a stored github-app secret"))
 	}
 	candidates, err := m.checkGitHubAppField(set, name, requester)
 	if err != nil {
@@ -262,7 +258,7 @@ func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *
 		}
 	}
 	if best == "" {
-		return "", gitHubAppFieldRefused("no profile of " + name + " is granted to this requester at once for the account and repositories the field names")
+		return "", refuse("GITHUB_APP_FIELD_REMOVED", "authorization", gitHubAppFieldRefused("no profile of "+name+" is granted to this requester at once for the account and repositories the field names"))
 	}
 	return best, nil
 }
@@ -319,7 +315,7 @@ func (m *Machine) ValuesNarrowed(ctx context.Context, grantID, enrollmentID stri
 // what Create checked and never less.
 func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, narrowing GitHubAppNarrowing) (string, error) {
 	if len(checked.granted) != 1 {
-		return "", gitHubAppFieldRefused("the field narrows a grant of one secret")
+		return "", refuse("GITHUB_APP_FIELD_REMOVED", "provenance", gitHubAppFieldRefused("the field narrows a grant of one secret"))
 	}
 	g := checked.granted[0]
 	served := checked.set.Secrets[g.name]
@@ -328,29 +324,26 @@ func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, nar
 		source = served.Profile.Source
 	}
 	if !g.gitHubAppField || g.gitHubAppReadOnly == nil {
-		return "", gitHubAppFieldRefused("this grant was not made from a github_app field, so its release is the profile's own: ask again with the field, or release it without one")
+		return "", refuse("GITHUB_APP_FIELD_REMOVED", "provenance", gitHubAppFieldRefused("this grant was not made from a github_app field, so its release is the profile's own: ask again with the field, or release it without one"))
 	}
 	if *g.gitHubAppReadOnly != narrowing.ReadOnly {
-		return "", gitHubAppFieldRefused("this grant was made read_only=" + strconv.FormatBool(*g.gitHubAppReadOnly) + ", and the release asks for read_only=" + strconv.FormatBool(narrowing.ReadOnly))
+		return "", refuse("GITHUB_APP_FIELD_REMOVED", "provenance", gitHubAppFieldRefused("this grant was made read_only="+strconv.FormatBool(*g.gitHubAppReadOnly)+", and the release asks for read_only="+strconv.FormatBool(narrowing.ReadOnly)))
 	}
 	if !g.target.Equal(narrowing.target()) {
-		return "", gitHubAppFieldRefused("the grant is narrowed to " + cmp.Or(g.target.String(), "no target") + ", not to " + narrowing.target().String())
+		return "", refuse("GITHUB_APP_FIELD_REMOVED", "provenance", gitHubAppFieldRefused("the grant is narrowed to "+cmp.Or(g.target.String(), "no target")+", not to "+narrowing.target().String()))
 	}
-	requester, err := m.requester(ctx, m.Store.Pool, checked.enr, checked.facts)
-	if err != nil {
-		return "", err
-	}
+	requester := m.requesterFromDecision(checked.enr, checked.inputs.Enrollment.Withheld, checked.facts)
 	candidates, err := m.checkGitHubAppField(checked.set, source, requester)
 	if err != nil {
 		return "", err
 	}
 	if !slices.Contains(candidates, g.name) {
-		return "", gitHubAppFieldRefused(g.name + " is no github-app profile the field may narrow")
+		return "", refuse("GITHUB_APP_FIELD_REMOVED", "authorization", gitHubAppFieldRefused(g.name+" is no github-app profile the field may narrow"))
 	}
 	if e, err := m.evaluate(checked.set, []string{g.name}, requester, checked.reason); err != nil {
 		return "", err
 	} else if e.state != "granted" {
-		return "", gitHubAppFieldRefused(g.name + " is no longer granted to this requester at once")
+		return "", refuse("GITHUB_APP_FIELD_REMOVED", "authorization", gitHubAppFieldRefused(g.name+" is no longer granted to this requester at once"))
 	}
 	return source, nil
 }

@@ -42,7 +42,10 @@ const (
 
 // newGrantLogPagesServer is a test server on the fake it answers beside it, with the access review
 // listed for readsGrantLog and the page bound at pagesBound and pageWait, adjust applied after
-// that. It answers the review's token too.
+// that. It answers the review's token too. A period mark is written and has passed the snapshot
+// horizon before it answers (closeByMark), so the period every page here reads, which ended two
+// days ago, is closed, and a row's lock of the audit table holds no page at its closure read,
+// which touches no audit row: a held page holds its place behind that lock in its read.
 func newGrantLogPagesServer(t *testing.T, adjust func(*api.Deps)) (ts *testServer, fake *clocktest.Fake, reviewToken string) {
 	t.Helper()
 	fake = clocktest.New(time.Now())
@@ -53,6 +56,7 @@ func newGrantLogPagesServer(t *testing.T, adjust func(*api.Deps)) (ts *testServe
 			adjust(d)
 		}
 	})
+	ts.closeByMark(t, time.Now())
 	return ts, fake, ts.accountToken(t, reviewAccount, "", time.Hour)
 }
 

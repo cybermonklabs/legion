@@ -990,7 +990,7 @@ func cmdRenew(args []string, stdout, stderr io.Writer) int {
 	if *podTokenFile != "" {
 		// A pod given a token file that cannot be read now never starts: a bodyless renewal of
 		// such an enrollment is refused anyway, and would hide the fault.
-		if _, err := readPodToken(*podTokenFile); err != nil {
+		if _, err := readProjectedToken(*podTokenFile, "--pod-token-file"); err != nil {
 			fmt.Fprintf(stderr, "agent-secrets renew: %s\n", tokenUnreadable(enrollmentID, err))
 			return exitUsageError
 		}
@@ -1027,7 +1027,7 @@ func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podT
 		var token string
 		var tokenErr error
 		if podTokenFile != "" {
-			token, tokenErr = readPodToken(podTokenFile)
+			token, tokenErr = readProjectedToken(podTokenFile, "--pod-token-file")
 		}
 		var expires time.Time
 		err := tokenErr

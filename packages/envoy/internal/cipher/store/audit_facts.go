@@ -11,15 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 )
 
-// grantLogFactsColumns and grantLogFactsJoins are the grant log's join of one audit row a's
-// enrollment and request: every join is a left join of the row's own keys, the row's enrollment
-// for the person and the session, that enrollment's launcher credential for the claimed service,
-// the row's request for its state and decision, that request's secrets in name order, and that
+// grantLogFactsColumns and grantLogFactsJoins read one audit row a's enrollment and request for
+// projectFacts: every join is a left join of the row's own keys, the row's enrollment for the
+// person and the session, that enrollment's launcher credential for the claimed service, the
+// row's request for its state and decision, that request's secrets in name order, and that
 // request's own request.created audit row for the service the broker verified when it decided.
-// A row that names no enrollment and no request reads every column empty. They are the one SQL
-// every reader of these facts runs: ReadGrantLog, over the rows of a period, which scans them into
-// a GrantLogEvent's fields in their order, and projectFacts, over the rows AppendAudit is about to
-// write, which scans them into an audit.Facts (appendGrantLogFactsDest).
+// A row that names no enrollment and no request reads every column empty. AppendAudit freezes
+// these facts in a new row's transaction; the expansion's BackfillAuditFacts producer freezes
+// them once for a legacy row. ReadGrantLog reads only those frozen facts, never this live join.
 const (
 	grantLogFactsColumns = `coalesce(e.kind, ''), coalesce(e.session_id, ''), coalesce(e.runtime_id, ''),
 		coalesce(e.operator, ''), coalesce(c.service, ''), coalesce(created.detail->>'service', ''),
@@ -70,12 +69,12 @@ const projectFactsQuery = `select ` + grantLogFactsColumns + `,
 	` + grantLogFactsJoins + `
 	order by a.n`
 
-// projectFacts is the store's one projector of an audit row's facts: the grant log's join
+// projectFacts is the store's one projector of an audit row's facts: the live join
 // (grantLogFactsColumns) of each of keys, read in one statement of tx, in tx's own snapshot, and
 // answered in keys' order, unredacted. AppendAudit freezes a new row's facts from it
-// (audit.FreezeFacts), at the moment the row is appended; a reader of older rows that freezes
-// their facts reads them through it too, redacted of the credentials of a known shape
-// (audit.Redactor.Facts). It reads tx alone: no pool, no connection of its own, and no
+// (audit.FreezeFacts), at the moment the row is appended; the expansion's BackfillAuditFacts
+// producer freezes legacy rows' facts through it too, redacted of the credentials of a known
+// shape (audit.Redactor.Facts). It reads tx alone: no pool, no connection of its own, and no
 // transaction it begins or ends. A key whose enrollment or request has no row is refused with
 // ErrAuditFactsSourceMissing, naming the key, rather than answered as empty facts.
 func projectFacts(ctx context.Context, tx pgx.Tx, keys []factsKey) ([]audit.Facts, error) {

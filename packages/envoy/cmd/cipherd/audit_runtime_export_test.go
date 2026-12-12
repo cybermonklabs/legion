@@ -232,7 +232,7 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	// Commit only after both startup drains. This uses normal 60-second ticks,
 	// not a restart, a sleep masquerading as a tick, or a head-only clock hook.
 	token := r.readerToken()
-	burst := startAuditBurst(t, r.ctx, r.db, []*pgrelay.Relay{r.relays[0], r.relays[1]}, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
+	burst := startFrozenAuditBurst(t, r.ctx, r.db, r.x.in.broker, r.dsn, []*pgrelay.Relay{r.relays[0], r.relays[1]}, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
 		return r.readPage(ctx, slot, token, since, until)
 	})
 	pages.run(burst.Since, burst.Until)
@@ -567,6 +567,8 @@ func exportHeldWork(t *testing.T, x *exportRun, r *exportRig, upload *exportStor
 func exportPagesBeforeConnection(t *testing.T, x *exportRun, r *exportRig) {
 	const name, releaseName = "bound-pages-held-pages-waiting", "bound-pages-and-held-upload"
 	releaseNeeded := store.WorkPoolSize - 1
+	// The held pages and the load read closed periods, so the case's timing starts no wait for one.
+	r.awaitLogClosed()
 	tick, known := nextLagSample(r.relays[0], r.startedAt[0], pagesLead+time.Second)
 	if !known {
 		x.unknown("page-bound-before-connection", name, "the relay saw no lag sample of this broker to time the held pages by")
@@ -643,6 +645,7 @@ func exportSaturatedWork(t *testing.T, x *exportRun, r *exportRig, upload *expor
 		x.unknownWith("work-pool-release", releaseName, releaseExpected, why, observed)
 		return
 	}
+	r.awaitLogClosed()
 	sampler := holdLagSampler(r.relays[0])
 	defer sampler.stop()
 	if !sampler.await(auditexport.LagSampleInterval + 5*time.Second) {

@@ -1,0 +1,174 @@
+{
+  "format": "infra-8229-real-monitoring-capture/v1",
+  "label": "sanitized derivatives of captured Cloud Monitoring timeSeries.list responses",
+  "private_original": "dispatch://INFRA-8229/artifact/prerequisite-inputs-tar-gz@v1",
+  "original_access": "Retrieve the associated issue artifact with authorized private issue access. It retains the raw pages, original manifest, provenance and exact capture commands. No private resource identities or local capture paths are reproduced here.",
+  "project": "fixture-monitoring-project",
+  "namespace": "fixture-system",
+  "container": "fixture-broker",
+  "captured_at": "2026-12-08T11:46:43Z",
+  "finished_at": "2026-12-08T11:46:44Z",
+  "core_interval": {
+    "startTime": "2026-12-08T10:26:00Z",
+    "endTime": "2026-12-08T11:26:00Z"
+  },
+  "query_interval": {
+    "startTime": "2026-12-08T10:21:00Z",
+    "endTime": "2026-12-08T11:31:00Z"
+  },
+  "capture_command_template": "curl --fail-with-body --silent --show-error --connect-timeout 5 --max-time 30 --get -H @/dev/fd/0 \"https://monitoring.googleapis.com/v3/projects/$PROJECT/timeSeries\" --data-urlencode \"filter=metric.type=\\\"$METRIC\\\" AND resource.type=\\\"k8s_container\\\" AND resource.labels.namespace_name=\\\"$NAMESPACE\\\" AND resource.labels.container_name=\\\"$BROKER_CONTAINER\\\"\" --data-urlencode \"interval.startTime=$START\" --data-urlencode \"interval.endTime=$END\" --data-urlencode \"view=FULL\" --data-urlencode \"pageSize=1000\" --data-urlencode \"pageToken=$PAGE_TOKEN\" --output \"$CAPTURE_DIRECTORY/$METRIC_FILE-$PAGE.json\" --write-out '%{http_code}'",
+  "capture_command_parameters": {
+    "PROJECT": "<PRIVATE_PROJECT>",
+    "NAMESPACE": "<PRIVATE_NAMESPACE>",
+    "BROKER_CONTAINER": "<PRIVATE_BROKER_CONTAINER>",
+    "START": "2026-12-08T10:21:00Z",
+    "END": "2026-12-08T11:31:00Z",
+    "CAPTURE_DIRECTORY": "<PRIVATE_CAPTURE_DIRECTORY>",
+    "PAGE": "0001",
+    "PAGE_TOKEN": "",
+    "METRIC_and_METRIC_FILE": "Use each metrics entry's metric and metric_file. The actual private selector values and commands remain in the original artifact, not the synthetic identities in this manifest.",
+    "authentication": "The approved read route supplied the authorization header through file descriptor 0; no credential appears in argv, this manifest or the pages."
+  },
+  "sanitization": {
+    "scope": "Only the private resource-label values in each page were replaced. All non-label content was copied unchanged from the raw API response; these are not declared minute-line payloads or fabricated API output.",
+    "resource_labels": {
+      "project_id": "fixture-monitoring-project",
+      "location": "example-region1",
+      "cluster_name": "fixture-system",
+      "namespace_name": "fixture-system",
+      "container_name": "fixture-broker"
+    },
+    "pod_identity_by_series": [
+      "fixture-broker-aaaaaa1111-pod01",
+      "fixture-broker-aaaaaa1111-pod02",
+      "fixture-broker-bbbbbb2222-pod03",
+      "fixture-broker-bbbbbb2222-pod04"
+    ],
+    "identity_relationships": "The same four distinct pod substitutions apply in the original series order of both metrics. Shared original pod-name prefixes remain shared synthetic prefixes; no process boundary or lifetime is inferred from a name.",
+    "preservation": "Keep every series and point in original order, all fields and absent fields including absent metric.labels, exact interval strings, doubleValue numbers, int64Value strings, cumulative start epochs, unequal sample counts and absent terminal nextPageToken."
+  },
+  "metrics": [
+    {
+      "metric": "kubernetes.io/container/uptime",
+      "metric_file": "uptime",
+      "filter_template": "metric.type=\"kubernetes.io/container/uptime\" AND resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"$NAMESPACE\" AND resource.labels.container_name=\"$BROKER_CONTAINER\"",
+      "pages": [
+        {
+          "page": 1,
+          "kind": "sanitized derivative of a captured raw page",
+          "file": "uptime-0001.json",
+          "source_raw_sha256": "97b01f5f9d4da1b7ce7a16b3d38d9e195fdad3eec086f6de74baed45e3d41e99",
+          "sha256": "62fc42bbd29ae49c2b424403ad37878d547a6d531c21630eb568dd4b32f7e857",
+          "request_page_token": "",
+          "curl_exit": 0,
+          "http_status": "200",
+          "series_entries": 4,
+          "has_next_page": false
+        }
+      ],
+      "page_count": 1,
+      "pagination_complete": true,
+      "errors": ["missing core boundary samples"],
+      "series": [
+        {
+          "pod_name": "fixture-broker-aaaaaa1111-pod01",
+          "points": 63,
+          "pre_core_boundary": 5,
+          "post_core_boundary": 0,
+          "types": { "doubleValue": 63 }
+        },
+        {
+          "pod_name": "fixture-broker-aaaaaa1111-pod02",
+          "points": 65,
+          "pre_core_boundary": 5,
+          "post_core_boundary": 0,
+          "types": { "doubleValue": 65 }
+        },
+        {
+          "pod_name": "fixture-broker-bbbbbb2222-pod03",
+          "points": 7,
+          "pre_core_boundary": 0,
+          "post_core_boundary": 5,
+          "types": { "doubleValue": 7 }
+        },
+        {
+          "pod_name": "fixture-broker-bbbbbb2222-pod04",
+          "points": 8,
+          "pre_core_boundary": 0,
+          "post_core_boundary": 5,
+          "types": { "doubleValue": 8 }
+        }
+      ],
+      "series_count": 4,
+      "point_count": 143,
+      "complete": false
+    },
+    {
+      "metric": "kubernetes.io/container/restart_count",
+      "metric_file": "restart_count",
+      "filter_template": "metric.type=\"kubernetes.io/container/restart_count\" AND resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"$NAMESPACE\" AND resource.labels.container_name=\"$BROKER_CONTAINER\"",
+      "pages": [
+        {
+          "page": 1,
+          "kind": "sanitized derivative of a captured raw page",
+          "file": "restart_count-0001.json",
+          "source_raw_sha256": "08a68bba4b087a7d07fbc529be4b46a10963593c00b4c277c5bd5841b741f5fa",
+          "sha256": "dfae2324493bf7c318a0a208fb709f9961698cf272d124a8880c0b896b1a0f9c",
+          "request_page_token": "",
+          "curl_exit": 0,
+          "http_status": "200",
+          "series_entries": 4,
+          "has_next_page": false
+        }
+      ],
+      "page_count": 1,
+      "pagination_complete": true,
+      "errors": ["missing core boundary samples"],
+      "series": [
+        {
+          "pod_name": "fixture-broker-aaaaaa1111-pod01",
+          "points": 63,
+          "pre_core_boundary": 5,
+          "post_core_boundary": 0,
+          "types": { "int64Value": 63 }
+        },
+        {
+          "pod_name": "fixture-broker-aaaaaa1111-pod02",
+          "points": 65,
+          "pre_core_boundary": 5,
+          "post_core_boundary": 0,
+          "types": { "int64Value": 65 }
+        },
+        {
+          "pod_name": "fixture-broker-bbbbbb2222-pod03",
+          "points": 7,
+          "pre_core_boundary": 0,
+          "post_core_boundary": 5,
+          "types": { "int64Value": 7 }
+        },
+        {
+          "pod_name": "fixture-broker-bbbbbb2222-pod04",
+          "points": 9,
+          "pre_core_boundary": 0,
+          "post_core_boundary": 5,
+          "types": { "int64Value": 9 }
+        }
+      ],
+      "series_count": 4,
+      "point_count": 144,
+      "complete": false
+    }
+  ],
+  "pagination_complete": true,
+  "serving_membership": "UNPROVED",
+  "process_lifetime_coverage": "UNPROVED",
+  "coverage_limitations": "Both API requests succeeded and exhausted their page tokens. That does not establish every serving process or its lifetime. The original manifest reports missing core boundary samples. Do not infer absence from a missed sample or invent process start/end information.",
+  "analysis_only_stable_core": {
+    "startTime": "2026-12-08T10:30:00Z",
+    "endTime": "2026-12-08T11:15:00Z",
+    "note": "An analysis window recorded in private provenance, not the original core/query interval, a new API response or proof of absence of other processes."
+  },
+  "implementation_result": "NOT_EVALUATED",
+  "c_prerequisites": "NOT_EVALUATED",
+  "complete": false
+}

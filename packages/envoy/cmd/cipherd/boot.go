@@ -302,6 +302,9 @@ type brokerStop struct {
 	ShutdownMetrics func(ctx context.Context) error
 	// EndServing ends the work that outlived the drain. In production: booted.EndServing.
 	EndServing func()
+	// StopGrantLogMinutes writes the final grant-log minute record, only after the API has
+	// drained successfully. Nil is a sequence whose caller wires no counter.
+	StopGrantLogMinutes func()
 	// CloseStore releases the database pools. In production: store.Store.Close.
 	CloseStore func()
 	// Log is where every line this sequence logs goes. In production: slog.Default().
@@ -353,8 +356,9 @@ func stop(ctx context.Context, s brokerStop) {
 	airlockDrained := drainBeside(shutdownCtx, s.ShutdownAirlock)
 	edgeDrained := drainBeside(shutdownCtx, s.ShutdownEdge)
 	metricsDrained := drainBeside(shutdownCtx, s.ShutdownMetrics)
-	if err := s.Shutdown(shutdownCtx); err != nil {
-		s.Log.Warn("broker: shutdown", "error", err)
+	shutdownErr := s.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
+		s.Log.Warn("broker: shutdown", "error", shutdownErr)
 	}
 	// A reread a route answered 202 for runs after its answer, and Shutdown does not wait for it
 	// (api.Detached): it is waited for here, out of the same budget, so it finishes and tells the
@@ -388,6 +392,9 @@ func stop(ctx context.Context, s brokerStop) {
 	// pool CloseStore is about to shut, and CloseStore releases the two pools behind it, each of
 	// whose health checks is a goroutine of its own.
 	s.EndServing()
+	if shutdownErr == nil && s.StopGrantLogMinutes != nil {
+		s.StopGrantLogMinutes()
+	}
 	s.CloseStore()
 }
 

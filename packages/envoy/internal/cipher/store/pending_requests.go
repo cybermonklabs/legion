@@ -104,7 +104,7 @@ func EndPendingRequests(ctx context.Context, tx pgx.Tx, scope PendingScope, arg 
 	for i, r := range ended {
 		events[i] = end.Audit(r)
 	}
-	if err := AppendAudit(ctx, tx, events...); err != nil {
+	if err := AppendAudit(ctx, tx, nil, events...); err != nil {
 		return nil, err
 	}
 	return ended, nil

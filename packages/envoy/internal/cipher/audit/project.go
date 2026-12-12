@@ -56,6 +56,7 @@ var (
 	// (RequestDecisionDetail), since request.denied is written in either: the decision's detail
 	// is the judge's refusal where the judge decided.
 	requestEndShape = map[string]fieldRule{"reason": ruleKeep, "record_id": ruleKeep, "detail": ruleText}
+	refusalShape    = map[string]fieldRule{"answer_id": ruleKeep, "code": ruleKeep, "stage": ruleKeep}
 	judgedShape     = map[string]fieldRule{
 		"applied": ruleKeep, "applied_unknown": ruleKeep, "asked": ruleKeep, "checks": ruleKeep, "model": ruleKeep,
 		"not_applied": ruleKeep, "not_pending": ruleKeep, "priced": ruleKeep, "tokens": ruleKeep, "verdict": ruleKeep,
@@ -85,6 +86,8 @@ var (
 		KindRequestDenied:          requestEndShape,
 		KindRequestCancelled:       requestEndShape,
 		KindRequestExpired:         requestEndShape,
+		KindRequestRefused:         refusalShape,
+		KindGrantReleaseRefused:    refusalShape,
 	}
 )
 

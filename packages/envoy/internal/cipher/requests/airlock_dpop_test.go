@@ -117,7 +117,7 @@ func TestAStoredSecretUnderADPoPEntryIsNeverReleased(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
-	checked, err := m.checkRelease(t.Context(), grantID, enr, "")
+	checked, err := m.checkRelease(t.Context(), grantID, enr, "", credentialRelease)
 	if err != nil {
 		t.Fatalf("checkRelease: %v", err)
 	}

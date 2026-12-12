@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -186,7 +185,7 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 	}
 	var written []partitionRuntimeRow
 	// Date rows before insertion through the fixture database clock. The broker binary, its
-	// writer, generation/xid defaults and the grant-log settle rule are unchanged. Never UPDATE
+	// writer, generation/xid defaults and the grant-log closure rule are unchanged. Never UPDATE
 	// an immutable audit row. Restore the complete original helper definition after each call.
 	times := []time.Time{*parts[1].From, parts[1].From.AddDate(0, 0, 3), end.AddDate(0, 1, 3)}
 	if cross {
@@ -216,7 +215,10 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 	parts = auditpartitiontest.Partitions(t, ctx, db)
 	auditRuntimeProblems(e, selected, caseName+"-later-partition", before.CatalogProblems(t, ctx, db))
 	// The unchanged current reader reads history and two actual closed month partitions,
-	// including its numeric one-row pagination across a UTC month boundary.
+	// including its numeric one-row pagination across a UTC month boundary. Each period it reads
+	// that ended before now is closed once the broker's own mark tick has written a mark after now
+	// and that mark has passed the snapshot horizon; one that ends after now no mark can close yet.
+	awaitGrantLogPeriodClosed(t, dsn, time.Now())
 	reader := partitionReviewer(t, f)
 	readOK := true
 	for _, at := range seedTimes {
@@ -239,10 +241,10 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 		if row.relation != want {
 			readOK = false
 		}
-		// Future dates cannot pass the existing one-hour close rule. The same reader's
-		// explicit PERIOD_NOT_CLOSED refusal is observed instead of weakening that rule.
+		// A period that ends after now has no mark later than its end, so the same reader's
+		// explicit PERIOD_NOT_CLOSED refusal is observed for it instead of weakening that rule.
 		readOK = partitionReadContains(t, reader, row.at, row.id) && readOK
-		if row.at.Add(time.Hour).After(time.Now().Add(-time.Hour)) {
+		if row.at.Add(time.Hour).After(time.Now()) {
 			// The current reader's SQL still reads these physical partitions. Only the
 			// HTTP period rule prevents an external positive read before they close.
 			ids := auditpartitiontest.GrantLogIDs(t, ctx, st, row.at, row.at.Add(time.Hour), 0, 100)
@@ -275,7 +277,7 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 	}
 	frozen := partitionBackfill(t, in, dsn, db)
 	winnersKept := partitionFrozenSubset(beforeFacts, frozen)
-	mutations := partitionBackfillRefusals(t, db)
+	mutations := auditpartitiontest.BackfillRefusalProblems(t, ctx, db)
 	repeated := partitionBackfill(t, in, dsn, db)
 	if selected["partition-backfill-immutable"] {
 		e.judge("partition-backfill-immutable", caseName, winnersKept && frozen == repeated && len(mutations) == 0, "same real backfill before/after conversion; immutable facts/freeze times; all mutations refused", map[string]any{"existing_winners_unchanged": winnersKept, "repeat_unchanged": frozen == repeated, "mutation_problems": mutations})
@@ -344,7 +346,7 @@ func partitionAt(t *testing.T, db *pgx.Conn, at time.Time, run func()) {
 
 func partitionReadContains(t *testing.T, reader *ciphertest.Client, at time.Time, id int64) bool {
 	t.Helper()
-	if at.Add(time.Hour).After(time.Now().Add(-time.Hour)) {
+	if at.Add(time.Hour).After(time.Now()) {
 		params := url.Values{"since": {at.UTC().Format(time.RFC3339Nano)}, "until": {at.Add(time.Hour).UTC().Format(time.RFC3339Nano)}}
 		status, body := reader.UI(t, http.MethodGet, "/v1/grant-log?"+params.Encode(), nil)
 		var refusal struct {
@@ -425,32 +427,6 @@ func partitionFrozenSubset(before, after string) bool {
 		}
 	}
 	return len(a) > 0
-}
-
-func partitionBackfillRefusals(t *testing.T, db *pgx.Conn) []string {
-	t.Helper()
-	ctx := testwait.Context(t)
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	var problems []string
-	for _, sql := range []string{`update audit_facts_backfill set facts='{}'`, `update audit_facts_backfill set frozen_at=now() where false`, `delete from audit_facts_backfill`, `delete from audit_facts_backfill where false`, `truncate audit_facts_backfill`} {
-		sp, err := tx.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, mutationErr := sp.Exec(ctx, sql)
-		if err := sp.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-		var pgErr *pgconn.PgError
-		if !errors.As(mutationErr, &pgErr) || pgErr.Code != "23514" {
-			problems = append(problems, sql+" was not refused with 23514")
-		}
-	}
-	return problems
 }
 
 func partitionArchiveIdentities(t *testing.T, in auditInputs, db *pgx.Conn, bucket *gcstest.GCS) []string {

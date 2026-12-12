@@ -1,0 +1,14 @@
+-- 20261209133738_btree_gist.up.sql
+--
+-- btree_gist gives GiST the B-tree types audit is keyed on, timestamptz and bigint, and the
+-- distance operator <-> on them, which the legacy grant-log page orders by through the one GiST
+-- index the next migration builds (20261209133739_audit_legacy_id_gist). It stands in a
+-- transactional migration of its own because a marked non-transactional migration holds only its
+-- one concurrent index build.
+--
+-- btree_gist is a trusted extension: the login that runs the migrations creates it where that
+-- login holds CREATE on the database, with no superuser. Its objects go to the migration's current
+-- schema, where the page's unqualified <-> finds them. Where the extension is already installed,
+-- the statement does nothing, and the installation keeps its own schema, which the serving
+-- search_path must then name. It creates nothing else and grants nothing.
+create extension if not exists btree_gist;

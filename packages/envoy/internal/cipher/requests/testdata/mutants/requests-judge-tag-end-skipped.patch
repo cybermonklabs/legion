@@ -6,14 +6,14 @@
 
 --- a/packages/envoy/internal/cipher/requests/machine_read.go
 +++ b/packages/envoy/internal/cipher/requests/machine_read.go
-@@ -353,9 +353,7 @@
- 			return recordID, noLongerServed(name)
+@@ -384,9 +384,7 @@
+ 		if intent == independentRelease {
+ 			m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", recordID, "enrollment", enrollmentID, "at", at, "reason", err.Error())
  		}
- 		m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", recordID, "enrollment", enrollmentID, "at", at, "reason", err.Error())
--		if ended := m.endJudgedGrant(ctx, grantID, err); ended != nil {
+-		if ended := m.endJudgedGrant(ctx, grantID, err, intent); ended != nil {
 -			return recordID, ended
 -		}
 +		// MUTANT: a judged grant its judge tag no longer admits is refused and never ended.
+ 		return recordID, refuse("GRANT_CHAIN_INVALID", "chain", err)
  	}
- 	return recordID, err
- }
+ 	if errors.Is(err, ErrGrantNotLive) {

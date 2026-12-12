@@ -2,7 +2,7 @@
 # must fail: work-pool-capacity-auth
 --- a/packages/envoy/internal/cipher/store/grantlog.go
 +++ b/packages/envoy/internal/cipher/store/grantlog.go
-@@ -192,8 +192,11 @@
+@@ -217,8 +217,11 @@
  	pool, err := st.WorkPool(ctx)
  	if err != nil {
  		return nil, err

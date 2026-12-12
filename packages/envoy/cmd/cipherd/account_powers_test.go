@@ -16,9 +16,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -37,10 +40,12 @@ const (
 	// introspection is the one route two names carry: the listener's own, which dispatch
 	// reaches too, since the name that relays a person's decisions reads a token back as well.
 	// grantLogRoute is the review's own, which carries a closed period because the review
-	// caller's answer there is a page and not a refusal.
+	// caller's answer there is a page and not a refusal: grantLogUntil, the period's end, is long
+	// past, and the broker's own mark tick closes it (awaitGrantLogPeriodClosed).
 	introspection = "/v1/oauth/introspect"
 	grantLogRoute = "/v1/grant-log"
-	grantLogQuery = grantLogRoute + "?since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z"
+	grantLogUntil = "2026-01-02T00:00:00Z"
+	grantLogQuery = grantLogRoute + "?since=2026-01-01T00:00:00Z&until=" + grantLogUntil
 	// powersApprover is the person a relayed decision would name, and unknownID an id no record,
 	// machine login or grant has: the routes under test are reached, never satisfied, so the
 	// answer this test reads is the authority's and not a decision's.
@@ -86,6 +91,11 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount + " listener=" + listenerAccount + " access-review=" + reviewAccount,
 	}})
 	live := newPlainBroker(broker.Addr)
+	until, err := time.Parse(time.RFC3339, grantLogUntil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitGrantLogPeriodClosed(t, databaseURL, until)
 	// Each listed caller: the name the broker knows it by and that account's own token.
 	callers := []struct{ name, token string }{
 		{dispatchCaller, accountToken(t, cluster, clusterKey, apiAccount)},
@@ -198,4 +208,29 @@ func (l *liveBroker) callAs(t *testing.T, method, path, bearer, contentType, bod
 		t.Fatalf("%s %s answered %d %s, which is not JSON: %v", method, path, status, answer, err)
 	}
 	return status, decoded
+}
+
+// awaitGrantLogPeriodClosed waits until the database at databaseURL proves closed the grant-log
+// period that ends at until, as GET /v1/grant-log reads it (store.AuditPeriodClosed): a broker's
+// own mark tick (store.AuditMarker) has committed a mark of the active generation later than
+// until, and every transaction older than that mark has ended. A broker refuses such a period
+// PERIOD_NOT_CLOSED until then, so a test that reads one waits for this first, after the rows it
+// reads are written and after any generation rotation before its read. It reads on a store of its
+// own on databaseURL, never through a relay a test reads. The horizon it waits for is the whole
+// PostgreSQL server's, so a transaction that another test holds open can delay it.
+func awaitGrantLogPeriodClosed(t *testing.T, databaseURL string, until time.Time) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	st, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open the database to read whether a grant-log period closed: %v", err)
+	}
+	defer st.Close()
+	testwait.Until(t, "a broker's mark tick to close the grant-log period that ends at "+until.UTC().Format(time.RFC3339Nano), func() (bool, bool) {
+		closed, err := store.AuditPeriodClosed(ctx, st, until)
+		if err != nil {
+			t.Fatalf("read whether the grant-log period closed: %v", err)
+		}
+		return closed, closed
+	})
 }

@@ -217,6 +217,9 @@ func runResourceWorkConnections(t *testing.T, in auditInputs, e *auditEvidence, 
 	r.warm()
 	until := time.Now().Add(-2 * time.Hour)
 	since := until.Add(-time.Minute)
+	// The held reads read a period the brokers' own mark ticks have closed, so no hold below waits
+	// on its closure.
+	awaitGrantLogPeriodClosed(t, r.dsn, until)
 	read := func() int { return resourceHTTPLog(r.ctx, r, 0, since, until, 1) }
 	// answered reports whether every status is 200 and there are n of them.
 	answered := func(statuses []int, n int) bool {
@@ -408,7 +411,7 @@ func runResourceAdmittedBurst(t *testing.T, in auditInputs, e *auditEvidence, se
 	refill := time.NewTimer(accountRefill())
 	<-refill.C
 	errorsBefore := r.failedRounds(0)
-	burst := startAuditBurst(t, r.ctx, r.admin, r.relays, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
+	burst := startFrozenAuditBurst(t, r.ctx, r.admin, r.in.broker, r.dsn, r.relays, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
 		return resourceHTTPPage(ctx, r, slot, since, until, 1)
 	})
 	observed := burst.AwaitActive()

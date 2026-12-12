@@ -2,15 +2,15 @@
 # must fail: rc-rotation-race
 --- a/packages/envoy/internal/cipher/store/audit.go
 +++ b/packages/envoy/internal/cipher/store/audit.go
-@@ -3,6 +3,7 @@
- import (
- 	"context"
+@@ -6,6 +6,7 @@
  	"encoding/json"
+ 	"fmt"
+ 	"slices"
 +	"sync"
  	"time"
  
  	"github.com/jackc/pgx/v5"
-@@ -16,14 +17,19 @@
+@@ -19,15 +20,20 @@
  // broker's rows always held: the session's time zone, in PostgreSQL's ISO form. An empty key
  // leaves its column null. facts is each row's frozen facts (freezeFacts); at, xact_id and
  // source_generation are the table's defaults.
@@ -30,13 +30,13 @@
 +	value string
 +}
  
- // AppendAudit writes one audit row for each of events, in that order, in tx, the transaction of
- // the change the rows record, so the change and its rows commit together or not at all. It is the
-@@ -60,7 +66,16 @@
+ // AuditPosition is the actual position returned by an audit INSERT. It is not
+ // evidence that the transaction committed.
+ type AuditPosition struct {
+@@ -74,11 +80,20 @@
  			return err
  		}
  	}
--	_, err = tx.Exec(ctx, appendAudit, kinds, enrollments, requests, grants, actors, details, times, facts)
 +	exportCachedAuditGeneration.Lock()
 +	if exportCachedAuditGeneration.value == "" {
 +		if err := tx.QueryRow(ctx, "select active::text from audit_generation_registry").Scan(&exportCachedAuditGeneration.value); err != nil {
@@ -46,7 +46,13 @@
 +	}
 +	generation := exportCachedAuditGeneration.value
 +	exportCachedAuditGeneration.Unlock()
-+	_, err = tx.Exec(ctx, appendAudit, kinds, enrollments, requests, grants, actors, details, times, facts, generation)
- 	return err
- }
- 
+ 	if positions == nil {
+-		_, err = tx.Exec(ctx, appendAudit, kinds, enrollments, requests, grants, actors, details, times, facts)
++		_, err = tx.Exec(ctx, appendAudit, kinds, enrollments, requests, grants, actors, details, times, facts, generation)
+ 		return err
+ 	}
+-	inserted, err := tx.Query(ctx, appendAudit+" returning at, id", kinds, enrollments, requests, grants, actors, details, times, facts)
++	inserted, err := tx.Query(ctx, appendAudit+" returning at, id", kinds, enrollments, requests, grants, actors, details, times, facts, generation)
+ 	if err != nil {
+ 		return err
+ 	}

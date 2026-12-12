@@ -264,13 +264,13 @@ func (f auditFieldsRun) freshFacts(t *testing.T) bool {
 	}
 	w.producerFlows(t)
 	var missing []string
-	for _, kind := range []string{"launcher_credential.token_login", "launcher_credential.retired", "launcher_credential.revoked", "enrollment.created", "enrollment.adopted", "enrollment.revoked", "enrollment.expired", "enrollment.carry_expired", "grant.moved", "grant.revoked", "grant.withheld", "grant.used", "request.created", "request.cancelled", "request.expired", "request.judged", "request.granted", "request.denied"} {
+	for _, kind := range []string{"launcher_credential.token_login", "launcher_credential.retired", "launcher_credential.revoked", "enrollment.created", "enrollment.adopted", "enrollment.revoked", "enrollment.expired", "enrollment.carry_expired", "grant.moved", "grant.revoked", "grant.withheld", "grant.used", "request.created", "request.cancelled", "request.expired", "request.judged", "request.granted", "request.denied", "request.refused", "grant.release_refused"} {
 		if allKinds[kind] == 0 {
 			missing = append(missing, kind)
 		}
 	}
 	sort.Strings(missing)
-	f.judge("facts-at-append", "complete-producer-state-and-handover-coverage", len(missing) == 0 && handover > 0 && pending > 0 && granted > 0 && verified > 0, "all 18 kinds, pending/granted event states, verified service and before/after handover observations", map[string]any{"rigs": rigs, "missing_kinds": missing, "handover_transactions": handover, "pending_creation_snapshots": pending, "granted_snapshots": granted, "verified_service_snapshots": verified})
+	f.judge("facts-at-append", "complete-producer-state-and-handover-coverage", len(missing) == 0 && handover > 0 && pending > 0 && granted > 0 && verified > 0, "every catalogued kind, pending/granted event states, verified service and before/after handover observations", map[string]any{"rigs": rigs, "missing_kinds": missing, "handover_transactions": handover, "pending_creation_snapshots": pending, "granted_snapshots": granted, "verified_service_snapshots": verified})
 	return finished && !w.interrupted
 }
 
@@ -320,12 +320,12 @@ func (f auditFieldsRun) legacyFacts(t *testing.T) bool {
 	w.in = f.in
 	r.boot(fieldsReviewEnv)
 	if f.selected["facts-reader-contract"] {
-		fieldsReaderContract(f, r)
+		return fieldsReaderContract(f, r)
 	}
 	return true
 }
 
-func fieldsReaderContract(f auditFieldsRun, r *writerRig) {
+func fieldsReaderContract(f auditFieldsRun, r *writerRig) bool {
 	ctx := context.Background()
 	// Insert immutable fixtures with explicit historical at values; no default is changed here.
 	// The identifier-before-clock proof reads the installed defaults on a rig of its own.
@@ -338,17 +338,29 @@ func fieldsReaderContract(f auditFieldsRun, r *writerRig) {
 		}
 		ids = append(ids, id)
 	}
+	if !bfrRunCommand(r.t, f.in.broker, r.dbURL, []string{"audit-facts", "backfill"}).complete(-1) {
+		f.unknown("facts-reader-contract", "existing-id-cursor-page-and-period-close", "the supplied broker's real backfill did not complete before the read")
+		return false
+	}
+	// The fixtures' period ended two days ago; the tested broker's own mark tick closes it.
+	awaitGrantLogPeriodClosed(r.t, r.dbURL, at.Add(time.Hour))
 	status, _, first := fieldsGrantLog(r, at, 0, 2)
 	nextStatus, _, next := fieldsGrantLog(r, at, ids[1], 2)
-	params := url.Values{"since": {time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().UTC().Format(time.RFC3339)}}
+	// A period that ends an hour from now has no mark later than its end, so it is still open.
+	params := url.Values{"since": {time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}
 	const reviewer = "system:serviceaccount:example:audit-review"
 	token := accountToken(r.t, r.issuer, r.key, reviewer)
 	openStatus, _ := writerHTTP(r.t, http.DefaultClient, http.MethodGet, r.front.URL+"/v1/grant-log?"+params.Encode(), "", map[string]string{"Authorization": "Bearer " + token}, nil)
 	pageOK := len(first) == 2 && first[0].ID == ids[0] && first[1].ID == ids[1] && len(next) == 1 && next[0].ID == ids[2]
-	f.judge("facts-reader-contract", "existing-id-cursor-page-and-hour-close", status == 200 && nextStatus == 200 && pageOK && openStatus == 400, "numeric exclusive id cursor, actual page size and one-hour settle rejection remain unchanged", map[string]any{"page_status": status, "next_status": nextStatus, "page_contract_equal": pageOK, "open_period_status": openStatus})
+	f.judge("facts-reader-contract", "existing-id-cursor-page-and-period-close", status == 200 && nextStatus == 200 && pageOK && openStatus == 400, "numeric exclusive id cursor and actual page size unchanged, a period a mark has closed answered and one no mark has closed refused", map[string]any{"page_status": status, "next_status": nextStatus, "page_contract_equal": pageOK, "open_period_status": openStatus})
 	r.sql(`insert into audit(at,kind,actor,detail) select $1,'launcher_credential.retired','fixture','{}'::jsonb from generate_series(1,1001)`, at)
+	if !bfrRunCommand(r.t, f.in.broker, r.dbURL, []string{"audit-facts", "backfill"}).complete(-1) {
+		f.unknown("facts-reader-contract", "existing-effective-page-cap", "the supplied broker's real backfill did not complete before the read")
+		return false
+	}
 	capStatus, _, capped := fieldsGrantLog(r, at, 0, 5000)
 	f.judge("facts-reader-contract", "existing-effective-page-cap", capStatus == 200 && len(capped) == 1000, "the unchanged route clamps large limits to 1000", map[string]int{"status": capStatus, "events": len(capped)})
+	return true
 }
 
 func (f auditFieldsRun) atomicFacts(t *testing.T) bool {

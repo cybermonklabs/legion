@@ -1,0 +1,33 @@
+{
+  "label": "recorded production consumer tested against the pinned previous released server",
+  "file": "legacy-grantlog-reader-recorded.py",
+  "bytes": 4946,
+  "sha256": "7ef8131554fa0540a60da4cfddd2d4d0180ebd1ec6452c723176ef5df6711662",
+  "source": "dispatch://INFRA-8229/artifact/legacy-grantlog-reader-recorded-py@v1",
+  "source_provenance": "dispatch://INFRA-8229/artifact/legacy-grantlog-reader-provenance-json@v1",
+  "source_kind": "recovered recorded source, not retained executable proof",
+  "limitations": [
+    "The recovered source is not an independently hashed historical executable or an official client release.",
+    "The recording does not identify the server build used by the historical invocation.",
+    "The label describes the required comparison; no comparison run or compatibility pass is recorded by this sidecar."
+  ],
+  "historical_server_binding": null,
+  "future_comparison_target": {
+    "release": "legion-envoy-v35.143.0",
+    "commit": "c555e4bfe0321058ad539635c7609cc73ecf1aab",
+    "binding": "Required previous-server target for the new comparison, not a recovered binding of the historical invocation."
+  },
+  "fixture_setup": {
+    "integrity": "Before each CLI invocation, require the recorded 4946-byte source and SHA-256 above; a mismatch fails the fixture. Do not edit the source.",
+    "working_directory": "Use a private disposable working directory, outside build inputs and production data.",
+    "relative_token_file": "[REDACTED:env:AGENT_SECRETS_KEY_DIR]-token/token",
+    "credential": "Create that literal relative path beneath the disposable working directory and put only a synthetic fixture credential in it.",
+    "environment": "Set AGENT_SECRETS_URL only to the disposable contract-pages stack; never read production.",
+    "command": "python3 \"$RECORDED_READER\" \"$SINCE\" \"$UNTIL\" \"$LIMIT\" \"$OUT\"",
+    "mode": "Run the entire unchanged CLI, not its analysis-only --fixture mode.",
+    "comparison": "Use equivalent immutable fixtures for the pinned previous server and exact numeric-compatible support candidate; record exact binary/image identities, full HTTP responses, complete written event rows, integer identities, order, termination and empty-period diagnostics.",
+    "request_budget": "Start each positive completeness traversal with fresh isolated broker processes and stay within the existing burst of 20 actual requests per verified principal/process, including retries. Record the actual request count. Keep every required row and limit-one case; add no pacing or retry logic to the CLI.",
+    "completion": "Judge paging from complete written event rows and captured HTTP responses, not CLI exit alone. Preserve the CLI's diagnostics and empty-period analysis behavior. An observed HTTP 429 retains its original UNKNOWN result and is not a successful complete traversal."
+  },
+  "comparison_result": "NOT_EVALUATED"
+}

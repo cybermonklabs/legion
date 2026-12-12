@@ -1,9 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,7 +16,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestWorkPoolReusesFourConnectionsAndKeepsRequestCapacity(t *testing.T) {
@@ -335,4 +339,386 @@ func TestWorkPoolConnectionFailureNeverUsesTheRequestPool(t *testing.T) {
 	if err := s.Pool.Ping(ctx); err != nil {
 		t.Fatalf("existing request connection after work failure: %v", err)
 	}
+}
+
+// TestContractAcquisitionsUseTheWorkPool is the inventory of the grant-log contract's database
+// acquisitions: the period marks' tick, their pruning and the closure read before a page, the
+// legacy page, and the bounded page, its size classification of an event and an event part's fill.
+// Each takes its connection from Store.WorkPool and its lock, where it takes one, from the
+// store/advisory registry, and none moves to the request pool when its work acquisition is
+// saturated, fails or is cancelled. The inventory does not by itself classify refusal
+// reconciliation.
+//
+// The private bounded-page, classification and exact-event part sources run here without a
+// handler. Their canonical wire/envelope integration remains a separate skipped member until
+// that integration exists; the source runs prove no HTTP response or complete-envelope budget.
+func TestContractAcquisitionsUseTheWorkPool(t *testing.T) {
+	const boundedPages = "bounded-pages canonical wire/envelope integration (after wire)"
+	for _, member := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"mark tick", markTickAcquiresOnlyTheWorkPool},
+		{"pruning", markPruningAcquiresOnlyTheWorkPool},
+		{"closure read", periodClosureAcquiresOnlyTheWorkPool},
+		{"legacy page", legacyPageAcquiresOnlyTheWorkPool},
+		{"bounded page", publicPageAcquisition.run},
+		{"classification", publicClassificationAcquisition.run},
+		{"part-fill", publicPartAcquisition.run},
+		{"bounded wire/envelope integration", acquisitionNotWritten(boundedPages, "canonical bounded response construction and complete-envelope sizing")},
+	} {
+		t.Run(member.name, member.run)
+	}
+}
+
+// acquisitionNotWritten is an inventory member whose acquisition this head does not have: it
+// skips, naming the acquisition and the plan task that writes it on Store.WorkPool and makes the
+// member run.
+func acquisitionNotWritten(task, acquisition string) func(t *testing.T) {
+	return func(t *testing.T) {
+		t.Skipf("first-written inventory member, not run: %s is not written at this head; plan task %s writes it on Store.WorkPool, with no request-pool fallback, and makes this member run", acquisition, task)
+	}
+}
+
+type publicSourceAcquisition uint8
+
+const (
+	publicPageAcquisition publicSourceAcquisition = iota
+	publicClassificationAcquisition
+	publicPartAcquisition
+)
+
+// run uses the actual public source for an ordinary event, a bounded classification/replay,
+// or an exact unfinished event's reconstruction and partial fill. Each has its own migrated
+// store and a row from the canonical writer, not a fixture INSERT or a fake page source.
+func (mode publicSourceAcquisition) run(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := expandedStore(t)
+	event := loginEvent("workpool-public-source")
+	window := 4096
+	if mode != publicPageAcquisition {
+		event.Service = strings.Repeat("s", 4<<20)
+		window = 2 << 20
+		if mode == publicClassificationAcquisition {
+			window = 4 << 20
+		}
+	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := AppendAudit(ctx, tx, nil, event); err != nil {
+		t.Fatalf("write the public source's audit row: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var identity audit.ProjectionIdentity
+	if err := s.Pool.QueryRow(ctx, `select source_generation, at, id from audit where actor = $1`, event.Actor).
+		Scan(&identity.SourceGeneration, &identity.At, &identity.AuditID); err != nil {
+		t.Fatalf("read the written public identity: %v", err)
+	}
+	q := PublicEventQuery{Since: identity.At, Until: identity.At.Add(time.Hour), Limit: 1}
+	if mode == publicPartAcquisition {
+		q.Unfinished, q.Limit = &identity, MaxGrantLogPage
+	}
+	hold := holdContractWorkPool(t, s)
+	called := 0
+	read := func(call context.Context) (int, error) {
+		called = 0
+		return ReadPublicEvents(call, s, q, func(p *PublicEvent) (bool, error) {
+			called++
+			if !sameIdentity(p.Identity(), identity) {
+				t.Fatalf("public work source selected %+v, want full identity %+v", p.Identity(), identity)
+			}
+			if mode == publicPartAcquisition {
+				// Reconstruct a prior output prefix before filling the next partial window.
+				prefix := make([]byte, 1024)
+				n, done, err := p.Window(call, prefix)
+				if err != nil {
+					return false, err
+				}
+				if done || n != len(prefix) {
+					t.Fatalf("exact-event reconstruction: %d bytes, done %t", n, done)
+				}
+			}
+			buf := make([]byte, window)
+			n, done, err := p.Window(call, buf)
+			if err != nil {
+				return false, err
+			}
+			if mode == publicPageAcquisition {
+				var got GrantLogEvent
+				if !done || n == 0 || json.Unmarshal(buf[:n], &got) != nil || got.ID != identity.AuditID ||
+					!got.At.Equal(identity.At) || got.SourceGeneration != audit.SourceGeneration(identity.SourceGeneration).String() ||
+					got.Kind != "launcher_credential.token_login" || got.Actor != event.Actor {
+					t.Fatalf("ordinary public work source returned %d bytes, done %t, event %+v", n, done, got)
+				}
+			} else {
+				if done || n != len(buf) {
+					t.Fatalf("bounded public source fill: %d bytes, done %t; want a full unfinished window", n, done)
+				}
+				if mode == publicClassificationAcquisition {
+					// This is the private codec prefix budget, not an HTTP-envelope claim.
+					if err := p.Rewind(); err != nil {
+						return false, err
+					}
+					part := make([]byte, 2<<20)
+					n, done, err := p.Window(call, part)
+					if err != nil {
+						return false, err
+					}
+					if done || n != len(part) || !bytes.Equal(part, buf[:n]) {
+						t.Fatal("classification and replay did not share the selected public event")
+					}
+				}
+			}
+			hold.requireRequestUntouched("during the native public source fill")
+			return mode == publicPageAcquisition, nil
+		})
+	}
+	call, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	selected, err := read(call)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) || selected != 0 || called != 0 {
+		t.Fatalf("public source with every work connection held: selected %d, callbacks %d, %v; want the work acquisition's deadline and no output",
+			selected, called, err)
+	}
+	hold.requireBlocked()
+	hold.release()
+	selected, err = read(ctx)
+	if err != nil || selected != 1 || called != 1 {
+		t.Fatalf("public source after work release: selected %d, callbacks %d, %v; want the period's one event", selected, called, err)
+	}
+	hold.requireUsed()
+}
+
+// legacyPageAcquiresOnlyTheWorkPool is the inventory's legacy page, the numeric-cursor page
+// ReadGrantLog reads, on a migrated store of its own. With every work connection held and request
+// capacity free, the read waits for a work connection until its context's deadline and fails with
+// that deadline, and the request pool counts no acquisition of it, granted or given up. Once the
+// work connections are released the same read answers the period's row, through the work pool
+// again and still not the request pool. A work connection that fails to sign in is
+// TestWorkPoolConnectionFailureNeverUsesTheRequestPool's case.
+func legacyPageAcquiresOnlyTheWorkPool(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := expandedStore(t)
+	const actor = "launcher:6f1d3c2e-8a4b-4f5e-9c7d-0b1a2e3f4d5c"
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := AppendAudit(ctx, tx, nil, loginEvent(strings.TrimPrefix(actor, "launcher:"))); err != nil {
+		t.Fatalf("write the period's audit row: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var since time.Time
+	if err := s.Pool.QueryRow(ctx, `select at from audit where actor = $1`, actor).Scan(&since); err != nil {
+		t.Fatalf("read the period's database timestamp: %v", err)
+	}
+	page := GrantLogQuery{Since: since, Until: since.Add(time.Hour), Limit: 1}
+	hold := holdContractWorkPool(t, s)
+	readCtx, cancelRead := context.WithTimeout(ctx, 100*time.Millisecond)
+	events, err := ReadGrantLog(readCtx, s, page)
+	cancelRead()
+	if !errors.Is(err, context.DeadlineExceeded) || events != nil {
+		t.Fatalf("legacy page with every work connection held = %d events, %v; want the work acquisition's deadline (no request fallback)", len(events), err)
+	}
+	hold.requireBlocked()
+	hold.release()
+	events, err = ReadGrantLog(ctx, s, page)
+	if err != nil {
+		t.Fatalf("legacy page after the work connections were released: %v", err)
+	}
+	if len(events) != 1 || events[0].Kind != "launcher_credential.token_login" || events[0].Actor != actor || !events[0].At.Equal(since) {
+		t.Fatalf("legacy page after the work connections were released = %+v, want the period's one launcher_credential.token_login row", events)
+	}
+	hold.requireUsed()
+}
+
+// contractWorkPoolHold keeps every work connection until release. Its snapshots distinguish a
+// cancelled work acquisition from any request-pool fallback, including a fallback that fails.
+type contractWorkPoolHold struct {
+	t                  *testing.T
+	store              *Store
+	work               *pgxpool.Pool
+	request, saturated *pgxpool.Stat
+	held               []*pgxpool.Conn
+}
+
+func holdContractWorkPool(t *testing.T, s *Store) *contractWorkPoolHold {
+	t.Helper()
+	ctx := testwait.Context(t)
+	work, err := s.WorkPool(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := &contractWorkPoolHold{t: t, store: s, work: work}
+	t.Cleanup(hold.release)
+	for range WorkPoolSize {
+		conn, err := work.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("hold work connection %d of %d: %v", len(hold.held)+1, WorkPoolSize, err)
+		}
+		hold.held = append(hold.held, conn)
+	}
+	var one int
+	if err := s.Pool.QueryRow(ctx, "select 1").Scan(&one); err != nil || one != 1 {
+		t.Fatalf("request statement with every work connection held = %d, %v", one, err)
+	}
+	hold.request, hold.saturated = s.Pool.Stat(), work.Stat()
+	if hold.request.AcquiredConns() != 0 || hold.saturated.AcquiredConns() != WorkPoolSize {
+		t.Fatalf("request pool holds %d connections and work pool %d; want free request capacity and %d held work connections",
+			hold.request.AcquiredConns(), hold.saturated.AcquiredConns(), WorkPoolSize)
+	}
+	return hold
+}
+
+func (hold *contractWorkPoolHold) release() {
+	for _, conn := range hold.held {
+		conn.Release()
+	}
+	hold.held = nil
+}
+
+func (hold *contractWorkPoolHold) requireRequestUntouched(when string) {
+	hold.t.Helper()
+	now := hold.store.Pool.Stat()
+	if now.AcquireCount() != hold.request.AcquireCount() || now.CanceledAcquireCount() != hold.request.CanceledAcquireCount() {
+		hold.t.Fatalf("%s acquired %d request connections and gave up %d; want the request pool untouched",
+			when, now.AcquireCount()-hold.request.AcquireCount(), now.CanceledAcquireCount()-hold.request.CanceledAcquireCount())
+	}
+}
+
+func (hold *contractWorkPoolHold) requireBlocked() {
+	hold.t.Helper()
+	if gaveUp := hold.work.Stat().CanceledAcquireCount() - hold.saturated.CanceledAcquireCount(); gaveUp != 1 {
+		hold.t.Fatalf("with every work connection held, gave up %d work acquisitions; want one at the call's deadline", gaveUp)
+	}
+	hold.requireRequestUntouched("with every work connection held")
+}
+
+func (hold *contractWorkPoolHold) requireUsed() {
+	hold.t.Helper()
+	now := hold.work.Stat()
+	if now.AcquireCount() <= hold.saturated.AcquireCount() || now.AcquiredConns() != 0 {
+		hold.t.Fatalf("after release, work acquisitions grew by %d and %d connections remain held; want a completed work acquisition",
+			now.AcquireCount()-hold.saturated.AcquireCount(), now.AcquiredConns())
+	}
+	hold.requireRequestUntouched("after the work connections were released")
+}
+
+func markTickAcquiresOnlyTheWorkPool(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := expandedStore(t)
+	generation := readGenerations(t, s).Active
+	before := auditMarkDatabaseTime(t, s)
+	hold := holdContractWorkPool(t, s)
+	call, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	written, err := WriteAuditMark(call, s)
+	cancel()
+	if written || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("mark tick with every work connection held = %t, %v; want false and the work acquisition's deadline", written, err)
+	}
+	hold.requireBlocked()
+	hold.release()
+	if written, err := WriteAuditMark(ctx, s); err != nil || !written {
+		t.Fatalf("mark tick after work release = %t, %v; want a committed mark", written, err)
+	}
+	hold.requireUsed()
+	after := auditMarkDatabaseTime(t, s)
+	marks := readAuditMarks(t, s)
+	if len(marks) != 1 || marks[0].Generation != generation || marks[0].At.Before(before) || marks[0].At.After(after) {
+		t.Fatalf("mark tick committed %+v; want one mark in generation %s at [%s, %s]", marks, generation, before, after)
+	}
+}
+
+func markPruningAcquiresOnlyTheWorkPool(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := expandedStore(t)
+	generation := readGenerations(t, s).Active
+	mustExec(t, s.Pool, `insert into audit_marks (marked_at, marker_xid, source_generation) values
+		(statement_timestamp() - interval '72 hours', '1'::xid8, $1),
+		(statement_timestamp() - interval '49 hours', '2'::xid8, $1),
+		(statement_timestamp() - interval '25 hours', '3'::xid8, $1)`, generation)
+	marksBefore := readAuditMarks(t, s)
+	// Keep real audit and frozen-facts rows beside the disposable marks. Pruning must leave
+	// both present and byte-for-byte unchanged, not merely delete the right mark count.
+	const credential = "workpool-mark-pruning"
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := AppendAudit(ctx, tx, nil, loginEvent(credential)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s.Pool, `insert into audit_facts_backfill (source_generation, audit_id, at, facts, frozen_at)
+		select source_generation, id, at, '{}'::jsonb, statement_timestamp() from audit where actor = $1`, "launcher:"+credential)
+	const preservedRows = `select to_jsonb(a)::text, to_jsonb(b)::text
+		from audit a join audit_facts_backfill b
+		on b.source_generation = a.source_generation and b.audit_id = a.id and b.at = a.at
+		where a.actor = $1`
+	var auditBefore, factsBefore string
+	if err := s.Pool.QueryRow(ctx, preservedRows, "launcher:"+credential).Scan(&auditBefore, &factsBefore); err != nil {
+		t.Fatal(err)
+	}
+	hold := holdContractWorkPool(t, s)
+	call, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	deleted, err := PruneAuditMarks(call, s)
+	cancel()
+	if deleted != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("pruning with every work connection held = %d, %v; want zero and the work acquisition's deadline", deleted, err)
+	}
+	hold.requireBlocked()
+	hold.release()
+	if deleted, err := PruneAuditMarks(ctx, s); err != nil || deleted != 2 {
+		t.Fatalf("pruning after work release = %d, %v; want two deleted expired marks", deleted, err)
+	}
+	hold.requireUsed()
+	if marks := readAuditMarks(t, s); !slices.Equal(marks, marksBefore[2:]) {
+		t.Fatalf("pruning kept %+v; want only the newest expired mark %+v", marks, marksBefore[2:])
+	}
+	var auditAfter, factsAfter string
+	if err := s.Pool.QueryRow(ctx, preservedRows, "launcher:"+credential).Scan(&auditAfter, &factsAfter); err != nil {
+		t.Fatalf("read audit and frozen facts after pruning: %v", err)
+	}
+	if auditAfter != auditBefore || factsAfter != factsBefore {
+		t.Fatalf("pruning changed audit or frozen facts: audit %q -> %q, facts %q -> %q", auditBefore, auditAfter, factsBefore, factsAfter)
+	}
+}
+
+func periodClosureAcquiresOnlyTheWorkPool(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := expandedStore(t)
+	until := auditMarkDatabaseTime(t, s)
+	auditMarkTimeAfter(t, s, until)
+	requireAuditPeriodClosed(t, s, until, false)
+	hold := holdContractWorkPool(t, s)
+	call, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	closed, err := AuditPeriodClosed(call, s, until)
+	cancel()
+	if closed || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("closure with every work connection held = %t, %v; want false and the work acquisition's deadline", closed, err)
+	}
+	hold.requireBlocked()
+	hold.release()
+	requireAuditPeriodClosed(t, s, until, false)
+	if written, err := WriteAuditMark(ctx, s); err != nil || !written {
+		t.Fatalf("write the closure proof after work release = %t, %v", written, err)
+	}
+	waitForAuditPeriodClosure(t, s, until)
+	hold.requireUsed()
+	marks := readAuditMarks(t, s)
+	if len(marks) != 1 {
+		t.Fatalf("closure fixture has %+v; want the one committed mark", marks)
+	}
+	requireAuditPeriodClosed(t, s, marks[0].At, false)
 }

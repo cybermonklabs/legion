@@ -22,12 +22,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -237,11 +239,11 @@ func (ts *testServer) auditRows(t *testing.T, period grantLogPeriod) []auditRow 
 }
 
 // closeGrantLogPeriod dates every audit row written after it in a period that ended two days ago,
-// and answers that period. A period's end must be at least an hour before now for the route to
-// read it, and the flow's rows are written now. audit is only appended to (migration 0054), so the
-// test moves no row: before the flow writes anything, it sets the default of audit.at in this
-// test's own database to that instant, and every row the broker writes takes it. What the test is
-// about is which rows the route answers, not the clock.
+// and answers that period. The flow's rows are written now, and the route reads a period whose
+// rows were all written and that a mark has closed since (closeByMark). audit is only appended to
+// (migration 0054), so the test moves no row: before the flow writes anything, it sets the default
+// of audit.at in this test's own database to that instant, and every row the broker writes takes
+// it. What the test is about is which rows the route answers, not the clock.
 func closeGrantLogPeriod(t *testing.T, ts *testServer) grantLogPeriod {
 	t.Helper()
 	at := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
@@ -249,6 +251,35 @@ func closeGrantLogPeriod(t *testing.T, ts *testServer) grantLogPeriod {
 		t.Fatalf("date the flow's audit rows in a closed period: %v", err)
 	}
 	return grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}
+}
+
+// closeByMark writes a period mark into ts's database with the broker's own marker
+// (store.WriteAuditMark) once the database's clock has passed until, as each broker process's
+// mark tick does (store.AuditMarker, which cmd/cipherd starts and no server of this package runs),
+// and waits for that mark to pass the snapshot horizon (store.AuditPeriodClosed), so the route
+// answers every period that ends by until. A test calls it once the rows it reads are written. The
+// horizon is the whole PostgreSQL server's, so a transaction another test holds open can keep the
+// mark from closing anything for a while.
+func (ts *testServer) closeByMark(t *testing.T, until time.Time) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the database's clock to pass "+until.String(), func() (time.Time, bool) {
+		var now time.Time
+		if err := ts.Store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatalf("read the database's clock: %v", err)
+		}
+		return now, now.After(until)
+	})
+	if written, err := store.WriteAuditMark(ctx, ts.Store); err != nil || !written {
+		t.Fatalf("write a period mark = %t, %v; want the one marker of this test's database to write it", written, err)
+	}
+	testwait.Until(t, "the period mark to pass the snapshot horizon and close the period that ends at "+until.String(), func() (bool, bool) {
+		closed, err := store.AuditPeriodClosed(ctx, ts.Store, until)
+		if err != nil {
+			t.Fatalf("read the period's closure: %v", err)
+		}
+		return closed, closed
+	})
 }
 
 // eventFor is the one event of the page naming kind and request, failing t when the page holds no
@@ -282,6 +313,7 @@ func TestGrantLog(t *testing.T) {
 	ts, reviewToken, listenerToken := newGrantLogServer(t)
 	period := closeGrantLogPeriod(t, ts)
 	flow := driveGrantLogFlow(t, ts)
+	ts.closeByMark(t, period.until)
 	table := ts.auditRows(t, period)
 
 	status, body := ts.grantLog(t, reviewToken, period.params())
@@ -324,8 +356,8 @@ func TestGrantLog(t *testing.T) {
 		if !slices.Equal(ev.Secrets, want) {
 			t.Errorf("the approved request's secrets = %+v, want %+v", ev.Secrets, want)
 		}
-		if ev.State != "granted" || ev.Approver != testApprover || ev.DecidedBy != testApprover {
-			t.Errorf("the approved request = state %q approver %q decided_by %q, want granted, approved and decided by %s",
+		if ev.State != "pending" || ev.Approver != testApprover || ev.DecidedBy != "" {
+			t.Errorf("request.created = state %q approver %q decided_by %q, want the pending request's frozen approver %s and no decision",
 				ev.State, ev.Approver, ev.DecidedBy, testApprover)
 		}
 		if ev.Reason != flow.reason || ev.LifetimeSeconds != 3600 {
@@ -337,6 +369,10 @@ func TestGrantLog(t *testing.T) {
 			t.Errorf("the approved request = service %q claimed_service %q, want neither: a person's own machine acts for no service", ev.Service, ev.ClaimedService)
 		}
 		granted := eventFor(t, page.Events, "request.granted", flow.approved.RequestID)
+		if granted.State != "granted" || granted.Approver != testApprover || granted.DecidedBy != testApprover {
+			t.Errorf("the approved request = state %q approver %q decided_by %q, want granted, approved and decided by %s",
+				granted.State, granted.Approver, granted.DecidedBy, testApprover)
+		}
 		if granted.Actor != "human:"+testApprover || granted.GrantID == "" {
 			t.Errorf("the approval event = actor %q grant %q, want the approving person and the grant it opened", granted.Actor, granted.GrantID)
 		}
@@ -417,6 +453,7 @@ func TestGrantLog(t *testing.T) {
 		// cap is read off a real answer: the page the route sends back is counted, which is the
 		// only way the caller can see the cap at all.
 		bulk := seedBulkAudit(t, ts, 1200)
+		ts.closeByMark(t, bulk.until)
 		params := bulk.params()
 		params.Set("limit", "5000")
 		status, body := ts.grantLog(t, reviewToken, params)
@@ -448,13 +485,17 @@ func TestGrantLog(t *testing.T) {
 	})
 
 	t.Run("a period that has not closed is refused", func(t *testing.T) {
+		// It ends a minute from now, so no mark written yet can be later than its end: until one
+		// is, a transaction still to come could write a row of it. An audit id is not commit
+		// order, and TestAPeriodClosesOnlyAfterEveryTransactionThatCouldWriteItEnded pins when a
+		// period that has ended closes.
 		params := url.Values{
 			"since": {period.since.Format(time.RFC3339)},
-			"until": {time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)},
+			"until": {time.Now().Add(time.Minute).UTC().Format(time.RFC3339)},
 		}
 		status, body := ts.grantLog(t, reviewToken, params)
 		if status != http.StatusBadRequest || decode[wireError](t, body).Code != "PERIOD_NOT_CLOSED" {
-			t.Fatalf("an until a minute before now = %d %s, want 400 PERIOD_NOT_CLOSED: an audit id is not commit order", status, body)
+			t.Fatalf("an until a minute from now = %d %s, want 400 PERIOD_NOT_CLOSED: no mark is later than its end", status, body)
 		}
 	})
 
@@ -527,6 +568,117 @@ func TestGrantLog(t *testing.T) {
 	})
 }
 
+// TestAPeriodClosesOnlyAfterEveryTransactionThatCouldWriteItEnded drives the route through the
+// period mark rule (store.AuditPeriodClosed) on a real database, with the broker's own marker
+// (store.WriteAuditMark) writing each mark. A writer holds open a row of the period and the
+// transaction id it allocated for it. A mark from before the period's end does not close the
+// period, though every transaction older than that mark has ended. Once the period's end has
+// passed, a mark later than it does not close the period either while the writer is open: the
+// mark's id is above the snapshot's xmin. Once the writer commits and that mark passes the
+// horizon, the period is answered, the writer's row in it. A period whose end merely passed proves
+// nothing: the row was not committed then, and a reader paging by id could have passed its id.
+func TestAPeriodClosesOnlyAfterEveryTransactionThatCouldWriteItEnded(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	ts, reviewToken, _ := newGrantLogServer(t)
+	latestMark := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := ts.Store.Pool.QueryRow(ctx, `select max(marked_at) from audit_marks`).Scan(&at); err != nil {
+			t.Fatalf("read the latest mark: %v", err)
+		}
+		return at
+	}
+	mark := func(what string) time.Time {
+		t.Helper()
+		if written, err := store.WriteAuditMark(ctx, ts.Store); err != nil || !written {
+			t.Fatalf("write %s = %t, %v; want the one marker of this test's database to write it", what, written, err)
+		}
+		return latestMark()
+	}
+	closed := func(until time.Time) bool {
+		t.Helper()
+		closed, err := store.AuditPeriodClosed(ctx, ts.Store, until)
+		if err != nil {
+			t.Fatalf("read the closure of the period that ends at %s: %v", until, err)
+		}
+		return closed
+	}
+
+	// The earlier mark is committed before the writer begins, and every transaction older than it
+	// ends: it would close any period that ended before it.
+	before := mark("the mark before the writer")
+	testwait.Until(t, "the mark before the writer to pass the snapshot horizon", func() (bool, bool) {
+		ok := closed(before.Add(-time.Microsecond))
+		return ok, ok
+	})
+	writer, err := ts.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(context.Background())
+	var positions []store.AuditPosition
+	if err := store.AppendAudit(ctx, writer, &positions, audit.TokenLogin{
+		Actor: "launcher:open-writer", CredentialID: "open-writer", Service: "s", Subject: "sub", KeyThumbprint: "tp",
+		Expires: time.Now().Add(time.Hour), TokenExpires: time.Now().Add(time.Hour),
+	}); err != nil || len(positions) != 1 {
+		t.Fatalf("append the open writer's row: %v, %d positions; want one", err, len(positions))
+	}
+	var xid *string
+	if err := writer.QueryRow(ctx, `select pg_current_xact_id_if_assigned()::text`).Scan(&xid); err != nil || xid == nil {
+		t.Fatalf("the open writer's transaction id = %v, %v; want the one its row allocated", xid, err)
+	}
+	row := positions[0]
+	until := row.At.Add(time.Microsecond)
+	params := url.Values{
+		"since": {row.At.Add(-time.Hour).UTC().Format(time.RFC3339Nano)},
+		"until": {until.UTC().Format(time.RFC3339Nano)},
+	}
+	refused := func(why string) {
+		t.Helper()
+		status, body := ts.grantLog(t, reviewToken, params)
+		if status != http.StatusBadRequest || decode[wireError](t, body).Code != "PERIOD_NOT_CLOSED" {
+			t.Fatalf("the period holding the open writer's row, %s = %d %s; want 400 PERIOD_NOT_CLOSED", why, status, body)
+		}
+	}
+	if !before.Before(until) {
+		t.Fatalf("the mark before the writer is at %s, not before the period's end %s", before, until)
+	}
+	refused("with only a mark from before its end")
+
+	clockPast := testwait.Until(t, "the database's clock to pass the period's end", func() (time.Time, bool) {
+		var now time.Time
+		if err := ts.Store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatalf("read the database's clock: %v", err)
+		}
+		return now, now.After(until)
+	})
+	later := mark("the mark after the period's end")
+	if !later.After(until) || later.Before(clockPast) {
+		t.Fatalf("the mark after the period's end is at %s; want it past %s, after the clock read %s", later, until, clockPast)
+	}
+	refused("with a later mark while the writer that holds its row is open")
+	if closed(until) {
+		t.Fatal("the store reads the period closed while the writer that holds its row is open")
+	}
+
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the later mark to pass the snapshot horizon once the writer has committed", func() (bool, bool) {
+		ok := closed(until)
+		return ok, ok
+	})
+	status, body := ts.grantLog(t, reviewToken, params)
+	if status != http.StatusOK {
+		t.Fatalf("the period once its writer committed and a later mark passed the horizon = %d %s; want 200", status, body)
+	}
+	page := decode[wireGrantLog](t, body)
+	if !slices.ContainsFunc(page.Events, func(ev store.GrantLogEvent) bool { return ev.ID == row.ID }) {
+		t.Fatalf("the closed period answered %+v; want the open writer's row %d, which committed before the period closed", page.Events, row.ID)
+	}
+}
+
 // withParam is params with one more parameter set, so a table of refusals reads as one line each.
 func withParam(params url.Values, name, value string) url.Values {
 	out := url.Values{}
@@ -544,8 +696,9 @@ func withParam(params url.Values, name, value string) url.Values {
 func seedBulkAudit(t *testing.T, ts *testServer, n int) grantLogPeriod {
 	t.Helper()
 	at := time.Now().Add(-10 * 24 * time.Hour).UTC().Truncate(time.Second)
+	// audit.Facts: a row naming neither enrollment nor request freezes the empty object.
 	if _, err := ts.Store.Pool.Exec(context.Background(),
-		`insert into audit (at, kind, actor) select $1, 'grant.used', 'broker' from generate_series(1, $2)`, at, n); err != nil {
+		`insert into audit (at, kind, actor, facts) select $1, 'grant.used', 'broker', '{}'::jsonb from generate_series(1, $2)`, at, n); err != nil {
 		t.Fatalf("seed %d audit rows: %v", n, err)
 	}
 	return grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}
@@ -611,14 +764,13 @@ const grantLogPage = 1000
 // quarterly read is not viable, that is a measurement to take to the architect, not a migration
 // to add quietly.
 //
-// The plans it records are of a table of a few thousand rows, where Postgres reads the whole of
-// audit and sorts it rather than walking audit_pkey, because at that size the scan is the cheaper
-// plan. That is not what a deployment's table does, and the test says nothing about which plan is
-// right: measured before the expansion's (at, id) index, at 2,000,000 audit rows with a 256,413-row
-// quarter (PostgreSQL 18.6), the planner read audit_pkey forward and sorted nothing, which is what
-// store.readGrantLog's own comment describes — 725 ms for the first page, which walks the rows
-// older than since, 55 ms for a page inside the period and 484 ms for the last, which walks to
-// the end of the table, so the whole quarter is 257 pages and about 15 s.
+// The plans it records are of a table of a few thousand rows, where the planner's choice need not
+// be a deployment's, and the test says nothing about which plan is right. The 2,000,000-row
+// measurement of this read (PostgreSQL 18.6, a 256,413-row quarter: 725 ms for the first page,
+// which walks the rows older than since, 55 ms for a page inside the period and 484 ms for the
+// last, about 15 s for the quarter's 257 pages) read audit_pkey forward, before the legacy page
+// read through its btree_gist index (store.readGrantLog); the cost of that index's plan at
+// deployment size is the scale check's to measure.
 //
 // It reads through store.ReadGrantLog rather than over HTTP because the plan is of that one
 // statement, and tracing it needs a pool of the test's own; the route's own answer over HTTP,
@@ -643,7 +795,8 @@ func TestGrantLogPagesByPrimaryKey(t *testing.T) {
 	period := grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}
 	seed := func(when time.Time, n int, kind string) {
 		t.Helper()
-		if _, err := plain.Exec(ctx, `insert into audit (at, kind, actor) select $1, $3, 'broker' from generate_series(1, $2)`, when, n, kind); err != nil {
+		// audit.Facts: a row naming neither enrollment nor request freezes the empty object.
+		if _, err := plain.Exec(ctx, `insert into audit (at, kind, actor, facts) select $1, $3, 'broker', '{}'::jsonb from generate_series(1, $2)`, when, n, kind); err != nil {
 			t.Fatalf("seed %d %s rows: %v", n, kind, err)
 		}
 	}

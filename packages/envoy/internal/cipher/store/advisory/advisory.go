@@ -55,6 +55,7 @@ const (
 	storetestTemplateClass
 	migrationRunnerClass
 	onePasswordBudgetClass
+	auditMarkClass
 )
 
 // This is the only class list. The JSON expressions deliberately hash the bound
@@ -75,6 +76,7 @@ var classes = [...]lockClass{
 	// release's budget takes, so replicas of both releases count one at a time. It
 	// is neither store.Migrate's 8330001 nor enroll's serving lock 8330019.
 	onePasswordBudgetClass: class("onepassword-budget", Bigint, "8330042", ""),
+	auditMarkClass:         class("audit-mark", Text, "hashtextextended('cipher-audit-mark:', 0)", "cipher-audit-mark:"),
 }
 
 // Reserved for the observation consumers, which must join this registry rather
@@ -118,6 +120,9 @@ func ProjectStandingMissing() Key { return Key{class: &classes[projectStandingCl
 func StoretestTemplate() Key      { return Key{class: &classes[storetestTemplateClass]} }
 func MigrationRunner() Key        { return Key{class: &classes[migrationRunnerClass]} }
 func OnePasswordBudget() Key      { return Key{class: &classes[onePasswordBudgetClass]} }
+
+// AuditMark elects one marker transaction until that transaction ends.
+func AuditMark() Key { return Key{class: &classes[auditMarkClass]} }
 
 // Querier is the pgx.Tx subset used by the transaction lock operations.
 type Querier interface {

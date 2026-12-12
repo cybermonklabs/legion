@@ -238,7 +238,7 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 			fmt.Fprintf(stderr, "%s --pod: record that refusal in %s in %s: %v\n", prefix, enrollmentErrorFile, outDir, redact.File(err))
 		}
 	}
-	token, err := readPodToken(tokenFile)
+	token, err := readProjectedToken(tokenFile, "--pod-token-file")
 	if err != nil {
 		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
 		return 1

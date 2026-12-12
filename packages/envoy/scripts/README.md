@@ -127,7 +127,7 @@ Ordinary starts and release captures clear inherited overrides.
 Capacity rigs append their explicit override last, never to a whole mode's environment.
 
 `writer` drives the independent catalog in `internal/cipher/store/audit_writer_test.go`.
-It covers all 18 kinds and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
+It covers every catalogued kind and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
 Each captured row records the site its flow names and every catalog variant it claims.
 `writer-catalog` fails a head row that claims no variant, by its case, and a variant that no real row of a finished run claims.
 It checks decision atomicity with a deferred COMMIT failure.
@@ -223,11 +223,13 @@ Serializing false as a string must fail `judged-applied-types`.
 It then runs the tested broker's real `migrate` command and boots that broker on the same database.
 Request reasons, call reasons, commands and model answers carry synthetic known-shape credentials.
 Release values of seven, eight and more than eight bytes, a JSON value, overlapping values and clipped command arguments test the exact-value boundary.
+Before the grant-log API read, the tested broker's real `audit-facts backfill` command must complete, so every legacy row has frozen facts.
 The scenario reads the stored detail and facts, the grant-log API, the grant-log and release log lines, and the objects the real exporter writes to a Cloud Storage stand-in.
 One legacy credential crosses a 4-MiB fragment cut of an exported row.
 The original signed request, authority reason, canonical record, its hash and its events must not change.
 Evidence records counts and booleans only, never the synthetic values.
-Skipping request-reason redaction must fail `redaction-request-reason` (the grant-log API and the grant-log line) and `redaction-log-lines` (the `broker: grant log` line), because the API and the line read the one grant-log projector.
+Skipping request-reason redaction must fail `redaction-request-reason` through its grant-log line case, and `redaction-log-lines` (the `broker: grant log` line).
+The grant-log API and the `broker: grant log` line both pass through the one grant-log projector, but the API's facts were already redacted when frozen, so the API case does not see this mutant.
 The request-reason control declares `# scenario: head` and so runs the whole redaction scenario, the export and the authority comparison included.
 Returning legacy raw detail unchanged must fail `redaction-legacy-raw`.
 Redacting the stored request reason must fail `authority-unchanged`.
@@ -235,11 +237,13 @@ Redacting the stored request reason must fail `authority-unchanged`.
 `facts` (check `c-frozen-facts`) runs every producer of the writer catalog on the expanded schema.
 An AFTER INSERT trigger evaluates the preceding grant-log join inside each broker transaction, at each append point.
 Each stored facts value must equal that join, including handover events before and after the enrollment changes in the same transaction.
+Coverage requires every catalogued kind, including `request.refused` and `grant.release_refused`, observed after the real refusal flows.
 Later changes to requests, request secrets, enrollments and launcher credentials must not change stored facts.
 Keyless credential kinds store `{}`, and a failed COMMIT leaves no facts.
 With the pinned previous broker still serving, the real `migrate` command keeps the old relation, tuples and enabled append-only trigger.
 Rows from before the expansion and rows the previous broker writes after it keep NULL facts.
-The existing grant-log cursor, page size and one-hour settle rule do not change.
+After each direct-insert reader fixture batch, the tested broker's real `audit-facts backfill` command must complete before the scenario reads those rows.
+The existing grant-log cursor and page size do not change; the scenario reads the fixtures' period once the tested broker's own mark tick has closed it, and a period that ends after now is refused `PERIOD_NOT_CLOSED`.
 A probe transaction evaluates the installed `at` default, which must assign the transaction id before it reads the clock.
 A marker transaction reads the clock and takes its id before the probe evaluates the `xact_id` default; the marker must still have a later id and a later time than the probe.
 Computing facts outside the caller's transaction must fail `facts-at-append`.
@@ -252,7 +256,16 @@ The pinned previous broker writes rows on the preceding schema, the tested broke
 The current writer then adds explicit-empty and inline facts, which the command must leave inline.
 The frozen facts must equal an independent migration-time join and hold no known-shape credential.
 Every original audit row, request reason, canonical record and event byte stays unchanged.
-Repeated and overlapping passes keep each first winner and its `frozen_at`; the grant-log HTTP reader and the archive's v1 bytes do not change.
+Repeated and overlapping passes keep each first winner and its `frozen_at`.
+The archive's v1 bytes do not change.
+Before and after backfill, the pinned previous broker returns equal page and tail answers.
+Each first page has 1000 events in numeric ID order.
+Its returned cursor selects the tail of three events.
+The `backfill-reader-contract` assertion requires the tested broker's pre-backfill page to return HTTP 500 `AUDIT_FACTS_MISSING`.
+This canonical code still awaits wire integration; the assertion is a future requirement, not a runtime pass.
+Its response must contain only `code` and `error`, with no events, `part` or other success fields.
+After backfill, the tested broker uses the same cap, numeric cursor/order and tail of three.
+After the live-domain changes, it repeats the complete post-backfill response byte for byte, including frozen provenance.
 A restricted fixture login with the serving rights is refused the side-table INSERT with SQLSTATE 42501, and a wrong passfile is refused at sign-in.
 SIGINT and SIGTERM end a held batch within five seconds, and a deferred COMMIT refusal rolls back its whole batch.
 The same command fills the partitioned form, and a byte-cut walk and a partition generation tie each finish on their first fresh count.
@@ -291,6 +304,13 @@ The per-case runner does not call `t.Helper()`.
 For fatal errors, `failure-sites.json` therefore names the in-case call or the first callee not marked as a helper.
 That site locates the failure without keeping its message.
 
+`TestEveryNamedPartitionIsProtected` selects its reviewed support or canonical-cleanup stage before reading a catalog.
+Support stages require the temporary numeric GiST definition on the parent and every physical child, including a later-created month.
+Canonical cleanup requires that index absent and drains the bounded store source through complete identities, including repeated numeric IDs in its isolated retired fixture.
+All stages keep the relation and frozen-backfill protections.
+An isolated minimum-rights role drives the real mark insert, closure read and pruning, and cannot update or truncate the marks.
+That role proves conversion preservation, not delivery of production serving rights.
+
 `architecture` (check `c-component-file`) checks two surfaces apart.
 The unchanged `architecture-check` binary judges the note set's validity.
 Its package's test binary runs the coverage helper `TestNotesCoverPackagesChild` through `go tool test2json`, so no broker package imports the notes parser.
@@ -315,6 +335,9 @@ It counts a backend by the class of its own sampled query (a page read, a fill F
 The burst's held work is let go once the monitor has shown every broker so, or when the three-minute bound it shares with readiness ends.
 A broker it never showed so fails, with the window, readiness, release and probe evidence: the PIDs and classes of the probe's backends, and no query text.
 The separate tagged reader-resource burst also offers three real pages and requires four active work backends at bound 3.
+The shared burst fixture installs its relay hooks before publishing the 8-MiB row, then runs the tested broker's real `audit-facts backfill` command.
+The burst's page goroutines wait for that command to complete.
+Exporter rounds, hook installation, fixture publication and delivery timers keep their existing order.
 Before the timed case starts, readiness waits for a full building-gauge sample from every broker whose scrape started after the paced readers started; probe samples and pre-run scrapes answered late cannot satisfy it.
 All samples remain in the gauge history, and every sample in the timed case is still judged.
 `page-bound-holds` holds, for each broker of those cases: every 100-ms `cipher_grant_log_pages_building` sample of the case reads the bound and none ever reads more, the samples at most a second apart; the relay never carries more page reads in flight at once than the bound, an in-flight probe at the load's start holding every page read that reaches it; each page past the bound answers 200 or is refused after at least the wait; and, where the bound and the fill reach four, the burst's monitor observation shows four work backends of the broker active at once in one probe before the held work is let go, the evidence saying so with the bound where they cannot.

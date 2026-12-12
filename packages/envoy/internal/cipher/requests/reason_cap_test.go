@@ -35,11 +35,7 @@ func storedBeforeTheCap(t *testing.T, m *Machine, enrollmentID string, key *ecds
 	if err != nil {
 		t.Fatalf("VerifyRequestObject: %v", err)
 	}
-	enr, err := m.enrollment(t.Context(), enrollmentID)
-	if err != nil {
-		t.Fatalf("read the enrollment: %v", err)
-	}
-	req, err := m.createChecked(t.Context(), enr, enrollmentID, "", obj, names, nil)
+	req, err := m.createChecked(t.Context(), enrollmentID, "", obj, names, nil)
 	if err != nil {
 		t.Fatalf("createChecked(%v): %v", names, err)
 	}

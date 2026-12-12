@@ -116,7 +116,8 @@ func conversionSQL(t *testing.T) string {
 // scenarioRole creates a NOLOGIN role of the test's own, prefix and random hex, on the
 // DatabaseURLEnv server, and drops it when t ends. A role is the server's, so a test calls this
 // before storetest.URL: cleanups run last first, so the test's database, whose tables, privileges
-// and default privileges name the role, is dropped before the role is.
+// and default privileges name the role, is dropped before the role is. A server login
+// without CREATEROLE skips only outside CI, as the isolated serving-rights fixture does.
 func scenarioRole(t *testing.T, prefix string) string {
 	t.Helper()
 	server := os.Getenv(storetest.DatabaseURLEnv)
@@ -137,6 +138,10 @@ func scenarioRole(t *testing.T, prefix string) string {
 		}
 		defer conn.Close(ctx)
 		if _, err := conn.Exec(ctx, statement); err != nil {
+			var pgErr *pgconn.PgError
+			if strings.HasPrefix(statement, "create role ") && errors.As(err, &pgErr) && pgErr.Code == "42501" {
+				testdb.SkipOutsideCI(t, "this server's login cannot make an isolated partition role (%s): %v", statement, err)
+			}
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
@@ -287,11 +292,28 @@ func execAll(t *testing.T, ctx context.Context, q auditQuerier, statements ...st
 // insertAuditAt writes one audit row stamped at, directly: a fixture's row of a past, current or
 // future month, which AppendAudit, whose rows take the clock's time, cannot write. The timestamp
 // is set as the row is inserted, as every audit row's is, and no row is changed afterward.
-func insertAuditAt(t *testing.T, ctx context.Context, q auditQuerier, at time.Time, actor string) int64 {
+// An explicitID seeds a repeated numeric ID only on the isolated partitioned form.
+func insertAuditAt(t *testing.T, ctx context.Context, q auditQuerier, at time.Time, actor string, explicitID ...int64) int64 {
 	t.Helper()
+	// audit.Facts: a row naming neither enrollment nor request freezes the empty object.
+	return insertAuditAtWithFacts(t, ctx, q, at, actor, "{}", explicitID...)
+}
+
+// insertLegacyAuditAt keeps SQL NULL facts for fixtures that exercise the backfill producer.
+func insertLegacyAuditAt(t *testing.T, ctx context.Context, q auditQuerier, at time.Time, actor string) int64 {
+	t.Helper()
+	return insertAuditAtWithFacts(t, ctx, q, at, actor, nil)
+}
+
+func insertAuditAtWithFacts(t *testing.T, ctx context.Context, q auditQuerier, at time.Time, actor string, facts any, explicitID ...int64) int64 {
+	t.Helper()
+	idValue := "default"
+	if len(explicitID) > 0 {
+		idValue = strconv.FormatInt(explicitID[0], 10)
+	}
 	var id int64
-	if err := q.QueryRow(ctx, `insert into audit (at, kind, actor, detail) values ($1, $2, $3, '{"host":"devbox"}') returning id`,
-		at, string(audit.KindCredentialTokenLogin), actor).Scan(&id); err != nil {
+	if err := q.QueryRow(ctx, `insert into audit (id, at, kind, actor, detail, facts) values (`+idValue+`, $1, $2, $3, '{"host":"devbox"}', $4::jsonb) returning id`,
+		at, string(audit.KindCredentialTokenLogin), actor, facts).Scan(&id); err != nil {
 		t.Fatalf("insert an audit row at %s: %v", at, err)
 	}
 	return id
@@ -316,7 +338,7 @@ func appendTokenLogin(t *testing.T, ctx context.Context, st *store.Store) writte
 	}
 	defer tx.Rollback(ctx)
 	now := time.Now()
-	if err := store.AppendAudit(ctx, tx, audit.TokenLogin{
+	if err := store.AppendAudit(ctx, tx, nil, audit.TokenLogin{
 		Actor: "launcher:" + credential, CredentialID: credential, Service: "example-service",
 		Subject: "system:serviceaccount:demo:runner", KeyThumbprint: "tp-" + credential,
 		Expires: now.Add(time.Hour), TokenExpires: now.Add(10 * time.Minute),
@@ -358,6 +380,14 @@ func requireGrantLogReads(t *testing.T, ctx context.Context, st *store.Store, ro
 	}
 }
 
+// auditTupleKey distinguishes retained rows even when numeric IDs repeat. at is normalized to
+// UTC when read, so time.Time's comparable representation agrees for equal database instants.
+type auditTupleKey struct {
+	generation string
+	at         time.Time
+	id         int64
+}
+
 // auditTuple is one stored audit row as the catalogs identify it: the relation that holds it, its
 // physical position, the transaction that wrote it, and the row itself.
 type auditTuple struct {
@@ -365,40 +395,42 @@ type auditTuple struct {
 	ctid, xmin, row string
 }
 
-// tupleChange describes how row id's stored tuple got differs from was, the tuple it held: its
+// tupleChange describes how key's stored tuple got differs from was, the tuple it held: its
 // relation, its physical position and the transaction that wrote it, which name no caller text,
 // and only whether the row's content changed. The content itself, the row's whole JSON with its
 // caller text and facts, never enters a diagnostic, since the runtime driver keeps these lines as
 // evidence. The comparison stays the whole tuple's (got != was); only what is printed differs.
-func tupleChange(id int64, got, was auditTuple) string {
+func tupleChange(key auditTupleKey, got, was auditTuple) string {
 	if got == (auditTuple{}) {
-		return fmt.Sprintf("row %d is gone: it was in relation %d at %s, written by %s", id, was.relation, was.ctid, was.xmin)
+		return fmt.Sprintf("row %s/%s/%d is gone: it was in relation %d at %s, written by %s",
+			key.generation, key.at.Format(time.RFC3339Nano), key.id, was.relation, was.ctid, was.xmin)
 	}
-	return fmt.Sprintf("row %d changed: relation %d, was %d; ctid %s, was %s; xmin %s, was %s; content changed %t",
-		id, got.relation, was.relation, got.ctid, was.ctid, got.xmin, was.xmin, got.row != was.row)
+	return fmt.Sprintf("row %s/%s/%d changed: relation %d, was %d; ctid %s, was %s; xmin %s, was %s; content changed %t",
+		key.generation, key.at.Format(time.RFC3339Nano), key.id, got.relation, was.relation, got.ctid, was.ctid, got.xmin, was.xmin, got.row != was.row)
 }
 
-// readAuditTuples is every audit row by id.
-func readAuditTuples(t *testing.T, ctx context.Context, q auditQuerier) map[int64]auditTuple {
+// readAuditTuples is every audit row by its full generation, timestamp and numeric ID.
+func readAuditTuples(t *testing.T, ctx context.Context, q auditQuerier) map[auditTupleKey]auditTuple {
 	t.Helper()
-	rows, err := q.Query(ctx, `select a.id, a.tableoid, a.ctid::text, a.xmin::text, to_jsonb(a)::text from audit a`)
+	rows, err := q.Query(ctx, `select a.source_generation::text, a.at, a.id, a.tableoid, a.ctid::text, a.xmin::text, to_jsonb(a)::text from audit a`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	byID := map[int64]auditTuple{}
+	byKey := map[auditTupleKey]auditTuple{}
 	for rows.Next() {
-		var id int64
+		var key auditTupleKey
 		var tuple auditTuple
-		if err := rows.Scan(&id, &tuple.relation, &tuple.ctid, &tuple.xmin, &tuple.row); err != nil {
+		if err := rows.Scan(&key.generation, &key.at, &key.id, &tuple.relation, &tuple.ctid, &tuple.xmin, &tuple.row); err != nil {
 			t.Fatal(err)
 		}
-		byID[id] = tuple
+		key.at = key.at.UTC()
+		byKey[key] = tuple
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	return byID
+	return byKey
 }
 
 // auditShape is what the conversion must keep of a relation of audit, read from the catalogs:
@@ -571,7 +603,7 @@ func readIDSequence(t *testing.T, ctx context.Context, q auditQuerier) idSequenc
 // auditBefore is what the test reads of audit before a conversion, to hold the converted table to.
 type auditBefore struct {
 	relation, relfilenode uint32
-	tuples                map[int64]auditTuple
+	tuples                map[auditTupleKey]auditTuple
 	shape                 auditShape
 	// access is the table's owner and ACL (relationAccess for no role), which the parent and
 	// every partition must have.
@@ -756,11 +788,9 @@ func keptProblems(t *testing.T, ctx context.Context, q auditQuerier, before audi
 		problems = append(problems, fmt.Sprintf("the original audit table's relfilenode is %d, was %d: it was rewritten", relfilenode, before.relfilenode))
 	}
 	after := readAuditTuples(t, ctx, q)
-	for id, tuple := range before.tuples {
-		if got, ok := after[id]; !ok {
-			problems = append(problems, fmt.Sprintf("row %d is gone", id))
-		} else if got != tuple {
-			problems = append(problems, tupleChange(id, got, tuple))
+	for key, tuple := range before.tuples {
+		if got := after[key]; got != tuple {
+			problems = append(problems, tupleChange(key, got, tuple))
 		}
 	}
 	var parent uint32

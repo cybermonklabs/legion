@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// grantLogRowFields are store.GrantLogEvent's fields that are the audit row's own rather than
-// what the join reads beside it, and so no fact.
-var grantLogRowFields = []string{"ID", "At", "Kind", "Actor", "EnrollmentID", "RequestID", "GrantID", "Raw"}
+// grantLogRowFields are store.GrantLogEvent's audit identity, detail and freeze provenance
+// rather than the facts frozen beside its row.
+var grantLogRowFields = []string{"ID", "At", "Kind", "Actor", "EnrollmentID", "RequestID", "GrantID", "SourceGeneration", "FactsFrozenAt", "Raw"}
 
 // TestFactsKeepTheGrantLogEventNames holds audit.Facts, which a row's facts column holds and the
 // export archives, to the fields store.GrantLogEvent answers beside each row: the same fields in
