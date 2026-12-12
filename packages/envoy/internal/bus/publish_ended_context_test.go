@@ -351,7 +351,8 @@ func TestAPublishsWindowCheckRunsOnItsClientsClock(t *testing.T) {
 // row's release ends, and the wait for its answer gives up, naming it.
 func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait))
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	subject := fmt.Sprintf("held-handshake.ended-read.%d", time.Now().UnixNano())
 	var published atomic.Int64
@@ -368,7 +369,7 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 	confirmed(t, "before the hold")
 
 	hold.HoldReconnectUntilEnded(t, conn)
-	answerByName(t, hold, conn, []heldRow{
+	answerByNameAfterReadGraces(t, hold, conn, fake, []heldRow{
 		atBound("publishConfirmed", waitEnded, func(ctx context.Context) error {
 			err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish)
 			if !errors.Is(err, ErrWindowEndedBeforePublish) {

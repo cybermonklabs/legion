@@ -216,7 +216,8 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, hold := heldHandshakeClient(t, WithPublishAcknowledgementClock(clock))
+	reads := movedAtTheGiveUp(t, clocktest.New(start))
+	client, hold := heldHandshakeClient(t, WithClock(reads), WithPublishAcknowledgementClock(clock))
 	conn := client.Connection()
 	thaw := hold.HoldStalledWrite(t, conn)
 	if t.Failed() {
@@ -260,6 +261,9 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	default:
 	}
 	clock.Set(end)
+	graceEnd := reads.Now().Add(ConnLockWait)
+	reads.AwaitArmedCountAt(t, "the stored publish's state-read grace after its acknowledgement deadline", graceEnd, 1)
+	reads.Set(graceEnd)
 	err := testnats.AnswersWithin(t, time.Second, "the stored publish to answer at its bound without waiting for Stats", func() error {
 		return <-published
 	})[0]

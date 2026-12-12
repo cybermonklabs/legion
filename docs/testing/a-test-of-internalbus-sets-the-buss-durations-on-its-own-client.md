@@ -10,7 +10,9 @@ The clock options are `WithClock`, `WithDialClock`, `WithStartClock`, `WithKeepC
 `WithClock` also runs the `ConnLockWait` grace for a connection-state read whose context ends (`readWithin`).
 The grace stays 100 ms and is independent of an already-ended context.
 A connection-only call captures its owning client's clock before the read starts, or the real clock if no client owns it.
-A test that needs an unanswered read to end moves that clock only after the grace timer is armed.
+A test that needs unanswered reads to end supplies its own stationary fake through `WithClock`.
+It witnesses every required grace timer at the fake's current time plus `ConnLockWait` before moving that fake.
+A stored-publish row that drives its acknowledgement deadline before its read grace uses separate fakes for those clocks.
 A test that releases a held read and needs its answer keeps the clock held until the read answers.
 `WithClock` also runs the 250 ms gap between judgements' rereads of the deployed stream's subjects (`streamSubjectsRereadGap`).
 The reread's start and end timestamps and both transport-age checks use that same clock.

@@ -228,7 +228,8 @@ func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T
 // needs its connection lock to remove the pending reply, but a reconnect can still hold it.
 func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithPromptReconnect())
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithPromptReconnect())
 	conn := client.Connection()
 	const prefix = "held-read"
 	js, err := JetStreamOn(conn, nats.APIPrefix(prefix))
@@ -279,6 +280,9 @@ func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 
 	hold.HoldReconnectUntilEnded(t, conn)
 	cancel()
+	graceEnd := fake.Now().Add(ConnLockWait)
+	fake.AwaitArmedCountAt(t, "each canceled JetStream read's naming grace during the held handshake", graceEnd, len(rows))
+	fake.Set(graceEnd)
 	for i, answer := range rowAnswers {
 		what := rows[i].name + " to answer after cancellation during the held handshake"
 		if err := testwait.Receive(t, what, answer); !errors.Is(err, context.Canceled) || !errors.Is(err, ErrReconnecting) {

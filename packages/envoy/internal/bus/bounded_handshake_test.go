@@ -71,6 +71,25 @@ func answerByName(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, r
 	}
 }
 
+// answerByNameAfterReadGraces starts each row while fake stands still, then waits for one read
+// grace per row at the same deadline before moving fake. The cloned rows leave the original calls
+// available for controls after the hold is released.
+func answerByNameAfterReadGraces(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, fake *clocktest.Fake, rows []heldRow) {
+	t.Helper()
+	graceEnd := fake.Now().Add(ConnLockWait)
+	heldRows := slices.Clone(rows)
+	for i, row := range rows {
+		called := runCall(func() (struct{}, error) { return struct{}{}, row.run() })
+		heldRows[i].run = func() error {
+			<-called.done
+			return called.err
+		}
+	}
+	fake.AwaitArmedCountAt(t, "each call's read grace during the held handshake", graceEnd, len(rows))
+	fake.Set(graceEnd)
+	answerByName(t, hold, conn, heldRows)
+}
+
 // releaseUntilConnected releases hold and waits until nats.go has reconnected conn
 // (untilConnected).
 func releaseUntilConnected(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn) {
@@ -139,7 +158,8 @@ func awaitArmedWhileRunning[T any](t *testing.T, fake *clocktest.Fake, end time.
 // which only the row's release ends, and the wait for their answers gives up, naming the first.
 func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait))
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	clk := clockOwning(conn)
 	runs := func(t *testing.T, when string) {
@@ -167,7 +187,7 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 	}
 	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	answerByName(t, hold, conn, []heldRow{
+	answerByNameAfterReadGraces(t, hold, conn, fake, []heldRow{
 		atBound(fmt.Sprintf("Bounded under a ctx bounded at %s", heldBound), waitEnded, func(ctx context.Context) error {
 			return unanswered(Bounded(ctx, conn, call))
 		}),
@@ -218,7 +238,8 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 // the wait for their answers gives up, naming the first.
 func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait))
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	consumers := sessionConsumersOn(client, 0, nil)
 	subject := KeptRoleSubject(fmt.Sprintf("held-handshake-%d", time.Now().UnixNano()))
@@ -246,7 +267,7 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 	answers(t, "before the hold")
 
 	hold.HoldReconnectUntilEnded(t, conn)
-	answerByName(t, hold, conn, []heldRow{
+	answerByNameAfterReadGraces(t, hold, conn, fake, []heldRow{
 		atBound("ensureConnWithContext", waitEnded, client.ensureConnWithContext),
 		atBound("LastStoredMessage", waitEnded, func(ctx context.Context) error {
 			_, err := client.LastStoredMessage(ctx, subject)
@@ -302,7 +323,8 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 // wait for their answers would give up, naming the first.
 func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait))
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	if !client.Connected() || !client.subscriptionsHealthy() {
 		t.Fatal("control: before the hold the client reads its connection as not live")
@@ -357,7 +379,7 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 
 	var started atomic.Int64
 	subject := KeptRoleSubject(fmt.Sprintf("held-handshake-reads-%d", time.Now().UnixNano()))
-	answerByName(t, hold, conn, []heldRow{
+	answerByNameAfterReadGraces(t, hold, conn, fake, []heldRow{
 		atBound("ensureConnWithContext", waitEnded, client.ensureConnWithContext),
 		atBound("Bounded on the connection Connection reads", waitEnded, func(ctx context.Context) error {
 			_, answered, err := Bounded(ctx, client.Connection(), func() (struct{}, error) {
@@ -471,18 +493,7 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 	bare(t, "before the hold")
 
 	hold.HoldReconnectUntilEnded(t, conn)
-	graceEnd := fake.Now().Add(ConnLockWait)
-	heldRows := slices.Clone(rows)
-	for i, row := range rows {
-		called := runCall(func() (struct{}, error) { return struct{}{}, row.run() })
-		heldRows[i].run = func() error {
-			<-called.done
-			return called.err
-		}
-	}
-	fake.AwaitArmedCountAt(t, "each ended request's read grace during the held handshake", graceEnd, len(rows))
-	fake.Set(graceEnd)
-	answerByName(t, hold, conn, heldRows)
+	answerByNameAfterReadGraces(t, hold, conn, fake, rows)
 
 	releaseUntilConnected(t, hold, conn)
 	bare(t, "once the hold was released")
