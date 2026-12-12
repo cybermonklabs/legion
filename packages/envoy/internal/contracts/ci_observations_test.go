@@ -25,7 +25,7 @@ func TestGithubCIObservationsUsesCheckRunStartedAtBeforeCompletion(t *testing.T)
 		},
 	}
 
-	observations := GithubCIObservations("check_run", body, "")
+	observations := githubTestObservations("check_run", body, "")
 	if len(observations) != 1 {
 		t.Fatalf("observations = %d, want 1", len(observations))
 	}
@@ -52,7 +52,7 @@ func TestGithubCIObservationsExtractCheckSuite(t *testing.T) {
 		},
 	}
 
-	observations := GithubCIObservations("check_suite", body, "")
+	observations := githubTestObservations("check_suite", body, "")
 	if len(observations) != 1 {
 		t.Fatalf("observations = %d, want 1", len(observations))
 	}
@@ -109,13 +109,13 @@ func TestGithubCIObservationsLeavesOutASuiteRequestToItsApp(t *testing.T) {
 	}
 	for _, action := range []string{"requested", "rerequested"} {
 		t.Run("a "+action+" delivery maps to nothing", func(t *testing.T) {
-			if observations := GithubCIObservations("check_suite", webhook(action, captured(t, "check_suite_queued_no_runs.json")), ""); len(observations) != 0 {
+			if observations := githubTestObservations("check_suite", webhook(action, captured(t, "check_suite_queued_no_runs.json")), ""); len(observations) != 0 {
 				t.Fatalf("observations = %+v, want none", observations)
 			}
 		})
 	}
 	t.Run("a completed delivery maps to its suite", func(t *testing.T) {
-		observations := GithubCIObservations("check_suite", webhook("completed", captured(t, "check_suite_completed.json")), "")
+		observations := githubTestObservations("check_suite", webhook("completed", captured(t, "check_suite_completed.json")), "")
 		want := CIObservation{
 			Owner: "cybermonklabs", Repo: "legion", Number: "4464", SHA: sha,
 			AppID: "15368", SuiteID: "120620605808", Status: "completed", Conclusion: "success",
@@ -142,7 +142,7 @@ func TestGithubStatusObservationMapsAListedStatus(t *testing.T) {
 		"target_url":  "https://ci.example.com/acme/widgets/4021",
 		"description": "The preview build failed",
 	}
-	got, ok := GithubStatusObservation(rest, "acme", "widgets", "7", sha)
+	got, ok := githubTestStatus(rest, "acme", "widgets", "7", sha)
 	want := StatusObservation{
 		Owner: "acme", Repo: "widgets", Number: "7", SHA: sha,
 		Context: "ci/preview", State: "failure", CreatedAt: "2026-11-17T05:00:00Z",
@@ -158,11 +158,11 @@ func TestGithubStatusObservationMapsAListedStatus(t *testing.T) {
 		"target_url":  "https://ci.example.com/acme/widgets/4021",
 		"description": "The preview build failed",
 	}
-	if got, ok := GithubStatusObservation(graphQL, "acme", "widgets", "7", sha); !ok || got != want {
+	if got, ok := githubTestStatus(graphQL, "acme", "widgets", "7", sha); !ok || got != want {
 		t.Fatalf("GithubStatusObservation(GraphQL's state) = %+v, %v; want %+v", got, ok, want)
 	}
 	bare := map[string]any{"context": "ci/preview", "state": "success", "created_at": "2026-11-17T05:00:00Z", "target_url": nil, "description": nil}
-	if got, ok := GithubStatusObservation(bare, "acme", "widgets", "7", sha); !ok || got.URL != "" || got.Description != "" || got.State != "success" {
+	if got, ok := githubTestStatus(bare, "acme", "widgets", "7", sha); !ok || got.URL != "" || got.Description != "" || got.State != "success" {
 		t.Fatalf("GithubStatusObservation(no link, no description) = %+v, %v; want a success with both empty", got, ok)
 	}
 }
@@ -177,19 +177,19 @@ func TestGithubStatusObservationMapsOnlyATerminalStatus(t *testing.T) {
 		return map[string]any{"context": context, "state": state, "created_at": "2026-11-17T05:00:00Z"}
 	}
 	for _, state := range []string{"success", "failure", "error", "SUCCESS", "FAILURE", "ERROR"} {
-		if got, ok := GithubStatusObservation(status("ci/build", state), "acme", "widgets", "7", sha); !ok || got.State != strings.ToLower(state) {
+		if got, ok := githubTestStatus(status("ci/build", state), "acme", "widgets", "7", sha); !ok || got.State != strings.ToLower(state) {
 			t.Errorf("a status in %s = %+v, %v; want it mapped in %s", state, got, ok, strings.ToLower(state))
 		}
 	}
 	for _, state := range []string{"pending", "PENDING", "EXPECTED", "expected", "", "cancelled"} {
-		if got, ok := GithubStatusObservation(status("ci/build", state), "acme", "widgets", "7", sha); ok {
+		if got, ok := githubTestStatus(status("ci/build", state), "acme", "widgets", "7", sha); ok {
 			t.Errorf("a status in %q mapped to %+v; want none", state, got)
 		}
 	}
-	if got, ok := GithubStatusObservation(status("", "success"), "acme", "widgets", "7", sha); ok {
+	if got, ok := githubTestStatus(status("", "success"), "acme", "widgets", "7", sha); ok {
 		t.Errorf("a status with no context mapped to %+v; want none", got)
 	}
-	if got, ok := GithubStatusObservation(status("ci/build", "success"), "acme", "widgets", "7", ""); ok {
+	if got, ok := githubTestStatus(status("ci/build", "success"), "acme", "widgets", "7", ""); ok {
 		t.Errorf("a status of no head mapped to %+v; want none", got)
 	}
 	for _, state := range []string{"success", "failure", "error"} {
@@ -217,7 +217,7 @@ func TestAStatusIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 		for key, value := range fields {
 			object[key] = value
 		}
-		got, ok := GithubStatusObservation(object, "acme", "widgets", "7", sha)
+		got, ok := githubTestStatus(object, "acme", "widgets", "7", sha)
 		if !ok {
 			t.Fatalf("GithubStatusObservation(%.60v) mapped to nothing", object)
 		}

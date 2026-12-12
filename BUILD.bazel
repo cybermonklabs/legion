@@ -979,6 +979,8 @@ filegroup(
         "//packages/envoy/internal/cmdtest:all_files",
         "//packages/envoy/internal/config:all_files",
         "//packages/envoy/internal/contracts:all_files",
+        "//packages/envoy/internal/contracts/contractstest:all_files",
+        "//packages/envoy/internal/contracts/fixturetest:all_files",
         "//packages/envoy/internal/cputest:all_files",
         "//packages/envoy/internal/ctxlock:all_files",
         "//packages/envoy/internal/dedupe:all_files",

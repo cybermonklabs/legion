@@ -51,7 +51,7 @@ go_test(
         anchored(ALONE),
     ],  # keep
     data = [
-        "//packages/envoy/scripts:fixtures/github/push.json",  # keep
+        "//packages/envoy/scripts:fixtures/github/recorded/push.json",  # keep
     ],
     embed = [":architecture"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
@@ -61,6 +61,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",

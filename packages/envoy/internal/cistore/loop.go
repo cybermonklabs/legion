@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,19 +48,25 @@ type SummaryObserver interface {
 // request's current head or not: a head whose push carried GitHub's skip-checks
 // trailer runs no CI, so the settlement that stands for it is the earlier
 // head's, which can settle after the new head arrives. Consumers decide which
-// SHA a settlement stands for. A record a head-gated listener left terminal and
+// SHA a settlement stands for. Under a store opened with aggregate checks
+// (WithAggregateChecks), a commit of a repository that names one settles only once
+// that check run is in its record and finished, and a commit of any other
+// repository only once it has been quiet for noAggregateQuiet; the debounce is the
+// quiet of every other commit (quietFor). A settlement whose content repeats the
+// last one published for its commit is not published (settlementDigest, publish).
+// A record a head-gated listener left terminal and
 // unsettled settles only within the handover grace (due, legacyBacklog). held is
 // set at each pass to how many such records the pass held back (backlogHeld).
-// A record the loop does not settle - one not ready, or a head-gated
-// listener's leftover it holds back - is named in one log line once it has had
-// no event for heldAfter, and again only when its snapshot or its hold changes
-// (oweHeldLocked, logOwed); each settlement published is logged too (settle).
-// The store's CAS makes the loop idempotent across replicas.
+// A record the loop does not settle - one not ready or waiting for its aggregate
+// check, or a head-gated listener's leftover it holds back - is named in one log
+// line once it has had no event for heldAfter, and again only when its snapshot or
+// its hold changes (oweHeldLocked, logOwed); each settlement published is logged
+// too (settle). The store's CAS makes the loop idempotent across replicas.
 //
 // Passes run only at the instants start + k*tick, where start is when the loop
 // started. The first runs at k = 1 and looks at every cached record; each later
 // one runs only at an instant by which a cached record changed (the store's
-// change feed) or a record the loop waits on fell due (its debounce ran out, its
+// change feed) or a record the loop waits on fell due (its quiet ran out, its
 // claim went stale, its handover grace ended, or it was held for heldAfter).
 // With nothing changed and nothing due the loop arms no timer. A record is
 // attempted at the first instant at or after it falls due, and looked at again
@@ -223,9 +230,9 @@ const (
 	// verdictHeld: the record is unsettled, ready and a head-gated listener's leftover
 	// (legacyBacklog), which only a change makes otherwise.
 	verdictHeld
-	// verdictStuck: the record is unsettled, not ready (settlementReady) and has been quiet for
-	// heldAfter, which only a change makes otherwise: the pass names what holds it and files it
-	// idle.
+	// verdictStuck: the record is unsettled, not ready (settlementReady) or waiting for its
+	// repository's aggregate check (gateAggregateWaiting), and has been quiet for heldAfter, which
+	// only a change makes otherwise: the pass names what holds it and files it idle.
 	verdictStuck
 	// verdictAttempt: the pass tries to settle the record now.
 	verdictAttempt
@@ -291,10 +298,10 @@ func (r scheduleReason) String() string {
 // schedule returns the reason for st's scheduling decision at now, in wall-clock milliseconds,
 // and, for a reason whose verdict is verdictWait, the first millisecond the decision changes.
 // A record is attempted exactly when it is due and carries no fresh claim, held exactly when
-// unsettled, ready and legacyBacklog holds it, and stuck when unsettled, not ready and quiet
-// for heldAfter (heldLineAt); an
-// unsettled record that is not ready waits until then, and so does one given up (verifyStopped)
-// until its backoff runs out.
+// unsettled, ready and legacyBacklog holds it, and stuck when unsettled, not ready or waiting for
+// its repository's aggregate check (gateAggregateWaiting), and quiet for heldAfter (heldLineAt);
+// such a record waits until then, and so does one given up (verifyStopped) until its backoff runs
+// out. A ready record waits for its quiet (quietFor) after its last event.
 func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReason, int64) {
 	if st.SettledEmitted {
 		return reasonIdle, 0
@@ -307,13 +314,13 @@ func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReaso
 		}
 		return reasonRetry, st.VerifyRetryAt
 	}
-	if !st.ready {
+	if !st.ready || st.gate == gateAggregateWaiting {
 		if at := heldLineAt(st); now < at {
 			return reasonNotReady, at
 		}
 		return reasonStuck, 0
 	}
-	if d := st.LastEventAt + debounce.Milliseconds(); now < d {
+	if d := st.LastEventAt + quietFor(st, debounce).Milliseconds(); now < d {
 		return reasonDebounce, d
 	}
 	if legacyBacklog(st, now, debounce) {
@@ -439,11 +446,13 @@ type heldMark struct {
 	overflowed, legacy, claimed bool
 }
 
-// owedLine is one held line owed: the key, the row it was filed by and the mark it was owed for.
+// owedLine is one held line owed: the key, the row it was filed by, the mark it was owed for, and
+// the aggregate check the head waits for (Store.awaitedCheck), "" where it waits for none.
 type owedLine struct {
-	key  string
-	row  cachedRecord
-	mark heldMark
+	key       string
+	row       cachedRecord
+	mark      heldMark
+	aggregate string
 }
 
 func newSummarizer(store *Store, debounce time.Duration) *summarizer {
@@ -590,7 +599,7 @@ func (z *summarizer) oweHeldLocked(key string, r cachedRecord) {
 		return
 	}
 	z.heldLogged[key] = mark
-	z.owed = append(z.owed, owedLine{key: key, row: r, mark: mark})
+	z.owed = append(z.owed, owedLine{key: key, row: r, mark: mark, aggregate: z.store.awaitedCheck(r)})
 }
 
 // logOwed logs each held line owed (oweHeldLocked), from the record its row was made from, read
@@ -626,9 +635,11 @@ func (z *summarizer) logOwed(logger *logging.Logger) {
 // headFields are the fields of `checks held a head` that name the head and its holds, from the row
 // the line was owed for and its mark: every such line carries them, whether it read the record
 // whole (logHeld) or not (logOwed's record_unread). The record read at the row's revision is the
-// one the row was made from, so its head, generation and overflow are the row's.
+// one the row was made from, so its head, generation and overflow are the row's. A head that waits
+// for its repository's aggregate check (gateAggregateWaiting) names it as aggregate_check, since
+// every other field of its line can read as a head with nothing left to wait for.
 func (line owedLine) headFields() []slog.Attr {
-	return []slog.Attr{
+	fields := []slog.Attr{
 		slog.String("owner", line.row.Owner),
 		slog.String("repo", line.row.Repo),
 		slog.String("number", line.row.Number),
@@ -638,6 +649,10 @@ func (line owedLine) headFields() []slog.Attr {
 		slog.Bool("legacy", line.mark.legacy),
 		slog.Bool("claimed", line.mark.claimed),
 	}
+	if line.aggregate != "" {
+		fields = append(fields, slog.String("aggregate_check", line.aggregate))
+	}
+	return fields
 }
 
 // logHeld logs `checks held a head`, the line that names what holds a head, owed as line, from st,
@@ -749,13 +764,15 @@ const (
 // is off. The settlement is built from the record the authorization point (ClaimStillHeld) read
 // fresh from the stream's leader and authorized, which refuses unless that record still holds the
 // claim and, for a request, an answer at or past it; sha names the head in the line a failed read
-// logs. A publication that succeeded logs `checks settlement published`, one INFO line naming the
-// head, the generation and snapshot it settled, whether it superseded an earlier settlement of the
-// record, and requested as `verify_request`, the revision of the claim's verify request,
-// so a settlement that never became a role message is shown to have left the listener; a
-// publication refused or failed logs no such line. A mark that did not apply (MarkSettled, whose
-// decline the stream leader's read confirmed) logs `checks settlement not marked` at WARN: the
-// claim it marks is gone, so another pass may publish the head again.
+// logs. A settlement that repeats the last one published for the head -- its digest
+// (settlementDigest) is the record's PublishedDigest -- is not published: the claim is marked
+// settled in it, and one INFO line, `checks settlement repeat not published`, names the head, the
+// generation and snapshot it would have settled, and requested as `verify_request`. A publication
+// that succeeded logs `checks settlement published`, one INFO line naming the head, the generation
+// and snapshot it settled, whether it superseded an earlier settlement of the record, and
+// requested, so a settlement that never became a role message is shown to have left the listener;
+// a publication refused or failed logs no such line. Either way the claim is marked with the
+// settlement's digest (markSettled).
 func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, requested uint64, now int64) publishOutcome {
 	store := z.store
 	state, held, err := store.ClaimStillHeld(key, generation, snapshot, requested, now, z.debounce)
@@ -766,7 +783,26 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	if !held {
 		return publishRefused
 	}
-	env, err := settlementEnvelope(state, contracts.NowMillis())
+	sum := SummaryOf(state)
+	digest, err := settlementDigest(sum)
+	if err != nil {
+		logger.Error("checks payload failed", slog.String("error", err.Error()))
+		return publishEnded
+	}
+	if digest == state.PublishedDigest {
+		logger.Info("checks settlement repeat not published",
+			slog.String("owner", state.Owner),
+			slog.String("repo", state.Repo),
+			slog.String("number", state.Number),
+			slog.String("sha", state.SHA),
+			slog.Uint64("generation", state.Generation),
+			slog.String("snapshot", snapshot),
+			slog.Uint64("verify_request", requested),
+		)
+		z.markSettled(logger, key, state, digest, false)
+		return publishEnded
+	}
+	env, err := settlementEnvelope(state, sum, contracts.NowMillis())
 	if err != nil {
 		logger.Error("checks payload failed", slog.String("error", err.Error()))
 		return publishEnded
@@ -812,10 +848,19 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		slog.Bool("superseded", state.EmittedCount > 0),
 		slog.Uint64("verify_request", requested),
 	)
-	marked, err := store.MarkSettled(key, state.Generation)
+	z.markSettled(logger, key, state, digest, true)
+	return publishEnded
+}
+
+// markSettled marks the claim of state's generation settled in the settlement whose digest is
+// digest, published or not (Store.MarkSettled). A mark that did not apply (whose decline the
+// stream leader's read confirmed) logs `checks settlement not marked` at WARN: the claim it marks
+// is gone, so another pass may publish the head again.
+func (z *summarizer) markSettled(logger *logging.Logger, key string, state State, digest string, published bool) {
+	marked, err := z.store.MarkSettled(key, state.Generation, digest, published)
 	if err != nil {
 		logger.Warn("checks mark-settled failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))
-		return publishEnded
+		return
 	}
 	if !marked {
 		logger.Warn("checks settlement not marked",
@@ -826,12 +871,11 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			slog.Uint64("generation", state.Generation),
 		)
 	}
-	return publishEnded
 }
 
-// settlementEnvelope is the checks envelope that settles state, issued at issuedAt.
-func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
-	sum := SummaryOf(state)
+// settlementEnvelope is the checks envelope that settles state, whose settlement is sum
+// (SummaryOf(state)), issued at issuedAt.
+func settlementEnvelope(state State, sum Summary, issuedAt int64) (contracts.Envelope, error) {
 	payload, err := json.Marshal(sum)
 	if err != nil {
 		return contracts.Envelope{}, err
@@ -854,6 +898,32 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 		Payload:        string(payload),
 		TraceID:        id.New(),
 	}, nil
+}
+
+// settlementDigest is the digest of the content of the settlement sum: the SHA-256, in hex, of its
+// JSON with generation, superseded_settlement and snapshot taken out, the fields that tell one
+// settlement of a head from another rather than say what the head's CI is. Every other field
+// stays in, each group with its count -- passed's alone -- the check runs, the failing checks and
+// the statuses, so two settlements of one digest tell a reader the same. The snapshot (State.Hash)
+// also takes the record's check suites, which no field of the settlement carries, so a head
+// whose check suite completes after it settled settles again in one digest.
+//
+// A repeat left unpublished leaves each reader on the settlement it holds. The Legion daemon reads
+// a snapshot only to compare two settlements it received (ClassifySettlement in
+// packages/daemon/internal/classify/settlement.go, JudgementChanged and sameSettlement in its
+// run.go), and the next settlement published carries a higher generation, so it classifies as
+// newer; Dispatch's merge window carries the snapshot into its own view (windowView in
+// internal/dispatch/delivery/window_checks.go), where it tells only whether a settlement it
+// receives changes the view it keeps (windowViewsEqual). No reader compares a snapshot it keeps
+// with the store's.
+func settlementDigest(sum Summary) (string, error) {
+	sum.Generation, sum.SupersededSettlement, sum.Snapshot = 0, "", ""
+	encoded, err := json.Marshal(sum)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:]), nil
 }
 
 // settledPayloadSummary is the settlement's one line. A settlement that names a commit status adds

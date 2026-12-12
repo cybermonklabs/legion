@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -252,6 +253,60 @@ func TestARefusedPullRequestEventLeavesTheRowUntouched(t *testing.T) {
 	}
 	if !after.Equal(before) || head != "h2" {
 		t.Fatalf("after a refused event: updated_at %v (was %v), head %s; want the row as it was, at h2", after, before, head)
+	}
+}
+
+// The session relay withholds two pull request events from agent sessions: a dequeued that
+// followed the pull request's merge (merged true) and a converted_to_draft (cmd/listener's
+// sessionGithubFrame). The stream stores both whole, and Dispatch's intake reads them on a
+// durable of its own and hands each to the merge window (Intake.route, recordWindowFields), which
+// records both. #7 opens, is converted to a draft, is marked ready, is enqueued, merged by the
+// queue and dequeued, each envelope's payload with the fields the listener's normalizer stores
+// for a pull_request event (contracts' mapPullRequest), merged "true" on the merge and on the
+// dequeued that follows it. The converted_to_draft records #7's draft flag, and that dequeued
+// takes the next queue request, which keeps #7's queue place unread until a read of the queue
+// answers it (recordWindowPullRequestEvent).
+// Negative control: a window that drops either envelope, as the relay does, answers it not
+// written, and leaves draft=false after the converted_to_draft or request=1 after the dequeued.
+func TestTheMergeWindowStillRecordsDequeuedAndDraft(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const mergedAt = "2026-01-01T00:04:00Z"
+	for _, step := range []struct {
+		event map[string]string
+		want  string
+	}{
+		{map[string]string{"action": "opened", "updated_at": "2026-01-01T00:00:00Z"}, "draft=false request=<nil>"},
+		{map[string]string{"action": "converted_to_draft", "draft": "true", "updated_at": "2026-01-01T00:01:00Z"}, "draft=true request=<nil>"},
+		{map[string]string{"action": "ready_for_review", "updated_at": "2026-01-01T00:02:00Z"}, "draft=false request=<nil>"},
+		{map[string]string{"action": "enqueued", "updated_at": "2026-01-01T00:03:00Z"}, "draft=false request=1"},
+		{map[string]string{"action": "closed", "state": "closed", "merged": "true", "merge_commit_sha": "m1", "merged_at": mergedAt, "merged_by": "github-merge-queue[bot]", "updated_at": mergedAt},
+			"draft=false request=1"},
+		{map[string]string{"action": "dequeued", "state": "closed", "merged": "true", "merge_commit_sha": "m1", "merged_at": mergedAt, "merged_by": "github-merge-queue[bot]", "updated_at": mergedAt},
+			"draft=false request=2"},
+	} {
+		payload := map[string]string{"kind": "pr", "repo": "acme/widgets", "number": "7", "title": "Widgets", "url": "https://github.com/acme/widgets/pull/7",
+			"head_sha": "h1", "before": "", "sender": "alice", "head_ref": "feature", "head_repo": "acme/widgets", "base_ref": "main", "state": "open",
+			"draft": "false", "stack_read": "true", "merged": "false", "merge_commit_sha": "", "merged_at": "", "merged_by": "",
+			"author": "alice", "author_association": "MEMBER", "body": ""}
+		maps.Copy(payload, step.event)
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrote, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(raw))
+		// What the assertion reads: #7's row of pull_request_window_facts, its draft, the draft
+		// flag the window holds, and its queue_request, the number of the queue move that waits
+		// for a read of the queue.
+		var facts string
+		if readErr := pool.QueryRow(ctx, `
+			select 'draft=' || coalesce(draft::text, '<nil>') || ' request=' || coalesce(queue_request::text, '<nil>')
+			from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&facts); readErr != nil {
+			t.Fatalf("read #7's facts after the %s: %v", step.event["action"], readErr)
+		}
+		if err != nil || !wrote || facts != step.want {
+			t.Fatalf("the %s: wrote %t, %v, and #7's facts are %s; want a write and %s", step.event["action"], wrote, err, facts, step.want)
+		}
 	}
 }
 

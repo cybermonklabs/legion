@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -138,7 +139,7 @@ func pullRequestWebhook(issue, action string, number int, head, base, mergeCommi
 func envelopePayload(t *testing.T, body map[string]any) map[string]string {
 	t.Helper()
 	envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
-		Event: "pull_request", Delivery: "delivery", EventID: "event", TraceID: "trace", Body: body,
+		Event: "pull_request", Delivery: "delivery", EventID: "event", TraceID: "trace", Body: contractstest.Github(t, "pull_request", body),
 	})
 	var payload map[string]string
 	if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {

@@ -1,0 +1,18 @@
+Captured from the `legion-envoy` App's own webhook delivery record for `issues`, action `closed`, not taken from GitHub's examples: the delivery of an event that this issue's fixture run made in cybermonklabs/legion, the repository the person selected (dispatch://INFRA-6725/ask/28d87f1d-c111-424b-9ab8-e146405920fd#b-b5).
+
+# issues-closed.json
+
+- Source: GitHub's `GET /app/hook/deliveries/3858955152287342612` for the App `legion-envoy`, read through the broker profile `LEGION_ENVOY_APP_CAPTURE` under grant request `3e2dfdb5-af51-439a-aa0f-6600a9bb73c7`.
+- Approval: `sami@theorem.dev` at 2026-12-11T06:29:26Z (the broker decision records `2026-12-11T06:29:26.513568Z`), for 3600 s.
+- Fixture: The fixture run `20261211T050417Z-ef79bcde` opened and closed the one fixture-only issue cybermonklabs/legion#8809 to produce this event; GitHub recorded the close at 2026-12-11T05:13:42Z. The payload's `issue.number` is `8809`. The run's record is dispatch://INFRA-7056/artifact/fixture-run-20261211t050417z-ef79bcde-zip.
+- Delivery: id `3858955152287342612`, GUID `a22c4a50-f521-11f1-89e7-6146db62b488`, event `issues`, action `closed`, delivered_at `2026-12-11T05:13:43.939Z`, redelivery `false`, status `200`.
+- Repository: id `1146927990`, full_name `cybermonklabs/legion`. Before this body read, GitHub reported visibility `public` at read_at `2026-12-11T06:36:24Z`, read_by `GITHUB_READ --target theorem-labs, GET /repositories/<id>`.
+- Body read: `2026-12-11T06:36:26Z`; found on listing page `1138` of a read from the head of the listing, which took only deliveries of that repository made at or after the run's start (2026-12-11T05:04:17Z) and kept a body only when its payload named the run's own issue or pull request, as `captured/issues-closed.json` records.
+- Retained body: only the delivery's request payload was kept, never its headers.
+- Scrub: `packages/envoy/scripts/scrub-github-fixture /legion/scratch/tmp/infra7056-capture5.csGRyV/out/raw/issues-closed.json`, run from the repository root at `2026-12-11T06:41:11Z`; standard output was written to `/legion/workspaces/cybermonklabs/legion/infra-7056/packages/envoy/scripts/fixtures/github/recorded/issues-closed.json`. The script's sha256 was `8de8a3d919a22f54d595b5ab86b0b4daf755e2e0f2f0cadf70506ce5aab92a84`; `jq --version` in the script's shell (`/usr/bin/jq`) printed `jq-1.7`. Exit 0, nothing on standard error.
+- sha256 of the raw body: `8b24c2048654c905a1337c19a07f37e7901fce7cb342da766144755cbab6826c`, equal to the capture record's `raw_sha256`.
+- sha256 of the written payload `issues-closed.json`: `cc1fcfc53a52e8f948b8532c843ca58a69fd7478fa28cb9d25e1ccfaecb4a9d2`.
+
+## Redactions
+
+Scrubbed under the corrected scrub rule, from the raw body whose sha256 is above, by `packages/envoy/scripts/scrub-github-fixture` at INFRA-8775's checkpoint `bf61f0fd1129b30ba8c10269ba98bd398af768f6` (the script's sha256 `f7bc3aba5caa433880c1b2ed0f0e7d1f77d29daa3f095202f32e47042e8e405a`), run from the repository root at `2026-12-12T04:37:49Z` under jaq 3.1.1 installed as `jq`; exit 0, nothing on standard error. The Scrub line above records this body's first scrub, under the earlier rule; its output and digest are kept only as history in the linked campaign's archives. Counted from the output: 2 logins (`scrubbed-login-1` to `scrubbed-login-2`), 7 numeric ids (`1000001` to `1000007`), 7 node ids; ids mapped inside 3 string fields (`avatar_url`); hosts in 98 fields; no email addresses. Every other JSON value is the source's, as `packages/envoy/scripts/README.md` ("scrub-github-fixture") gives the rule: numbers that are not ids and people's display names included; the form is jq's (two spaces of indentation, the keys in the input's order).

@@ -7,6 +7,7 @@ ALONE = ["TestADeletedBucketFailsAWriteWithinTheBudget"]
 go_library(
     name = "cistore",
     srcs = [
+        "aggregate.go",
         "cached.go",
         "cistore.go",
         "combine.go",
@@ -38,6 +39,7 @@ go_library(
 go_test(
     name = "cistore_test",
     srcs = [
+        "aggregate_test.go",
         "burst_test.go",
         "cistore_test.go",
         "e2e_test.go",
@@ -56,6 +58,7 @@ go_test(
         "record_runs_test.go",
         "record_wait_bound_test.go",
         "render_test.go",
+        "repeat_test.go",
         "rewatch_bench_test.go",
         "settlement_fixture_test.go",
         "settlement_size_test.go",
@@ -90,6 +93,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",

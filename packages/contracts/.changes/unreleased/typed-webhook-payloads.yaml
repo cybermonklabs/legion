@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A canonical GitHub text-author schema generates Go and TypeScript contracts for normalized
+  payloads' `author` and `author_association` members. GitHub fixture goldens now replay typed
+  events, every fan-out copy and actual CI observations; Slack goldens replay authoritative
+  Events API examples. The unused sub-issue golden is removed.

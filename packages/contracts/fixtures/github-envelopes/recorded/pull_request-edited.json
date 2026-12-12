@@ -1,0 +1,32 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-2.legion.pr.7215",
+      "payload_summary": "pr edited: scrubbed-login-2/legion#7215 test(ci): measure Postgres test database cost across every database-using Go package (INFR…",
+      "payload": {
+        "action": "edited",
+        "author": "scrubbed-login-1[bot]",
+        "author_association": "CONTRIBUTOR",
+        "base_ref": "main",
+        "body": "## For the reviewer\n\n**Outcome:** Engineers can enumerate Postgres-using Go packages and compare their database costs across CI runs.\n**Why:** Repeated migrations, clones and corpus setup consume CI time. This change measures those costs and tests reductions at their cause (INFRA-7830).\n**Change:**\n- Inventory follows transitive test dependencies and database-variable references, and refuses an incomplete population.\n- Database operations emit spans without additional helper SQL, and the reader reads a successful drop of a named database without a current established lifetime as a labelled 0–1 checkpoint-request bound. Production migration observers remain nil. WAL trials distinguish a resolved job with no Postgres service from missing readings; every binary's database windows remain required. Sandboxed Go binaries use a prepared standard live converter; source-bound build-owner and parse-only readings preserve ambiguity as a gap.\n- The branch retains the historical daemon migration-template, priority-list corpus and CI tmpfs cuts. Their fresh comparisons remain unproved. Configured runner capacity, parallelism limits, test bounds and production server settings are unchanged.\n- Main's bounded database drops, server-wide store templates, migration-set builders, corpus freeze loop and eager `RunEagerFrom` templates remain. Drop timing stays in callers, including imported aliases. Newly merged manual migration executions use the existing observer without changes to SQL, transaction order or assertions. Since #8235 a Bazel test result can be reused: a reused result is reported as cache-served, never as a fresh measurement.\n- The eleven-test Dispatch store candidate stays separate until its current-source applicability and fresh cost disposition are proved.\n**Look at first:** `packages/envoy/internal/dispatch/store/storetest/storetest.go` (native Fill closure, pool construction and callback drops); `packages/envoy/internal/testpg/testdb/testdb.go` (native fatal paths plus span recording); `.github/scripts/database_cos",
+        "body_truncated": "true",
+        "draft": "false",
+        "head_ref": "legion/INFRA-7830",
+        "head_repo": "scrubbed-login-2/legion",
+        "head_sha": "f688ed5a169280da7dfb4c225d301c8b78907475",
+        "kind": "pr",
+        "merge_commit_sha": "80fbe17ca244a74b9173c71bf81676618ad03b04",
+        "merged": "false",
+        "number": "7215",
+        "repo": "scrubbed-login-2/legion",
+        "sender": "scrubbed-login-1[bot]",
+        "stack_read": "true",
+        "state": "open",
+        "title": "test(ci): measure Postgres test database cost across every database-using Go package (INFRA-7830)",
+        "updated_at": "2026-12-10T21:38:57Z",
+        "url": "https://example.invalid/scrubbed-login-2/legion/pull/7215"
+      }
+    }
+  ],
+  "ci_observations": []
+}

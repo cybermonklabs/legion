@@ -1,0 +1,30 @@
+kind: Changed
+body: |-
+  A pull request commit's CI settlement (`pr.<n>.checks`) waits for its repository's aggregate
+  check where the new listener setting `ENVOY_CI_AGGREGATE_CHECKS` names one, as
+  comma-separated `<owner>/<name>=<check name>` entries (`cybermonklabs/legion=ci-ok`): a commit of
+  a named repository settles only once that check run is in its record and finished, and then once
+  it has had no check event for `ENVOY_CI_DEBOUNCE` (default 5 seconds). A commit of any other
+  repository settles once it has had no check event for 60 seconds, where it waited the debounce
+  alone before; unset, every repository waits the 60 seconds. A malformed entry refuses the start,
+  naming the variable and the entry, and the start logs the entries it read. The claim window and
+  the handover band stay measured from `ENVOY_CI_DEBOUNCE`. A commit that waits for its aggregate
+  check for 10 minutes with no check event is named in `checks held a head` with
+  `aggregate_check`, and asks Dispatch to read its head on the read requests' doubling wait, as a
+  commit held on a check that has not finished does, so a lost webhook of the aggregate check
+  holds the commit only until a read finds the run.
+
+  A settlement that repeats the last one published for its commit, `generation`,
+  `superseded_settlement` and `snapshot` aside, is no longer published: the commit is marked
+  settled and the listener logs `checks settlement repeat not published` at INFO. A check suite
+  recorded after the commit settled, which moves only the snapshot, now publishes no second
+  settlement. The record keeps the published content's digest as `published_digest`, which a
+  listener or Dispatch of the release before drops at its next write of the record, so the commit's
+  next settlement is then published whatever its content.
+
+  A settlement's `passed` group keeps its `count` and lists no check names (`"checks": []`); every
+  other group and field is as before. The Legion daemon reads no `passed` group, Dispatch's merge
+  window builds its passed checks from `check_runs`, and a session's one line reads the count.
+time: 2026-12-10T03:55:31Z
+custom:
+    Issue: INFRA-7056

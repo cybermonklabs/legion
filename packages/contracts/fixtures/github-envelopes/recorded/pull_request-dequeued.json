@@ -1,0 +1,32 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-2.legion.pr.8461",
+      "payload_summary": "pr dequeued: scrubbed-login-2/legion#8461 docs(skills): agent-secrets names secret list and secret show",
+      "payload": {
+        "action": "dequeued",
+        "author": "scrubbed-login-1[bot]",
+        "author_association": "CONTRIBUTOR",
+        "base_ref": "main",
+        "body": "The `agent-secrets` skill said, under \"Where a name comes from\", that there is no list of secret names to browse. That is no longer true: the client's `secret list` form lists the store's secrets where the session's cloud credential can read the store, and its `secret show` form prints who decides a request and the guidance a model judge decides by (`agent-secrets --help` gives both). A deployment that now points its agents at `secret list` contradicted the skill.\n\n## What changes\n\n- \"Where a name comes from\": the broker still tells a session no names, but the client's `secret list` lists the store's secrets where the session's cloud credential can read the store, and the text points at `agent-secrets --help` for the run. A name it does not list, such as a GitHub profile with a `source`, still comes from the session's instructions, role prompt, a skill or its issue. A profile with a `source` is no agent secret: `secret list` does not print it, and `secret show` answers `NotFound` for it.\n- The bullet on who decides a request names `secret show` as the form that prints the decider and the guidance, in place of \"`agent-secrets --help` names the form that prints both\".\n- No code span gives an `agent-secrets` command other than `agent-secrets --help`, as `TestNoSkillOrRolePromptRestatesAnAgentSecretsInvocation` (`packages/envoy/internal/textcheck/agent_secrets_invocations_test.go`) requires. The first head, `14772d16`, gave both commands in code spans, and that test failed on it in `text-checks / text-checks-share`. `988827bf` fixes it.\n- One changelog fragment each for `pi-envoy` and `claude-envoy`, the two plugins that ship the skill.\n\n## Review\n\nIt needs a code owner's review: `.github/CODEOWNERS` names `skills/` and `**/SKILL.md`.\n\n## Limits\n\n`skills/AGENTS.md` points at a limit of 8 KB for a skill body. After the front matter the body is 8,186 bytes at this head (8,073 on `main`).\n\n## Verification\n\n- `agent-secrets secret list` and `agent-secrets secret list --json` printed the store's secrets in a Legion pod on",
+        "body_truncated": "true",
+        "draft": "false",
+        "head_ref": "linux-2254/agent-secrets-secret-list",
+        "head_repo": "scrubbed-login-2/legion",
+        "head_sha": "988827bf65909dee6712f142619eb54677b425de",
+        "kind": "pr",
+        "merge_commit_sha": "834534b136d9f7d9a5958260c43c5d70a92b7dc5",
+        "merged": "false",
+        "number": "8461",
+        "repo": "scrubbed-login-2/legion",
+        "sender": "scrubbed-login-3",
+        "stack_read": "true",
+        "state": "open",
+        "title": "docs(skills): agent-secrets names secret list and secret show",
+        "updated_at": "2026-12-09T23:57:29Z",
+        "url": "https://example.invalid/scrubbed-login-2/legion/pull/8461"
+      }
+    }
+  ],
+  "ci_observations": []
+}

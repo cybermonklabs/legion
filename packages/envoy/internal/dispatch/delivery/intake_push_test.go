@@ -10,12 +10,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // pushFixture is GitHub's push event as the webhook's fixtures hold it (packages/envoy/scripts).
-const pushFixture = "../../../scripts/fixtures/github/push.json"
+const pushFixture = "../../../scripts/fixtures/github/recorded/push.json"
 
 // recordedPush is one push the intake handed to its importer, and whether the context it came
 // with held a connection of the pool, under which the importer's read of its sources through the
@@ -65,7 +66,7 @@ func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 	}
 	delivery := testID(t)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
-		Event: "push", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery,
+		Event: "push", Delivery: delivery, Body: contractstest.Github(t, "push", body), EventID: "event-" + delivery, TraceID: "trace-" + delivery,
 	}, "@legion")
 	if len(items) != 1 {
 		t.Fatalf("a push of %s to %s/%s makes %d envelopes, want 1", ref, owner, name, len(items))

@@ -27,6 +27,9 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+// object builds fake HTTP responses only; production listings decode directly into typed objects.
+type object = map[string]any
+
 // fakeGitHub is an httptest stand-in for the GitHub App and REST APIs a read of a head calls,
 // built on the shape of delivery's own newFakeGitHub: it mounts the installation lookup and the
 // token mint, and over them the three reads this package makes of a commit -- its check runs,

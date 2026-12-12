@@ -1,0 +1,15 @@
+Not captured: GitHub's own payload example for the `issues` event, action `unpinned`, as octokit/webhooks records it at a pinned commit, scrubbed for the load corpus.
+
+# issues-unpinned.json
+
+- Source: https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/issues/unpinned.payload.json
+- Time: 2026-12-09T21:04:48Z (`date -u +%FT%TZ` just before `curl -fsSL 'https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/issues/unpinned.payload.json'`, which wrote the raw body).
+- Commit: `aa80c24a3f55354465b8b1438d33dd5602956d0d`, octokit/webhooks' `main` as `gh api repos/octokit/webhooks/commits/main --jq .sha` read it at 2026-12-09T21:02:52Z, the commit every other recorded payload here names.
+- File name: `unpinned.payload.json`, from the listing `gh api 'repos/octokit/webhooks/contents/payload-examples/api.github.com/issues?ref=aa80c24a3f55354465b8b1438d33dd5602956d0d' --jq '.[].name'` at 2026-12-09T21:04:47Z. It is the directory's file for this pair by name.
+- Scrub: `packages/envoy/scripts/scrub-github-fixture < raw.json > issues-unpinned.json`, `raw.json` being the body `curl` wrote, with the script whose sha256 was `ef1cf53a6a0dc8bf7ea42165967294b344cd0944b05b6795538f1385992ec9fd`, under jaq 3.1.1 installed as `jq` (from the same raw body it writes `pull_request-opened.json` byte for byte as its note records it under jq 1.7). Exit 0, nothing on standard error.
+- sha256 of the raw body: `7c987c72996eac75ec33e3d1ef5a3f22fc012e9c085f959cf081586527ebccaf`
+- sha256 of this file: `aba0f97d04bf250ff7431a9683a9f5a9cde39667a3c1e01dfe45b5c739cafb14`
+
+## Redactions
+
+Scrubbed under the corrected scrub rule, from the raw body whose sha256 is above, by `packages/envoy/scripts/scrub-github-fixture` at INFRA-8775's checkpoint `bf61f0fd1129b30ba8c10269ba98bd398af768f6` (the script's sha256 `f7bc3aba5caa433880c1b2ed0f0e7d1f77d29daa3f095202f32e47042e8e405a`), run from the repository root at `2026-12-12T04:37:57Z` under jaq 3.1.1 installed as `jq`; exit 0, nothing on standard error. The Scrub line above records this body's first scrub, under the earlier rule; its output and digest are kept only as history in the linked campaign's archives. Counted from the output: 1 login (`scrubbed-login-1` to `scrubbed-login-1`), 4 numeric ids (`1000001` to `1000004`), 4 node ids; ids mapped inside 4 string fields (`avatar_url`); hosts in 97 fields; no email addresses. Every other JSON value is the source's, as `packages/envoy/scripts/README.md` ("scrub-github-fixture") gives the rule: numbers that are not ids and people's display names included; the form is jq's (two spaces of indentation, the keys in the input's order).

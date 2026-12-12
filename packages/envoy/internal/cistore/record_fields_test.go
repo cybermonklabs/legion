@@ -54,6 +54,7 @@ func rewriteAsEarlierRelease(t *testing.T, s *Store) {
 		}
 	}
 	delete(wire, "settled_hash")
+	delete(wire, "published_digest")
 	raw, err := json.Marshal(wire)
 	if err != nil {
 		t.Fatalf("encode the rewritten record: %v", err)
