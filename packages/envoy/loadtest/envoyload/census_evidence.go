@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -273,11 +274,22 @@ func (o CensusObservation) Judge(committed CensusCommitted) (bool, string) {
 }
 
 // CensusScrape is one listener's scrape as the census reads it: its observation, of a normal
-// build until a control read is added, and its census reset counter, which is local to the
-// process generation.
+// build until a control read is added; its census reset counter, which is local to the process
+// generation; and, by family, its envoy_stream_messages_stored_total and the count and the sum of
+// envoy_stream_message_recipients of kind session, the stored messages it counted and their
+// session recipients, also local to it.
 type CensusScrape struct {
-	Observation CensusObservation
-	Resets      MetricSample
+	Observation       CensusObservation
+	Resets            MetricSample
+	Stored            map[string]float64
+	SessionRecipients map[string]RecipientTotals
+}
+
+// RecipientTotals is a histogram's count and sum: the observations and the recipients they
+// counted.
+type RecipientTotals struct {
+	Count float64 `json:"count"`
+	Sum   float64 `json:"sum"`
 }
 
 // ObserveCensusScrape reads instance's census series from body, a /metrics answer scraped from
@@ -314,6 +326,42 @@ func ObserveCensusScrape(instance string, body []byte, started, completed time.T
 			return CensusScrape{}, err
 		}
 	}
+	scrape.Stored = map[string]float64{}
+	for _, s := range exp.samples {
+		family, ok := s.labels["family"]
+		if s.name != censusStoredSeries || !ok || family == "" || len(s.labels) != 1 {
+			continue
+		}
+		if _, twice := scrape.Stored[family]; twice {
+			return CensusScrape{}, fmt.Errorf("%s's /metrics serves %s of the family %s twice", instance, censusStoredSeries, family)
+		}
+		scrape.Stored[family] = s.value
+	}
+	scrape.SessionRecipients = map[string]RecipientTotals{}
+	seen := map[string]bool{}
+	for _, s := range exp.samples {
+		part, ok := strings.CutPrefix(s.name, listenertest.CensusRecipientsSeries)
+		if !ok || (part != "_count" && part != "_sum") || s.labels["kind"] != "session" || s.labels["family"] == "" || len(s.labels) != 2 {
+			continue
+		}
+		family := s.labels["family"]
+		if seen[family+part] {
+			return CensusScrape{}, fmt.Errorf("%s's /metrics serves %s%s of the family %s twice", instance, listenertest.CensusRecipientsSeries, part, family)
+		}
+		seen[family+part] = true
+		t := scrape.SessionRecipients[family]
+		if part == "_count" {
+			t.Count = s.value
+		} else {
+			t.Sum = s.value
+		}
+		scrape.SessionRecipients[family] = t
+	}
+	for family := range scrape.SessionRecipients {
+		if !seen[family+"_count"] || !seen[family+"_sum"] {
+			return CensusScrape{}, fmt.Errorf("%s's /metrics serves the family %s's session recipients without both their count and their sum", instance, family)
+		}
+	}
 	return scrape, nil
 }
 
@@ -327,11 +375,15 @@ type CensusPin struct {
 	PinnedClient   string    `json:"pinned_client"`
 }
 
-// StreamBounds is a read of the notification stream's first and last sequence.
+// StreamBounds is a read of the notification stream's first and last sequence, and of its
+// creation time: a stream made anew is no stream the census counted before. Raw is the stream
+// info answer as the server sent it, which a removal it proves stores.
 type StreamBounds struct {
 	ReadAt   time.Time `json:"read_at"`
 	FirstSeq uint64    `json:"first_seq"`
 	LastSeq  uint64    `json:"last_seq"`
+	Created  time.Time `json:"created"`
+	Raw      []byte    `json:"-"`
 }
 
 // The proofs a removal is classified by (comparison-v1's removal_proof.kind).
@@ -342,11 +394,14 @@ const (
 )
 
 // CensusRemoval is a removal the harness made and the stream read that proves it: the read found
-// no message at Seq, or the stream's first sequence is above it.
+// no message at Seq (answer no_message), or the stream's first sequence is above it (answer
+// below_first_sequence). Object is the read's raw answer, as stored.
 type CensusRemoval struct {
-	Seq      uint64    `json:"stream_seq"`
-	Kind     string    `json:"kind"`
-	ProvedAt time.Time `json:"proved_at"`
+	Seq      uint64     `json:"stream_seq"`
+	Kind     string     `json:"kind"`
+	Answer   string     `json:"answer"`
+	Object   *ObjectRef `json:"object"`
+	ProvedAt time.Time  `json:"proved_at"`
 }
 
 // CensusResetRead is one process generation's census reset counter at a read.

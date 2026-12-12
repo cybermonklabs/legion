@@ -203,14 +203,12 @@ type CensusResets struct {
 	Increment  *float64 `json:"increment"`
 }
 
-// CensusEligibility is C1's evidence: the case's record (census_cases.go), the tagged listeners it
-// read, when the comparison first read a metric, and each published message's session recipients
-// as the census observed them.
+// CensusEligibility is C1's evidence: the case's record (census_cases.go), with its first metric
+// read and each published message's session recipients as the census observed them, and the
+// tagged listeners it read.
 type CensusEligibility struct {
-	Evidence          EligibilityEvidence  `json:"evidence"`
-	Listeners         []string             `json:"listeners"`
-	FirstMetricReadAt *time.Time           `json:"first_metric_read_at"`
-	Messages          []EligibilityMessage `json:"messages"`
+	Evidence  EligibilityEvidence `json:"evidence"`
+	Listeners []string            `json:"listeners"`
 }
 
 // EligibilityMessage is one of C1's published messages and the census's observation of it: the
@@ -244,6 +242,229 @@ func (c CensusComparison) Write(rec *ComparisonRecord) error {
 	}
 	rec.Census = data
 	return nil
+}
+
+// censusCaseStarts is the start of the new segment each reader case opens; C0 and C1 open none.
+var censusCaseStarts = map[string]string{
+	CensusCaseRecordOnlyLoss:      CensusStartRecordOnlyLoss,
+	CensusCaseFullErasure:         CensusStartFullErasure,
+	CensusCaseSameSequenceNewTime: CensusStartSameSequence,
+}
+
+// censusCaseVerdicts is the comparison verdict of each case verdict.
+var censusCaseVerdicts = map[string]RowVerdict{VerdictPass: RowPass, VerdictFail: RowFail, VerdictIncomplete: RowIncomplete}
+
+// CensusComparisonOf builds comparison.census from rec, a reader case's record, and stored, the
+// independent ordered stream consumer's read of the messages the stream stored. The record is the
+// source of the build, the authoritative records and observations, the fence, the removals with
+// their raw reads and the reads that proved nothing, the scripted identities, each process
+// generation's reset counter from where the case began following it to its last read, C0's stored
+// window and C1's eligibility evidence; stored is the source of every identity through the fence
+// and of its family. Each segment's start is the case's: the first is the initial segment, and the
+// one new segment a case opens starts as the case names, with its restart's evidence
+// (CensusCaseRestart: the surviving census durable's saved floor or the stream's first sequence,
+// read just before the start), the host bracket and the stream's creation. A generation running at
+// the case's start keeps its resets in the first segment, one the case started in the new one. The
+// derived fields are Derive's. Evidence it cannot divide is an error, never a comparison with that
+// part left out: no fence, a segment list the case does not open, a new segment with no restart
+// evidence, a scripted identity the consumer did not read, a removal with no stored read, a stored
+// window that falls or lacks a family.
+func CensusComparisonOf(rec *CensusCaseRecord, stored []StoredMessage) (CensusComparison, error) {
+	if rec.Fence == nil {
+		return CensusComparison{}, fmt.Errorf("the %s record keeps no read of the stream at its fence", rec.Case)
+	}
+	groups, err := censusRecordGroups(rec.Committed)
+	if err != nil {
+		return CensusComparison{}, err
+	}
+	start, opens := censusCaseStarts[rec.Case]
+	switch {
+	case !opens && len(groups) != 1:
+		return CensusComparison{}, fmt.Errorf("%s opens no segment and its records hold %d", rec.Case, len(groups))
+	case opens && len(groups) != 2:
+		return CensusComparison{}, fmt.Errorf("%s opens one segment and its records hold %d", rec.Case, len(groups))
+	}
+	verdict, ok := censusCaseVerdicts[rec.Verdict]
+	if !ok {
+		return CensusComparison{}, fmt.Errorf("the %s record's verdict %q is no case verdict", rec.Case, rec.Verdict)
+	}
+	c := CensusComparison{BuildKind: rec.Build, Authoritative: slices.Clone(rec.Committed), Observations: nonNilSlice(slices.Clone(rec.Observations)),
+		Segments: make([]CensusSegment, len(groups)), Resets: []CensusResets{}, Verdict: verdict}
+	for i := range groups {
+		s := &c.Segments[i]
+		s.Start, s.HistogramIncrements, s.StreamCreatedAt = CensusStartInitial, []CensusHistogramIncrement{}, new(rec.Fence.Created)
+		if i == 0 {
+			continue
+		}
+		if rec.Restart == nil {
+			return CensusComparison{}, fmt.Errorf("the %s record keeps no evidence of the restart that opens its new segment", rec.Case)
+		}
+		s.Start, s.UnknownHistoryBefore, s.Restart = start, censusErasure(start), rec.HostBracket
+		if start == CensusStartRecordOnlyLoss {
+			s.SavedFloor = rec.Restart.SavedFloor
+		} else {
+			s.FirstSequence = new(rec.Restart.FirstSeq)
+		}
+	}
+	if err := censusStoredWindow(rec.StoredReads, c.Segments); err != nil {
+		return CensusComparison{}, err
+	}
+	for _, r := range rec.ResetStarts {
+		// A generation running at the case's start counts in the first segment, and one the case
+		// started in the segment its restart opened, the last.
+		entry := CensusResets{InstanceID: r.InstanceID}
+		if r.Started {
+			entry.Segment = uint64(len(groups) - 1)
+		}
+		if r.Value.Present {
+			entry.StartValue = new(*r.Value.Value)
+		}
+		for _, read := range rec.Resets {
+			if read.InstanceID == r.InstanceID {
+				entry.EndValue = nil
+				if read.Value.Present {
+					entry.EndValue = new(*read.Value.Value)
+				}
+			}
+		}
+		c.Resets = append(c.Resets, entry)
+	}
+	if c.Completion, err = censusCompletionOf(rec, stored, groups); err != nil {
+		return CensusComparison{}, err
+	}
+	if e := rec.Eligibility; e != nil {
+		eligibility := &CensusEligibility{Evidence: *e, Listeners: []string{}}
+		for _, r := range e.Readiness {
+			if !slices.Contains(eligibility.Listeners, r.Instance) {
+				eligibility.Listeners = append(eligibility.Listeners, r.Instance)
+			}
+		}
+		c.Eligibility = eligibility
+	}
+	if err := c.Derive(); err != nil {
+		return CensusComparison{}, err
+	}
+	return c, nil
+}
+
+// censusStoredWindow fills the segment's histogram increments from C0's stored window: each
+// process generation's envoy_stream_messages_stored_total by family from its first read to its
+// last, with the frontier its window starts from. A window in a case that opens a segment, whose
+// generations start from different frontiers, whose total falls or is no whole number, or that
+// lacks a family at one end, is evidence it cannot divide.
+func censusStoredWindow(reads []CensusStoredRead, segments []CensusSegment) error {
+	if len(reads) == 0 {
+		return nil
+	}
+	if len(segments) != 1 {
+		return fmt.Errorf("a stored window in a case of %d segments: only C0's one segment keeps one", len(segments))
+	}
+	type window struct{ first, last *CensusStoredRead }
+	windows := map[string]*window{}
+	var order []string
+	for i := range reads {
+		r := &reads[i]
+		w, ok := windows[r.InstanceID]
+		if !ok {
+			w = &window{first: r}
+			windows[r.InstanceID] = w
+			order = append(order, r.InstanceID)
+		}
+		w.last = r
+	}
+	s := &segments[0]
+	for _, instance := range order {
+		w := windows[instance]
+		if w.first == w.last {
+			return fmt.Errorf("%s's stored window has one read, no end", instance)
+		}
+		switch {
+		case s.WindowFrontier == nil:
+			s.WindowFrontier = new(w.first.Frontier)
+		case *s.WindowFrontier != w.first.Frontier:
+			return fmt.Errorf("%s's stored window starts from frontier %d, another generation's from %d", instance, w.first.Frontier, *s.WindowFrontier)
+		}
+		if len(w.first.Stored) != len(w.last.Stored) {
+			return fmt.Errorf("%s serves %d families of %s at its window's start and %d at its end", instance, len(w.first.Stored), censusStoredSeries, len(w.last.Stored))
+		}
+		for _, family := range slices.Sorted(maps.Keys(w.last.Stored)) {
+			from, ok := w.first.Stored[family]
+			to := w.last.Stored[family]
+			if !ok || to < from || to != float64(uint64(to)) || from != float64(uint64(from)) {
+				return fmt.Errorf("%s's %s of %s goes from %v (served %t) to %v: a total that falls, is absent or is no whole number is no increment", instance, censusStoredSeries, family, from, ok, to)
+			}
+			s.HistogramIncrements = append(s.HistogramIncrements, CensusHistogramIncrement{InstanceID: instance, Series: censusStoredSeries, Family: family,
+				Increment: uint64(to - from), LastObservationAt: w.last.At})
+		}
+	}
+	return nil
+}
+
+// censusCompletionOf is the completion of rec's fence: every message stored through it, from the
+// independent stream consumer's read, with its family; scripted where the case's record names it,
+// background otherwise; with the stored read that proves the removal the harness made and the
+// first commit read since that classified it, or the case's last read of it that proved nothing.
+func censusCompletionOf(rec *CensusCaseRecord, stored []StoredMessage, groups []censusSegmentRecords) (CensusCompletion, error) {
+	fence := *rec.Fence
+	stream := groups[len(groups)-1].final().StreamIdentity
+	scripted := map[uint64]bool{}
+	for _, seqs := range rec.Identities {
+		for _, s := range seqs {
+			scripted[s] = true
+		}
+	}
+	if rec.Eligibility != nil {
+		for _, p := range rec.Eligibility.Published {
+			scripted[p.StreamSeq] = true
+		}
+	}
+	c := CensusCompletion{FenceSequence: fence.LastSeq, Stream: &fence, Identities: []CensusIdentity{}}
+	read := map[uint64]bool{}
+	for _, m := range stored {
+		if m.StreamSeq == 0 || m.StreamSeq > fence.LastSeq {
+			continue
+		}
+		if read[m.StreamSeq] {
+			return CensusCompletion{}, fmt.Errorf("the stream consumer read %d twice", m.StreamSeq)
+		}
+		read[m.StreamSeq] = true
+		if m.Family == "" {
+			return CensusCompletion{}, fmt.Errorf("the stream consumer's read of %d names no family", m.StreamSeq)
+		}
+		id := CensusIdentity{Stream: stream, Seq: m.StreamSeq, Family: m.Family, Source: CensusSourceBackground}
+		if scripted[m.StreamSeq] {
+			id.Source = CensusSourceScripted
+		}
+		if i := slices.IndexFunc(rec.Removals, func(r CensusRemoval) bool { return r.Seq == m.StreamSeq }); i >= 0 {
+			r := rec.Removals[i]
+			if r.Object == nil {
+				return CensusCompletion{}, fmt.Errorf("the removal of %d keeps no stored read", r.Seq)
+			}
+			proof := &CensusRemovalProof{Kind: r.Kind, Answer: r.Answer, Object: *r.Object}
+			for _, g := range groups {
+				for _, committed := range g {
+					if proof.Nonce == "" && !committed.ReadAt.Before(r.ProvedAt) && committed.Frontier >= r.Seq && !slices.Contains(committed.Awaited, r.Seq) {
+						proof.CommitRevision, proof.Nonce = committed.CommitRevision, committed.Nonce
+					}
+				}
+			}
+			id.RemovalProof = proof
+		} else {
+			for _, f := range rec.FailedReads {
+				if f.Seq == m.StreamSeq {
+					id.FailedRead = &CensusFailedRead{Answer: f.Answer, ReadAt: f.ReadAt}
+				}
+			}
+		}
+		c.Identities = append(c.Identities, id)
+	}
+	for _, s := range slices.Sorted(maps.Keys(scripted)) {
+		if s <= fence.LastSeq && !read[s] {
+			return CensusCompletion{}, fmt.Errorf("the stream consumer read no message at %d, which the case stored", s)
+		}
+	}
+	slices.SortFunc(c.Identities, func(a, b CensusIdentity) int { return cmpUint(a.Seq, b.Seq) })
+	return c, nil
 }
 
 // censusSegmentRecords is one segment's authoritative records, by commit revision.
@@ -361,9 +582,9 @@ func censusEvidenceProblems(c CensusComparison) []string {
 // the U it starts from, its first record's for the comparison's first segment and 0 for a new
 // baseline, and U's increase within it from there; for a segment a full erasure starts, the
 // retained identities it counted again; each identity's state against the latest committed
-// record; whether every identity through the fence is complete; and each process generation's
-// reset increment. It refuses evidence it cannot divide: a segment list of another length than
-// the records give.
+// record that keeps its coverage (censusCoveringRecord); whether every identity through the fence
+// is complete; and each process generation's reset increment. It refuses evidence it cannot
+// divide: a segment list of another length than the records give.
 func (c *CensusComparison) Derive() error {
 	groups, err := censusRecordGroups(c.Authoritative)
 	if err != nil {
@@ -372,10 +593,9 @@ func (c *CensusComparison) Derive() error {
 	if len(groups) != len(c.Segments) {
 		return fmt.Errorf("the authoritative records hold %d segments and the comparison lists %d: a changed baseline time alone opens a segment", len(groups), len(c.Segments))
 	}
-	final := groups[len(groups)-1].final()
 	for i := range c.Completion.Identities {
 		id := &c.Completion.Identities[i]
-		id.State, id.CoveredByRevision, id.LeftAwaited = censusIdentityState(final, *id)
+		id.State, id.CoveredByRevision, id.LeftAwaited = censusIdentityState(censusCoveringRecord(groups, c.Segments, id.Seq), *id)
 	}
 	c.Completion.Complete = censusComplete(c.Completion)
 	for i := range c.Segments {
@@ -404,6 +624,19 @@ func (c *CensusComparison) Derive() error {
 		}
 	}
 	return nil
+}
+
+// censusCoveringRecord is the latest committed record that keeps seq's coverage: the current
+// segment's, unless seq lies below its baseline and a record-only loss opened it, which keeps the
+// coverage below the census durable's floor, so the segment before it judges seq. A full erasure
+// keeps no earlier coverage, so its own record judges seq, and leaves it pending unless a stream
+// read proves its removal.
+func censusCoveringRecord(groups []censusSegmentRecords, segments []CensusSegment, seq uint64) CensusCommitted {
+	i := len(groups) - 1
+	for i > 0 && seq < groups[i].final().BaselineSequence && segments[i].Start == CensusStartRecordOnlyLoss {
+		i--
+	}
+	return groups[i].final()
 }
 
 // censusErasure is whether start is a full erasure, its unchanged-sequence repeat among them.
@@ -960,7 +1193,7 @@ func censusEligibilityVerdict(c, _ CensusComparison, _ []censusSegmentRecords) C
 	case len(ev.Fixtures) == 0:
 		v.add(ClauseIncomplete, "the eligibility evidence declares no fixture")
 		return v.verdict("")
-	case ev.DeclaredAt.IsZero() || e.FirstMetricReadAt == nil:
+	case ev.DeclaredAt.IsZero() || ev.FirstMetricReadAt == nil:
 		v.add(ClauseIncomplete, "the eligibility evidence keeps no declaration time or no first metric read")
 		return v.verdict("")
 	case len(e.Listeners) < 2:
@@ -978,8 +1211,8 @@ func censusEligibilityVerdict(c, _ CensusComparison, _ []censusSegmentRecords) C
 	}) {
 		v.add(ClauseFail, "the declared counts are not the fixtures' own")
 	}
-	if ev.DeclaredAt.After(*e.FirstMetricReadAt) {
-		v.add(ClauseFail, "the counts were declared at %s, after the first metric read at %s: a metric is never fixture readiness", ev.DeclaredAt.Format(time.RFC3339Nano), e.FirstMetricReadAt.Format(time.RFC3339Nano))
+	if ev.DeclaredAt.After(*ev.FirstMetricReadAt) {
+		v.add(ClauseFail, "the counts were declared at %s, after the first metric read at %s: a metric is never fixture readiness", ev.DeclaredAt.Format(time.RFC3339Nano), ev.FirstMetricReadAt.Format(time.RFC3339Nano))
 	}
 	if !slices.Contains(ev.PrivateAfter.Subjects, eligibilityExceptionSubject) || ev.PrivateAfter.Retention != ev.PrivateBefore.Retention || ev.PrivateAfter.Storage != ev.PrivateBefore.Storage {
 		v.add(ClauseFail, "the private test stream after the subject's add is %+v, before %+v", ev.PrivateAfter, ev.PrivateBefore)
@@ -1020,18 +1253,18 @@ func censusEligibilityVerdict(c, _ CensusComparison, _ []censusSegmentRecords) C
 		if ev.Published[p].At.Before(ev.DeclaredAt) {
 			v.add(ClauseFail, "the message on %s was published before the counts were declared", subject)
 		}
-		m := slices.IndexFunc(e.Messages, func(m EligibilityMessage) bool {
+		m := slices.IndexFunc(ev.Messages, func(m EligibilityMessage) bool {
 			return m.Subject == subject && m.StreamSeq == ev.Published[p].StreamSeq
 		})
 		switch {
-		case m < 0 || e.Messages[m].CountDelta == nil || e.Messages[m].SumDelta == nil:
+		case m < 0 || ev.Messages[m].CountDelta == nil || ev.Messages[m].SumDelta == nil:
 			v.add(ClauseIncomplete, "no census observation of the message on %s at %d", subject, ev.Published[p].StreamSeq)
-		case *e.Messages[m].CountDelta == 0:
+		case *ev.Messages[m].CountDelta == 0:
 			v.add(ClauseIncomplete, "the census has not counted the message on %s yet", subject)
-		case *e.Messages[m].CountDelta != 1:
-			v.add(ClauseFail, "the census observed the message on %s %v times", subject, *e.Messages[m].CountDelta)
-		case *e.Messages[m].SumDelta != float64(want):
-			v.add(ClauseFail, "the census counted %v session recipients of the message on %s, and %d are declared eligible: a topic match alone is not the expected count", *e.Messages[m].SumDelta, subject, want)
+		case *ev.Messages[m].CountDelta != 1:
+			v.add(ClauseFail, "the census observed the message on %s %v times", subject, *ev.Messages[m].CountDelta)
+		case *ev.Messages[m].SumDelta != float64(want):
+			v.add(ClauseFail, "the census counted %v session recipients of the message on %s, and %d are declared eligible: a topic match alone is not the expected count", *ev.Messages[m].SumDelta, subject, want)
 		default:
 			v.add(ClausePass, "the census counted the declared %d session recipients of the message on %s", want, subject)
 		}

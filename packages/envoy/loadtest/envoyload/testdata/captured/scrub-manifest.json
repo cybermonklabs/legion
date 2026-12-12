@@ -1553,11 +1553,11 @@
     {
       "path": "contract-2999a369/census-new-incarnation-absent.prom.gz",
       "mode": "text",
-      "bytes": 12026,
-      "sha256": "60a6585e87e7d1548ac3d8960ce86b7d70966f897cbe9e6c97621c702b3d987a",
+      "bytes": 11988,
+      "sha256": "031a57b7c00344dd92f45d3e24c0598a8b4d210989b4f2faf57edada6debfe64",
       "gzip_of": {
-        "bytes": 121963,
-        "sha256": "ae0cc880f0c5540d00b73c2059cb571e5169ebc957659474645934a9535825d2"
+        "bytes": 121511,
+        "sha256": "d861e93f86f6b90b908cfc8b4a0700eea767e2444e651eb1fdb8295cd79f12cb"
       }
     },
     {

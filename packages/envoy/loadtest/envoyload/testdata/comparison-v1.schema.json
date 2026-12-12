@@ -1293,7 +1293,7 @@
       }
     },
     "census": {
-      "$comment": "H10B's census comparison (census_compare.go): the authoritative harness reads of the committed record, each program's observations, per-identity completion, segments, resets by process generation and C1's eligibility evidence. Its writer fills every derived field with CensusComparison.Derive, and each reader derives them again from the evidence and fails a record that states otherwise.",
+      "$comment": "H10B's census comparison (census_compare.go): the authoritative harness reads of the committed record, each program's observations, per-identity completion, segments, resets by process generation and C1's eligibility evidence. Its writer builds it from a reader case's record and the stream consumer's read with CensusComparisonOf, which fills every derived field with CensusComparison.Derive, and each reader derives them again from the evidence and fails a record that states otherwise.",
       "type": "object",
       "required": ["build_kind", "authoritative", "observations", "completion", "segments", "resets", "eligibility", "verdict"],
       "properties": {
@@ -1384,8 +1384,13 @@
                 {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["read_at", "first_seq", "last_seq"],
-                  "properties": { "read_at": { "$ref": "#/$defs/time" }, "first_seq": { "$ref": "#/$defs/count" }, "last_seq": { "$ref": "#/$defs/count" } }
+                  "required": ["read_at", "first_seq", "last_seq", "created"],
+                  "properties": {
+                    "read_at": { "$ref": "#/$defs/time" },
+                    "first_seq": { "$ref": "#/$defs/count" },
+                    "last_seq": { "$ref": "#/$defs/count" },
+                    "created": { "$ref": "#/$defs/time" }
+                  }
                 }
               ]
             },
@@ -1574,35 +1579,42 @@
           }
         },
         "eligibility": {
-          "$comment": "C1's evidence: the case's record (census_cases.go's EligibilityEvidence), the tagged listeners it read, the comparison's first metric read, and each published message's session recipients as the census observed them.",
+          "$comment": "C1's evidence: the case's record (census_cases.go's EligibilityEvidence), with its first metric read after the declaration and each published message's session recipients as the census observed them, and the tagged listeners it read.",
           "oneOf": [
             { "type": "null" },
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["evidence", "listeners", "first_metric_read_at", "messages"],
+              "required": ["evidence", "listeners"],
               "properties": {
                 "evidence": {
                   "type": "object",
-                  "required": ["fixtures", "seeded_sha256", "private_before", "private_after", "readiness", "declared", "declared_at", "published"]
-                },
-                "listeners": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                "first_metric_read_at": { "$ref": "#/$defs/nullable_time" },
-                "messages": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["subject", "stream_seq", "family", "count_delta", "sum_delta"],
-                    "properties": {
-                      "subject": { "type": "string", "minLength": 1 },
-                      "stream_seq": { "type": "integer", "minimum": 1 },
-                      "family": { "type": "string", "minLength": 1 },
-                      "count_delta": { "$ref": "#/$defs/nullable_number" },
-                      "sum_delta": { "$ref": "#/$defs/nullable_number" }
+                  "required": ["fixtures", "seeded_sha256", "private_before", "private_after", "readiness", "declared", "declared_at", "published", "first_metric_read_at", "messages"],
+                  "properties": {
+                    "first_metric_read_at": { "$ref": "#/$defs/nullable_time" },
+                    "messages": {
+                      "oneOf": [
+                        { "type": "null" },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["subject", "stream_seq", "family", "count_delta", "sum_delta"],
+                            "properties": {
+                              "subject": { "type": "string", "minLength": 1 },
+                              "stream_seq": { "type": "integer", "minimum": 1 },
+                              "family": { "type": "string", "minLength": 1 },
+                              "count_delta": { "$ref": "#/$defs/nullable_number" },
+                              "sum_delta": { "$ref": "#/$defs/nullable_number" }
+                            }
+                          }
+                        }
+                      ]
                     }
                   }
-                }
+                },
+                "listeners": { "type": "array", "items": { "type": "string", "minLength": 1 } }
               }
             }
           ]

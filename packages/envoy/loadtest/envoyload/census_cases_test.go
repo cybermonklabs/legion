@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -22,7 +24,8 @@ import (
 // as a listener's does in outline: while some listener runs and none is held at
 // census-before-fetch, it classifies every sequence up to the stream's last, a missing one adding
 // one to U, and commits a new nonce; a lost record with a surviving census durable starts again at
-// the durable's floor plus one with one reset, and a record lost with its durable starts at the
+// the durable's floor, its baseline and its frontier both (docs/architecture.md, "A new baseline
+// and a lost record"), with one reset, and a record lost with its durable starts at the
 // stream's first sequence with none. calls is every change, in order.
 type censusWorld struct {
 	t     *testing.T
@@ -45,6 +48,15 @@ type censusWorld struct {
 	topics   map[string][]string
 	private  PrivateStreamConfig
 	nonces   int
+	// created is the stream's creation; subjects each stored sequence's subject; recipients the
+	// holder's session recipients by family, its envoy_stream_message_recipients count and sum;
+	// counted each process generation's envoy_stream_messages_stored_total by family; objects
+	// each raw read the case stored, by its name.
+	created    time.Time
+	subjects   map[uint64]string
+	recipients map[string]RecipientTotals
+	counted    map[string]map[string]float64
+	objects    map[string][]byte
 
 	// knobs
 	publishTakes     time.Duration // each publish advances the clock this much
@@ -52,6 +64,9 @@ type censusWorld struct {
 	staleRowHash     string        // the session whose cached row hash never matches what the harness stored
 	knownReadmits    string        // the excluded session a known-session record keeps
 	profileReset     bool          // the profile resets the census record
+	failReads        []error       // the next reads of a removed sequence fail with these, in order
+	recreateStream   bool          // a restart makes the stream anew
+	topicOnly        bool          // the census counts every session whose stored row's topics match
 }
 
 type censusWorldRecord struct {
@@ -69,7 +84,8 @@ func newCensusWorld(t *testing.T, clock *eventTestClock, listeners ...string) *c
 		private: PrivateStreamConfig{Name: "ENVOY_EXCEPTIONS_TEST", Subjects: []string{"notifications.envoy.exceptions.test"}, Retention: "limits", Storage: "file"}}
 	w.running = append(w.running, listeners...)
 	created := clock.Now().Add(-time.Hour)
-	w.bucket = &created
+	w.bucket, w.created, w.subjects, w.recipients = &created, created.Add(-time.Hour), map[uint64]string{}, map[string]RecipientTotals{}
+	w.counted, w.objects = map[string]map[string]float64{}, map[string][]byte{}
 	// A completed segment: ten messages, the fourth removed before the census read it.
 	for range 10 {
 		w.last++
@@ -117,7 +133,7 @@ func (w *censusWorld) advance() {
 			first := w.first()
 			w.record = &censusWorldRecord{baseline: first, writtenAt: now, frontier: first - 1, awaited: []uint64{}}
 		} else {
-			w.record = &censusWorldRecord{baseline: w.ackFloor + 1, writtenAt: now, frontier: w.ackFloor, awaited: []uint64{}}
+			w.record = &censusWorldRecord{baseline: w.ackFloor, writtenAt: now, frontier: w.ackFloor, awaited: []uint64{}}
 			w.resets[w.running[0]]++
 		}
 		w.fresh, changed = false, true
@@ -126,7 +142,16 @@ func (w *censusWorld) advance() {
 		for s := w.record.frontier + 1; s <= w.last; s++ {
 			if !w.stored[s] {
 				w.record.uncounted++
+				continue
 			}
+			family := bus.SubjectFamily(w.subjects[s])
+			t := w.recipients[family]
+			t.Count, t.Sum = t.Count+1, t.Sum+w.recipientsOf(w.subjects[s])
+			w.recipients[family] = t
+			if w.counted[w.running[0]] == nil {
+				w.counted[w.running[0]] = map[string]float64{}
+			}
+			w.counted[w.running[0]][family]++
 		}
 		w.record.frontier, w.ackFloor, changed = w.last, w.last, true
 	}
@@ -134,6 +159,25 @@ func (w *censusWorld) advance() {
 		w.revision++
 		w.record.nonce = w.nonce()
 	}
+}
+
+// recipientsOf is the session recipients the world's census counts of a message on subject: each
+// session that registered subject as a topic, and with topicOnly each whose stored row's topics
+// match it too.
+func (w *censusWorld) recipientsOf(subject string) float64 {
+	n := 0.0
+	for session, topics := range w.topics {
+		match := slices.Contains(topics, subject)
+		if !match && w.topicOnly {
+			match = slices.ContainsFunc(w.rows[session].Topics, func(topic string) bool {
+				return matchAPISubjectTokens(strings.Split(topic, "."), strings.Split(subject, "."))
+			})
+		}
+		if match {
+			n++
+		}
+	}
+	return n
 }
 
 func (w *censusWorld) isRunning(instance string) bool { return slices.Contains(w.running, instance) }
@@ -229,6 +273,9 @@ func (w *censusWorld) StartReplacement(_ context.Context, old ReplicaProcess, in
 	if w.moveFirstAtStart {
 		delete(w.stored, w.first())
 	}
+	if w.recreateStream {
+		w.created = w.clock.Now()
+	}
 	return ReplicaProcess{MachineID: old.MachineID, InstanceID: instance}, nil
 }
 
@@ -272,7 +319,14 @@ func (w *censusWorld) Scrape(_ context.Context, instance string) (CensusScrape, 
 		o.BaselineSequence = presentSample(float64(w.record.baseline))
 		o.BaselineTimestamp = presentSample(float64(w.record.writtenAt.UnixNano()) / 1e9)
 	}
-	return CensusScrape{Observation: o, Resets: presentSample(float64(w.resets[instance]))}, nil
+	totals, counted := map[string]RecipientTotals{}, map[string]float64{}
+	for _, family := range bus.SubjectFamilies() {
+		totals[family], counted[family] = RecipientTotals{}, w.counted[instance][family]
+		if instance == w.running[0] {
+			totals[family] = w.recipients[family]
+		}
+	}
+	return CensusScrape{Observation: o, Resets: presentSample(float64(w.resets[instance])), Stored: counted, SessionRecipients: totals}, nil
 }
 
 func (w *censusWorld) Register(_ context.Context, instance string, r CaseRegistration) error {
@@ -308,6 +362,7 @@ func (w *censusWorld) Publish(_ context.Context, subject string, _ []byte) (uint
 	w.call("publish %s", subject)
 	w.last++
 	w.stored[w.last] = true
+	w.subjects[w.last] = subject
 	_ = w.clock.Sleep(context.Background(), w.publishTakes)
 	return w.last, nil
 }
@@ -338,13 +393,35 @@ func (w *censusWorld) PurgeBelow(_ context.Context, seq uint64) error {
 func (w *censusWorld) Bounds(context.Context) (StreamBounds, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return StreamBounds{ReadAt: w.clock.Now(), FirstSeq: w.first(), LastSeq: w.last}, nil
+	b := StreamBounds{ReadAt: w.clock.Now(), FirstSeq: w.first(), LastSeq: w.last, Created: w.created}
+	b.Raw = fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_info_response","created":%q,"state":{"first_seq":%d,"last_seq":%d}}`,
+		w.created.Format(time.RFC3339Nano), b.FirstSeq, b.LastSeq)
+	return b, nil
 }
 
-func (w *censusWorld) HasMessage(_ context.Context, seq uint64) (bool, error) {
+func (w *censusWorld) HasMessage(_ context.Context, seq uint64) (bool, []byte, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.stored[seq], nil
+	if len(w.failReads) > 0 {
+		err := w.failReads[0]
+		w.failReads = w.failReads[1:]
+		return false, nil, err
+	}
+	if w.stored[seq] {
+		return true, fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","message":{"seq":%d}}`, seq), nil
+	}
+	return false, []byte(`{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`), nil
+}
+
+// StoreObject keeps data as the object name and answers its reference.
+func (w *censusWorld) StoreObject(_ context.Context, name string, data []byte) (ObjectRef, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, taken := w.objects[name]; taken {
+		return ObjectRef{}, fmt.Errorf("the object %s is written twice", name)
+	}
+	w.objects[name] = slices.Clone(data)
+	return ObjectRef{Object: name, Bytes: uint64(len(data)), SHA256: sha256Hex(data), ObjectGeneration: "1"}, nil
 }
 
 func (w *censusWorld) CensusConsumer(context.Context) (CensusPin, error) {
@@ -382,9 +459,11 @@ func (w *censusWorld) ReadCommitted(context.Context) (CensusCommitted, error) {
 		return CensusCommitted{}, ErrNoCensusRecord
 	}
 	r := w.record
+	raw := fmt.Appendf(nil, `{"version":1,"key":"census/frontier","stream":"stream-a","nonce":%q,"baseline_sequence":%d,"baseline_written_at":%q,"frontier":%d,"awaited":[],"uncounted":%d}`,
+		r.nonce, r.baseline, r.writtenAt.Format(time.RFC3339Nano), r.frontier, r.uncounted)
 	return CensusCommitted{ReadAt: w.clock.Now(), StreamIdentity: "stream-a", BucketIncarnation: *w.bucket, BaselineSequence: r.baseline,
 		BaselineWrittenAt: r.writtenAt, Frontier: r.frontier, Awaited: slices.Clone(r.awaited), CommittedUncounted: r.uncounted,
-		CommitRevision: w.revision, Nonce: r.nonce}, nil
+		CommitRevision: w.revision, Nonce: r.nonce, Raw: raw}, nil
 }
 
 func (w *censusWorld) InterestRow(_ context.Context, sessionID string) (store.Interest, bool, error) {
@@ -429,7 +508,7 @@ func censusCaseRun(world *censusWorld, name string) *CensusCaseRun {
 		},
 		Control: world, Stream: world, Processes: world, Scrape: world.Scrape, Register: world.Register, Profile: world.Profile,
 		Subject: "notifications.census.case", ControllerLane: "notifications.legion.pub.controller",
-		PinnedTTL: 30 * time.Second, Bound: 30 * time.Second, Build: CensusTagged,
+		PinnedTTL: 30 * time.Second, Bound: 30 * time.Second, Build: CensusTagged, StoreObject: world.StoreObject,
 		ProducersStopped: world.clock.Now().Add(-time.Minute), Now: world.clock.Now, Sleep: world.clock.Sleep,
 	}
 }
@@ -524,6 +603,79 @@ func TestCensusReaderCasesKeepTheirScopedMutations(t *testing.T) {
 		if !slices.Contains(world.private.Subjects, "notifications.envoy.exceptions.foo.bar") {
 			t.Fatalf("the private stream's subjects %v lack the exception subject", world.private.Subjects)
 		}
+		// Each published message's session recipients, as the census observed them once its count
+		// covered the message: the literal positive control alone of the team subject and of the
+		// exception subject, none of the controller lane; the deltas are read after the declaration.
+		sums := map[string]float64{eligibilityTeamSubject: 1, "notifications.legion.pub.controller": 0, eligibilityExceptionSubject: 1}
+		if len(e.Messages) != len(e.Published) || e.FirstMetricReadAt == nil || e.FirstMetricReadAt.Before(e.DeclaredAt) || e.FirstMetricReadAt.After(e.Published[0].At) {
+			t.Fatalf("messages %+v, first metric read %v; want one observation of each publish, read after the declaration at %s", e.Messages, e.FirstMetricReadAt, e.DeclaredAt)
+		}
+		for i, m := range e.Messages {
+			p := e.Published[i]
+			if m.Subject != p.Subject || m.StreamSeq != p.StreamSeq || m.Family != bus.SubjectFamily(p.Subject) || m.CountDelta == nil || *m.CountDelta != 1 ||
+				m.SumDelta == nil || *m.SumDelta != sums[p.Subject] {
+				t.Fatalf("the message on %s is %+v (count %s, sum %s), want one observation of %v session recipients in its family", p.Subject, m, ptrString(m.CountDelta), ptrString(m.SumDelta), sums[p.Subject])
+			}
+		}
+	})
+
+	t.Run("C1 on a census that counts a topic match keeps the excluded rows in its deltas", func(t *testing.T) {
+		t.Parallel()
+		rec, _ := run(t, CensusCaseStoredRowEligibility, func(w *censusWorld, _ *CensusCaseRun) { w.topicOnly = true })
+		requirePass(t, rec)
+		i := slices.IndexFunc(rec.Eligibility.Messages, func(m EligibilityMessage) bool { return m.Subject == eligibilityTeamSubject })
+		if i < 0 || rec.Eligibility.Messages[i].SumDelta == nil || *rec.Eligibility.Messages[i].SumDelta != 3 {
+			t.Fatalf("the team message is %+v, want the two excluded rows and the positive control counted", rec.Eligibility.Messages)
+		}
+	})
+
+	t.Run("C3 records each removal read that proved nothing, with its answer, and still proves the removal", func(t *testing.T) {
+		t.Parallel()
+		rec, _ := run(t, CensusCaseRecordOnlyLoss, func(w *censusWorld, _ *CensusCaseRun) {
+			w.failReads = []error{context.DeadlineExceeded, nats.ErrPermissionViolation, errors.New("nats: connection closed")}
+		})
+		requirePass(t, rec)
+		first := rec.Identities["first_batch"]
+		want := []string{RemovalAnswerTimeout, RemovalAnswerDenied, RemovalAnswerError}
+		if len(rec.FailedReads) != len(want) {
+			t.Fatalf("failed reads %+v, want the timeout, the denial and the error", rec.FailedReads)
+		}
+		for i, f := range rec.FailedReads {
+			if f.Seq != first[1] || f.Answer != want[i] || f.Error == "" || f.ReadAt.IsZero() {
+				t.Fatalf("failed read %d is %+v, want %s of %d", i, f, want[i], first[1])
+			}
+		}
+		if len(rec.Removals) == 0 || rec.Removals[0].Seq != first[1] || rec.Removals[0].ProvedAt.Before(rec.FailedReads[2].ReadAt) {
+			t.Fatalf("removals %+v, want %d proved after its failed reads", rec.Removals, first[1])
+		}
+	})
+
+	t.Run("C3 starts each generation's resets where it begins following it", func(t *testing.T) {
+		t.Parallel()
+		rec, _ := run(t, CensusCaseRecordOnlyLoss, nil)
+		requirePass(t, rec)
+		want := []CensusResetStart{{InstanceID: "l0"}, {InstanceID: "l1"}, {InstanceID: "l0.g1", Started: true}, {InstanceID: "l1.g1", Started: true}}
+		if len(rec.ResetStarts) != len(want) {
+			t.Fatalf("reset starts %+v, want l0 and l1 read at the case's start and l0.g1 and l1.g1 at 0 where the case started them", rec.ResetStarts)
+		}
+		for i, s := range rec.ResetStarts {
+			if s.InstanceID != want[i].InstanceID || s.Started != want[i].Started || !s.Value.equals(0) || s.At.IsZero() {
+				t.Fatalf("reset start %d is %+v, want %s at 0, started by the case %t", i, s, want[i].InstanceID, want[i].Started)
+			}
+		}
+	})
+
+	t.Run("each stream read keeps the stream's creation time, and a stream made anew across a restart fails the row", func(t *testing.T) {
+		t.Parallel()
+		rec, world := run(t, CensusCaseSameSequenceNewTime, func(w *censusWorld, _ *CensusCaseRun) { w.publishTakes = 0 })
+		requirePass(t, rec)
+		if len(rec.Bounds) == 0 || slices.ContainsFunc(rec.Bounds, func(b StreamBounds) bool { return b.Created.IsZero() || !b.Created.Equal(world.created) }) {
+			t.Fatalf("bounds %+v, want each with the stream's creation %s", rec.Bounds, world.created)
+		}
+		rec, _ = run(t, CensusCaseSameSequenceNewTime, func(w *censusWorld, _ *CensusCaseRun) { w.publishTakes, w.recreateStream = 0, true })
+		if rec.Verdict != VerdictFail || !slices.ContainsFunc(rec.Problems, func(p string) bool { return strings.Contains(p, "made anew") }) {
+			t.Fatalf("verdict %s, problems %v; want failed naming the stream made anew", rec.Verdict, rec.Problems)
+		}
 	})
 
 	for _, row := range []struct {
@@ -569,17 +721,22 @@ func TestCensusReaderCasesKeepTheirScopedMutations(t *testing.T) {
 				break
 			}
 		}
-		if newRecord == nil || newRecord.CommittedUncounted != 0 || newRecord.BaselineSequence != first[2]+1 {
-			t.Fatalf("the first record of the new incarnation is %+v, want U 0 from the saved floor %d plus one", newRecord, first[2])
+		if newRecord == nil || newRecord.CommittedUncounted != 0 || newRecord.BaselineSequence != first[2] {
+			t.Fatalf("the first record of the new incarnation is %+v, want U 0 from the saved floor %d", newRecord, first[2])
 		}
 		if final := rec.Committed[len(rec.Committed)-1]; final.CommittedUncounted != 1 || !final.Covers(second[2]) {
 			t.Fatalf("the final record %+v, want U 1 covering the second batch", final)
 		}
-		var resets float64
+		// Each new generation's last read of its census reset counter, at its stop.
+		last := map[string]float64{}
 		for _, r := range rec.Resets {
 			if strings.HasSuffix(r.InstanceID, ".g1") && r.Value.Present {
-				resets += *r.Value.Value
+				last[r.InstanceID] = *r.Value.Value
 			}
+		}
+		var resets float64
+		for _, v := range last {
+			resets += v
 		}
 		proved := []uint64{first[1], below[0], second[1]}
 		if resets != 1 || len(rec.Pins) == 0 || len(rec.Removals) != len(proved) {

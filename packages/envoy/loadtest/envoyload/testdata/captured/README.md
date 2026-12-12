@@ -177,6 +177,7 @@ The `contract` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-con
 - Scrubbed with the command below and the private rules file, at `a2b24afe8c7c5cbb1f2d4ef7ba60fbeeae0ce135`: `78` credentials removed and no other replacement
 - Not committed: the 876 `/metrics` answers of the API proof export under `metrics/` (34 MiB), which stay in `artifacts/contract.tgz`; `api-proof.jsonl.gz` names each by its path and SHA-256
 - Committed of those: `metrics/000871.prom.gz` and `metrics/000872.prom.gz` (24,166 bytes together), the J9 restart's old cut and closing cut, which side B's J9 completeness copies read in `TestAPIProofRequiresEveryNativeCaseAndArtifact`
+- Changed after the scrub: `census-new-incarnation-absent.prom.gz` holds the bytes of `census-record-loss/2-new-incarnation-before-its-first-fetch.prom.gz` of the same capture, the record-only loss's scrape before its first fetch, which serves no U, baseline sequence or baseline time; the capture test at that commit wrote the full erasure's scrape under that name, and `capture_contract_test.go` now copies the record-only loss's
 
 ## Large files of side B's captures
 

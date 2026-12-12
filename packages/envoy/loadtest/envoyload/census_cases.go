@@ -27,6 +27,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -107,9 +109,9 @@ type CensusCaseStream interface {
 	// PurgeBelow removes every message below seq.
 	PurgeBelow(ctx context.Context, seq uint64) error
 	Bounds(ctx context.Context) (StreamBounds, error)
-	// HasMessage is the stream's STREAM.MSG.GET of seq: false for the answer that holds no
-	// message, an error for any other failure, which proves nothing.
-	HasMessage(ctx context.Context, seq uint64) (bool, error)
+	// HasMessage is the stream's STREAM.MSG.GET of seq and its raw answer: false for the answer
+	// that holds no message, an error for any other failure, which proves nothing.
+	HasMessage(ctx context.Context, seq uint64) (bool, []byte, error)
 	CensusConsumer(ctx context.Context) (CensusPin, error)
 	DeleteCensusBucket(ctx context.Context) error
 	DeleteCensusConsumer(ctx context.Context) error
@@ -189,8 +191,11 @@ type CensusCaseRun struct {
 	PinnedTTL        time.Duration
 	Bound            time.Duration
 	ProducersStopped time.Time
-	Now              func() time.Time
-	Sleep            func(context.Context, time.Duration) error
+	// StoreObject stores the raw answer of a stream read that proves a removal as an object of the
+	// attempt and answers its reference, which the record names.
+	StoreObject func(ctx context.Context, name string, data []byte) (ObjectRef, error)
+	Now         func() time.Time
+	Sleep       func(context.Context, time.Duration) error
 }
 
 // CaseStep is one step of a case: what it did and to which listener, whether it changed
@@ -240,34 +245,82 @@ type EligibilityPublish struct {
 
 // EligibilityEvidence is C1's evidence: the fixtures, the hash of each seeded row, the private
 // stream before and after its subject was added, each readiness report, the declared counts and
-// when they were declared, and the publishes.
+// when they were declared, the publishes, when the case first read a metric, after the
+// declaration, and each published message's session recipients as the census observed them.
 type EligibilityEvidence struct {
-	Fixtures      []EligibilityFixture   `json:"fixtures"`
-	SeededSHA256  map[string]string      `json:"seeded_sha256"`
-	PrivateBefore PrivateStreamConfig    `json:"private_before"`
-	PrivateAfter  PrivateStreamConfig    `json:"private_after"`
-	Readiness     []EligibilityReadiness `json:"readiness"`
-	Declared      []EligibilityFixture   `json:"declared"`
-	DeclaredAt    time.Time              `json:"declared_at"`
-	Published     []EligibilityPublish   `json:"published"`
+	Fixtures          []EligibilityFixture   `json:"fixtures"`
+	SeededSHA256      map[string]string      `json:"seeded_sha256"`
+	PrivateBefore     PrivateStreamConfig    `json:"private_before"`
+	PrivateAfter      PrivateStreamConfig    `json:"private_after"`
+	Readiness         []EligibilityReadiness `json:"readiness"`
+	Declared          []EligibilityFixture   `json:"declared"`
+	DeclaredAt        time.Time              `json:"declared_at"`
+	Published         []EligibilityPublish   `json:"published"`
+	FirstMetricReadAt *time.Time             `json:"first_metric_read_at"`
+	Messages          []EligibilityMessage   `json:"messages"`
 }
 
-// CensusCaseRecord is a case's record.
+// CensusRemovalReadFailure is a stream read of a sequence the case removed that proved nothing:
+// its answer (timeout, denied or error), when it was read and its error.
+type CensusRemovalReadFailure struct {
+	Seq    uint64    `json:"stream_seq"`
+	Answer string    `json:"answer"`
+	ReadAt time.Time `json:"read_at"`
+	Error  string    `json:"error"`
+}
+
+// CensusResetStart is where the case starts following one process generation's census reset
+// counter: read at the case's start for a generation already running, and 0 for a generation the
+// case started (Started), whose new process's counter starts at 0.
+type CensusResetStart struct {
+	InstanceID string       `json:"instance_id"`
+	At         time.Time    `json:"at"`
+	Value      MetricSample `json:"value"`
+	Started    bool         `json:"started"`
+}
+
+// CensusStoredRead is one listener's envoy_stream_messages_stored_total by family at a scrape of
+// C0's window: at its start, just after the case read the committed record whose frontier the
+// window starts from (Frontier), and at its end, after the final observation.
+type CensusStoredRead struct {
+	InstanceID string             `json:"instance_id"`
+	At         time.Time          `json:"at"`
+	Frontier   uint64             `json:"frontier"`
+	Stored     map[string]float64 `json:"stored"`
+}
+
+// CensusCaseRestart is the evidence of the restart that opens a case's new segment, read with
+// every listener down, just before the start: the stream's first sequence, and the acknowledgement
+// floor the census durable saved where it survived, none where the case deleted it.
+type CensusCaseRestart struct {
+	FirstSeq   uint64    `json:"first_seq"`
+	SavedFloor *uint64   `json:"saved_floor"`
+	StartedAt  time.Time `json:"started_at"`
+}
+
+// CensusCaseRecord is a case's record: with the listeners' build, each read the case made and the
+// stream's bounds at its fence, the evidence CensusComparisonOf builds the census comparison from.
 type CensusCaseRecord struct {
-	Case         string               `json:"case"`
-	Steps        []CaseStep           `json:"steps"`
-	Committed    []CensusCommitted    `json:"committed"`
-	Observations []CensusObservation  `json:"observations"`
-	Pins         []CensusPin          `json:"pins"`
-	Bounds       []StreamBounds       `json:"bounds"`
-	Removals     []CensusRemoval      `json:"removals"`
-	Resets       []CensusResetRead    `json:"resets"`
-	Identities   map[string][]uint64  `json:"identities"`
-	Holds        []CensusCaseHold     `json:"holds"`
-	HostBracket  *HostBracket         `json:"host_bracket,omitempty"`
-	Eligibility  *EligibilityEvidence `json:"eligibility,omitempty"`
-	Verdict      string               `json:"verdict"`
-	Problems     []string             `json:"problems"`
+	Case         string                     `json:"case"`
+	Build        CensusBuildKind            `json:"build"`
+	Steps        []CaseStep                 `json:"steps"`
+	Committed    []CensusCommitted          `json:"committed"`
+	Observations []CensusObservation        `json:"observations"`
+	Pins         []CensusPin                `json:"pins"`
+	Bounds       []StreamBounds             `json:"bounds"`
+	Fence        *StreamBounds              `json:"fence"`
+	Removals     []CensusRemoval            `json:"removals"`
+	Resets       []CensusResetRead          `json:"resets"`
+	ResetStarts  []CensusResetStart         `json:"reset_starts"`
+	FailedReads  []CensusRemovalReadFailure `json:"failed_reads"`
+	StoredReads  []CensusStoredRead         `json:"stored_reads"`
+	Identities   map[string][]uint64        `json:"identities"`
+	Holds        []CensusCaseHold           `json:"holds"`
+	Restart      *CensusCaseRestart         `json:"restart,omitempty"`
+	HostBracket  *HostBracket               `json:"host_bracket,omitempty"`
+	Eligibility  *EligibilityEvidence       `json:"eligibility,omitempty"`
+	Verdict      string                     `json:"verdict"`
+	Problems     []string                   `json:"problems"`
 }
 
 // censusCase is a run in progress and its record.
@@ -277,9 +330,10 @@ type censusCase struct {
 }
 
 func newCensusCase(r *CensusCaseRun) *censusCase {
-	return &censusCase{CensusCaseRun: r, rec: CensusCaseRecord{Case: r.Case, Steps: []CaseStep{}, Committed: []CensusCommitted{},
+	return &censusCase{CensusCaseRun: r, rec: CensusCaseRecord{Case: r.Case, Build: r.Build, Steps: []CaseStep{}, Committed: []CensusCommitted{},
 		Observations: []CensusObservation{}, Pins: []CensusPin{}, Bounds: []StreamBounds{}, Removals: []CensusRemoval{},
-		Resets: []CensusResetRead{}, Identities: map[string][]uint64{}, Holds: []CensusCaseHold{}, Problems: []string{}}}
+		Resets: []CensusResetRead{}, ResetStarts: []CensusResetStart{}, FailedReads: []CensusRemovalReadFailure{}, StoredReads: []CensusStoredRead{},
+		Identities: map[string][]uint64{}, Holds: []CensusCaseHold{}, Problems: []string{}}}
 }
 
 // Run runs the case and answers its record: pass, or fail with its problems; C0's unexplained
@@ -290,6 +344,8 @@ func (r *CensusCaseRun) Run(ctx context.Context) CensusCaseRecord {
 	c := newCensusCase(r)
 	var err error
 	switch {
+	case r.StoreObject == nil:
+		err = errors.New("the case has no store for the raw reads that prove its removals")
 	case len(censusCaseScopes[r.Case]) > 0 && (r.ProducersStopped.IsZero() || r.ProducersStopped.After(r.Now())):
 		err = fmt.Errorf("%s starts only after the profile's producers stopped", r.Case)
 	case len(censusCaseScopes[r.Case]) > 0 && r.Build != CensusTagged:
@@ -381,10 +437,25 @@ func (c *censusCase) until(ctx context.Context, what string, check func() (bool,
 // committed reads census/frontier and keeps it.
 func (c *censusCase) committed(ctx context.Context) (CensusCommitted, error) {
 	read, err := c.Stream.ReadCommitted(ctx)
-	if err == nil {
-		c.rec.Committed = append(c.rec.Committed, read)
+	if err != nil {
+		return read, err
 	}
-	return read, err
+	return c.keepCommitted(ctx, read)
+}
+
+// keepCommitted stores r's raw value as an object of the attempt, names it as r's record and keeps
+// r. A read with no raw value is no record the comparison can name, and fails the case.
+func (c *censusCase) keepCommitted(ctx context.Context, r CensusCommitted) (CensusCommitted, error) {
+	if len(r.Raw) == 0 {
+		return r, fmt.Errorf("the read of census/frontier at revision %d kept no raw value", r.CommitRevision)
+	}
+	ref, err := c.StoreObject(ctx, fmt.Sprintf("census-cases/%s/committed-%d.json", c.Case, len(c.rec.Committed)), r.Raw)
+	if err != nil {
+		return r, fmt.Errorf("store the read of census/frontier at revision %d: %w", r.CommitRevision, err)
+	}
+	r.Record = &ref
+	c.rec.Committed = append(c.rec.Committed, r)
+	return r, nil
 }
 
 // committedUntil reads census/frontier until want holds of it.
@@ -402,10 +473,10 @@ func (c *censusCase) committedUntil(ctx context.Context, what string, want func(
 		ok, detail := want(read)
 		return ok, detail, nil
 	})
-	if err == nil {
-		c.rec.Committed = append(c.rec.Committed, last)
+	if err != nil {
+		return last, err
 	}
-	return last, err
+	return c.keepCommitted(ctx, last)
 }
 
 // covering is a want of committedUntil: the record covers every seq.
@@ -420,12 +491,18 @@ func covering(seqs ...uint64) func(CensusCommitted) (bool, string) {
 	}
 }
 
+// bounds reads the stream's bounds and its creation time, and keeps them; a read that names no
+// creation time cannot tell a stream made anew from the stream the census counted, and fails.
 func (c *censusCase) bounds(ctx context.Context) (StreamBounds, error) {
 	b, err := c.Stream.Bounds(ctx)
-	if err == nil {
-		c.rec.Bounds = append(c.rec.Bounds, b)
+	if err != nil {
+		return b, err
 	}
-	return b, err
+	c.rec.Bounds = append(c.rec.Bounds, b)
+	if b.Created.IsZero() {
+		return b, errors.New("the stream read names no creation time")
+	}
+	return b, nil
 }
 
 func (c *censusCase) pin(ctx context.Context) (CensusPin, error) {
@@ -453,25 +530,62 @@ func (c *censusCase) publish(ctx context.Context, n int, what string) ([]uint64,
 }
 
 // remove deletes seq and proves the removal with the stream's read of it: a read that fails
-// proves nothing and is read again until the bound, and a removal never proved fails the case.
+// proves nothing, is kept with its answer and is read again until the bound, and a removal never
+// proved fails the case.
 func (c *censusCase) remove(ctx context.Context, seq uint64) error {
 	if err := c.mutate(MutationDeleteMessage, "", fmt.Sprint(seq), func() error { return c.Stream.DeleteMessage(ctx, seq) }); err != nil {
 		return err
 	}
+	var raw []byte
 	if err := c.until(ctx, fmt.Sprintf("the stream read proving the removal of %d", seq), func() (bool, string, error) {
-		present, err := c.Stream.HasMessage(ctx, seq)
+		present, answer, err := c.Stream.HasMessage(ctx, seq)
 		switch {
 		case err != nil:
+			c.rec.FailedReads = append(c.rec.FailedReads, CensusRemovalReadFailure{Seq: seq, Answer: removalReadAnswer(err), ReadAt: c.Now(), Error: err.Error()})
 			return false, fmt.Sprintf("the read failed, which proves nothing: %v", err), nil
 		case present:
 			return false, "the stream still holds it", nil
 		}
+		raw = answer
 		return true, "", nil
 	}); err != nil {
 		return err
 	}
-	c.rec.Removals = append(c.rec.Removals, CensusRemoval{Seq: seq, Kind: RemovalNoMessage, ProvedAt: c.Now()})
+	return c.proveRemovals(ctx, []uint64{seq}, RemovalNoMessage, RemovalAnswerNoMessage, raw)
+}
+
+// proveRemovals stores raw, the answer of the stream read that proves the removal of each of seqs,
+// once, and keeps each removal with its kind, its answer and the stored object. A read with no raw
+// answer proves nothing the comparison can name, and fails the case.
+func (c *censusCase) proveRemovals(ctx context.Context, seqs []uint64, kind, answer string, raw []byte) error {
+	if len(seqs) == 0 {
+		return nil
+	}
+	first, last := seqs[0], seqs[len(seqs)-1]
+	if len(raw) == 0 {
+		return fmt.Errorf("the stream read proving the removal of %d to %d kept no raw answer", first, last)
+	}
+	ref, err := c.StoreObject(ctx, fmt.Sprintf("census-cases/%s/removal-%d-%d.json", c.Case, first, last), raw)
+	if err != nil {
+		return fmt.Errorf("store the read proving the removal of %d to %d: %w", first, last, err)
+	}
+	at := c.Now()
+	for _, seq := range seqs {
+		c.rec.Removals = append(c.rec.Removals, CensusRemoval{Seq: seq, Kind: kind, Answer: answer, Object: &ref, ProvedAt: at})
+	}
 	return nil
+}
+
+// removalReadAnswer is the answer of a stream read of a removed sequence that failed: a timeout,
+// a denial, or any other error, none of which proves the removal.
+func removalReadAnswer(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout):
+		return RemovalAnswerTimeout
+	case errors.Is(err, nats.ErrPermissionViolation) || strings.Contains(strings.ToLower(err.Error()), "permissions violation"):
+		return RemovalAnswerDenied
+	}
+	return RemovalAnswerError
 }
 
 // holdAll holds every listener at census-before-fetch and waits for the holder's report that it
@@ -622,10 +736,10 @@ func (c *censusCase) current(ctx context.Context, what string, want func(CensusC
 		return err == nil && mismatch == "", mismatch, err
 	})
 	c.rec.Observations = append(c.rec.Observations, observed...)
-	if err == nil {
-		c.rec.Committed = append(c.rec.Committed, committed)
+	if err != nil {
+		return committed, err
 	}
-	return committed, err
+	return c.keepCommitted(ctx, committed)
 }
 
 // resets reads each listener's census reset counter.
@@ -645,8 +759,12 @@ func (c *censusCase) resets(ctx context.Context) (float64, error) {
 	return sum, nil
 }
 
-// stopAll sends every listener SIGTERM and waits for its exit: its holds end with it.
+// stopAll reads every listener's census reset counter, its generation's last, then sends each
+// SIGTERM and waits for its exit: its holds end with it.
 func (c *censusCase) stopAll(ctx context.Context) error {
+	if _, err := c.resets(ctx); err != nil {
+		return err
+	}
 	for _, l := range c.Listeners {
 		if err := c.mutate(MutationStop, l.InstanceID, "", func() error {
 			if err := c.Processes.SIGTERM(ctx, l); err != nil {
@@ -661,7 +779,8 @@ func (c *censusCase) stopAll(ctx context.Context) error {
 	return nil
 }
 
-// startAll starts a new generation of every listener, with no local state, and waits for each.
+// startAll starts a new generation of every listener, with no local state, and waits for each;
+// each new generation's census reset counter starts at 0, where the case begins following it.
 func (c *censusCase) startAll(ctx context.Context) error {
 	for i, old := range c.Listeners {
 		instance := c.NextInstance(old)
@@ -671,6 +790,7 @@ func (c *censusCase) startAll(ctx context.Context) error {
 				return err
 			}
 			c.Listeners[i] = started
+			c.rec.ResetStarts = append(c.rec.ResetStarts, CensusResetStart{InstanceID: started.InstanceID, At: c.Now(), Value: presentSample(0), Started: true})
 			return c.Processes.WaitReady(ctx, started)
 		}); err != nil {
 			return err
@@ -679,9 +799,38 @@ func (c *censusCase) startAll(ctx context.Context) error {
 	return nil
 }
 
+// resetStarts reads the census reset counter of every listener running at the case's start, where
+// the case begins following each.
+func (c *censusCase) resetStarts(ctx context.Context) error {
+	for _, l := range c.Listeners {
+		scrape, err := c.Scrape(ctx, l.InstanceID)
+		if err != nil {
+			return fmt.Errorf("%s's scrape: %w", l.InstanceID, err)
+		}
+		c.rec.ResetStarts = append(c.rec.ResetStarts, CensusResetStart{InstanceID: l.InstanceID, At: c.Now(), Value: scrape.Resets})
+	}
+	return nil
+}
+
+// storedReads reads every listener's envoy_stream_messages_stored_total by family, with the
+// frontier of the committed record the case read just before.
+func (c *censusCase) storedReads(ctx context.Context, frontier uint64) error {
+	for _, l := range c.Listeners {
+		scrape, err := c.Scrape(ctx, l.InstanceID)
+		if err != nil {
+			return fmt.Errorf("%s's scrape: %w", l.InstanceID, err)
+		}
+		c.rec.StoredReads = append(c.rec.StoredReads, CensusStoredRead{InstanceID: l.InstanceID, At: c.Now(), Frontier: frontier, Stored: scrape.Stored})
+	}
+	return nil
+}
+
 // restart stops every listener, makes change while they are down, and starts them again, reading
-// the stream's first sequence just before and just after the restart: a change of it the case did
-// not make fails the row. It answers the host time just before the start.
+// the stream's first sequence and creation time just before and just after the restart: a change
+// of either the case did not make fails the row. Just before the start it reads the census
+// durable, whose acknowledgement floor a surviving durable saved, and keeps that floor and the
+// stream's first sequence as the restart's evidence (CensusCaseRestart). It answers the host time
+// just before the start.
 func (c *censusCase) restart(ctx context.Context, change func() error) (time.Time, error) {
 	if err := c.stopAll(ctx); err != nil {
 		return time.Time{}, err
@@ -689,11 +838,19 @@ func (c *censusCase) restart(ctx context.Context, change func() error) (time.Tim
 	if err := change(); err != nil {
 		return time.Time{}, err
 	}
+	saved, err := c.pin(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
 	before, err := c.bounds(ctx)
 	if err != nil {
 		return time.Time{}, err
 	}
 	startedAt := c.Now()
+	c.rec.Restart = &CensusCaseRestart{FirstSeq: before.FirstSeq, StartedAt: startedAt}
+	if saved.Found {
+		c.rec.Restart.SavedFloor = new(saved.AckFloorStream)
+	}
 	if err := c.startAll(ctx); err != nil {
 		return time.Time{}, err
 	}
@@ -701,19 +858,28 @@ func (c *censusCase) restart(ctx context.Context, change func() error) (time.Tim
 	if err != nil {
 		return time.Time{}, err
 	}
-	if after.FirstSeq != before.FirstSeq {
+	switch {
+	case !after.Created.Equal(before.Created):
+		return time.Time{}, fmt.Errorf("the stream was made anew across the restart, created %s and then %s, a change the case did not make",
+			before.Created.Format(time.RFC3339Nano), after.Created.Format(time.RFC3339Nano))
+	case after.FirstSeq != before.FirstSeq:
 		return time.Time{}, fmt.Errorf("the stream's first sequence moved from %d to %d across the restart, a retention change the case did not make", before.FirstSeq, after.FirstSeq)
 	}
 	return startedAt, nil
 }
 
 // finalObservation takes the case's final observation: once want accepts the committed record,
-// all counted work committed, every listener holds before its next fetch and each serves that
-// record. The hold ends at finalStop.
+// all counted work committed, the stream's bounds are read as the case's fence, every listener
+// holds before its next fetch and each serves that record. The hold ends at finalStop.
 func (c *censusCase) finalObservation(ctx context.Context, want func(CensusCommitted) (bool, string)) (CensusCommitted, *CensusCaseHold, error) {
 	if _, err := c.committedUntil(ctx, "the counted work committed", want); err != nil {
 		return CensusCommitted{}, nil, err
 	}
+	fence, err := c.bounds(ctx)
+	if err != nil {
+		return CensusCommitted{}, nil, err
+	}
+	c.rec.Fence = &fence
 	hold, err := c.holdAll(ctx)
 	if err != nil {
 		return CensusCommitted{}, nil, err
@@ -736,9 +902,15 @@ func (c *censusCase) stableProfile(ctx context.Context) error {
 	if c.Profile == nil {
 		return errors.New("C0 has no profile to run")
 	}
+	if err := c.resetStarts(ctx); err != nil {
+		return err
+	}
 	before, err := c.committed(ctx)
 	if err != nil {
 		return fmt.Errorf("the committed record before the profile: %w", err)
+	}
+	if err := c.storedReads(ctx, before.Frontier); err != nil {
+		return err
 	}
 	pinBefore, err := c.pin(ctx)
 	if err != nil {
@@ -763,6 +935,14 @@ func (c *censusCase) stableProfile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := c.storedReads(ctx, after.Frontier); err != nil {
+		return err
+	}
+	fence, err := c.bounds(ctx)
+	if err != nil {
+		return err
+	}
+	c.rec.Fence = &fence
 	if !after.sameSegment(before) {
 		c.problem("the census record's segment changed across the profile: stream %s, incarnation %s, baseline %d at %s, then %s, %s, %d at %s",
 			before.StreamIdentity, before.BucketIncarnation.Format(time.RFC3339Nano), before.BaselineSequence, before.BaselineWrittenAt.Format(time.RFC3339Nano),
@@ -854,15 +1034,57 @@ func (c *censusCase) storedRowEligibility(ctx context.Context) error {
 		}
 	}
 	for _, subject := range subjects {
+		family := bus.SubjectFamily(subject)
+		if e.FirstMetricReadAt == nil {
+			e.FirstMetricReadAt = new(c.Now())
+		}
+		before, err := c.sessionRecipients(ctx, family)
+		if err != nil {
+			return err
+		}
+		var seq uint64
 		if err := c.mutate(MutationPublish, "", subject, func() error {
-			seq, err := c.Stream.Publish(ctx, subject, fmt.Appendf(nil, "census case %s %s", c.Case, subject))
+			var err error
+			seq, err = c.Stream.Publish(ctx, subject, fmt.Appendf(nil, "census case %s %s", c.Case, subject))
 			e.Published = append(e.Published, EligibilityPublish{Subject: subject, StreamSeq: seq, At: c.Now()})
 			return err
 		}); err != nil {
 			return err
 		}
+		if _, err := c.committedUntil(ctx, "the census's count of the message on "+subject, covering(seq)); err != nil {
+			return err
+		}
+		after, err := c.sessionRecipients(ctx, family)
+		if err != nil {
+			return err
+		}
+		e.Messages = append(e.Messages, EligibilityMessage{Subject: subject, StreamSeq: seq, Family: family,
+			CountDelta: new(after.Count - before.Count), SumDelta: new(after.Sum - before.Sum)})
 	}
+	fence, err := c.bounds(ctx)
+	if err != nil {
+		return err
+	}
+	c.rec.Fence = &fence
 	return nil
+}
+
+// sessionRecipients is the count and the sum of envoy_stream_message_recipients of kind session in
+// family, summed over every listener: each listener's census observes the messages it counted.
+func (c *censusCase) sessionRecipients(ctx context.Context, family string) (RecipientTotals, error) {
+	var total RecipientTotals
+	for _, l := range c.Listeners {
+		scrape, err := c.Scrape(ctx, l.InstanceID)
+		if err != nil {
+			return RecipientTotals{}, fmt.Errorf("%s's scrape: %w", l.InstanceID, err)
+		}
+		t, ok := scrape.SessionRecipients[family]
+		if !ok {
+			return RecipientTotals{}, fmt.Errorf("%s serves no envoy_stream_message_recipients of the family %s and the kind session", l.InstanceID, family)
+		}
+		total.Count, total.Sum = total.Count+t.Count, total.Sum+t.Sum
+	}
+	return total, nil
 }
 
 // eligibilityPremise is why report does not yet show f's premise, "" once it does: the cached row
@@ -909,6 +1131,9 @@ func eligibilityPremise(f EligibilityFixture, report listenertest.RecipientRow, 
 // record from that floor with one reset and U = 0; another batch above the new floor counted
 // with U = 1.
 func (c *censusCase) recordOnlyLoss(ctx context.Context) error {
+	if err := c.resetStarts(ctx); err != nil {
+		return err
+	}
 	before, err := c.committed(ctx)
 	if err != nil {
 		return fmt.Errorf("C3 starts after a committed batch: %w", err)
@@ -965,8 +1190,8 @@ func (c *censusCase) recordOnlyLoss(ctx context.Context) error {
 		return err
 	}
 	switch {
-	case fresh.BaselineSequence != floor.AckFloorStream+1:
-		c.problem("the new record's baseline is %d, want the saved floor %d plus one", fresh.BaselineSequence, floor.AckFloorStream)
+	case fresh.BaselineSequence != floor.AckFloorStream:
+		c.problem("the new record's baseline is %d, want the saved floor %d", fresh.BaselineSequence, floor.AckFloorStream)
 	case fresh.CommittedUncounted != 0:
 		c.problem("the new record's U is %d, want 0: the removal below the floor counts nothing", fresh.CommittedUncounted)
 	case fresh.BaselineWrittenAt.Before(stoppedAt):
@@ -981,8 +1206,8 @@ func (c *censusCase) recordOnlyLoss(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if second[0] <= fresh.BaselineSequence-1 {
-		c.problem("the second batch %v is not above the new floor %d", second, fresh.BaselineSequence-1)
+	if second[0] <= fresh.BaselineSequence {
+		c.problem("the second batch %v is not above the new floor %d", second, fresh.BaselineSequence)
 	}
 	_, hold, err := c.finalObservation(ctx, func(r CensusCommitted) (bool, string) {
 		if ok, why := covering(second...)(r); !ok {
@@ -1004,6 +1229,9 @@ func (c *censusCase) recordOnlyLoss(ctx context.Context) error {
 // fixtures, seven fresh messages added and the fourth removed unread; the new segment counts the
 // 258 and six fresh once from the stream's first sequence, U = 1, with no reset.
 func (c *censusCase) fullErasure(ctx context.Context) error {
+	if err := c.resetStarts(ctx); err != nil {
+		return err
+	}
 	before, err := c.committed(ctx)
 	if err != nil {
 		return fmt.Errorf("C4 starts from a completed segment: %w", err)
@@ -1032,6 +1260,10 @@ func (c *censusCase) fullErasure(ctx context.Context) error {
 		if err := c.mutate(MutationDeleteConsumer, "", "", func() error { return c.Stream.DeleteCensusConsumer(ctx) }); err != nil {
 			return err
 		}
+		held, err := c.bounds(ctx)
+		if err != nil {
+			return err
+		}
 		if err := c.mutate(MutationPurgePrefix, "", fmt.Sprint(retained[0]), func() error { return c.Stream.PurgeBelow(ctx, retained[0]) }); err != nil {
 			return err
 		}
@@ -1042,8 +1274,14 @@ func (c *censusCase) fullErasure(ctx context.Context) error {
 		if b.FirstSeq != retained[0] {
 			return fmt.Errorf("the stream's first sequence after the prefix removal is %d, want the first retained fixture %d", b.FirstSeq, retained[0])
 		}
-		for _, s := range fixtures[:fullErasureFixtures-fullErasureRetained] {
-			c.rec.Removals = append(c.rec.Removals, CensusRemoval{Seq: s, Kind: RemovalFirstSequence, ProvedAt: b.ReadAt})
+		// The stream's first sequence above them proves the removal of every sequence the stream
+		// held below the first retained fixture: the purged fixtures and any message before them.
+		var purged []uint64
+		for s := max(held.FirstSeq, 1); s < retained[0]; s++ {
+			purged = append(purged, s)
+		}
+		if err := c.proveRemovals(ctx, purged, RemovalFirstSequence, RemovalAnswerBelowFirst, b.Raw); err != nil {
+			return err
 		}
 		if fresh, err = c.publish(ctx, fullErasureFresh, "fresh"); err != nil {
 			return err
@@ -1093,6 +1331,9 @@ func (c *censusCase) fullErasure(ctx context.Context) error {
 // the same baseline sequence and a later real writer time within the host bracket [T1, T2], T1 just
 // before the restart and T2 just after both listeners serve the new baseline.
 func (c *censusCase) sameSequenceNewTime(ctx context.Context) error {
+	if err := c.resetStarts(ctx); err != nil {
+		return err
+	}
 	before, err := c.committed(ctx)
 	if err != nil {
 		return fmt.Errorf("C5 starts from a completed segment: %w", err)

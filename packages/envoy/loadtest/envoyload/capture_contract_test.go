@@ -995,7 +995,10 @@ func (c *contractCapture) censusSegments(t *testing.T) {
 		c.stopped(t, s.first, syscall.SIGTERM)
 		c.stopped(t, s.second, syscall.SIGTERM)
 	}
-	copyFile(t, c, "census-full-erasure/2-new-incarnation-before-its-first-fetch.prom", "census-new-incarnation-absent.prom")
+	// The record-only loss's new incarnation holds no record before its first fetch, so its scrape
+	// serves no U, baseline sequence or baseline time; a full erasure writes its new record at its
+	// start, before that fetch, and serves all three.
+	copyFile(t, c, "census-record-loss/2-new-incarnation-before-its-first-fetch.prom", "census-new-incarnation-absent.prom")
 }
 
 // natsShapes: the cluster binary's own replies and refusals on raw connections, as the spike's

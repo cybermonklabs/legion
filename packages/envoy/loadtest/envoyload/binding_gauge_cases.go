@@ -24,6 +24,8 @@ package envoyload
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -217,6 +219,9 @@ type GaugeCaseRun struct {
 	RecreateDurable func(ctx context.Context) error
 	// DeliverRole sends a real role message and confirms its holder got it through instance.
 	DeliverRole func(ctx context.Context, instance string) error
+	// StoreObject stores one raw report of the case, a control event, as an object of the attempt
+	// and answers its object reference, which the record names.
+	StoreObject func(ctx context.Context, name string, data []byte) (ObjectRef, error)
 	Sessions    int
 	Roles       int
 	Bound       time.Duration
@@ -237,10 +242,12 @@ func (r *GaugeCaseRun) Run(ctx context.Context) GaugeCaseRecord {
 	g.process(r.A.InstanceID, r.A.MachineID)
 	g.process(r.A2Instance, r.A.MachineID)
 	var err error
-	switch r.Case {
-	case GaugeCaseTwoProcessBinding:
+	switch {
+	case r.StoreObject == nil:
+		err = errors.New("the case has no store for its reports, so its record could name no report object")
+	case r.Case == GaugeCaseTwoProcessBinding:
 		err = g.twoProcessBinding(ctx)
-	case GaugeCaseBindingEvidenceExpiry:
+	case r.Case == GaugeCaseBindingEvidenceExpiry:
 		err = g.bindingEvidenceExpiry(ctx)
 	default:
 		err = fmt.Errorf("no binding freshness case %q", r.Case)
@@ -264,13 +271,29 @@ func (g *gaugeCase) problem(format string, args ...any) {
 	g.rec.Problems = append(g.rec.Problems, fmt.Sprintf(format, args...))
 }
 
+// process starts instance's record; its generation is its latest positive read's binding
+// generation, none before its first.
 func (g *gaugeCase) process(instance, machine string) *BindingGaugeProcess {
-	p := &BindingGaugeProcess{InstanceID: instance, MachineID: machine, Generation: instance,
+	p := &BindingGaugeProcess{InstanceID: instance, MachineID: machine,
 		PositiveEvidence: []BindingGaugeEvidence{}, NoRefresh: []BindingGaugeNoRefresh{}, MetricClock: []BindingGaugeClockMove{},
 		Expected: []BindingGaugeExpected{}, Samples: []BindingGaugeSample{},
 		Unchanged: BindingGaugeUnchanged{DeliveryOwned: true, RealAPICutTime: true, RealCensusBaselineTime: true}}
 	g.procs[instance] = p
 	return p
+}
+
+// storeReport stores instance's raw control event e as an object of the attempt and answers its
+// reference, which the record names.
+func (g *gaugeCase) storeReport(ctx context.Context, instance string, e listenertest.Event) (*ObjectRef, error) {
+	data, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	ref, err := g.StoreObject(ctx, fmt.Sprintf("binding-gauges/%s/%s/%d-%s.json", g.Case, instance, e.Seq, e.Kind), data)
+	if err != nil {
+		return nil, fmt.Errorf("store %s's %s report %d: %w", g.who(instance), e.Kind, e.Seq, err)
+	}
+	return &ref, nil
 }
 
 func (g *gaugeCase) step(op, instance, detail string, do func() error) error {
@@ -514,8 +537,12 @@ func (g *gaugeCase) positiveEvidence(ctx context.Context, instance string) (time
 		if e.Binding.Generation == "" {
 			return time.Time{}, fmt.Errorf("%s's positive binding read %+v names no generation", g.who(instance), *e.Binding)
 		}
-		p.PositiveEvidence = append(p.PositiveEvidence, BindingGaugeEvidence{Kind: "consumer_info_read", ReadStartedAt: e.Binding.Started, Generation: e.Binding.Generation, Subject: e.Binding.Subject})
-		p.SubscriptionSubject = e.Binding.Subject
+		report, err := g.storeReport(ctx, instance, e)
+		if err != nil {
+			return time.Time{}, err
+		}
+		p.PositiveEvidence = append(p.PositiveEvidence, BindingGaugeEvidence{Kind: "consumer_info_read", ReadStartedAt: e.Binding.Started, Generation: e.Binding.Generation, Subject: e.Binding.Subject, Report: report})
+		p.Generation, p.SubscriptionSubject = e.Binding.Generation, e.Binding.Subject
 		if e.Binding.Started.After(last) {
 			last = e.Binding.Started
 		}
@@ -591,13 +618,21 @@ func (g *gaugeCase) bindingEvidenceExpiry(ctx context.Context) error {
 	if returned.Binding == nil || returned.Binding.Error != "" {
 		return fmt.Errorf("A's probe returned %+v, want nil", returned.Binding)
 	}
-	pa.NoRefresh = append(pa.NoRefresh, BindingGaugeNoRefresh{Kind: "nil_probe", At: g.Now()})
+	report, err := g.storeReport(ctx, a, returned)
+	if err != nil {
+		return err
+	}
+	pa.NoRefresh = append(pa.NoRefresh, BindingGaugeNoRefresh{Kind: "nil_probe", At: g.Now(), Report: report})
 	var failed, positive int
 	for _, e := range reads {
 		switch e.Binding.Result {
 		case listenertest.BindingReadFailed:
 			failed++
-			pa.NoRefresh = append(pa.NoRefresh, BindingGaugeNoRefresh{Kind: "failed_read", At: g.Now()})
+			report, err := g.storeReport(ctx, a, e)
+			if err != nil {
+				return err
+			}
+			pa.NoRefresh = append(pa.NoRefresh, BindingGaugeNoRefresh{Kind: "failed_read", At: g.Now(), Report: report})
 		case listenertest.BindingReadPositive:
 			positive++
 		}

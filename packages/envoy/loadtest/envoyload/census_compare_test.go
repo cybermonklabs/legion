@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -64,7 +65,7 @@ func capturedStream(t *testing.T, times map[string][2]time.Time, dir string) (st
 		t.Fatal(err)
 	}
 	return info.Config.Metadata[bus.StreamIDMetadataKey], info.Created,
-		StreamBounds{ReadAt: times[dir+"/stream-info.json"][1], FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq}
+		StreamBounds{ReadAt: times[dir+"/stream-info.json"][1], FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq, Created: info.Created}
 }
 
 // capturedCommitted is the committed record the capture read under dir with the harness's own
@@ -652,7 +653,13 @@ func TestCensusSegmentsKeepLocalIncrementsAndCommittedTotals(t *testing.T) {
 		early.Authoritative[1].ReadAt = early.Observations[1].ScrapeStartedAt.Add(time.Millisecond)
 		requireCensus(t, "scrapes that started before the committed read", derived(t, early), map[string]ClauseStatus{"recipients.committed-uncounted": ClauseIncomplete})
 
-		absent := capturedScrape(t, "census-record-loss/2-new-incarnation-before-its-first-fetch", "census-a2")
+		// census-new-incarnation-absent.prom is the record-only loss's new incarnation scraped
+		// before its first fetch, at its scrape's host bracket.
+		bracket := capturedScrape(t, "census-record-loss/2-new-incarnation-before-its-first-fetch", "census-a2").Observation
+		absent, err := ObserveCensusScrape("census-a2", capturedFixture(t, contractDir+"census-new-incarnation-absent.prom"), bracket.ScrapeStartedAt, *bracket.ScrapeCompletedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if absent.Observation.Uncounted.Present || absent.Observation.BaselineSequence.Present || absent.Observation.BaselineTimestamp.Present {
 			t.Fatalf("the new incarnation before its record serves %s, %s, %s: want no sample, never 0", absent.Observation.Uncounted, absent.Observation.BaselineSequence, absent.Observation.BaselineTimestamp)
 		}
@@ -854,12 +861,12 @@ func eligibilityCensus(t *testing.T, teamSum, otherSum float64) CensusComparison
 	c := derived(t, recordLossCensus(t, CensusTagged, ""))
 	c.Eligibility = &CensusEligibility{
 		Evidence: EligibilityEvidence{Fixtures: fixtures, SeededSHA256: map[string]string{"contract-row-old": excluded.RowSHA256}, PrivateBefore: private, PrivateAfter: after,
-			Readiness: readiness, Declared: slices.Clone(fixtures), DeclaredAt: declared, Published: published},
-		Listeners: listeners, FirstMetricReadAt: new(declared.Add(time.Millisecond)),
-		Messages: []EligibilityMessage{
-			{Subject: excluded.Subject, StreamSeq: 40, Family: "team", CountDelta: new(1.0), SumDelta: new(otherSum)},
-			{Subject: positive.Subject, StreamSeq: 41, Family: "team", CountDelta: new(1.0), SumDelta: new(teamSum)},
-		},
+			Readiness: readiness, Declared: slices.Clone(fixtures), DeclaredAt: declared, Published: published, FirstMetricReadAt: new(declared.Add(time.Millisecond)),
+			Messages: []EligibilityMessage{
+				{Subject: excluded.Subject, StreamSeq: 40, Family: "team", CountDelta: new(1.0), SumDelta: new(otherSum)},
+				{Subject: positive.Subject, StreamSeq: 41, Family: "team", CountDelta: new(1.0), SumDelta: new(teamSum)},
+			}},
+		Listeners: listeners,
 	}
 	return c
 }
@@ -880,7 +887,7 @@ func TestTheCensusJudgesEligibilityFromTheDeclaredCounts(t *testing.T) {
 	requireCensus(t, "the excluded row counted on a topic match", eligibilityCensus(t, 1, 1), map[string]ClauseStatus{clause: ClauseFail})
 
 	late := eligibilityCensus(t, 1, 0)
-	late.Eligibility.FirstMetricReadAt = new(late.Eligibility.Evidence.DeclaredAt.Add(-time.Millisecond))
+	late.Eligibility.Evidence.FirstMetricReadAt = new(late.Eligibility.Evidence.DeclaredAt.Add(-time.Millisecond))
 	requireCensus(t, "the counts declared after a metric read", late, map[string]ClauseStatus{clause: ClauseFail})
 
 	readmitted := eligibilityCensus(t, 1, 0)
@@ -892,10 +899,145 @@ func TestTheCensusJudgesEligibilityFromTheDeclaredCounts(t *testing.T) {
 	requireCensus(t, "the other listener's reports missing", oneListener, map[string]ClauseStatus{clause: ClauseIncomplete})
 
 	unobserved := eligibilityCensus(t, 1, 0)
-	unobserved.Eligibility.Messages = unobserved.Eligibility.Messages[:1]
+	unobserved.Eligibility.Evidence.Messages = unobserved.Eligibility.Evidence.Messages[:1]
 	requireCensus(t, "no observation of the positive control's message", unobserved, map[string]ClauseStatus{clause: ClauseIncomplete})
 
 	none := eligibilityCensus(t, 1, 0)
 	none.Eligibility = nil
 	requireCensus(t, "no eligibility evidence", none, map[string]ClauseStatus{clause: ClauseIncomplete})
+}
+
+// caseRecordOf runs the reader case name on the census world and answers its record and the
+// independent stream consumer's read of every message the world stored, each with its family:
+// the consumer read each message as it was stored, so a later removal leaves it in the read.
+func caseRecordOf(t *testing.T, name string, knobs func(*censusWorld, *CensusCaseRun)) (*CensusCaseRecord, []StoredMessage) {
+	t.Helper()
+	world := newCensusWorld(t, &eventTestClock{at: time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC)}, "l0", "l1")
+	r := censusCaseRun(world, name)
+	if knobs != nil {
+		knobs(world, r)
+	}
+	rec := r.Run(context.Background())
+	if rec.Verdict != VerdictPass {
+		t.Fatalf("%s: verdict %s, problems %v", name, rec.Verdict, rec.Problems)
+	}
+	var stored []StoredMessage
+	for s := uint64(1); s <= world.last; s++ {
+		stored = append(stored, StoredMessage{StreamSeq: s, Subject: world.subjects[s], Family: bus.SubjectFamily(world.subjects[s])})
+	}
+	return &rec, stored
+}
+
+// TestTheCensusComparisonIsBuiltFromACaseRecord builds comparison.census from each reader case's
+// record and the stream consumer's read (CensusComparisonOf), as the comparison's writer does: the
+// comparison fits comparison-v1, and the readers pass each clause the case's evidence decides; a
+// record with no fence, a removal with no stored read, a scripted identity the consumer did not
+// read, and a stored window that falls are refused, never a comparison with that part left out.
+func TestTheCensusComparisonIsBuiltFromACaseRecord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		pass []string
+	}{
+		{CensusCaseStableProfile, []string{"recipients.completion", "recipients.committed-uncounted", "recipients.baseline-clock", "recipients.families", "recipients.scripted"}},
+		{CensusCaseStoredRowEligibility, []string{"recipients.completion", "recipients.eligibility"}},
+		{CensusCaseRecordOnlyLoss, []string{"recipients.completion", "recipients.committed-uncounted", "recipients.record-loss", "recipients.baseline-clock"}},
+		{CensusCaseFullErasure, []string{"recipients.completion", "recipients.committed-uncounted", "recipients.full-erasure", "recipients.baseline-clock"}},
+		{CensusCaseSameSequenceNewTime, []string{"recipients.completion", "recipients.committed-uncounted", "recipients.full-erasure", "recipients.baseline-clock"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rec, stored := caseRecordOf(t, row.name, nil)
+			c, err := CensusComparisonOf(rec, stored)
+			if err != nil {
+				t.Fatalf("CensusComparisonOf: %v", err)
+			}
+			if err := comparisonSchemaError(t, "#/$defs/census", c); err != nil {
+				t.Errorf("the comparison violates comparison-v1: %v", err)
+			}
+			verdicts := censusStatuses(t, c)
+			for _, clause := range row.pass {
+				if v := verdicts[clause]; v.Status != ClausePass {
+					t.Errorf("%s reads %s (%s), want pass", clause, v.Status, v.Detail)
+				}
+			}
+		})
+	}
+
+	t.Run("the record-only loss's resets, removals and segments come from its record", func(t *testing.T) {
+		t.Parallel()
+		rec, stored := caseRecordOf(t, CensusCaseRecordOnlyLoss, nil)
+		c, err := CensusComparisonOf(rec, stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []CensusResets{{InstanceID: "l0", Segment: 0}, {InstanceID: "l1", Segment: 0}, {InstanceID: "l0.g1", Segment: 1}, {InstanceID: "l1.g1", Segment: 1}}
+		if len(c.Resets) != len(want) {
+			t.Fatalf("resets %+v, want l0 and l1 in segment 0 and l0.g1 and l1.g1 in segment 1", c.Resets)
+		}
+		var sum float64
+		for i, r := range c.Resets {
+			if r.InstanceID != want[i].InstanceID || r.Segment != want[i].Segment || r.StartValue == nil || r.EndValue == nil || r.Increment == nil {
+				t.Fatalf("reset %d is %+v (start %s, end %s), want %s in segment %d with both values", i, r, ptrString(r.StartValue), ptrString(r.EndValue), want[i].InstanceID, want[i].Segment)
+			}
+			if r.Segment == 1 {
+				sum += *r.Increment
+			}
+		}
+		if sum != 1 {
+			t.Errorf("segment 1's generations add %v resets, want the one winner's 1", sum)
+		}
+		s := c.Segments[1]
+		if s.Start != CensusStartRecordOnlyLoss || s.SavedFloor == nil || *s.SavedFloor != s.BaselineSequence || s.UnknownHistoryBefore {
+			t.Errorf("segment 1 is %+v (saved floor %s), want a record-only loss from the saved floor", s, ptrString(s.SavedFloor))
+		}
+		for _, seq := range []uint64{rec.Identities["first_batch"][1], rec.Identities["second_batch"][1]} {
+			i := slices.IndexFunc(c.Completion.Identities, func(id CensusIdentity) bool { return id.Seq == seq })
+			if i < 0 || c.Completion.Identities[i].State != CensusIdentityRemoved || c.Completion.Identities[i].RemovalProof.Nonce == "" || c.Completion.Identities[i].Source != CensusSourceScripted {
+				t.Errorf("the removed identity %d is %+v, want removed and scripted, classified by a commit", seq, c.Completion.Identities)
+			}
+		}
+	})
+
+	t.Run("a failed removal read rides on its identity until a read proves the removal", func(t *testing.T) {
+		t.Parallel()
+		rec, stored := caseRecordOf(t, CensusCaseRecordOnlyLoss, func(w *censusWorld, _ *CensusCaseRun) { w.failReads = []error{context.DeadlineExceeded} })
+		rec.Removals = slices.DeleteFunc(rec.Removals, func(r CensusRemoval) bool { return r.Seq == rec.FailedReads[0].Seq })
+		c, err := CensusComparisonOf(rec, stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(c.Completion.Identities, func(id CensusIdentity) bool { return id.Seq == rec.FailedReads[0].Seq })
+		if i < 0 || c.Completion.Identities[i].FailedRead == nil || c.Completion.Identities[i].FailedRead.Answer != RemovalAnswerTimeout {
+			t.Fatalf("identities %+v, want %d with its failed read", c.Completion.Identities, rec.FailedReads[0].Seq)
+		}
+		requireCensus(t, "a removal whose only read failed", c, map[string]ClauseStatus{"recipients.completion": ClauseIncomplete})
+	})
+
+	for _, row := range []struct {
+		name   string
+		of     string
+		change func(*CensusCaseRecord, *[]StoredMessage)
+		want   string
+	}{
+		{"no fence", CensusCaseRecordOnlyLoss, func(r *CensusCaseRecord, _ *[]StoredMessage) { r.Fence = nil }, "fence"},
+		{"no evidence of its restart", CensusCaseRecordOnlyLoss, func(r *CensusCaseRecord, _ *[]StoredMessage) { r.Restart = nil }, "restart"},
+		{"a removal with no stored read", CensusCaseRecordOnlyLoss, func(r *CensusCaseRecord, _ *[]StoredMessage) { r.Removals[0].Object = nil }, "stored read"},
+		{"a scripted identity the consumer did not read", CensusCaseRecordOnlyLoss, func(r *CensusCaseRecord, s *[]StoredMessage) {
+			*s = slices.DeleteFunc(*s, func(m StoredMessage) bool { return m.StreamSeq == r.Identities["second_batch"][0] })
+		}, "read no message"},
+		{"a stored window that falls", CensusCaseStableProfile, func(r *CensusCaseRecord, _ *[]StoredMessage) {
+			// l1's window starts above where it ends.
+			r.StoredReads[1].Stored["other"] = r.StoredReads[len(r.StoredReads)-1].Stored["other"] + 1
+		}, "falls"},
+	} {
+		t.Run("a record with "+row.name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			rec, stored := caseRecordOf(t, row.of, nil)
+			row.change(rec, &stored)
+			if _, err := CensusComparisonOf(rec, stored); err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("CensusComparisonOf: %v, want an error naming %s", err, row.want)
+			}
+		})
+	}
 }

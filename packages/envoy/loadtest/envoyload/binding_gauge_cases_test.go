@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -33,6 +34,7 @@ type gaugeWorld struct {
 	seq      uint64
 	held     bool
 	failed   bool
+	objects  map[string][]byte // each report the case stored, by its object name
 
 	// knobs
 	nilRefresh    bool // a nil probe return refreshes the evidence: the copy binding-nil-refresh
@@ -43,6 +45,7 @@ type gaugeWorld struct {
 	cutOutside    bool // A serves an API cut time outside its scrape
 	baselineMoves bool // A's census baseline time moves with its metric clock
 	noGeneration  bool // the report of a binding read names no generation
+	noStore       bool // the run has no store for its reports
 }
 
 const gaugeSessionsStated, gaugeRolesStated = 3, 3
@@ -52,7 +55,18 @@ func newGaugeWorld(clock *eventTestClock) *gaugeWorld {
 	return &gaugeWorld{clock: clock,
 		running: map[string]bool{"a": true}, owned: map[string]bool{"a": true},
 		metric: map[string]time.Time{"a": start, "a2": start}, evidence: map[string]time.Time{"a": start},
-		relaying: map[string][]bool{"a": {true}}, events: map[string][]listenertest.Event{}, binds: map[string]int{"a": 1}}
+		relaying: map[string][]bool{"a": {true}}, events: map[string][]listenertest.Event{}, binds: map[string]int{"a": 1}, objects: map[string][]byte{}}
+}
+
+// StoreObject keeps data as the object name and answers its reference.
+func (w *gaugeWorld) StoreObject(_ context.Context, name string, data []byte) (ObjectRef, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, taken := w.objects[name]; taken {
+		return ObjectRef{}, fmt.Errorf("the object %s is written twice", name)
+	}
+	w.objects[name] = slices.Clone(data)
+	return ObjectRef{Object: name, Bytes: uint64(len(data)), SHA256: sha256Hex(data), ObjectGeneration: "1"}, nil
 }
 
 // report is the tagged report of a read of instance's binding: the generation of its latest bind,
@@ -252,13 +266,17 @@ func (w *gaugeWorld) DeliverRole(_ context.Context, instance string) error {
 }
 
 func gaugeCaseRun(world *gaugeWorld, name string) *GaugeCaseRun {
-	return &GaugeCaseRun{
+	r := &GaugeCaseRun{
 		Case: name, A: ReplicaProcess{MachineID: "m0", InstanceID: "a"}, A2Instance: "a2",
 		Control: world, Processes: world, Scrape: world.Scrape, Relaying: world.Relaying, Setup: world.Setup,
 		HoldBindingReplies: world.HoldBindingReplies, RepliesHeld: world.RepliesHeld, RecreateDurable: world.RecreateDurable,
-		DeliverRole: world.DeliverRole, Sessions: gaugeSessionsStated, Roles: gaugeRolesStated,
+		DeliverRole: world.DeliverRole, StoreObject: world.StoreObject, Sessions: gaugeSessionsStated, Roles: gaugeRolesStated,
 		Bound: 20 * time.Second, Now: world.clock.Now, Sleep: world.clock.Sleep,
 	}
+	if world.noStore {
+		r.StoreObject = nil
+	}
+	return r
 }
 
 // TestGaugeCasesHoldOnlyTheirMetricClock holds the binding freshness cases' setups (H10C, G1 and
@@ -340,6 +358,7 @@ func TestGaugeCasesHoldOnlyTheirMetricClock(t *testing.T) {
 		{"A2 serving zero samples where it should serve none", func(w *gaugeWorld) { w.a2Zero = true }, "A2"},
 		{"a count by machine id that serves A2's copy while A owns", func(w *gaugeWorld) { w.machineOnly = true }, "A2"},
 		{"a binding read report that names no generation", func(w *gaugeWorld) { w.noGeneration = true }, "generation"},
+		{"no store for its reports", func(w *gaugeWorld) { w.noStore = true }, "store"},
 	} {
 		t.Run("G1 with "+row.name+" fails", func(t *testing.T) {
 			t.Parallel()
@@ -349,6 +368,50 @@ func TestGaugeCasesHoldOnlyTheirMetricClock(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("each process's record fits comparison-v1: its binding generation, and each report as its stored event", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{GaugeCaseTwoProcessBinding, GaugeCaseBindingEvidenceExpiry} {
+			rec, world := run(name, nil)
+			if rec.Verdict != VerdictPass {
+				t.Fatalf("%s: verdict %s, problems %v", name, rec.Verdict, rec.Problems)
+			}
+			if err := comparisonSchemaError(t, "#/$defs/binding_gauges", NewBindingGaugeComparison(rec)); err != nil {
+				t.Errorf("%s's comparison violates comparison-v1: %v", name, err)
+			}
+			stored := func(ref *ObjectRef) listenertest.Event {
+				t.Helper()
+				if ref == nil {
+					t.Fatalf("%s: a report names no stored object", name)
+				}
+				data, ok := world.objects[ref.Object]
+				var e listenertest.Event
+				if !ok || ref.SHA256 != sha256Hex(data) || ref.Bytes != uint64(len(data)) || json.Unmarshal(data, &e) != nil {
+					t.Fatalf("%s: the report %+v is not the object stored", name, ref)
+				}
+				return e
+			}
+			for _, p := range rec.Processes {
+				if len(p.PositiveEvidence) == 0 {
+					t.Fatalf("%s: %s holds no positive evidence", name, p.InstanceID)
+				}
+				if last := p.PositiveEvidence[len(p.PositiveEvidence)-1]; p.Generation != last.Generation {
+					t.Errorf("%s: %s's generation is %q, want its binding generation %s", name, p.InstanceID, p.Generation, last.Generation)
+				}
+				for _, ev := range p.PositiveEvidence {
+					if e := stored(ev.Report); e.Kind != listenertest.EventBindingReadSettled || e.Binding == nil || !e.Binding.Started.Equal(ev.ReadStartedAt) || e.Binding.Generation != ev.Generation {
+						t.Errorf("%s: %s's positive read %+v is stored as %+v", name, p.InstanceID, ev, e)
+					}
+				}
+				for _, n := range p.NoRefresh {
+					want := map[string]string{"failed_read": listenertest.EventBindingReadSettled, "nil_probe": listenertest.EventBindingProbeReturned}[n.Kind]
+					if e := stored(n.Report); e.Kind != want {
+						t.Errorf("%s: %s's %s is stored as a %s event", name, p.InstanceID, n.Kind, e.Kind)
+					}
+				}
+			}
+		}
+	})
 
 	t.Run("G2 moves A's metric clock alone to 45 s and to 90 s after its last positive evidence", func(t *testing.T) {
 		t.Parallel()
