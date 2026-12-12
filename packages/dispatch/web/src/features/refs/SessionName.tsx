@@ -6,7 +6,7 @@ import {
 } from "@legion/contracts/actor-label";
 import { useTooltips } from "@legion/design/components/surface";
 import { focusVisibleRing, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
-import type { MouseEventHandler, ReactNode } from "react";
+import { createContext, type MouseEventHandler, type ReactNode, useContext } from "react";
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
@@ -25,7 +25,7 @@ import { WorkspaceLink } from "./WorkspaceLink";
 /**
  * A session as `AgentName` draws it (`AgentName.tsx`): its state mark, its name and its link to
  * the live conversation, and the rule that names it. `AgentName` draws every session through
- * this, so there is one way to show one.
+ * this, and so does `AgentControl` around a host's own control, so there is one way to show one.
  *
  * WHY A MODULE OF ITS OWN. A session's drawing and naming are here, apart from the rest of
  * `AgentName.tsx` - a person's name, an author's, the plain-text forms, the resolution lines and
@@ -109,28 +109,19 @@ export function drawnSessionName(
     : { name: title, unnamed: false };
 }
 
-export type AgentVariant =
-  /** `link` (default): the name links to the live conversation, pushing the address, so Back
-   *   walks the pages the reader came from. `replace` is the rail's pinned rows alone
-   *   (INFRA-812): a move from one pinned agent to another replaces the live view the reader is
-   *   in rather than stacking it. `onNavigate` runs on click before navigation, including on
-   *   modifier clicks. Call `preventDefault()` to stop the link's own action.
-   *   `static`: no link, for places a link cannot sit (a tooltip, a listbox option, the live
-   *   page's own header). */
-  | {
-      kind?: "link" | "static";
-      control?: never;
-      onNavigate?: MouseEventHandler<HTMLAnchorElement>;
-      replace?: boolean;
-    }
-  /** `control`: the host keeps its own control around the name, and the live link renders
-   *  beside it, outside the host control. */
-  | {
-      kind: "control";
-      control: (name: ReactNode) => ReactNode;
-      onNavigate?: never;
-      replace?: never;
-    };
+/** `link` (default): the name links to the live conversation, pushing the address, so Back walks
+ *  the pages the reader came from. `replace` is the rail's pinned rows alone (INFRA-812): a move
+ *  from one pinned agent to another replaces the live view the reader is in rather than stacking
+ *  it. `onNavigate` runs on click before navigation, including on modifier clicks. Call
+ *  `preventDefault()` to stop the link's own action.
+ *  `static`: no link, for places a link cannot sit (a tooltip, a listbox option, the live page's
+ *  own header). A host that keeps its own control around the name draws `AgentControl` instead
+ *  (`AgentName.tsx`). */
+export type AgentVariant = {
+  kind?: "link" | "static";
+  onNavigate?: MouseEventHandler<HTMLAnchorElement>;
+  replace?: boolean;
+};
 
 const LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
@@ -231,19 +222,22 @@ export function agentLiveHref(sessionId: string): string {
   return buildAgentLivePath({ left: sessionId, right: null });
 }
 
-export function SessionAgentName({
-  className,
-  inline,
-  stateWords,
-  subject,
-  variant,
-}: {
-  className: string | undefined;
-  inline: boolean | undefined;
-  stateWords?: AgentStateWords;
-  subject: SessionRef;
-  variant: AgentVariant;
-}): ReactNode {
+/** What every form of a drawn session reads of it: its name and attribution by the one rule
+ *  (`resolveAgent`, `drawnSessionName`), its state, and the surface it is drawn on. */
+interface DrawnSession {
+  readonly attribution: string;
+  /** The page's mark, where the name is the page's word for an agent nothing names. */
+  readonly fallbackMark: Readonly<Record<string, string>> | undefined;
+  readonly lastSeen: number | undefined;
+  readonly linkClass: string;
+  readonly name: string;
+  readonly page: PageWords | null;
+  readonly sessionId: string;
+  readonly state: AgentState;
+  readonly tooltips: boolean;
+}
+
+function useDrawnSession(subject: SessionRef): DrawnSession {
   const tooltips = useTooltips();
   const page = usePageWords();
   const registry = useAgentRegistry(true);
@@ -252,48 +246,43 @@ export function SessionAgentName({
   // the session's actor or its bare id: inside `NoTooltips` by a title, else the page's word, and
   // never by its short id, an address that names nobody. `data-agent-name` keeps the full id.
   const { name, unnamed } = drawnSessionName(subject, registry, page);
-  // The page's word for an agent nothing names is the page's own, so inside `NoTooltips` it
-  // carries that mark and stands outside the mark of a name somebody was given.
-  const fallbackMark = unnamed ? page?.pageChrome : undefined;
-  const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
-  const state = registry.state(sessionId);
-  const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
-  const to = agentLiveHref(sessionId);
+  return {
+    attribution,
+    fallbackMark: unnamed ? page?.pageChrome : undefined,
+    lastSeen: registry.lastSeen(sessionId),
+    linkClass: tooltips ? LINK_CLASS : PAGE_LINK_CLASS,
+    name,
+    page,
+    sessionId,
+    state: registry.state(sessionId),
+    tooltips,
+  };
+}
 
-  let named: ReactNode;
-  let liveLink: ReactNode = null;
-  if (variant.kind === "control") {
-    named = variant.control(shownName);
-    const openLabel = `Open live conversation with ${name}${attribution}`;
-    liveLink = (
-      <WorkspaceLink
-        aria-label={openLabel}
-        className={`ml-1 px-1 ${linkClass}`}
-        title={tooltips ? openLabel : undefined}
-        to={to}
-      >
-        <span aria-hidden="true">↗</span>
-      </WorkspaceLink>
-    );
-  } else if (variant.kind === "static") {
-    named = shownName;
-  } else {
-    // No `aria-label`: the link is named by its visible name, and the attribution after it is
-    // read once, as text. Inside a sentence it is underlined, as every other inline link of the
-    // app is: the link blue alone does not reach 3:1 against the text around it in dark, so
-    // colour on its own would be the only thing marking it a link (axe's `link-in-text-block`).
-    named = (
-      <WorkspaceLink
-        className={inline ? `${linkClass} dispatch-inline-link underline` : linkClass}
-        onClick={variant.onNavigate}
-        replace={variant.replace === true}
-        to={to}
-      >
-        {shownName}
-      </WorkspaceLink>
-    );
-  }
+/** A drawn session's name. The page's word for an agent nothing names is the page's own, so
+ *  inside `NoTooltips` it carries that mark (`mark`) and stands outside the mark of a name
+ *  somebody was given. */
+export function markedSessionName(
+  name: string,
+  mark: Readonly<Record<string, string>> | undefined
+): ReactNode {
+  return mark === undefined ? name : <span {...mark}>{name}</span>;
+}
 
+/** The one span every form of a drawn session is: the session's id and state, its state mark,
+ *  then what the form draws after the mark (`children`). */
+function SessionSpan({
+  children,
+  className,
+  session,
+  stateWords,
+}: {
+  children: ReactNode;
+  className: string | undefined;
+  session: DrawnSession;
+  stateWords: AgentStateWords | undefined;
+}): ReactNode {
+  const { fallbackMark, lastSeen, name, page, sessionId, state, tooltips } = session;
   // The name never widens its host: a flex item may shrink below its text (`min-w-0`), and a
   // long title with no space breaks mid-word; a host's `truncate` (nowrap) still ellipsizes.
   // The short form `session:<8>…` does not tell sessions apart (ids minted in the same minute
@@ -309,21 +298,135 @@ export function SessionAgentName({
       title={tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
       {...(fallbackMark === undefined ? page?.authorText : undefined)}
     >
-      <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
+      <AgentStateMark lastSeen={lastSeen} state={state} words={stateWords} />
+      {children}
+    </span>
+  );
+}
+
+/** `AgentName`'s session: its state mark, its name - the link to its live conversation, or text
+ *  for `static` - and its attribution. */
+export function SessionAgentName({
+  className,
+  inline,
+  stateWords,
+  subject,
+  variant,
+}: {
+  className: string | undefined;
+  inline: boolean | undefined;
+  stateWords?: AgentStateWords;
+  subject: SessionRef;
+  variant: AgentVariant;
+}): ReactNode {
+  const session = useDrawnSession(subject);
+  const { attribution, fallbackMark, linkClass, name, page, sessionId } = session;
+  const shownName = markedSessionName(name, fallbackMark);
+  let named: ReactNode = shownName;
+  if (variant.kind !== "static") {
+    // No `aria-label`: the link is named by its visible name, and the attribution after it is
+    // read once, as text. Inside a sentence it is underlined, as every other inline link of the
+    // app is: the link blue alone does not reach 3:1 against the text around it in dark, so
+    // colour on its own would be the only thing marking it a link (axe's `link-in-text-block`).
+    named = (
+      <WorkspaceLink
+        className={inline ? `${linkClass} dispatch-inline-link underline` : linkClass}
+        onClick={variant.onNavigate}
+        replace={variant.replace === true}
+        to={agentLiveHref(sessionId)}
+      >
+        {shownName}
+      </WorkspaceLink>
+    );
+  }
+  return (
+    <SessionSpan className={className} session={session} stateWords={stateWords}>
       {named}
-      {variant.kind === "control" && attribution !== "" ? (
+      {fallbackMark === undefined || attribution === "" ? (
+        attribution
+      ) : (
+        <span {...page?.authorText}>{attribution}</span>
+      )}
+    </SessionSpan>
+  );
+}
+
+/** What `AgentControlName` (`AgentName.tsx`) draws inside a host's control for the
+ *  `AgentControl` around it, as data alone: the host's control is that `AgentControl`'s own
+ *  `children`, drawn where they stand. A session's is its drawn name, with the page's mark where
+ *  that name is the page's word for an agent nothing names (`markedSessionName`). A person's or
+ *  Dispatch's is the actor, named as `AgentName` names it, as an author where `author` says so. */
+type AgentControlNaming =
+  | {
+      readonly kind: "session";
+      readonly mark: Readonly<Record<string, string>> | undefined;
+      readonly name: string;
+    }
+  | { readonly actor: Actor; readonly author: boolean; readonly kind: "person" };
+
+const AgentControlNamingContext = createContext<AgentControlNaming | null>(null);
+
+/** Gives each `AgentControlName` inside `children` the naming of its `AgentControl`. */
+export function AgentControlNamingIs({
+  children,
+  naming,
+}: {
+  children: ReactNode;
+  naming: AgentControlNaming;
+}): ReactNode {
+  return (
+    <AgentControlNamingContext.Provider value={naming}>
+      {children}
+    </AgentControlNamingContext.Provider>
+  );
+}
+
+/** The naming of the `AgentControl` the caller is drawn inside. Outside one there is no agent to
+ *  name, which is a host's mistake, so it throws. */
+export function useAgentControlNaming(): AgentControlNaming {
+  const naming = useContext(AgentControlNamingContext);
+  if (naming === null) throw new Error("AgentControlName is drawn outside an AgentControl");
+  return naming;
+}
+
+/** `AgentControl`'s session (`AgentName.tsx`): its state mark, then the host's control
+ *  (`children`), whose `AgentControlName` names the session from here, then its attribution and
+ *  the separate link to its live conversation, both outside the host's control. */
+export function SessionAgentControl({
+  children,
+  className,
+  stateWords,
+  subject,
+}: {
+  children: ReactNode;
+  className: string | undefined;
+  stateWords: AgentStateWords | undefined;
+  subject: SessionRef;
+}): ReactNode {
+  const session = useDrawnSession(subject);
+  const { attribution, fallbackMark, linkClass, name, page, sessionId, tooltips } = session;
+  const openLabel = `Open live conversation with ${name}${attribution}`;
+  return (
+    <SessionSpan className={className} session={session} stateWords={stateWords}>
+      <AgentControlNamingIs naming={{ kind: "session", mark: fallbackMark, name }}>
+        {children}
+      </AgentControlNamingIs>
+      {attribution === "" ? null : (
         <span
           data-agent-attribution=""
           {...(fallbackMark === undefined ? undefined : page?.authorText)}
         >
           {attribution}
         </span>
-      ) : fallbackMark === undefined || attribution === "" ? (
-        attribution
-      ) : (
-        <span {...page?.authorText}>{attribution}</span>
       )}
-      {liveLink}
-    </span>
+      <WorkspaceLink
+        aria-label={openLabel}
+        className={`ml-1 px-1 ${linkClass}`}
+        title={tooltips ? openLabel : undefined}
+        to={agentLiveHref(sessionId)}
+      >
+        <span aria-hidden="true">↗</span>
+      </WorkspaceLink>
+    </SessionSpan>
   );
 }

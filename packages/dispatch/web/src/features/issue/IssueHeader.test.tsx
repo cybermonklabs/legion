@@ -26,6 +26,7 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
+import { runningAgent } from "../credentials/agent-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
@@ -33,6 +34,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { dueDateControlName } from "./DueDateControl";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
+import { routeHint } from "./IssueHeaderForms";
 import { stateForIssue } from "./pins";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -769,6 +771,15 @@ test("an input method's Escape in the route's or the parent's box keeps the edit
   }
 });
 
+const routeFrom = runningAgent({
+  session_id: "7d9f3a4b-8c5e-4fa0-9b2c-3d4e5f6a7b82",
+  title: "Current route agent",
+});
+const routeTo = runningAgent({
+  session_id: "8e0a4b5c-9d6f-40b1-ac3d-4e5f6a7b8c93",
+  title: "Next route agent",
+});
+
 // Save route and Save parent close their editor with their own press, which takes the form away
 // with the focus inside it, and the close draws the control that opens the editor again in its
 // place: the focus goes to that control, not to the page's body, by a click on Save or by Enter
@@ -777,29 +788,41 @@ test("an input method's Escape in the route's or the parent's box keeps the edit
 test.each([
   ["route", "click"],
   ["route", "Enter"],
+  ["session route", "click"],
+  ["session route", "Enter"],
   ["parent", "click"],
   ["parent", "Enter"],
 ] as const)(
   "Save %s, pressed by %s, gives the focus to the control that opens its editor, drawn again as the editor closes",
   async (field, press) => {
     const editor =
-      field === "route"
+      field === "parent"
         ? {
-            answer: { ...base, route: "role:reviewer" },
-            box: "Message route",
-            draft: "role:reviewer",
-            drawn: details,
-            opener: "Messages default to no route",
-            openerAgain: "Messages default to role:reviewer",
-          }
-        : {
             answer: { ...base, parent: "CORE-2" },
             box: "Parent",
             draft: "CORE-2",
             drawn: { ...details, parent: "CORE-3" },
             opener: "Edit parent issue",
             openerAgain: "Edit parent issue",
-          };
+          }
+        : field === "session route"
+          ? {
+              answer: { ...base, route: `session:${routeTo.session_id}` },
+              box: "Message route",
+              draft: `session:${routeTo.session_id}`,
+              drawn: { ...details, route: `session:${routeFrom.session_id}` },
+              opener: `Messages default to ${routeFrom.title}`,
+              openerAgain: `Messages default to ${routeTo.title}`,
+            }
+          : {
+              answer: { ...base, route: "role:reviewer" },
+              box: "Message route",
+              draft: "role:reviewer",
+              drawn: details,
+              opener: "Messages default to no route",
+              openerAgain: "Messages default to role:reviewer",
+            };
+    const agents = spyOn(api, "listAgents").mockResolvedValue([routeFrom, routeTo]);
     const { patches, unmount, user } = header(editor.drawn);
     const save = Promise.withResolvers<Issue>();
     patches.mockImplementation(() => save.promise);
@@ -810,18 +833,34 @@ test.each([
       const box = screen.getByRole("textbox", { name: editor.box });
       await user.clear(box);
       await user.type(box, editor.draft);
-      if (press === "click")
-        await user.click(screen.getByRole("button", { name: `Save ${field}` }));
-      else await user.keyboard("{Enter}");
+      if (press === "click") {
+        const saveName = field === "parent" ? "Save parent" : "Save route";
+        await user.click(screen.getByRole("button", { name: saveName }));
+      } else await user.keyboard("{Enter}");
       await waitFor(() => expect(patches).toHaveBeenCalledTimes(1));
       expect(screen.queryByRole("textbox", { name: editor.box })).toBeNull();
       expect(focusedControl()).toBe(`button ${editor.openerAgain}`);
+      if (field === "session route") {
+        const opener = screen.getByRole("button", { name: editor.openerAgain });
+        expect(opener).toHaveAccessibleDescription(routeHint);
+        const agent = opener.closest("[data-agent-name]");
+        expect(agent).toHaveAttribute("data-agent-name", routeTo.session_id);
+        if (!(agent instanceof HTMLElement)) throw new Error("the route draws no agent's name");
+        const live = within(agent).getByRole("link", {
+          name: `Open live conversation with ${routeTo.title}`,
+        });
+        expect(live).toHaveAttribute("href", `/agents/${routeTo.session_id}/live`);
+        expect(live.parentElement).toBe(opener.parentElement);
+        expect(opener.contains(live)).toBe(false);
+        expect(opener).toHaveFocus();
+      }
 
       await act(async () => save.resolve(editor.answer));
       await afterFrameAndTasks();
       expect(focusedControl()).toBe(`button ${editor.openerAgain}`);
     } finally {
       unmount();
+      agents.mockRestore();
     }
   }
 );

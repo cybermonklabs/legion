@@ -7275,6 +7275,47 @@ test("leaving the parent's or the route's editor gives the focus back to its row
   }
 });
 
+// A route to an agent's session draws the route's control inside the agent's name, with the
+// agent's live link beside it, outside the control. Leaving the route's editor - by Cancel or by
+// Escape - gives the focus back to that control, the button that opened the editor, and not to
+// the live link.
+test("leaving a session route's editor gives the focus back to the route's button inside the agent's name, not its live link", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, route: SESSION_ROUTE });
+  const { unmount } = renderDetails();
+  // The agent's name in the route's row, which holds the route's button and the live link.
+  const agent = () => {
+    const name = rowAt("route").querySelector<HTMLElement>("[data-agent-name]");
+    if (name === null) throw new Error("the route's row draws no agent's name");
+    return name;
+  };
+  const opener = () => within(agent()).getByRole("button", { name: /^Messages default to / });
+
+  try {
+    for (const leave of ["Cancel", "Escape"] as const) {
+      await user.click(await waitFor(opener));
+      await waitFor(() => expect(screen.getByLabelText(PROPERTY_LABELS.route)).toHaveFocus());
+      const cancel = within(rowAt("route")).getByRole("button", { name: CONTROL_LABELS.cancel });
+      if (leave === "Cancel") await user.click(cancel);
+      else await user.keyboard("{Escape}");
+      expect(
+        screen.queryByLabelText(PROPERTY_LABELS.route),
+        `${leave} left the route's editor open`
+      ).not.toBeInTheDocument();
+      const live = within(agent()).getByRole("link", { name: /^Open live conversation with / });
+      expect(opener().contains(live), "the live link is inside the route's button").toBe(false);
+      expect(
+        document.activeElement,
+        `${leave} of the route's editor did not give the focus back to the route's button`
+      ).toBe(opener());
+    }
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
 // On a closed issue the Parent row draws no control and the route's control is disabled, so
 // leaving either editor once the issue had closed under it gave the focus to no control that
 // takes it, and it stayed on the page's body. It goes to Development's heading, the button that

@@ -15,16 +15,20 @@ import { isPlainClick, opensInThisTab } from "./picture-lightbox";
 import { relativeTimeLabel } from "./relative-time";
 import {
   AGENT_SPAN_CLASS,
+  AgentControlNamingIs,
   type AgentRef,
   type AgentStateWords,
   type AgentVariant,
   agentLiveHref,
   drawnSessionName,
   isSessionActor,
+  markedSessionName,
   type RegistryTitles,
   resolveAgent,
+  SessionAgentControl,
   SessionAgentName,
   STATE_WORDS,
+  useAgentControlNaming,
 } from "./SessionName";
 import { Timestamp } from "./Timestamp";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "./WorkspaceLink";
@@ -131,9 +135,10 @@ export function AgentUnresponsiveNote({
 
 /**
  * An agent, as every place in the app shows one. A `user` or `system` actor is its id as plain
- * text (inside the host's control, for `kind="control"`) and reads no registry; a person an
- * agent acted for also carries that agent (`actorActText`). A session renders in one
- * `<span data-agent-name data-agent-state>`: its state mark, its name, and its attribution.
+ * text and reads no registry; a person an agent acted for also carries that agent
+ * (`actorActText`). A session renders in one `<span data-agent-name data-agent-state>`: its state
+ * mark, its name, and its attribution. A host that keeps its own control around the name draws
+ * `AgentControl` instead.
  */
 export function AgentName(props: AgentNameProps): ReactNode {
   const page = usePageWords();
@@ -150,12 +155,8 @@ export function AgentName(props: AgentNameProps): ReactNode {
   }
   const { actor } = props;
   if (!isSessionActor(actor)) {
-    // An act an agent made for its person is recorded as the person's, so the person's name
-    // carries the agent beside it, by the one rule every reader of an act follows.
-    const text = actor.kind === "user" ? actorActText(actor.id, actor.act) : actor.id;
-    const name = page === null ? text : markedPersonName(actor, props.author === true, text, page);
-    const named = props.kind === "control" ? props.control(name) : name;
-    return props.className === undefined ? named : <span className={props.className}>{named}</span>;
+    const name = personName(actor, props.author === true, page);
+    return props.className === undefined ? name : <span className={props.className}>{name}</span>;
   }
   return (
     <SessionAgentName
@@ -166,6 +167,74 @@ export function AgentName(props: AgentNameProps): ReactNode {
       variant={props}
     />
   );
+}
+
+/**
+ * An agent around its host's own control: the host draws its control as `children`, with
+ * `AgentControlName` inside it where the name goes, and keeps the control's own element, class,
+ * ref, events and accessible name. A session is drawn as `AgentName` draws it, in one
+ * `<span data-agent-name data-agent-state>` with the host's control in the name's place: its
+ * state mark, the host's control, then its attribution and the separate link to its live
+ * conversation, both outside the control (`SessionAgentControl`). A `user` or `system` actor is
+ * the host's control alone, inside a span of `className` where one is given, named as
+ * `AgentName` names it, with no state, attribution or live link, and reads no registry.
+ */
+export function AgentControl({
+  author = false,
+  children,
+  className,
+  stateWords,
+  subject,
+}: {
+  /** As `AgentName`'s `author`. */
+  author?: boolean;
+  /** The host's control, with `AgentControlName` inside it. */
+  children: ReactNode;
+  className?: string;
+  /** As `AgentName`'s `stateWords`. */
+  stateWords?: AgentStateWords;
+  subject: AgentRef;
+}): ReactNode {
+  if ("sessionId" in subject) {
+    return (
+      <SessionAgentControl className={className} stateWords={stateWords} subject={subject}>
+        {children}
+      </SessionAgentControl>
+    );
+  }
+  const { actor } = subject;
+  if (!isSessionActor(actor)) {
+    const named = (
+      <AgentControlNamingIs naming={{ actor, author, kind: "person" }}>
+        {children}
+      </AgentControlNamingIs>
+    );
+    return className === undefined ? named : <span className={className}>{named}</span>;
+  }
+  return (
+    <SessionAgentControl className={className} stateWords={stateWords} subject={{ actor }}>
+      {children}
+    </SessionAgentControl>
+  );
+}
+
+/** The name of the agent of the `AgentControl` around it, inside the host's control there: a
+ *  session's or a person's as `AgentName` draws it, with its marks inside `NoTooltips`. */
+export function AgentControlName(): ReactNode {
+  const naming = useAgentControlNaming();
+  const page = usePageWords();
+  return naming.kind === "session"
+    ? markedSessionName(naming.name, naming.mark)
+    : personName(naming.actor, naming.author, page);
+}
+
+/** A person's or Dispatch's name as `AgentName` draws it: its id, and inside `NoTooltips`
+ *  (`page`) its marks (`markedPersonName`). */
+function personName(actor: Actor, author: boolean, page: PageWords | null): ReactNode {
+  // An act an agent made for its person is recorded as the person's, so the person's name
+  // carries the agent beside it, by the one rule every reader of an act follows.
+  const text = actor.kind === "user" ? actorActText(actor.id, actor.act) : actor.id;
+  return page === null ? text : markedPersonName(actor, author, text, page);
 }
 
 /** A Conversation avatar's initials: the first grapheme of each of the first two words in the
@@ -309,8 +378,8 @@ export function useAgentText(): AgentText {
 
 /** The same resolved identity as AgentName, supplied as typed data to foundation compositions.
  *  `disclosure` makes the name the trigger of the panel its host opens around it (`PanelRoot`);
- *  a session's live conversation is then the separate link `AgentName`'s `control` form draws
- *  beside its host's control, named by the same words. */
+ *  a session's live conversation is then the separate link `AgentControl` draws beside its
+ *  host's control, named by the same words. */
 export function useAgentPerson(
   actor: Actor | undefined,
   {

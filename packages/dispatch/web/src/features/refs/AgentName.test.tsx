@@ -10,7 +10,12 @@ import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import { useAgents } from "../conversation/useAgents";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue-page/page-structure";
+import { AUTHOR_KIND_WORDS } from "../issue-page/page-words";
 import {
+  AgentControl,
+  AgentControlName,
   AgentName,
   AskResolutionLine,
   askResolutionParts,
@@ -204,22 +209,22 @@ test("a user or system actor is its id as plain text, with no link, state, or re
   }
 });
 
-test("the control variant keeps the host control around a user or system actor's id", async () => {
+test("AgentControl keeps the host control around a user or system actor's id", async () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const control = (name: ReactNode) => (
+  const control = (
     <button aria-expanded={false} type="button">
-      {name}
+      <AgentControlName />
     </button>
   );
   const { view } = renderWith(
     <>
-      <AgentName actor={{ id: "alice", kind: "user" }} control={control} kind="control" />
-      <AgentName
-        actor={{ id: "architecture-importer", kind: "system" }}
+      <AgentControl subject={{ actor: { id: "alice", kind: "user" } }}>{control}</AgentControl>
+      <AgentControl
         className="host-class"
-        control={control}
-        kind="control"
-      />
+        subject={{ actor: { id: "architecture-importer", kind: "system" } }}
+      >
+        {control}
+      </AgentControl>
     </>
   );
   try {
@@ -230,6 +235,63 @@ test("the control variant keeps the host control around a user or system actor's
     expect(screen.queryByRole("link")).toBeNull();
     expect(view.container.querySelector("[data-agent-name]")).toBeNull();
     expect(agents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
+// A person's act made through an agent, inside a host's control: the control holds the name
+// `AgentName` draws, the act included - `actorActText`'s outside `NoTooltips`; inside, as an
+// author, the login in the mark of a name somebody gave and what follows it in the page's own -
+// with no state mark, attribution or live link, and no registry read.
+test("AgentControl keeps a person's act-aware name and its author and page marks inside the host control", async () => {
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const actor: Actor = { act: { session: LISTED_ID }, id: "alice", kind: "user" };
+  const control = (
+    <button type="button">
+      <AgentControlName />
+    </button>
+  );
+  const { client, view } = renderWith(
+    <>
+      <AgentControl subject={{ actor }}>{control}</AgentControl>
+      <NoTooltips>
+        <AgentControl author subject={{ actor }}>{control}</AgentControl>
+      </NoTooltips>
+    </>
+  );
+  try {
+    await act(async () => {});
+    const outside = screen.getByRole("button", {
+      name: `alice, acting through session ${LISTED_ID}`,
+    });
+    // The page's word and the login are two elements, so the inside control is found by its
+    // place, beside the outside one, and its whole text is read below.
+    const buttons = screen.getAllByRole("button");
+    expect(buttons).toHaveLength(2);
+    const inside = buttons.find((button) => button !== outside);
+    if (inside === undefined) throw new Error("the NoTooltips host control is not drawn");
+    expect(inside.textContent).toBe(`alice, acting through ${AUTHOR_KIND_WORDS.agent}`);
+    expect(outside.textContent).toBe(`alice, acting through session ${LISTED_ID}`);
+    expect(
+      Array.from(inside.children, (part) => [
+        part.textContent,
+        part.hasAttribute(AUTHOR_TEXT_ATTRIBUTE)
+          ? "author"
+          : part.hasAttribute(PAGE_CHROME_ATTRIBUTE)
+            ? "page"
+            : "unmarked",
+      ])
+    ).toEqual([
+      ["alice", "author"],
+      [`, acting through ${AUTHOR_KIND_WORDS.agent}`, "page"],
+    ]);
+    expect(view.container.querySelector("[data-agent-name]")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(agents).not.toHaveBeenCalled();
+    expect(client.getQueryCache().find({ queryKey: ["agents"] })).toBeUndefined();
   } finally {
     view.unmount();
     agents.mockRestore();
@@ -381,18 +443,14 @@ test("the name links to the session's live conversation, its id encoded", async 
   }
 });
 
-test("the control variant keeps the host control and puts the live link beside it", async () => {
+test("AgentControl keeps the host control and puts the live link beside it", async () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
   const { view } = renderWith(
-    <AgentName
-      actor={{ id: LISTED_ID, kind: "session", owner: "alice" }}
-      control={(name) => (
-        <button aria-expanded={false} type="button">
-          {name}
-        </button>
-      )}
-      kind="control"
-    />
+    <AgentControl subject={{ actor: { id: LISTED_ID, kind: "session", owner: "alice" } }}>
+      <button aria-expanded={false} type="button">
+        <AgentControlName />
+      </button>
+    </AgentControl>
   );
   try {
     const live = await screen.findByRole("link", {
@@ -406,6 +464,19 @@ test("the control variant keeps the host control and puts the live link beside i
     expect(live.textContent?.trim()).not.toBe("");
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(agentNode(view.container, LISTED_ID).textContent).toContain("Planner (for alice)");
+    // The whole order, each part a child of the agent's own span: the state mark, the host's
+    // control holding the name, the attribution, then the live link.
+    const agent = agentNode(view.container, LISTED_ID);
+    const attribution = agent.querySelector("[data-agent-attribution]");
+    if (attribution === null) throw new Error("the agent draws no attribution");
+    expect(Array.from(agent.children)).toEqual([
+      within(agent).getByRole("img"),
+      host,
+      attribution,
+      live,
+    ]);
+    expect(host.textContent).toBe("Planner");
+    expect(attribution.textContent).toBe(" (for alice)");
   } finally {
     view.unmount();
     agents.mockRestore();

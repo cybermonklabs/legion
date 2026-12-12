@@ -20,7 +20,7 @@ import { isLiveQuery } from "../../api/query-refresh";
 import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { compareTimestamps } from "../../lib/timestamps";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentControl, AgentControlName, AgentName, useAgentText } from "../refs/AgentName";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
@@ -472,25 +472,24 @@ export function SessionGroupsEditor({
               .join(" · ");
             return (
               <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm" key={session}>
-                <AgentName
+                <AgentControl
                   className="flex min-w-0 flex-1 basis-40 items-center"
-                  control={(agentName) => (
-                    <label
-                      className="flex min-w-0 flex-1 items-center gap-2"
-                      title={`${text.sessionShown(session, storedTitle(session))} (${session})`}
-                    >
-                      <input
-                        checked={selected.includes(session)}
-                        onChange={() => toggle(session)}
-                        type="checkbox"
-                      />
-                      <span className="min-w-0 truncate">{agentName}</span>
-                    </label>
-                  )}
-                  kind="control"
-                  sessionId={session}
-                  storedTitle={storedTitle(session)}
-                />
+                  subject={{ sessionId: session, storedTitle: storedTitle(session) }}
+                >
+                  <label
+                    className="flex min-w-0 flex-1 items-center gap-2"
+                    title={`${text.sessionShown(session, storedTitle(session))} (${session})`}
+                  >
+                    <input
+                      checked={selected.includes(session)}
+                      onChange={() => toggle(session)}
+                      type="checkbox"
+                    />
+                    <span className="min-w-0 truncate">
+                      <AgentControlName />
+                    </span>
+                  </label>
+                </AgentControl>
                 {detail === "" ? null : (
                   <span
                     className={`min-w-0 max-w-full text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}

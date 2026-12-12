@@ -8,7 +8,7 @@ import {
   UnreachableRouteMarker,
   UnresponsiveRouteMarker,
 } from "../issue/RouteReach";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentControl, AgentControlName, useAgentText } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
 import { detailsOpener } from "./details-rows";
 import { authorText, pageChrome } from "./page-structure";
@@ -100,13 +100,12 @@ export function IssueRouteControl({
       {editing ? null : routeSession === undefined ? (
         routeControl(routeName)
       ) : (
-        <AgentName
+        <AgentControl
           className="inline-flex min-w-0 items-center"
-          control={routeControl}
-          kind="control"
-          sessionId={routeSession}
-          storedTitle={undefined}
-        />
+          subject={{ sessionId: routeSession, storedTitle: undefined }}
+        >
+          {routeControl(<AgentControlName />)}
+        </AgentControl>
       )}
       {/* Whether the route reaches anyone speaks for the saved route only, so a route being
           saved hides it until the next read judges it. */}

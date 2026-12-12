@@ -35,6 +35,9 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 - Keys go only through `useKeymap` (`@legion/design/shell/keymap`).
 
 - An agent is shown only through `features/refs/AgentName.tsx`, or through `useAgentText()` for a string.
+  A host that keeps its own control around the name uses `AgentControl` with ordinary children and `AgentControlName` inside its control.
+  `AgentControl` keeps a session's state mark before the control, then its attribution and separate live link after it.
+  Its naming context holds identity, resolved text and marks, never elements or renderers.
 
 ## Component notes
 

@@ -59,7 +59,12 @@ import {
 } from "../issue/RouteReach";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
+import {
+  AgentControl,
+  AgentControlName,
+  AgentName,
+  AgentUnresponsiveNote,
+} from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { Timestamp } from "../refs/Timestamp";
@@ -815,11 +820,11 @@ const MOUNTS: readonly Mount[] = [
         <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />
         <AgentName actor={{ id: STALLED_SESSION, kind: "session" }} inline />
         <AgentName sessionId={GONE_SESSION} storedTitle="Old planner" />
-        <AgentName
-          actor={{ id: LIVE_SESSION, kind: "session" }}
-          control={(name) => <button type="button">{name}</button>}
-          kind="control"
-        />
+        <AgentControl subject={{ actor: { id: LIVE_SESSION, kind: "session" } }}>
+          <button type="button">
+            <AgentControlName />
+          </button>
+        </AgentControl>
         <AgentName actor={{ id: "alice", kind: "user" }} />
         <AgentUnresponsiveNote lastSeen={Date.now() - 10 * 60_000} state="unresponsive" />
       </>
@@ -1191,11 +1196,11 @@ const agentsAtHeartbeat: Mount = {
       <AgentName actor={{ id: STALLED_SESSION, kind: "session" }} inline />
       <AgentName sessionId={GONE_SESSION} storedTitle="Old planner" />
       <AgentName sessionId={GONE_SESSION} storedTitle={undefined} />
-      <AgentName
-        actor={{ id: LIVE_SESSION, kind: "session" }}
-        control={(name) => <button type="button">{name}</button>}
-        kind="control"
-      />
+      <AgentControl subject={{ actor: { id: LIVE_SESSION, kind: "session" } }}>
+        <button type="button">
+          <AgentControlName />
+        </button>
+      </AgentControl>
       <AgentUnresponsiveNote lastSeen={Date.parse(HEARD_AT)} state="unresponsive" />
     </>
   ),
@@ -3678,11 +3683,11 @@ test("inside NoTooltips AgentName's link draws in the page's ink with its underl
       <>
         <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />
         <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} inline />
-        <AgentName
-          actor={{ id: LIVE_SESSION, kind: "session" }}
-          control={(name) => <button type="button">{name}</button>}
-          kind="control"
-        />
+        <AgentControl subject={{ actor: { id: LIVE_SESSION, kind: "session" } }}>
+          <button type="button">
+            <AgentControlName />
+          </button>
+        </AgentControl>
         <ClaimChip claim={{ actor: { id: LIVE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
       </>
     ),
@@ -3723,7 +3728,11 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
   // Not in the agent list `answerDefaults` answers, and no stored title on the actor or the id.
   const nameless = "0123456789abcdef";
   const actor: Actor = { id: nameless, kind: "session" };
-  const control = (name: ReactNode) => <button type="button">{name}</button>;
+  const control = (
+    <button type="button">
+      <AgentControlName />
+    </button>
+  );
   const forms: readonly (readonly [string, () => ReactNode])[] = [
     ["link, actor", () => <AgentName actor={actor} />],
     ["link, id", () => <AgentName sessionId={nameless} storedTitle={undefined} />],
@@ -3731,11 +3740,13 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
     ["inline, id", () => <AgentName inline sessionId={nameless} storedTitle={undefined} />],
     ["static, actor", () => <AgentName actor={actor} kind="static" />],
     ["static, id", () => <AgentName kind="static" sessionId={nameless} storedTitle={undefined} />],
-    ["control, actor", () => <AgentName actor={actor} control={control} kind="control" />],
+    ["control, actor", () => <AgentControl subject={{ actor }}>{control}</AgentControl>],
     [
       "control, id",
       () => (
-        <AgentName control={control} kind="control" sessionId={nameless} storedTitle={undefined} />
+        <AgentControl subject={{ sessionId: nameless, storedTitle: undefined }}>
+          {control}
+        </AgentControl>
       ),
     ],
   ];

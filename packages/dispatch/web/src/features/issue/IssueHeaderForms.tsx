@@ -18,7 +18,7 @@ import {
 } from "@legion/design/theme/shell-classes";
 import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentControl, AgentControlName, useAgentText } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import type { IssueDrafts } from "./useIssueDrafts";
@@ -261,13 +261,12 @@ export function IssueRouteDetails({
       ) : routeSession === undefined ? (
         routeButton(drafts.route === "" ? "No route" : drafts.route)
       ) : (
-        <AgentName
+        <AgentControl
           className="inline-flex min-w-0 max-w-full items-center"
-          control={routeButton}
-          kind="control"
-          sessionId={routeSession}
-          storedTitle={undefined}
-        />
+          subject={{ sessionId: routeSession, storedTitle: undefined }}
+        >
+          {routeButton(<AgentControlName />)}
+        </AgentControl>
       )}
       <p className={`mt-1 text-xs ${textMutedOnSurface}`} id={routeHintId}>
         {routeHint}

@@ -77,7 +77,14 @@ import { useAgents } from "../conversation/useAgents";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { buildInboxPath } from "../inbox/inbox-route";
-import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import {
+  AgentControl,
+  AgentControlName,
+  AgentName,
+  type AgentPart,
+  AgentUnresponsiveNote,
+  useAgentText,
+} from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
@@ -616,7 +623,8 @@ function AgentRow({
   waitingOnAgent: number;
 }): ReactNode {
   const text = useAgentText();
-  // The row's attributes name the session as its `AgentName` does: by its current registry title.
+  // The row's attributes name the session as its `AgentControl` does: by its current registry
+  // title.
   const label = text.sessionText(agent.session_id, agent.title);
   const machineAndDir = `${agent.host} · ${agent.dir}`;
   // From `md` the row is one line, so the directory keeps the segment that names the session's
@@ -660,37 +668,34 @@ function AgentRow({
             onChange={(event) => onSelect(event.target.checked)}
             type="checkbox"
           />
-          {/* The row's toggle keeps the name; `AgentName` draws the running state before it and
-              the live link after it, outside the heading, so the heading's text is the name
+          {/* The row's toggle keeps the name; `AgentControl` draws the running state before it
+              and the live link after it, outside the heading, so the heading's text is the name
               alone. `contents` keeps each of them a flex item of the group, as the heading is.
               The name takes what it needs up to a ceiling, so a long one shortens rather than
               squeezing the directory beside it to nothing. */}
-          <AgentName
+          <AgentControl
             className="contents"
-            control={(name) => (
-              <h2
-                className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
+            subject={{ sessionId: agent.session_id, storedTitle: agent.title }}
+          >
+            <h2 className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}>
+              <button
+                aria-controls={detailsId}
+                aria-expanded={expanded}
+                className={`flex min-h-11 w-full items-center gap-1 text-left md:min-h-8 ${textPrimaryOnCanvas}`}
+                data-agent-toggle=""
+                onClick={() => onExpand(!expanded)}
+                title={label}
+                type="button"
               >
-                <button
-                  aria-controls={detailsId}
-                  aria-expanded={expanded}
-                  className={`flex min-h-11 w-full items-center gap-1 text-left md:min-h-8 ${textPrimaryOnCanvas}`}
-                  data-agent-toggle=""
-                  onClick={() => onExpand(!expanded)}
-                  title={label}
-                  type="button"
-                >
-                  <TruncatedText>{name}</TruncatedText>
-                  <span className={`shrink-0 ${disclosureButtonText}`}>
-                    <ChevronIcon expanded={expanded} />
-                  </span>
-                </button>
-              </h2>
-            )}
-            kind="control"
-            sessionId={agent.session_id}
-            storedTitle={agent.title}
-          />
+                <TruncatedText>
+                  <AgentControlName />
+                </TruncatedText>
+                <span className={`shrink-0 ${disclosureButtonText}`}>
+                  <ChevronIcon expanded={expanded} />
+                </span>
+              </button>
+            </h2>
+          </AgentControl>
           <span className="flex items-center gap-x-2">
             <CopyButton value={agent.session_id} what="session ID">
               ID
@@ -1572,7 +1577,7 @@ export function AgentsPage(): ReactNode {
     row?.focus();
   }, [focusAsked]);
   // A layout effect, so the frame the move paints already has focus where the row went.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `pinned` is the trigger, not a read
+  // `pinned` is the trigger, not a read.
   useLayoutEffect(() => {
     const pin = focusAfterPin.current;
     if (pin === null) return;

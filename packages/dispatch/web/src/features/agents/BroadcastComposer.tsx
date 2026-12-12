@@ -20,7 +20,13 @@ import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { capabilityLabel, deliveryMode } from "../conversation/delivery";
 import { MentionField } from "../conversation/MentionField";
-import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import {
+  AgentControl,
+  AgentControlName,
+  type AgentPart,
+  AgentParts,
+  useAgentText,
+} from "../refs/AgentName";
 import { NARROW_OR_SHORT_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import {
   type BroadcastPlan,
@@ -280,29 +286,26 @@ export function BroadcastComposer({
           const words = text.sessionText(sessionID, agent?.title);
           return (
             // The deselect button keeps the name; the agent's live link sits beside it.
-            <AgentName
+            <AgentControl
               className="flex min-w-0 max-w-full items-center"
-              control={(name) => (
-                <Chip
-                  {...heldPress(held, () => onDeselect(sessionID))}
-                  removable={{
-                    title: `Remove ${words} from this ${isBroadcast ? "broadcast" : "comment"}`,
-                  }}
-                  size="narrow-or-short"
-                  title={`${words}${noteText}`}
-                  warns={left !== undefined}
-                  wraps={!chipOnOneLine}
-                >
-                  {name}
-                  {/* not stored prose: the dashboard's own word for why it gets none */}
-                  {noteText}
-                </Chip>
-              )}
               key={sessionID}
-              kind="control"
-              sessionId={sessionID}
-              storedTitle={agent?.title}
-            />
+              subject={{ sessionId: sessionID, storedTitle: agent?.title }}
+            >
+              <Chip
+                {...heldPress(held, () => onDeselect(sessionID))}
+                removable={{
+                  title: `Remove ${words} from this ${isBroadcast ? "broadcast" : "comment"}`,
+                }}
+                size="narrow-or-short"
+                title={`${words}${noteText}`}
+                warns={left !== undefined}
+                wraps={!chipOnOneLine}
+              >
+                <AgentControlName />
+                {/* not stored prose: the dashboard's own word for why it gets none */}
+                {noteText}
+              </Chip>
+            </AgentControl>
           );
         })}
       </CappedGroup>
