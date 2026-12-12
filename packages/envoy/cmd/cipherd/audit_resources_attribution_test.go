@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -512,15 +513,11 @@ func resourceFillObservations(log string, txs []pgrelay.Transaction) resourceAtt
 // resourceSameSources compares the completed source set around a broker-log read. Sampler
 // transactions can advance independently; they contribute neither source membership nor fills.
 func resourceSameSources(before, after []pgrelay.Transaction) bool {
-	isSource := func(tx pgrelay.Transaction) bool {
-		kind := sourceKindOf(tx)
-		return kind == "fill" || kind == "run" || kind == "discovery"
-	}
 	for i, j := 0, 0; ; i, j = i+1, j+1 {
-		for i < len(before) && !isSource(before[i]) {
+		for i < len(before) && !resourceIsSource(before[i]) {
 			i++
 		}
-		for j < len(after) && !isSource(after[j]) {
+		for j < len(after) && !resourceIsSource(after[j]) {
 			j++
 		}
 		if i == len(before) || j == len(after) {
@@ -551,6 +548,28 @@ func resourceSnapshotReady(txs []pgrelay.Transaction) bool {
 		}
 	}
 	return true
+}
+
+// resourceQuietSnapshot reads relay's transactions and its broker's log, through readLog, as one
+// source snapshot: it polls until no source is open or still declaring, reads the log, and keeps
+// that read only when the completed source set around it stayed the same. quiet is false when
+// deadline passed first; the log is then read once more, after the last transaction snapshot.
+func resourceQuietSnapshot(relay *pgrelay.Relay, readLog func() string, deadline time.Time) (txs []pgrelay.Transaction, log string, quiet bool) {
+	quiet = testwait.Holds(time.Until(deadline), 100*time.Millisecond, func() bool {
+		txs = relay.Transactions()
+		if !resourceSnapshotReady(txs) {
+			return false
+		}
+		log = readLog()
+		after := relay.Transactions()
+		// A round that starts during the reads must not put a later source's log in an earlier
+		// transaction snapshot. The next poll reads the completed source set together.
+		return resourceSnapshotReady(after) && resourceSameSources(txs, after)
+	})
+	if !quiet {
+		log = readLog()
+	}
+	return txs, log, quiet
 }
 
 func resourceSnapshotAttribution(log string, txs []pgrelay.Transaction, quiet bool) resourceAttribution {
@@ -607,13 +626,13 @@ func resourceBackendBoundary(statements []pgrelay.Statement) resourceMeasurement
 }
 
 // finish reads the completed relay snapshot, not the momentary statement list at the cut:
-// pgrelay records a statement after calling its copied hooks outside the relay lock.
-func (b *resourceMeasurementBoundary) finish(txs []pgrelay.Transaction, cut time.Time) {
-	b.CutAt = cut
+// pgrelay records a statement after calling its copied hooks outside the relay lock. Through is
+// each connection's last statement that started by CutAt, which the cut sets.
+func (b *resourceMeasurementBoundary) finish(txs []pgrelay.Transaction) {
 	b.Through = map[int]int{}
 	for _, tx := range txs {
 		for _, s := range tx.Statements {
-			if s.Start.After(cut) {
+			if s.Start.After(b.CutAt) {
 				continue
 			}
 			if last, exists := b.Through[s.Conn]; !exists || s.Ordinal > last {
@@ -643,7 +662,7 @@ func resourceBackendSource(op backendOperation, sources []resourceSourceObservat
 	var source resourceSourceObservation
 	matches := 0
 	for _, s := range sources {
-		if s.Native.Conn == op.Conn && s.Native.PID == op.PID && s.Native.DeclareOrdinal == op.DeclareOrdinal {
+		if op.matchesSource(s.Native) {
 			source = s
 			matches++
 		}
@@ -716,6 +735,38 @@ func resourceBackendAttribution(operations []backendOperation, a resourceAttribu
 	return operations, rows, nil
 }
 
+// resourceBackendLogInterval reports overlap and containment of a log's precision interval.
+func resourceBackendLogInterval(at, begin, end time.Time) (overlaps, contained bool) {
+	logEnd := at.Add(time.Millisecond)
+	return logEnd.After(begin) && !at.After(end), !at.Before(begin) && !logEnd.After(end)
+}
+
+// resourceBackendLogOutside searches the unmeasured sources outside the measurement window that
+// could own l: those on l's PID that the boundary does not include and no measured operation
+// matches. Any of them with a zero begin or end, or with a zero l.At, is an error. outside counts
+// those whose interval overlaps l's precision interval. excluded is true when the last of them is
+// closed, joined and declared, contains the whole precision interval, and the boundary has its
+// registration prefix; the caller excludes l only when outside is 1.
+func resourceBackendLogOutside(l auditPGLog, operations []backendOperation, sources []resourceSourceObservation, boundary resourceMeasurementBoundary) (outside int, excluded bool, err error) {
+	for _, source := range sources {
+		// In-window sources without an operation are rejected by the coverage join below.
+		if source.Native.PID != l.PID || boundary.includes(source) || slices.ContainsFunc(operations, func(op backendOperation) bool {
+			return op.matchesSource(source.Native)
+		}) {
+			continue
+		}
+		if source.Begin.IsZero() || source.End.IsZero() || l.At.IsZero() {
+			return 0, false, fmt.Errorf("backend resource log lacks a unique bounded native operation")
+		}
+		if overlaps, contained := resourceBackendLogInterval(l.At, source.Begin, source.End); overlaps {
+			outside++
+			excluded = boundary.Before != nil && source.Closed && source.Joined &&
+				source.Native.DeclareOrdinal >= 0 && contained
+		}
+	}
+	return outside, excluded, nil
+}
+
 // PostgreSQL resource timestamps have millisecond precision. Match their whole precision
 // interval against the measured DECLARE start and the joined native transaction's end.
 // Adjacent/overlapping candidates are unknown, never the latest PID timestamp by guess. An
@@ -735,31 +786,16 @@ func resourceBackendLogCosts(operations []backendOperation, sources []resourceSo
 			if matches != 1 || end.IsZero() || op.Begin.IsZero() || l.At.IsZero() {
 				return fmt.Errorf("backend resource log lacks a unique bounded native operation")
 			}
-			logEnd := l.At.Add(time.Millisecond)
-			if logEnd.After(op.Begin) && !l.At.After(end) {
+			if overlaps, _ := resourceBackendLogInterval(l.At, op.Begin, end); overlaps {
 				chosen, candidates = i, candidates+1
 			}
 		}
 		if !owned {
 			continue
 		}
-		outside, excluded := 0, false
-		for _, source := range sources {
-			// In-window sources without an operation are rejected by the coverage join below.
-			if source.Native.PID != l.PID || boundary.includes(source) || slices.ContainsFunc(operations, func(op backendOperation) bool {
-				return op.PID == source.Native.PID && op.Conn == source.Native.Conn && op.DeclareOrdinal == source.Native.DeclareOrdinal
-			}) {
-				continue
-			}
-			if source.Begin.IsZero() || source.End.IsZero() || l.At.IsZero() {
-				return fmt.Errorf("backend resource log lacks a unique bounded native operation")
-			}
-			logEnd := l.At.Add(time.Millisecond)
-			if logEnd.After(source.Begin) && !l.At.After(source.End) {
-				outside++
-				excluded = boundary.Before != nil && source.Closed && source.Joined &&
-					source.Native.DeclareOrdinal >= 0 && !l.At.Before(source.Begin) && !logEnd.After(source.End)
-			}
+		outside, excluded, err := resourceBackendLogOutside(l, operations, sources, boundary)
+		if err != nil {
+			return err
 		}
 		if candidates == 0 && outside == 1 && excluded {
 			continue

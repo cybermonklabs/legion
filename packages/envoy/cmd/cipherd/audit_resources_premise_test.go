@@ -200,6 +200,12 @@ func sourceKindOf(tx pgrelay.Transaction) string {
 	return kind
 }
 
+// resourceIsSource names an export source transaction: a per-row fill, a run or a discovery.
+func resourceIsSource(tx pgrelay.Transaction) bool {
+	kind := sourceKindOf(tx)
+	return kind == "fill" || kind == "run" || kind == "discovery"
+}
+
 // checkSourcePremise holds every export source transaction of txs that excluded does not leave
 // out to the one live-client premise, whatever its kind: it is READ ONLY, its statements are its
 // kind's closed list with one transaction-local idle bound, no statement or 100-ms backend_xid

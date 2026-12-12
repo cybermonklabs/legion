@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  Removed the daemon module's copied Markdown comment reader and guide-equality text checks.
+  Nothing the daemon runtime does changed.
+time: 2026-12-08T13:11:01Z
+custom:
+  Issue: pr8079

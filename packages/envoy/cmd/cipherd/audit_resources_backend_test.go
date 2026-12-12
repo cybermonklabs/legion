@@ -34,6 +34,10 @@ type backendOperation struct {
 	MemoryContexts, TemporaryBytes           int64
 }
 
+func (op backendOperation) matchesSource(source resourceNativeOperation) bool {
+	return op.Conn == source.Conn && op.PID == source.PID && op.DeclareOrdinal == source.DeclareOrdinal
+}
+
 // backendResourceDB is the report connection and the completion hook's memory-context query.
 type backendResourceDB interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -69,9 +73,18 @@ type backendResources struct {
 	boundary   resourceMeasurementBoundary
 }
 
+// newBackendResources is the rig before any observation: no open source, a sampler that has not
+// stopped, a window with no recorded prefix, and an observation context under ctx that Cut
+// cancels. A test sets the service, connection and hooks the rig observes through.
+func newBackendResources(t *testing.T, ctx context.Context) *backendResources {
+	r := &backendResources{t: t, current: map[uint32]int{}, done: make(chan struct{}), boundary: resourceBackendBoundary(nil)}
+	r.ctx, r.cancel = context.WithCancel(ctx)
+	return r
+}
+
 func startBackendResources(t *testing.T, ctx context.Context, dsn string, relay *pgrelay.Relay) *backendResources {
 	t.Helper()
-	r := &backendResources{t: t, current: map[uint32]int{}}
+	r := newBackendResources(t, ctx)
 	if service, err := auditPGService(); err != nil {
 		r.fail(err.Error())
 	} else if log, err := containerLog(ctx, service); err != nil {
@@ -79,9 +92,7 @@ func startBackendResources(t *testing.T, ctx context.Context, dsn string, relay 
 	} else {
 		r.service, r.logFrom = service, len(log)
 	}
-	ctx, r.cancel = context.WithCancel(ctx)
-	r.ctx = ctx
-	r.done = make(chan struct{})
+	ctx = r.ctx
 	conn, e := pgx.Connect(ctx, dsn)
 	if e != nil {
 		t.Fatal(e)
@@ -90,6 +101,7 @@ func startBackendResources(t *testing.T, ctx context.Context, dsn string, relay 
 	if e = conn.QueryRow(ctx, `select temp_bytes from pg_stat_database where datname=current_database()`).Scan(&r.tempBefore); e != nil {
 		t.Fatal(e)
 	}
+	// The window opens after what the relay recorded before the hook below.
 	r.boundary = resourceBackendBoundary(relay.Statements())
 	r.stop = relay.Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
 		return r.steer(ctx, s)
@@ -335,28 +347,32 @@ func (r *backendResources) Close() {
 		}
 	})
 }
-func (r *backendResources) Report(ctx context.Context, attribution resourceAttribution) (report map[string]any, err error) {
+
+// Report answers the measurements as UNKNOWN when observation or the log read failed, and
+// resourceBackendReport's own answer when attribution fails. A read that fails after attribution
+// answers the attributed report with the error: the rows were attributed, and the caller records
+// the incomplete report as UNKNOWN with that error.
+func (r *backendResources) Report(ctx context.Context, attribution resourceAttribution) (map[string]any, error) {
 	r.mu.Lock()
 	measured := append([]backendOperation(nil), r.operations...)
 	reason := r.err
 	r.mu.Unlock()
-	// Every UNKNOWN carries the measurements, never a partly costed or joined working copy.
-	defer func() {
-		if err != nil {
-			report = resourceBackendUnknown(measured, r.boundary)
-		}
-	}()
+	// An UNKNOWN before attribution carries the measurements, never a partly costed or joined
+	// working copy.
+	unknown := func(err error) (map[string]any, error) {
+		return resourceBackendUnknown(measured, r.boundary), err
+	}
 	if reason != "" {
-		return nil, fmt.Errorf("%s", reason)
+		return unknown(fmt.Errorf("%s", reason))
 	}
 	// Retain only these backend resource records. Server errors, statements and parameter values
 	// never leave the PostgreSQL log through this fixture.
 	log, err := containerLog(ctx, r.service)
 	if err != nil {
-		return nil, fmt.Errorf("PostgreSQL service logs unavailable")
+		return unknown(fmt.Errorf("PostgreSQL service logs unavailable"))
 	}
 	if len(log) < r.logFrom {
-		return nil, fmt.Errorf("the PostgreSQL service log is shorter than when this rig started")
+		return unknown(fmt.Errorf("the PostgreSQL service log is shorter than when this rig started"))
 	}
 	raw := log[r.logFrom:]
 	var safe []string
@@ -369,9 +385,9 @@ func (r *backendResources) Report(ctx context.Context, attribution resourceAttri
 	auditFixtureCapture(r.t, "pg-log-resources.txt", containerCommand(r.service, "logs", "--from-byte", strconv.Itoa(r.logFrom), "[retain only temporary-file, memory PID and Grand total records]"), capture, 0)
 	logs, e := parseAuditPGLogs(capture)
 	if e != nil {
-		return nil, e
+		return unknown(e)
 	}
-	report, err = resourceBackendReport(measured, attribution, r.boundary, logs)
+	report, err := resourceBackendReport(measured, attribution, r.boundary, logs)
 	if err != nil {
 		return report, err
 	}
@@ -379,11 +395,11 @@ func (r *backendResources) Report(ctx context.Context, attribution resourceAttri
 	defer r.dbMu.Unlock()
 	var tempAfter int64
 	if e := r.db.QueryRow(ctx, `select temp_bytes from pg_stat_database where datname=current_database()`).Scan(&tempAfter); e != nil {
-		return nil, e
+		return report, e
 	}
 	rows, e := r.db.Query(ctx, `select name,setting,coalesce(unit,'') from pg_settings where name=any($1) order by name`, []string{"work_mem", "temp_file_limit", "max_connections", "shared_buffers", "idle_in_transaction_session_timeout", "tcp_keepalives_idle", "tcp_keepalives_interval", "tcp_keepalives_count", "tcp_user_timeout", "log_temp_files", "max_stack_depth"})
 	if e != nil {
-		return nil, e
+		return report, e
 	}
 	var settings []auditPGSetting
 	tempLogging := false
@@ -399,31 +415,31 @@ func (r *backendResources) Report(ctx context.Context, attribution resourceAttri
 	}
 	rows.Close()
 	if e != nil {
-		return nil, e
+		return report, e
 	}
 	if e = rows.Err(); e != nil {
-		return nil, e
+		return report, e
 	}
 	b, _ := json.Marshal(settings)
 	auditFixtureCapture(r.t, "pg-settings.json", []string{"SQL", "select name,setting,coalesce(unit,'') from pg_settings where name=any($1) order by name"}, string(b), 0)
 	if _, e = parseAuditPGSettings(b); e != nil {
-		return nil, e
+		return report, e
 	}
 	if !tempLogging {
-		return nil, fmt.Errorf("scenario server does not expose log_temp_files=0")
+		return report, fmt.Errorf("scenario server does not expose log_temp_files=0")
 	}
 	var tmp json.RawMessage
 	if e := r.db.QueryRow(ctx, `select coalesce(json_agg(t),'[]') from pg_ls_tmpdir() t`).Scan(&tmp); e != nil {
-		return nil, e
+		return report, e
 	}
 	auditFixtureCapture(r.t, "pg-ls-tmpdir.json", []string{"SQL", "select coalesce(json_agg(t),'[]') from pg_ls_tmpdir() t"}, string(tmp), 0)
 	kernel, code, command, err := r.postgresExec(ctx, "sh", "-c", `cat /proc/sys/net/ipv4/tcp_retries2 /proc/sys/net/ipv4/tcp_keepalive_time /proc/sys/net/ipv4/tcp_keepalive_intvl /proc/sys/net/ipv4/tcp_keepalive_probes; df -Pk "$PGDATA"; cat /sys/fs/cgroup/memory.max`)
 	if err != nil {
-		return nil, fmt.Errorf("database kernel/headroom observations unavailable: %w", err)
+		return report, fmt.Errorf("database kernel/headroom observations unavailable: %w", err)
 	}
 	auditFixtureCapture(r.t, "pg-kernel-and-headroom.txt", command, kernel, code)
 	if code != 0 {
-		return nil, fmt.Errorf("database kernel/headroom observations unavailable")
+		return report, fmt.Errorf("database kernel/headroom observations unavailable")
 	}
 	maps.Copy(report, map[string]any{"row_cost_rule": "full operation costs across all measured reads/retries; every selected run member includes the full SHARED cost, including prefetch/drop/fallback; overlapping row totals must not be added", "database_temp_bytes": tempAfter - r.tempBefore, "settings": settings, "headroom_capture": "pg-kernel-and-headroom.txt", "residual_temp": tmp, "aggregate_verdict": "not-decided-here", "consumer": "the staging headroom check", "predicate": "sum(live RssAnon + temp) + sum(orphan RssAnon + temp for configured lifetime) + overlapping retries + shared_buffers once <= measured free database memory and temporary-storage headroom"})
 	return report, nil

@@ -89,9 +89,13 @@ func containerURL(t testing.TB, command ...string) string {
 // it. The container ends with t. An error says what did not start, so a caller that must not fail
 // t, such as a runtime proof that records a missing server as unknown, can report it. command,
 // where given, replaces the image's own command, as a CI service's `command:` line does
-// (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way).
+// (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way). Without one,
+// compression is disabled explicitly rather than relying on the image's sample configuration.
 func Server(t testing.TB, command ...string) (string, error) {
 	t.Helper()
+	if len(command) == 0 {
+		command = []string{"postgres", "-c", "pg_textsearch.compress_segments=off"}
+	}
 	ctx := context.Background()
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{

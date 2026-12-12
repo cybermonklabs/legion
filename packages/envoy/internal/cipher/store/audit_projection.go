@@ -63,7 +63,7 @@ const (
 	// auditProjectionFetchRows is the most span rows one FETCH asks for: one audit.Projection
 	// batch. A FETCH also asks for no row past the end of the segment it reads.
 	auditProjectionFetchRows = 16
-	// maxAuditProjectionWindowBytes bounds the payload arena of the existing 16-span window.
+	// maxAuditProjectionWindowBytes bounds the payload arena of the 16-span window.
 	maxAuditProjectionWindowBytes = auditProjectionFetchRows * audit.MaxProjectionPayloadBytes
 	// maxAuditProjectionRowBytes bounds each complete encoded DataRow a fill receives: its type
 	// byte, length word, column count and every column's length word and value. A payload piece
@@ -118,7 +118,7 @@ var ErrAuditProjectionRowMissing = errors.New("store: no audit row has the proje
 // calls, and only the projection's private continuation carries the row forward; the next call
 // selects the row again. The transaction is never given a transaction ID.
 //
-// One lazily grown payload arena is reused across fills within the existing 16-span bound.
+// One lazily grown payload arena is reused across fills within the 16-span bound.
 // The active fill owns it and clears its full capacity before native cleanup, even on failure.
 //
 // A caller whose context ends during a fill has the statement in flight cancelled natively (a

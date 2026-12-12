@@ -24,6 +24,8 @@ body: |-
     Evidence snapshots finish admitted source operations before attribution, and failed attribution
     retains raw measurements and measurement-window provenance: `measurement_boundary`,
     `measurement_boundary_through` and `measurement_cut_at`.
+    Every reader waits for matching completed source snapshots around its broker-log read.
+    A later database or kernel capture failure keeps attributed rows with its own error.
     Projection v1 redacts detail and facts.raw by the grant-log's per-kind rules. A grant.used
     command keeps its first 32 arguments, each clipped to 256 bytes on a UTF-8 boundary,
     redacted with the command's credential-prefix rule at the cut, NUL replaced by U+FFFD, and

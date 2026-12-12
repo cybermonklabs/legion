@@ -107,6 +107,7 @@ go_test(
         "audit_generation_test.go",
         "audit_resources_attribution_regression_test.go",
         "audit_resources_attribution_test.go",
+        "audit_resources_backend_cut_test.go",
         "audit_resources_backend_snapshot_test.go",
         "audit_resources_backend_test.go",
         "audit_resources_burst_test.go",

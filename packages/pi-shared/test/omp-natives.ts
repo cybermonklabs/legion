@@ -51,12 +51,12 @@ export async function linkOmpNatives(binary: string, home: string): Promise<void
 
 /** Where the Go tests' os.UserCacheDir puts the cache on Linux, with its refusals. */
 function nativesCacheRoot(): string {
-  const xdg = process.env.XDG_CACHE_HOME;
+  const { XDG_CACHE_HOME: xdg } = process.env;
   if (xdg) {
     if (!path.isAbsolute(xdg)) throw new Error(`XDG_CACHE_HOME ${xdg} is relative`);
     return path.join(xdg, "legion", "test-omp-natives");
   }
-  const home = process.env.HOME;
+  const { HOME: home } = process.env;
   if (!home)
     throw new Error("neither XDG_CACHE_HOME nor HOME is set, so the natives have no cache");
   return path.join(home, ".cache", "legion", "test-omp-natives");

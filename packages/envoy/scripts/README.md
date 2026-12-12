@@ -427,6 +427,7 @@ Each row is selected at most once per source operation (`one-selection-per-row`)
 The fill logs and native DECLAREs carry the same process-local numeric read/fill identity.
 Repeated reads and retries have distinct read identities.
 Each reader's evidence joins caller fills and their pure Window counts to decoded native row identities and exact relay connection, PID and statement ordinals.
+Each reader waits for a quiet source snapshot: no source is open, and the completed sources match before and after its broker-log read.
 Run logs retain the actual selected identities, and native headers show which members the cursor reached.
 Missing or ambiguous associations are UNKNOWN, not an aggregate-count pass.
 An observed extra selection remains a failure.
@@ -437,7 +438,7 @@ They join operations through the relay's connection, PID and DECLARE ordinal, an
 The cut stops admitting new measured sources, and drains admitted source completions and callbacks before it stops the sampler.
 The fixture sets one completion deadline immediately before the cut: three minutes from that point, or the test binary's deadline less one second when that is sooner.
 A later cut or the cleanup keeps the first cut's deadline.
-The drain, the sampler's stop and the source snapshot's quiescence wait share that deadline, which does not time each observation read.
+The drain, the sampler's stop and every reader's source-snapshot wait share that deadline, which does not time each observation read.
 The cut cancels observation I/O after the drain finishes or gives up.
 A read that this cancellation ends does not make a drained measurement UNKNOWN, and a read that fails while observation is open does.
 `measurement_boundary_through` records each connection's last statement ordinal that started by the cut, read from the completed relay snapshot, and `measurement_cut_at` records the cut time.
@@ -446,14 +447,16 @@ Every source operation whose DECLARE ordinal is in the measurement window, after
 A DECLARE that started by the cut but whose callback the cut refused still needs that record, and is UNKNOWN without one; a source declared after the cut needs none.
 Missing or duplicate coverage is UNKNOWN.
 A row whose source operations straddle registration or the cut, some inside the measurement window and some outside it, has no complete-row cost and is UNKNOWN.
-PASS publishes complete costs and joins, while UNKNOWN retains the raw measured operations and the measurement-window provenance in `measurement_boundary`, `measurement_boundary_through` and `measurement_cut_at`.
+PASS publishes complete costs and joins.
+Failed attribution retains the raw measured operations and the measurement-window provenance in `measurement_boundary`, `measurement_boundary_through` and `measurement_cut_at`, with `row_attribution: UNKNOWN`.
+A database or kernel read that fails after attribution keeps the attributed rows and reports its own error, without marking attribution UNKNOWN.
 Each selected run member includes the full run cost as `SHARED`, including prefetch, a dropped row and later per-row fallback.
 No run cost is divided or discounted.
 These row totals overlap and must not be added together.
 The report still leaves the aggregate production headroom verdict to the staging check.
 The cumulative memory-context field sums point observations, not simultaneous memory.
 
-Each per-row projection reuses one lazily grown payload arena across caller fills, within the existing 16-span, 4-MiB payload bound.
+Each per-row projection reuses one lazily grown payload arena across caller fills, within the 16-span, 4-MiB payload bound.
 Growth preserves earlier spans and clears the discarded backing array through its full capacity.
 Before native cleanup starts, every fill clears the retained arena through its full capacity, including bytes beyond a smaller final FETCH.
 No payload history, connection or native reader survives a fill.
@@ -781,7 +784,9 @@ A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
 `dev-broker.sh` starts the local broker stack.
 See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
 Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
-It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
+`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`;
+it prints the commands to preserve its databases and move them to a container with the setting.
+The broker script waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
 
 `lib/rig-banner.sh` reads this script's banner, and `dev-stack.sh`'s and `dev-airlock.sh`'s, from the banner's own block of the log alone, once its last line is written, and refuses a log that holds the banner's first line twice.
@@ -2423,6 +2428,10 @@ it is restored, whether or not the restore succeeded. `DISPATCH_CORPUS_CONTAINER
 `DISPATCH_CORPUS_DATABASE` (default `dispatch_corpus`) name the copy. Run again while the container
 holds the database, it prints the URL and restores nothing; `docker rm -f -v <container>` deletes the
 copy and its data volume.
+A stopped corpus container created without `pg_textsearch.compress_segments=off` is not started.
+Choose another `DISPATCH_CORPUS_CONTAINER` and port to restore a new copy without deleting the old one.
+`corpus-copy.test.sh` checks both paths with stand-in storage and Docker commands.
+CI runs it as `//packages/envoy/scripts:corpus_copy_test`.
 
 `corpus-copy.sh` restores the dump with `restore-dispatch-dump.sh <dump-file> [database-name]`,
 which restores one dump on any server: into a database of its own on the server
