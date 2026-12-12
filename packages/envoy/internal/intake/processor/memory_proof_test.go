@@ -428,7 +428,7 @@ observing:
 	row.LeaderReads = b.reads.fixedSnapshot()
 	if requireFull {
 		if err := memoryProofRefreshOccupancyError(row.Peak, row.ConcurrentFull, limit); err != nil {
-			sampleErr = errors.Join(sampleErr, fmt.Errorf("%w within %s: first reads=%q full occupancy=%q peaks=%v limit=%d leader reads=%v", err, memoryProofRefreshReach, row.TimeToFirstReads, row.TimeToFullOccupancy, row.Peak, limit, row.LeaderReads))
+			sampleErr = errors.Join(sampleErr, fmt.Errorf("%w; reach bound=%s: first reads=%q full occupancy=%q peaks=%v limit=%d leader reads=%v", err, memoryProofRefreshReach, row.TimeToFirstReads, row.TimeToFullOccupancy, row.Peak, limit, row.LeaderReads))
 		}
 	}
 	return row, sampleErr
@@ -1232,17 +1232,24 @@ type memoryProofCostReading struct {
 	CgroupError  string            `json:",omitempty"`
 }
 
+func (r memoryProofScanCostReading) attributionIncomplete() string {
+	if r.Untimed == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d untimed leader reads since boot; read timing, occupancy and unattributed residual are incomplete", r.Untimed)
+}
+
 // memoryProofCostNow is cost's counts with the child's CPU time and its cgroup's counters now.
 func memoryProofCostNow(cost *memoryProofProductionScanCost) memoryProofCostReading {
 	r := memoryProofCostReading{Routes: make(map[string]memoryProofRouteCostReading, 2)}
-	counts := cost.reads.snapshot()
 	for lane, route := range delivery.Routes() {
+		counts := cost.reads.routeSnapshot(lane)
 		name := string(route)
 		meter := cost.routes[lane]
 		reads := meter.snapshot()
 		r.Routes[name] = memoryProofRouteCostReading{
-			Reads: reads, Requests: counts[name+"/requests"], Live: counts[name+"/live"],
-			Markers: counts[name+"/markers"], Decoded: counts[name+"/decoded"],
+			Reads: reads, Requests: counts.Requests, Live: counts.Live,
+			Markers: counts.Markers, Decoded: counts.Decoded,
 			AttributionIncomplete:          reads.attributionIncomplete(),
 			memoryProofScanActivityReading: meter.activityAt(time.Now()),
 		}

@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-type storedKeysWalk func(context.Context, string, uint64, func(int) (subjectsPage, error), func(string) error) error
-
 const ProofStoredKeysPageCapacity = 256
 
 // ProofStoredKeysPage describes one listing request and the caller's work on

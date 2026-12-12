@@ -362,7 +362,7 @@ Every claim ID this listener writes begins with `cs1-`.
 A claim keeps its ID through a takeover and through a failed publication, until its mark.
 A claim that waits for Dispatch's verify answer, which with `ENVOY_CI_VERIFY=on` is every claim but one that settles an already-verified snapshot again, is published again by its holder's wait a second after the failure.
 Any other claim, every claim with `ENVOY_CI_VERIFY=off` and a resettlement with it on, is taken over by a replica once it lapses, after twice the summary debounce (`ENVOY_CI_DEBOUNCE`).
-A claim whose holder stopped is taken over once it lapses: after twice the summary debounce, or `verifyClaimWindow` (4 minutes) for a claim that waits for a verify answer.
+A claim whose holder stopped is taken over once it lapses: after twice the summary debounce, or, for a claim that waits for a verify answer, the greater of twice `ENVOY_CI_DEBOUNCE` and `verifyClaimWindow` (4 minutes).
 So every copy of one generation's settlement carries one `event_id`.
 A claim whose ID lacks the `cs1-` prefix comes from an older build, which may already have published that generation's settlement under an `event_id` this listener cannot reproduce.
 This listener never takes such a claim over: once it is stale, the listener reclaims it, moves the record's generation and claims the record again with an ID of its own, so its settlement carries the new generation's `dedupe_key`.

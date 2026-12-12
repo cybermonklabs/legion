@@ -335,6 +335,8 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 	return listed, nil
 }
 
+type storedKeysWalk func(context.Context, string, uint64, func(int) (subjectsPage, error), func(string) error) error
+
 // VisitStoredKeys visits the same sorted, distinct keys as StoredKeys, retaining
 // only the current page and the last delivered subject. The callback runs before
 // another page is read. Its error, or cancellation even after a successful
