@@ -28,6 +28,14 @@ const (
 	staleSet = "stale"
 )
 
+// The cases check-session-consumer-list.sh runs, each with rules of its own (runListRules) and a
+// judgement of its own (runListJudge).
+const (
+	caseMissingOnly = "missing-only"
+	caseBoundary    = "boundary"
+	caseRefusal     = "refusal"
+)
+
 // standinPosition is the list position boundary replaces with a stand-in: a live session's.
 const standinPosition = 100
 
@@ -69,15 +77,18 @@ type resumeObservation struct {
 // runStale creates the consumer of every session of the sets, straight on the server and exactly
 // as the listener creates one (bus.SessionConsumers.Ensure on the session's agent subject), and
 // writes no session record, so the listener's session registry reads each of those sessions gone
-// and its sweep deletes the consumer once it lists it. It first publishes -pad messages on an
-// agent subject no session of the sets has, so the stream holds sequences enough for the start
-// each consumer is created at: 2 plus its index modulo 7, which gives each one a floor of its own
-// (bus.AckFloor reads the sequence before the start of a consumer that delivered nothing).
+// and its sweep deletes the consumer once it lists it. It first publishes -pad messages
+// (publishPad), at least as many as the largest set has. Each consumer then starts at a sequence of
+// its own inside the pad, the pad's first sequence plus one plus its index in its set, so each has
+// a floor no other consumer of its set has (bus.AckFloor reads the sequence before the start of a
+// consumer that delivered nothing), and none at the floor a consumer created before the pad was
+// created at. The pad holds every such start: Ensure clamps a start past the sequence after the
+// stream's last to the stream's first sequence.
 func runStale(args []string) error {
 	flags := flag.NewFlagSet("stale", flag.ContinueOnError)
 	url := flags.String("nats", "", "the NATS server's own URL, not the proxy's")
 	spec := flags.String("sets", "", "session sets, name=count,...")
-	pad := flags.Int("pad", 8, "messages to publish on the stream before the consumers are created")
+	pad := flags.Int("pad", 0, "messages to publish on the stream before the consumers are created, at least the largest set's count")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -85,36 +96,18 @@ func runStale(args []string) error {
 	if err != nil {
 		return err
 	}
+	for _, set := range sets {
+		if set.count > *pad {
+			return fmt.Errorf("-pad %d is below set %s's %d consumers: each starts inside the pad", *pad, set.name, set.count)
+		}
+	}
 	// A rig command, run by hand until it ends: it runs under no context of its own.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	conn, js, err := connect(*url)
+	padSubject, padFirst, err := publishPad(ctx, *url, *pad)
 	if err != nil {
 		return err
 	}
-	padSubject := contracts.LegacyAgentSubject(sessionID("pad", 0))
-	for index := range *pad {
-		data, err := json.Marshal(contracts.Envelope{
-			EventID:        fmt.Sprintf("refill-pad-%d", index),
-			Source:         "refillrig",
-			SourceEventID:  fmt.Sprintf("pad-%d", index),
-			Topic:          padSubject,
-			DedupeKey:      fmt.Sprintf("refill-pad-%d-%d", time.Now().UnixNano(), index),
-			IssuedAt:       time.Now().UnixMilli(),
-			PayloadSummary: "refillrig stream pad",
-			Payload:        "{}",
-			TraceID:        fmt.Sprintf("refill-pad-%d", index),
-		})
-		if err != nil {
-			conn.Close()
-			return err
-		}
-		if _, err := js.Publish(padSubject, data, nats.Context(ctx)); err != nil {
-			conn.Close()
-			return fmt.Errorf("publish pad %d on %s: %w", index, padSubject, err)
-		}
-	}
-	conn.Close()
 	consumers, err := bus.ConnectSessionConsumers([]string{*url}, 0, nil)
 	if err != nil {
 		return err
@@ -125,7 +118,7 @@ func runStale(args []string) error {
 	for _, set := range sets {
 		for index := range set.count {
 			id := sessionID(set.name, index)
-			start := uint64(2 + index%7)
+			start := padFirst + 1 + uint64(index)
 			made, err := consumers.Ensure(ctx, id, []string{contracts.LegacyAgentSubject(id)}, start)
 			if err != nil {
 				return fmt.Errorf("create the consumer of %s: %w", id, err)
@@ -138,6 +131,43 @@ func runStale(args []string) error {
 	}
 	fmt.Printf("published %d pad messages on %s and created %d session consumers in %s\n", *pad, padSubject, created, time.Since(started).Round(time.Millisecond))
 	return nil
+}
+
+// publishPad publishes count messages on an agent subject no session of the sets has, straight on
+// the server at url, and returns that subject and the stream sequence of the first message. Its
+// connection is closed once it returns.
+func publishPad(ctx context.Context, url string, count int) (string, uint64, error) {
+	conn, js, err := connect(url)
+	if err != nil {
+		return "", 0, err
+	}
+	defer conn.Close()
+	subject := contracts.LegacyAgentSubject(sessionID("pad", 0))
+	var first uint64
+	for index := range count {
+		data, err := json.Marshal(contracts.Envelope{
+			EventID:        fmt.Sprintf("refill-pad-%d", index),
+			Source:         "refillrig",
+			SourceEventID:  fmt.Sprintf("pad-%d", index),
+			Topic:          subject,
+			DedupeKey:      fmt.Sprintf("refill-pad-%d-%d", time.Now().UnixNano(), index),
+			IssuedAt:       time.Now().UnixMilli(),
+			PayloadSummary: "refillrig stream pad",
+			Payload:        "{}",
+			TraceID:        fmt.Sprintf("refill-pad-%d", index),
+		})
+		if err != nil {
+			return "", 0, err
+		}
+		ack, err := js.Publish(subject, data, nats.Context(ctx))
+		if err != nil {
+			return "", 0, fmt.Errorf("publish pad %d on %s: %w", index, subject, err)
+		}
+		if index == 0 {
+			first = ack.Sequence
+		}
+	}
+	return subject, first, nil
 }
 
 // runSnapshot writes a consumerSnapshot of the server at -nats, read straight from it: the complete
@@ -273,14 +303,22 @@ func (s consumerSnapshot) position(name string) (listedPosition, bool) {
 	return listedPosition{}, false
 }
 
-// resume returns the resume record the snapshot holds for session id.
-func (s consumerSnapshot) resume(id string) (resumeObservation, bool) {
-	for _, record := range s.Resume {
-		if record.Session == id {
-			return record, true
-		}
+// positionsByName maps each consumer the snapshot lists to its position.
+func (s consumerSnapshot) positionsByName() map[string]listedPosition {
+	byName := make(map[string]listedPosition, len(s.Positions))
+	for _, listed := range s.Positions {
+		byName[listed.Name] = listed
 	}
-	return resumeObservation{}, false
+	return byName
+}
+
+// resumeBySession maps each session the snapshot holds a resume record of to that record.
+func (s consumerSnapshot) resumeBySession() map[string]resumeObservation {
+	bySession := make(map[string]resumeObservation, len(s.Resume))
+	for _, record := range s.Resume {
+		bySession[record.Session] = record
+	}
+	return bySession
 }
 
 // preflight names how snapshot's layout differs from the one every case runs on, "" when it does
@@ -303,8 +341,6 @@ func preflight(snapshot consumerSnapshot, total int) string {
 	}
 	for index, listed := range snapshot.Positions {
 		switch {
-		case listed.Position != index:
-			return fmt.Sprintf("the snapshot's entry %d names position %d", index, listed.Position)
 		case index == 0 && listed.Name != snapshot.ListenerDurable:
 			return fmt.Sprintf("position 0 is %q, want the listener's durable %q", listed.Name, snapshot.ListenerDurable)
 		case index > 0 && index <= len(live) && live[listed.Name] == "":
@@ -350,17 +386,17 @@ func runListRules(args []string) error {
 		return fmt.Errorf("the snapshot names the durable %q, not %q of machine %q", snapshot.ListenerDurable, durable, *machine)
 	}
 	page := natsserver.JSApiListLimit
-	rules := listRules{Case: *caseName, Total: snapshot.Total}
+	rules := listRules{Case: *caseName}
 	required := 0
 	switch *caseName {
-	case "missing-only":
+	case caseMissingOnly:
 		required = 2*page + 1
-	case "boundary", "refusal":
+	case caseBoundary, caseRefusal:
 	default:
 		return fmt.Errorf("-case %q: want missing-only, boundary or refusal", *caseName)
 	}
 	reason := preflight(snapshot, required)
-	if reason == "" && *caseName == "boundary" && snapshot.Total <= page {
+	if reason == "" && *caseName == caseBoundary && snapshot.Total <= page {
 		reason = fmt.Sprintf("the stream holds %d consumers, none at position %d to be the target", snapshot.Total, page)
 	}
 	if reason != "" {
@@ -375,14 +411,14 @@ func runListRules(args []string) error {
 		return picked
 	}
 	switch *caseName {
-	case "missing-only":
+	case caseMissingOnly:
 		rules.Missing = names(page, 2*page)
 		rules.Target = snapshot.Positions[2*page].Name
-	case "boundary":
+	case caseBoundary:
 		rules.Standin = names(standinPosition, standinPosition+1)
 		rules.Missing = names(page+1, snapshot.Total)
 		rules.Target = snapshot.Positions[page].Name
-	case "refusal":
+	case caseRefusal:
 		rules.RefuseOffsets = []int{0}
 	}
 	for offset := 0; offset < snapshot.Total; offset += page {

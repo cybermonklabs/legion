@@ -192,10 +192,12 @@ for a cluster with no meta leader. Every rewritten entry of the proxy's log says
 
 Before the cases, a first listener registers 255 `live` sessions through its route
 (`refillrig register`), which creates their consumers, and `refillrig stale` creates the consumers
-of 257 `stale` sessions straight on NATS, as the listener creates one, each at a start of its own,
-with no session record, so the sweep reads them gone. In the server's list order (by name) the
-listener's durable is at position 0, the live consumers at 1 to 255 and the stale ones at 256 to
-512. Each case snapshots the stream straight from NATS (`refillrig snapshot`: every consumer with
+of 257 `stale` sessions straight on NATS, as the listener creates one, with no session record, so
+the sweep reads them gone. `refillrig stale` first publishes 264 messages on the stream, and each
+stale consumer starts at a sequence of its own inside them, so each has a floor no other stale
+consumer has. In the server's list order (by name) the listener's
+durable is at position 0, the live consumers at 1 to 255 and the stale ones at 256 to 512. Each
+case snapshots the stream straight from NATS (`refillrig snapshot`: every consumer with
 the floor a delete records, and each session's resume record), checks that layout
 (`refillrig listrules`, `INVALID` where it differs), starts the listener with
 `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL=30s`, stops it once its sweep's first line is logged,

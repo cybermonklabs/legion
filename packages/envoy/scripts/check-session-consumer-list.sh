@@ -132,12 +132,13 @@ proxy_url=""
 # The listener runs under the machine id refillrig's records name (records.go machineID), so its
 # durable is listener-e2e-refill, first in the server's list order. The live set fills the rest of
 # the list's first page (nats-server v2.15.1 answers 256 positions a page, JSApiListLimit); the
-# stale set the second and one position of a third. The stream holds pad_count messages before the
-# stale consumers are created, so each starts inside it, at a floor of its own.
+# stale set the second and one position of a third. The stream holds pad_count messages, more than
+# the stale set has, before the stale consumers are created, so each stale consumer starts inside it
+# at a sequence of its own (refillrig stale) and has a floor no other stale consumer has.
 readonly machine=e2e-refill
 readonly live_count=255
 readonly stale_count=257
-readonly pad_count=8
+readonly pad_count=$((stale_count + 7))
 readonly sets="live=${live_count},stale=${stale_count}"
 # The sweep's period for every listener run, so its first pass comes within 30 s of its start
 # (the pass falls at a phase of the period the host name decides, cmd/listener sweepPhase).
@@ -166,6 +167,7 @@ listener_pid=""
 run_dir=""
 listener_log=""
 listener_start_offset=0
+proxy_log_offset=0
 listener_started=0
 verdicts=()
 
@@ -350,11 +352,16 @@ stop_listener() {
 }
 
 # wait_probe waits for the proxy's log to hold the grant probe's request of the refusal case, up to
-# probe_wait_seconds from the listener's start.
+# probe_wait_seconds from the listener's start. It reads only the log past the size it had when the
+# case's rules were moved into place (proxy_log_offset), and takes a line naming both the case and
+# the probe's offset, in any field order. The last grep reads the rest through a process
+# substitution, so its status alone is the answer: a match it stops reading at is never turned into
+# a miss by the commands feeding it ending on a closed pipe.
 wait_probe() {
   local deadline=$((listener_started + probe_wait_seconds))
   while ((SECONDS < deadline)); do
-    if grep -qF "\"offset\":${probe_offset},\"case\":\"refusal\"" "$proxy_log" 2>/dev/null; then
+    if grep -qF "\"offset\":${probe_offset}" \
+      < <(tail -c "+$((proxy_log_offset + 1))" "$proxy_log" 2>/dev/null | grep -F '"case":"refusal"'); then
       return 0
     fi
     kill -0 "$listener_pid" 2>/dev/null || return 1
@@ -420,8 +427,9 @@ run_setup() {
 # run_case runs one case: the before snapshot and its rules (a layout that differs ends the case
 # INVALID), a listener on those rules until its sweep's first line (and, for refusal, the grant
 # probe), the after snapshot and the judgement. A new rules file is moved over the one the proxy
-# reads, so no request reads half of it. A registration would create a consumer, and so tell the
-# listener the grant holds and spare it the probe, so none is made.
+# reads, so no request reads half of it, and the proxy log's size just before that move is where
+# the case's own entries begin (proxy_log_offset). A registration would create a consumer, and so
+# tell the listener the grant holds and spare it the probe, so none is made.
 run_case() {
   local name=$1 rules_out rc=0
   run_dir="${work_dir}/${name}"
@@ -442,6 +450,7 @@ run_case() {
   fi
   say "${name}: ${rules_out}"
   cp "${run_dir}/rules.json" "${rules_file}.next"
+  proxy_log_offset="$(stat -c %s "$proxy_log")"
   mv -f "${rules_file}.next" "$rules_file"
   start_listener
   if await_line -match 'envoy-listener ready' -timeout 180s; then
@@ -485,7 +494,6 @@ status=0
 for result in "${verdicts[@]}"; do
   case "$result" in
     FAIL) status=1 ;;
-    INVALID) ((status == 1)) || status=4 ;;
     PASS) ;;
     *) ((status == 1)) || status=4 ;;
   esac

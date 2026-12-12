@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -39,16 +40,18 @@ const injectedLabel = "controlled protocol input, not a real cluster outage"
 // cluster has no meta leader. Otherwise each answered record named in Missing is taken out of the
 // page and its name added to the page's missing names, and each named in Standin is replaced by
 // the record nats-server writes for a consumer all of whose peers are offline, its name added to
-// the missing names too. Target, ExpectedOffsets and Total are what listjudge holds the case to;
-// the proxy reads none of them.
+// the missing names too. Target and ExpectedOffsets are what listjudge holds the case to; the
+// proxy reads neither.
 type listRules struct {
 	Case            string   `json:"case"`
 	Missing         []string `json:"missing,omitempty"`
 	Standin         []string `json:"standin,omitempty"`
 	RefuseOffsets   []int    `json:"refuse_offsets,omitempty"`
-	Total           int      `json:"total,omitempty"`
 	Target          string   `json:"target,omitempty"`
 	ExpectedOffsets []int    `json:"expected_offsets,omitempty"`
+	// missing and standin are Missing and Standin as sets, filled where the proxy reads the rules
+	// (readRules), so each record's name is looked up in them rather than searched for.
+	missing, standin map[string]bool
 }
 
 // listEntry is one line of the proxy's log: one list request, the rules' case in force when it was
@@ -71,6 +74,14 @@ type listEntry struct {
 	Unanswered bool   `json:"unanswered,omitempty"`
 	Note       string `json:"note,omitempty"`
 }
+
+// What the proxy did to a list request's answer, as its log names it (listEntry's rewritten).
+const (
+	rewroteNone    = "none"
+	rewroteMissing = "missing"
+	rewroteStandin = "standin"
+	rewroteRefused = "refused"
+)
 
 // listPage mirrors nats-server v2.15.1's JSApiConsumerListResponse (server/jetstream_api.go:905-911,
 // its embedded ApiResponse and ApiPaged flattened in their order), with each record kept as the
@@ -244,12 +255,7 @@ func jsonKeys(data []byte) ([]string, error) {
 	if err := json.Unmarshal(data, &object); err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(object))
-	for key := range object {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys, nil
+	return slices.Sorted(maps.Keys(object)), nil
 }
 
 // join relays one client connection to a connection of its own to the server.
@@ -312,7 +318,10 @@ func (p *listProxy) toServer(link *proxyLink, server, client net.Conn) {
 			}
 			p.remember(link, fields[2], body)
 		}
-		if _, err := server.Write(append([]byte(line), payload...)); err != nil {
+		if _, err := io.WriteString(server, line); err != nil {
+			return
+		}
+		if _, err := server.Write(payload); err != nil {
 			return
 		}
 	}
@@ -333,7 +342,7 @@ func (p *listProxy) remember(link *proxyLink, reply string, body []byte) {
 	request.offset = asked.Offset
 	rules, err := p.readRules()
 	if err != nil {
-		request.note = strings.TrimPrefix(request.note+"; ", "; ") + "the rules could not be read: " + err.Error()
+		request.note = joinNote(request.note, "the rules could not be read: "+err.Error())
 	}
 	request.rules = rules
 	link.mu.Lock()
@@ -350,7 +359,25 @@ func (p *listProxy) readRules() (listRules, error) {
 	if err := json.Unmarshal(data, &rules); err != nil {
 		return listRules{}, err
 	}
+	rules.missing, rules.standin = nameSet(rules.Missing), nameSet(rules.Standin)
 	return rules, nil
+}
+
+// nameSet is names as a set.
+func nameSet(names []string) map[string]bool {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		set[name] = true
+	}
+	return set
+}
+
+// joinNote is note with more added, after a "; " when note already says something.
+func joinNote(note, more string) string {
+	if note == "" {
+		return more
+	}
+	return note + "; " + more
 }
 
 // toClient relays what the server sends to the client, a protocol message at a time. A message the
@@ -393,7 +420,6 @@ func (p *listProxy) toClient(link *proxyLink, client, server net.Conn) {
 		request, asked := link.pending[fields[1]]
 		delete(link.pending, fields[1])
 		link.mu.Unlock()
-		out := append([]byte(line), payload...)
 		if asked {
 			header := 0
 			if isHMsg {
@@ -402,18 +428,24 @@ func (p *listProxy) toClient(link *proxyLink, client, server net.Conn) {
 					return
 				}
 			}
-			delivered, changed := p.answer(link, fields[1], request, payload[header:size])
-			if changed {
+			if delivered, changed := p.answer(link, fields[1], request, payload[header:size]); changed {
 				fields[len(fields)-1] = strconv.Itoa(header + len(delivered))
-				out = make([]byte, 0, len(line)+header+len(delivered)+8)
+				out := make([]byte, 0, len(line)+header+len(delivered)+8)
 				out = append(out, strings.Join(fields, " ")...)
 				out = append(out, "\r\n"...)
 				out = append(out, payload[:header]...)
 				out = append(out, delivered...)
 				out = append(out, "\r\n"...)
+				if _, err := client.Write(out); err != nil {
+					return
+				}
+				continue
 			}
 		}
-		if _, err := client.Write(out); err != nil {
+		if _, err := io.WriteString(client, line); err != nil {
+			return
+		}
+		if _, err := client.Write(payload); err != nil {
 			return
 		}
 	}
@@ -428,16 +460,16 @@ func (p *listProxy) answer(link *proxyLink, reply string, request pendingList, s
 		Reply:     reply,
 		Offset:    request.offset,
 		Case:      request.rules.Case,
-		Rewritten: "none",
+		Rewritten: rewroteNone,
 		Server:    string(server),
 		Note:      request.note,
 	}
 	delivered, rewritten, total, err := p.rewrite(request, server)
 	entry.Total = total
 	if err != nil {
-		entry.Note = strings.TrimPrefix(entry.Note+"; ", "; ") + err.Error()
+		entry.Note = joinNote(entry.Note, err.Error())
 	}
-	if rewritten != "" {
+	if rewritten != rewroteNone {
 		entry.Rewritten = rewritten
 		entry.Label = injectedLabel
 	} else {
@@ -445,22 +477,22 @@ func (p *listProxy) answer(link *proxyLink, reply string, request pendingList, s
 	}
 	entry.Delivered = string(delivered)
 	p.write(entry)
-	return delivered, rewritten != ""
+	return delivered, rewritten != rewroteNone
 }
 
 // rewrite applies request's rules to the server's answer: it returns the answer to deliver, what
-// was done to it ("" for nothing) and the server answer's total. A page asked at a refused offset
-// is the error page nats-server v2.15.1 answers while its cluster has no meta leader
-// (jsConsumerListRequest's isLeaderless branch, server/jetstream_api.go:5459-5463). A page the
-// rules name no record of is left as the server wrote it.
+// was done to it (rewroteNone for nothing) and the server answer's total. A page asked at a
+// refused offset is the error page nats-server v2.15.1 answers while its cluster has no meta
+// leader (jsConsumerListRequest's isLeaderless branch, server/jetstream_api.go:5459-5463). A page
+// the rules name no record of is left as the server wrote it.
 func (p *listProxy) rewrite(request pendingList, server []byte) ([]byte, string, int, error) {
 	var page listPage
 	if err := json.Unmarshal(server, &page); err != nil {
-		return nil, "", 0, fmt.Errorf("the server's answer could not be read: %w", err)
+		return nil, rewroteNone, 0, fmt.Errorf("the server's answer could not be read: %w", err)
 	}
 	if request.note != "" {
 		// A request whose body or rules could not be read is answered as the server answered it.
-		return nil, "", page.Total, nil
+		return nil, rewroteNone, page.Total, nil
 	}
 	if slices.Contains(request.rules.RefuseOffsets, request.offset) {
 		refused, err := json.Marshal(natsserver.JSApiConsumerListResponse{
@@ -468,12 +500,12 @@ func (p *listProxy) rewrite(request pendingList, server []byte) ([]byte, string,
 			Consumers:   []*natsserver.ConsumerInfo{},
 		})
 		if err != nil {
-			return nil, "", page.Total, err
+			return nil, rewroteNone, page.Total, err
 		}
-		return refused, "refused", page.Total, nil
+		return refused, rewroteRefused, page.Total, nil
 	}
 	if len(request.rules.Missing) == 0 && len(request.rules.Standin) == 0 {
-		return nil, "", page.Total, nil
+		return nil, rewroteNone, page.Total, nil
 	}
 	// The clustered server sorts a page's records by name (server/jetstream_cluster.go:12139-12142),
 	// so a stand-in, whose name is empty, comes first; the records keep that order here.
@@ -488,20 +520,20 @@ func (p *listProxy) rewrite(request pendingList, server []byte) ([]byte, string,
 			Name string `json:"name"`
 		}
 		if err := json.Unmarshal(raw, &named); err != nil {
-			return nil, "", page.Total, fmt.Errorf("a record of the server's answer could not be read: %w", err)
+			return nil, rewroteNone, page.Total, fmt.Errorf("a record of the server's answer could not be read: %w", err)
 		}
 		switch {
-		case named.Name != "" && slices.Contains(request.rules.Missing, named.Name):
+		case named.Name != "" && request.rules.missing[named.Name]:
 			page.Missing = append(page.Missing, named.Name)
 			removed++
-		case named.Name != "" && slices.Contains(request.rules.Standin, named.Name):
+		case named.Name != "" && request.rules.standin[named.Name]:
 			var answered natsserver.ConsumerInfo
 			if err := json.Unmarshal(raw, &answered); err != nil {
-				return nil, "", page.Total, fmt.Errorf("the record of %s could not be read: %w", named.Name, err)
+				return nil, rewroteNone, page.Total, fmt.Errorf("the record of %s could not be read: %w", named.Name, err)
 			}
 			standin, err := json.Marshal(standinRecord(&answered, p.standinCluster))
 			if err != nil {
-				return nil, "", page.Total, err
+				return nil, rewroteNone, page.Total, err
 			}
 			kept = append(kept, record{raw: standin})
 			page.Missing = append(page.Missing, named.Name)
@@ -511,7 +543,7 @@ func (p *listProxy) rewrite(request pendingList, server []byte) ([]byte, string,
 		}
 	}
 	if removed == 0 && standins == 0 {
-		return nil, "", page.Total, nil
+		return nil, rewroteNone, page.Total, nil
 	}
 	slices.SortStableFunc(kept, func(a, b record) int { return strings.Compare(a.name, b.name) })
 	page.Consumers = make([]json.RawMessage, 0, len(kept))
@@ -520,12 +552,12 @@ func (p *listProxy) rewrite(request pendingList, server []byte) ([]byte, string,
 	}
 	rewritten, err := json.Marshal(page)
 	if err != nil {
-		return nil, "", page.Total, err
+		return nil, rewroteNone, page.Total, err
 	}
 	if standins > 0 {
-		return rewritten, "standin", page.Total, nil
+		return rewritten, rewroteStandin, page.Total, nil
 	}
-	return rewritten, "missing", page.Total, nil
+	return rewritten, rewroteMissing, page.Total, nil
 }
 
 // unanswered logs each list request of link whose answer never came, once its connection closed.
@@ -541,7 +573,7 @@ func (p *listProxy) unanswered(link *proxyLink) {
 			Reply:      reply,
 			Offset:     request.offset,
 			Case:       request.rules.Case,
-			Rewritten:  "none",
+			Rewritten:  rewroteNone,
 			Unanswered: true,
 			Note:       request.note,
 		})

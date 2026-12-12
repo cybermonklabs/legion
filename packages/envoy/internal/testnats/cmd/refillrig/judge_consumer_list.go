@@ -1,13 +1,12 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -45,53 +44,37 @@ func (l sweepLine) String() string {
 // readSweepLines reads the sweep's lines of the listener's log from offset on, each parsed as every
 // log line is (parseLogLine) with the sweep's own attributes beside it.
 func readSweepLines(path string, offset int64) ([]sweepLine, error) {
-	file, err := os.Open(path)
+	var lines []sweepLine
+	err := eachLogLine(path, offset, func(line logLine, record []byte) {
+		if line.msg != sweepPassText && line.msg != sweepRefusedText {
+			return
+		}
+		var attrs struct {
+			Error   string `json:"error"`
+			Listed  int    `json:"listed"`
+			Gone    int    `json:"gone"`
+			Deleted int    `json:"deleted"`
+			Left    int    `json:"left"`
+		}
+		_ = json.Unmarshal(record, &attrs)
+		lines = append(lines, sweepLine{logLine: line, err: attrs.Error, listed: attrs.Listed, gone: attrs.Gone, deleted: attrs.Deleted, left: attrs.Left})
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
-	if _, err := file.Seek(offset, io.SeekStart); err != nil {
-		return nil, err
-	}
-	var lines []sweepLine
-	reader := bufio.NewReaderSize(file, 1<<20)
-	position := offset
-	for {
-		raw, err := reader.ReadBytes('\n')
-		if len(raw) > 0 && raw[len(raw)-1] == '\n' {
-			position += int64(len(raw))
-			record := bytes.TrimSpace(raw)
-			if line, ok := parseLogLine(record); ok && (line.msg == sweepPassText || line.msg == sweepRefusedText) {
-				line.offset = position
-				var attrs struct {
-					Error   string `json:"error"`
-					Listed  int    `json:"listed"`
-					Gone    int    `json:"gone"`
-					Deleted int    `json:"deleted"`
-					Left    int    `json:"left"`
-				}
-				_ = json.Unmarshal(record, &attrs)
-				lines = append(lines, sweepLine{logLine: line, err: attrs.Error, listed: attrs.Listed, gone: attrs.Gone, deleted: attrs.Deleted, left: attrs.Left})
-			}
-		}
-		if err == io.EOF {
-			return lines, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
+	return lines, nil
 }
 
-// readProxyLog reads every entry of the list proxy's log (listEntry).
-func readProxyLog(path string) ([]listEntry, error) {
+// readProxyLog reads the entries of the list proxy's log (listEntry) whose rules' case is
+// caseName.
+func readProxyLog(path, caseName string) ([]listEntry, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
 	var entries []listEntry
-	decoder := json.NewDecoder(bufio.NewReaderSize(file, 1<<20))
+	decoder := json.NewDecoder(file)
 	for {
 		var entry listEntry
 		err := decoder.Decode(&entry)
@@ -101,7 +84,9 @@ func readProxyLog(path string) ([]listEntry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		entries = append(entries, entry)
+		if entry.Case == caseName {
+			entries = append(entries, entry)
+		}
 	}
 }
 
@@ -141,15 +126,9 @@ func runListJudge(args []string) error {
 	if err != nil {
 		return err
 	}
-	entries, err := readProxyLog(*proxyLog)
+	entries, err := readProxyLog(*proxyLog, *caseName)
 	if err != nil {
 		return err
-	}
-	var ofCase []listEntry
-	for _, entry := range entries {
-		if entry.Case == *caseName {
-			ofCase = append(ofCase, entry)
-		}
 	}
 	lines, err := readSweepLines(*listenerLog, *offset)
 	if err != nil {
@@ -157,10 +136,10 @@ func runListJudge(args []string) error {
 	}
 	var v verdict
 	switch *caseName {
-	case "missing-only", "boundary":
-		judgePagedSweep(&v, rules, before, after, ofCase, lines, *offset)
-	case "refusal":
-		judgeRefusedSweep(&v, before, after, ofCase, lines, *offset)
+	case caseMissingOnly, caseBoundary:
+		judgePagedSweep(&v, rules, before, after, entries, lines, *offset)
+	case caseRefusal:
+		judgeRefusedSweep(&v, before, after, entries, lines, *offset)
 	default:
 		return fmt.Errorf("-case %q: want missing-only, boundary or refusal", *caseName)
 	}
@@ -201,7 +180,7 @@ func judgePagedSweep(v *verdict, rules listRules, before, after consumerSnapshot
 	} else {
 		v.notes = append(v.notes, fmt.Sprintf("%d complete reads asked %s", reads, seen))
 	}
-	if rewritten["missing"]+rewritten["standin"] == 0 {
+	if rewritten[rewroteMissing]+rewritten[rewroteStandin] == 0 {
 		v.invalid = fmt.Sprintf("the proxy rewrote no page of case %s (pages %s): its rules were not in force", rules.Case, rewrittenCounts(rewritten))
 	}
 
@@ -218,6 +197,7 @@ func judgePagedSweep(v *verdict, rules listRules, before, after consumerSnapshot
 	}
 
 	sessions := before.setConsumers()
+	standing, resumed := after.positionsByName(), after.resumeBySession()
 	// (c) The target.
 	target, held := before.position(rules.Target)
 	targetSession := sessions[rules.Target]
@@ -225,10 +205,10 @@ func judgePagedSweep(v *verdict, rules listRules, before, after consumerSnapshot
 		v.invalid = fmt.Sprintf("the target %q is no session consumer the before snapshot lists", rules.Target)
 		return
 	}
-	if _, stands := after.position(rules.Target); stands {
+	if _, stands := standing[rules.Target]; stands {
 		v.fail("the target %s (position %d) still stands after the sweep", rules.Target, target.Position)
 	}
-	switch record, recorded := after.resume(targetSession); {
+	switch record, recorded := resumed[targetSession]; {
 	case !recorded:
 		v.fail("the target's session %s has no resume record", targetSession)
 	case record.Floor != target.AckFloor || record.StreamID != after.StreamID:
@@ -244,10 +224,10 @@ func judgePagedSweep(v *verdict, rules listRules, before, after consumerSnapshot
 	untouched = append(untouched, rules.Standin...)
 	var gone, recorded []string
 	for _, name := range untouched {
-		if _, stands := after.position(name); !stands {
+		if _, stands := standing[name]; !stands {
 			gone = append(gone, name)
 		}
-		if _, has := after.resume(sessions[name]); has {
+		if _, has := resumed[sessions[name]]; has {
 			recorded = append(recorded, name)
 		}
 	}
@@ -268,7 +248,7 @@ func judgePagedSweep(v *verdict, rules listRules, before, after consumerSnapshot
 		if listed.Name == rules.Target {
 			continue
 		}
-		if _, stands := after.position(listed.Name); stands {
+		if _, stands := standing[listed.Name]; stands {
 			continue
 		}
 		switch {
@@ -322,14 +302,15 @@ func judgeRefusedSweep(v *verdict, before, after consumerSnapshot, entries []lis
 
 	// (b) Nothing changed.
 	beforeNames, afterNames := positionNames(before), positionNames(after)
-	if !slices.Equal(beforeNames, afterNames) {
+	sameNames, sameResume := slices.Equal(beforeNames, afterNames), slices.Equal(before.Resume, after.Resume)
+	if !sameNames {
 		v.fail("the consumers changed while the list was refused: %d before, %d after (vanished %s; appeared %s)",
 			len(beforeNames), len(afterNames), firstNames(difference(beforeNames, afterNames)), firstNames(difference(afterNames, beforeNames)))
 	}
-	if !slices.Equal(before.Resume, after.Resume) {
+	if !sameResume {
 		v.fail("the resume records changed while the list was refused: %d before, %d after", len(before.Resume), len(after.Resume))
 	}
-	if slices.Equal(beforeNames, afterNames) && slices.Equal(before.Resume, after.Resume) {
+	if sameNames && sameResume {
 		v.notes = append(v.notes, fmt.Sprintf("the %d consumers and %d resume records are as they were", len(afterNames), len(after.Resume)))
 	}
 
@@ -337,7 +318,7 @@ func judgeRefusedSweep(v *verdict, before, after consumerSnapshot, entries []lis
 	refused, probes := 0, 0
 	var probe *listEntry
 	for index, entry := range entries {
-		if entry.Rewritten == "refused" {
+		if entry.Rewritten == rewroteRefused {
 			refused++
 		}
 		if entry.Offset != probeOffset {
@@ -345,7 +326,7 @@ func judgeRefusedSweep(v *verdict, before, after consumerSnapshot, entries []lis
 		}
 		probes++
 		var page listPage
-		if entry.Rewritten == "none" && !entry.Unanswered && entry.Server != "" && entry.Delivered == entry.Server &&
+		if entry.Rewritten == rewroteNone && !entry.Unanswered && entry.Server != "" && entry.Delivered == entry.Server &&
 			json.Unmarshal([]byte(entry.Server), &page) == nil && page.Error == nil && probe == nil {
 			probe = &entries[index]
 		}
@@ -381,9 +362,10 @@ func positionNames(s consumerSnapshot) []string {
 
 // difference is the names of a that b lacks.
 func difference(a, b []string) []string {
+	in := nameSet(b)
 	var out []string
 	for _, name := range a {
-		if !slices.Contains(b, name) {
+		if !in[name] {
 			out = append(out, name)
 		}
 	}
@@ -406,11 +388,7 @@ func offsetCounts(asked map[int]int) string {
 	if len(asked) == 0 {
 		return "none"
 	}
-	offsets := make([]int, 0, len(asked))
-	for offset := range asked {
-		offsets = append(offsets, offset)
-	}
-	slices.Sort(offsets)
+	offsets := slices.Sorted(maps.Keys(asked))
 	parts := make([]string, 0, len(offsets))
 	for _, offset := range offsets {
 		parts = append(parts, fmt.Sprintf("%d×%d", offset, asked[offset]))
@@ -420,7 +398,7 @@ func offsetCounts(asked map[int]int) string {
 
 func rewrittenCounts(rewritten map[string]int) string {
 	parts := make([]string, 0, len(rewritten))
-	for _, kind := range []string{"none", "missing", "standin", "refused"} {
+	for _, kind := range []string{rewroteNone, rewroteMissing, rewroteStandin, rewroteRefused} {
 		if rewritten[kind] > 0 {
 			parts = append(parts, fmt.Sprintf("%s×%d", kind, rewritten[kind]))
 		}

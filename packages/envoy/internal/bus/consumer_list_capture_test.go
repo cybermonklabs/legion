@@ -439,11 +439,19 @@ func noRecords(fields map[string]json.RawMessage) error {
 	return nil
 }
 
+// absent refuses an answer that carries field.
+func absent(fields map[string]json.RawMessage, field string) error {
+	if value, ok := fields[field]; ok {
+		return fmt.Errorf("the answer carries %s: %s", field, value)
+	}
+	return nil
+}
+
 // noneMissing refuses an answer that carries `missing` or `offline`.
 func noneMissing(fields map[string]json.RawMessage) error {
 	for _, field := range []string{"missing", "offline"} {
-		if value, ok := fields[field]; ok {
-			return fmt.Errorf("the answer carries %s: %s", field, value)
+		if err := absent(fields, field); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -518,10 +526,7 @@ func standInShape(answer []byte, name string) error {
 	if !slices.Equal(list.Missing, []string{name}) {
 		return fmt.Errorf("the answer's missing names are %q, want %q once", list.Missing, name)
 	}
-	if value, ok := fields["offline"]; ok {
-		return fmt.Errorf("the answer carries offline: %s", value)
-	}
-	return nil
+	return absent(fields, "offline")
 }
 
 // missingOnlyShape holds answer to a page from the list's start with no record and each of names
@@ -540,10 +545,7 @@ func missingOnlyShape(answer []byte, names []string) error {
 	if !slices.Equal(slices.Sorted(slices.Values(list.Missing)), slices.Sorted(slices.Values(names))) {
 		return fmt.Errorf("the answer's missing names are %q, want %q in any order", list.Missing, names)
 	}
-	if value, ok := fields["offline"]; ok {
-		return fmt.Errorf("the answer carries offline: %s", value)
-	}
-	return nil
+	return absent(fields, "offline")
 }
 
 // offlineReasonShape holds answer to a page from the list's start with no record, name offline
