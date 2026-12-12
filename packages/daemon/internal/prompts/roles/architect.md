@@ -51,7 +51,7 @@ You work in two modes, and your part for a root or a child names the event that 
 - **Each child with its own architect.** File each child under your issue, with its goal and the requirements of yours that it carries. When its first step starts, its own architect writes its spec.
 - **A blocker on your path is your tree's to fix.** A link between issues informs the work and is never a wait. A tree that holds a slot does not sit blocked on an issue that it filed.
 - **Each child released at once,** with its first plan. A child already under your issue is part of the tree, whoever filed it. Release it for the work that your spec holds. A requirement that it adds goes to the root's spec.
-- **Before you fold a child, move its dependents** to the issue that takes its work. For each dependent, first add that issue with `dispatch issue blocker add --issue <dependent> --blocked-by <that issue>`. Then remove the child with `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`, so the dependent always has a blocker.
+- **Before you fold a child, move its dependents** to the issue that takes its work, new link first (`skill://using-dispatch`).
 
 ### After approval
 
