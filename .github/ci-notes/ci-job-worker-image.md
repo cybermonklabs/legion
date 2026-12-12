@@ -32,7 +32,7 @@ build on each push of a pull request was waste.
 
 The event term in the job's `if:` keeps the build off pull requests and ordinary dispatches of ci.yaml.
 The output is not narrowed by event: check-image-trigger-paths.sh refuses that for a job whose called workflow publishes an image.
-worker-image.yaml still publishes for `release.yaml` and for a dispatch of worker-image.yaml itself, whose `publish` input defaults to true.
+worker-image.yaml still publishes for `release.yaml` and for every dispatch of worker-image.yaml itself, whose trigger declares no `publish` input.
 The checker reads the event term (`.github/scripts/check-image-trigger-paths.sh#gate_outputs`) and holds the admitted triggers to the build's inputs.
 
 The re-run term. `github.run_attempt == '1'` is the form rule 13 of check-workflow-files.sh gives a
@@ -121,7 +121,7 @@ A failed or cancelled attest-only call remains refused even with `kept=true`, as
 
 `ci.yaml`'s merge-group and daily calls leave both inputs unset and build and probe in one run.
 The CI calls set `publish: false`, so the kept step skips and they push and attest nothing.
-A `workflow_dispatch` run also leaves both inputs unset and keeps the default `publish: true`, unless the caller changes it.
+A `workflow_dispatch` run also leaves both inputs unset, and it always publishes: its trigger declares no `publish` input ([its section](#why-a-merge-group-pushes-and-attests-nothing)).
 A dispatch attests only an image it built and pushed; when it keeps an existing image it attests nothing.
 The build job runs when `attest_digest` is empty, including `release.yaml`'s build-only call.
 `.github/scripts/check-image-trigger-paths.sh` admits this call-mode term.
@@ -149,8 +149,11 @@ Every caller grants `attestations: write`, which covers that read.
 
 On ci.yaml's merge_group and daily calls, worker-image.yaml builds the run's commit and stops there.
 The Dockerfile's last step has run `legion probe-image` on the image by then.
-The build step's `push` and the Record digest step's `if:` both require `inputs.publish && github.event_name != 'merge_group'`.
+The build step's `push` and the Record digest step's `if:` both require `toJSON(inputs.publish) != 'false' && github.event_name != 'merge_group'`.
 The `attest` job requires the same terms alongside its existing build-result and `skip_attest` terms.
+Only `workflow_call` declares `publish`, a boolean that defaults to true, so the first term is false only on a call that passes `publish: false`.
+A dispatch declares no `publish` input, so `inputs.publish` has no value there: a bare `inputs.publish` would read it as false, but its JSON is not `false`, so every dispatch publishes.
+`.github/scripts/dispatch-worker-image.sh` reuses any successful dispatched run of a commit, and the kind proof then reads that commit's `sha-` tag ([its section](#why-a-kind-proof-dispatches-the-build-of-its-own-head-first)), so a dispatch that pushed nothing would stand for an image no run pushed.
 The CI caller sets `publish: false`, so the daily call pushes and attests nothing, just like the merge-group call.
 The call's `ref`, `image` and `digest` outputs are empty on both, and ci.yaml reads none of them.
 The group's commit is the one main
@@ -164,7 +167,7 @@ Only ci.yaml runs on merge_group: rule 15 of check-workflow-files.sh refuses any
 does.
 The merge-group event prevents publication even if a caller leaves `publish` true.
 The daily CI call disables publication with `publish: false`, which also prevents it from keeping an existing image instead of building and probing.
-Other callers keep the default true and push, or keep the image their commit's tag names, and attest only a digest they built and pushed: release.yaml's two calls, on a push to main or a dispatch of release.yaml, and a dispatch of worker-image.yaml itself, of main or of a branch.
+Other runs push, or keep the image their commit's tag names, and attest only a digest they built and pushed: release.yaml's two calls, which keep the default true, on a push to main or a dispatch of release.yaml, and every dispatch of worker-image.yaml itself, of main or of a branch, which no input stops from publishing.
 The workflow's `permissions:` block keeps `packages: write` and `attestations: read` for those runs: GitHub holds every caller to the whole block, and both CI calls grant it too.
 
 ## Why the build is grouped by commit and never cancelled
@@ -174,24 +177,19 @@ Job-level concurrency behaves identically for its two triggers, `workflow_call` 
 `BUILT_SHA` is `github.sha`, the commit the build uses and the `sha-` tag names.
 That is the merge group's commit for `ci.yaml`'s call and the triggering commit for `release.yaml`'s call and `workflow_dispatch`.
 
-The build job's `concurrency` is `group: worker-image-${{ github.sha }}` with
-`cancel-in-progress: false`: one group per built commit. A run of one commit shares no group with
-another commit's, so a pending run of one commit never drops another's, and no run cancels a build
-that has started. A build of the same commit that is still pending is cancelled, though, when the
-next one is queued, and `.github/scripts/dispatch-worker-image.sh` then takes instead a
-successful dispatched run of the commit, else the oldest one still queued or running.
-While each pull request called the file, its builds shared one group per pull request
-number, with cancel-in-progress on pull_request, so a newer head's build cancelled an older
-head's; no pull request calls the file now.
+The build job's `concurrency` group is one expression, with `cancel-in-progress: false`.
+A build whose call passed `publish: false` (`toJSON(inputs.publish) == 'false'`) takes `worker-image-probe-<run id>`, and every other build takes `worker-image-<sha>`.
+The publishing builds, release.yaml's build-only call and each dispatch of worker-image.yaml, therefore share one group per built commit.
+A publishing run of one commit shares no group with another commit's, so a pending run of one commit never drops another's, and no run cancels a build that has started.
+A publishing build of the same commit that is still pending is cancelled, though, when the next one is queued, and `.github/scripts/dispatch-worker-image.sh` then takes instead a successful dispatched run of the commit, else the oldest one still queued or running.
 
-Two runs of one commit do share a group. A merge group's commit is the one main gets when the
-group merges, so its build and the build of release.yaml's run on that push to main share one, and
-they never meet: ci-ok needs the merge-group build, so that build ends before ci-ok passes, the
-group merges and the push to main starts release.yaml. A re-run attempt of the group starts no
-build, since the job's `if:` holds `github.run_attempt == '1'`. A dispatch of worker-image.yaml at a
-commit another run is building waits for that build, and then keeps the image that build pushed
-without reading attestations or labels and without adding an attestation
-([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
+The merge-group and daily builds, ci.yaml's two calls, pass `publish: false` and publish nothing ([its section](#why-a-merge-group-pushes-and-attests-nothing)).
+Each takes a group of its own run, so it never holds, waits on or cancels a publishing build, and no publishing build cancels it.
+Were it in the commit's group, the daily build of main's head could hold or wait behind release.yaml's build of that commit or a dispatch's, and a third build of the commit could cancel whichever of them was pending.
+A re-run attempt keeps the run's id: a merge group's starts no build, since ci.yaml's job `if:` holds `github.run_attempt == '1'` there, and a daily run's builds again in the same group, which no other run takes.
+The key tests `toJSON(inputs.publish) == 'false'`, the test the publishing steps negate, and not `!inputs.publish`: a dispatch declares no `publish` input, so `!inputs.publish` would put every dispatch in a group of its own run, beside a release build of its commit.
+
+A dispatch of worker-image.yaml at a commit another publishing run is building waits for that build, and then keeps the image that build pushed without reading attestations or labels and without adding an attestation ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
 GitHub keeps one running and one pending run a
 group, and a newer run replaces the pending one whatever cancel-in-progress says: a manual
 `gh workflow run worker-image.yaml` at main's commit can replace release.yaml's pending build.
@@ -261,7 +259,7 @@ The version label is its builder's text, so the script prints it with bash's `%q
 
 A merge group and a call with `publish: false` skip the step, so their build runs whatever the registry holds.
 That build decides whether the group merges or proves the daily run's commit, and pushes nothing ([its section](#why-a-merge-group-pushes-and-attests-nothing)).
-The build job's concurrency group is the commit ([its section](#why-the-build-is-grouped-by-commit-and-never-cancelled)).
+A publishing build's concurrency group is the commit ([its section](#why-the-build-is-grouped-by-commit-and-never-cancelled)), and no other build runs the step.
 Two runs of one commit therefore never read the tag at once: the later run reads what the earlier one pushed.
 The concurrency group ends with the build job, not with the attestation after `publish`.
 A release pushes its image before the attest-only call after `publish`.
@@ -318,7 +316,7 @@ The pinning check reads the script as an input computed into the image build.
 
 `.github/scripts/repo-paths.sh` derives the image repository from `$GITHUB_REPOSITORY` rather than a name written in this workflow.
 Moving the repository to another owner or name therefore moves the image with it.
-The build tags that image and pushes it only when `publish` is true, the event is not `merge_group`, and the kept step found no image to keep.
+The build tags that image and pushes it only when the call did not pass `publish: false`, the event is not `merge_group`, and the kept step found no image to keep.
 The `attest` job attests only a digest the same run built and pushed, under the same publication condition.
 
 The build job derives the name because the `attest` job holds `id-token` and `attestations: write`.
@@ -436,7 +434,6 @@ A label run checks out a pull request's merge commit and the nightly main's head
 Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
 Before selecting a reusable run, `.github/scripts/workflow-run-pages.jq` checks that every page gives the same nonnegative integer `total_count`, that the distinct run IDs account for that count, and that no ID occurs twice.
 It refuses a count of 1,000 or more, GitHub's cap for a filtered workflow-run list, even when every returned row has a different ID.
-The approval-time run reader in `.github/scripts/large-pr-lanes.sh` uses the same validator.
 The worker-image script waits on one of the listed runs that completed with success, else on the oldest that is queued or in progress, and dispatches nothing.
 A run of `$SHA` that ended any other way is not reused, since the run whose `build` job the proof waits for must also end in success, and the script dispatches a new build once, as below.
 It prints which case it took, the reused run's id and URL or the dispatched run's, so the e2e log names the build the proof waited on.
@@ -479,7 +476,7 @@ The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 4
 The job's 45 minutes add the checkout's 3.
 The job runs on ubuntu-24.04-arm, as the select job does, since it builds nothing and waits on GitHub's API.
 
-The build job's concurrency group is the built commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another run is building waits for that build.
+A publishing build's concurrency group is the built commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another publishing run is building waits for that build.
 A kind proof dispatched on main is such a dispatch beside `release.yaml`'s build of main's head, and that section says how the two end.
 
 That wait can outlast the step's limit, and the run that holds the group completes only after its `attest` job, so the script does not wait for that run to complete.

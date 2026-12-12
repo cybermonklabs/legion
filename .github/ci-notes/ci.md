@@ -3308,7 +3308,7 @@ says the same): its workflow-level block, which applies to the build (packages: 
 actions: read and checks: write of its ci-ok-report step, and attestations: read for its kept
 step's read of the image's attestations), and the id-token and attestations: write of the block
 its `attest` job declares for itself. Both CI calls skip `attest`,
-whose `if:` requires `inputs.publish && github.event_name != 'merge_group'`
+whose `if:` requires `toJSON(inputs.publish) != 'false' && github.event_name != 'merge_group'`
 (.github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing), and,
 passing no `attest_digest`, leaves it empty, so the build job runs.
 
