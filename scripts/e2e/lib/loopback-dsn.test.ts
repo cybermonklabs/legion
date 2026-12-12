@@ -482,12 +482,13 @@ describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
 });
 
 // empty_public_schema on a real server: a proof that runs twice on one database (architecture-
-// kinds.sh, verification-results.sh, dispatch-claimant-delivery.sh, lib/two-builds.sh) gives the
-// server a public schema the reset emptied, and the server migrates it from nothing. A migration
-// that makes a sequence of its own (20261129073743_pull_request_window_facts.up.sql's
-// merge_window_queue_requests) fails on the second run when the reset left that sequence. The
-// case makes a database of its own on the server LEGION_TEST_PG_DSN names, and skips, naming what
-// is missing, where this run has no psql or no server, as e2e/__tests__/psql-session.test.ts does.
+// kinds.sh, typed-block-parity.sh, verification-results.sh, dispatch-claimant-delivery.sh,
+// lib/two-builds.sh) gives the server a public schema the reset emptied, and the server migrates
+// it from nothing. A migration that makes a sequence of its own
+// (20261129073743_pull_request_window_facts.up.sql's merge_window_queue_requests) fails on the
+// second run when the reset left that sequence. The case makes a database of its own on the server
+// LEGION_TEST_PG_DSN names, and skips, naming what is missing, where this run has no psql or no
+// server, as e2e/__tests__/psql-session.test.ts does.
 const pgServer = process.env.LEGION_TEST_PG_DSN ?? "";
 const pgMissing = [
   ...(hostTool("psql") === null ? ["psql on this host's PATH"] : []),

@@ -55,7 +55,7 @@
 # architecture-kinds.sh. Dispatch opens its pool with pgxpool.ParseConfig (PoolConfig,
 # packages/envoy/internal/dispatch/store/store.go).
 # These calls require pgx to read the same host as libpq, rather than a URL parser's different
-# interpretation. All five also run Dispatch with DISPATCH_DEV_SIGNIN=1. Its boot reads the host
+# interpretation. All six also run Dispatch with DISPATCH_DEV_SIGNIN=1. Its boot reads the host
 # again with pgx and refuses one that is not loopback
 # (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go).
 #
