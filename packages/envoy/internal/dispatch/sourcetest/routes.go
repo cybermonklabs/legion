@@ -48,6 +48,7 @@ func RequestFunctions(sources []Source) map[string]bool {
 	}
 	targets := func(from *function, expression ast.Expr) []*function {
 		var name, dir string
+		method := false
 		switch expression := expression.(type) {
 		case *ast.Ident:
 			if expression.Obj != nil && expression.Obj.Kind != ast.Fun {
@@ -57,9 +58,11 @@ func RequestFunctions(sources []Source) map[string]bool {
 			dir = from.dir
 		case *ast.SelectorExpr:
 			name = expression.Sel.Name
+			method = true
 			if qualifier, ok := expression.X.(*ast.Ident); ok {
 				if imported := from.imports[qualifier.Name]; imported != "" {
 					dir = strings.TrimPrefix(imported, "github.com/sjawhar/envoy/")
+					method = false
 				}
 			}
 		default:
@@ -67,6 +70,11 @@ func RequestFunctions(sources []Source) map[string]bool {
 		}
 		var out []*function
 		for _, candidate := range byName[name] {
+			// A receiver selection cannot name a package-level function, even when a field
+			// happens to share its name.
+			if (candidate.decl.Recv != nil) != method {
+				continue
+			}
 			if dir == "" || candidate.dir == dir || strings.HasSuffix(candidate.dir, "/"+dir) {
 				out = append(out, candidate)
 			}

@@ -306,11 +306,11 @@ var ruleProjectFillTables = map[string]ruleProjectFillTable{
 		copies: []ruleProjectCopy{
 			{"rule_project", "case when l.kind = 'result' then public.dispatch_rule_project_of_check_result(public.dispatch_uuid_of(l.id)) when l.kind in ('ask_block','comment_block','message_block') then public.dispatch_rule_project_of_node(l.kind,l.id) end"},
 			{"check_rule_project", "public.dispatch_rule_project_of_node_check(l.kind, l.id)"},
-			{"source_rule_project", "case when l.kind = 'message' and l.project_key is null and l.parties is not null then public.dispatch_rule_project_of_message_source(public.dispatch_uuid_of(l.id)) when l.kind = 'message_block' then public.dispatch_rule_project_of_node_source(l.kind,l.id) end"},
+			{"source_rule_project", "public.dispatch_rule_project_of_node_source(l.kind,l.id)"},
 		},
 		sources: []ruleProjectSource{
 			keyedBy("check_results", "id", "case when l.kind = 'result' then public.dispatch_uuid_of(l.id) end"),
-			keyedBy("messages", "id", "case when l.kind = 'message' and l.project_key is null and l.parties is not null then public.dispatch_uuid_of(l.id) when l.kind = 'message_block' then public.dispatch_uuid_of(split_part(split_part(l.id, '#', 1), '/', 2)) end"),
+			keyedBy("messages", "id", "case when l.kind = 'message' then public.dispatch_uuid_of(l.id) when l.kind = 'message_block' then public.dispatch_uuid_of(split_part(split_part(l.id, '#', 1), '/', 2)) end"),
 			{table: "graph_nodes", keys: []string{"kind", "id"}, rows: [][]string{{
 				"case when l.kind in ('ask_block','comment_block','message_block') then split_part(split_part(l.id, '#', 1), '/', 1) end",
 				"case when l.kind in ('ask_block','comment_block','message_block') then split_part(split_part(l.id, '#', 1), '/', 2) end",
@@ -503,7 +503,7 @@ type ruleProjectPlan struct {
 func ruleProjectFillPlanOf(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }) (*ruleProjectPlan, error) {
-	recorded, err := ruleProjectRead(ctx, q, `select table_name from public.rule_project_fill order by table_name`,
+	recorded, err := ruleProjectRead(ctx, q, `select table_name from public.rule_project_fill order by table_name collate "C"`,
 		func(rows pgx.Rows) (string, error) {
 			var name string
 			err := rows.Scan(&name)
