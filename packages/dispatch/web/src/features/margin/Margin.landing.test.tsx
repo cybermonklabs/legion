@@ -467,12 +467,17 @@ for (const site of ["Details", "phone review sheet"] as const) {
         const sheet = screen.getByTestId("margin-sheet");
         if (phone) expect(sheet).toHaveAttribute("data-expanded", "true");
         expect(screen.queryByTestId(`margin-comment-${item.id}`)).toBeNull();
-        const outside = screen.getByRole("button", { name: "Outside the margin" });
         if (acted) {
           if (phone) {
             await user.click(screen.getByRole("button", { name: /^Close review panel/ }));
             expect(sheet).toHaveAttribute("data-expanded", "false");
           }
+        }
+        const outside = acted
+          ? screen.getByRole("button", { name: "Outside the margin" })
+          : undefined;
+        if (acted) {
+          if (outside === undefined) throw new Error("the reader's outside control is missing");
           await user.click(outside);
           expect(document.activeElement).toBe(outside);
         }
@@ -484,6 +489,7 @@ for (const site of ["Details", "phone review sheet"] as const) {
         );
         await marginSettled();
         if (acted) {
+          if (outside === undefined) throw new Error("the reader's outside control is missing");
           expect(document.activeElement, "the late card took the reader's focus").toBe(outside);
         }
         const opened = phone
@@ -838,10 +844,10 @@ function ListOfKeys(): ReactNode {
   return <ShortcutHelp onClose={() => setSnapshot(null)} snapshot={snapshot} />;
 }
 
-// R14: Escape closes the innermost layer. With the list of keys open over Details, Escape closes
-// the list alone, wherever the focus is: on the list itself in the frame before its filter takes
-// it, or on the page after a press on the list's own text.
-test("with the list of keys over Details, Escape closes the list alone, the focus outside it", async () => {
+// R14: Help contains an opening activation key even while animation frames are held. Its
+// heading click keeps focus inside Help, and Escape closes Help alone before and after that
+// click, without closing Details underneath it.
+test("with the list of keys over Details, Escape closes the list alone before and after a heading click", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
@@ -864,25 +870,54 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
     act(() => close.focus());
     const list = () => screen.queryByRole("dialog", { name: "Keyboard shortcuts" });
 
-    // The list holds the focus itself until its filter takes it a frame after it opens; with that
-    // frame held, the Escape lands on the list, not on Details' Close.
+    // A native activation key must reach Help, not Details' Close behind it. Hold the opening
+    // frame so a later default focus placement cannot conceal an unsafe opening.
     const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    const activationTargets: (EventTarget | null)[] = [];
+    let closeActivations = 0;
+    const observeActivationKey = (event: KeyboardEvent) => {
+      if (event.key === "Enter") activationTargets.push(event.target);
+    };
+    const observeCloseActivation = () => {
+      closeActivations += 1;
+    };
+    document.addEventListener("keydown", observeActivationKey, true);
+    close.addEventListener("click", observeCloseActivation, true);
     try {
       await user.keyboard("?");
       expect(list(), "? drew no list of keys").not.toBeNull();
-      expect(document.activeElement, "the list left the focus behind it as it opened").toBe(list());
+      const help = list();
+      if (help === null) throw new Error("? drew no list of keys");
+      const openingFocus = document.activeElement;
+      await user.keyboard("{Enter}");
+      expect(help.contains(openingFocus), "the list left the focus behind it as it opened").toBe(
+        true
+      );
+      expect(activationTargets, "the opening activation key was not observed").toHaveLength(1);
+      const activationTarget = activationTargets[0];
+      expect(
+        activationTarget instanceof Node && help.contains(activationTarget),
+        "the opening activation key reached a control outside Help"
+      ).toBe(true);
+      expect(closeActivations, "the opening activation key activated Details' Close").toBe(0);
       await user.keyboard("{Escape}");
     } finally {
+      document.removeEventListener("keydown", observeActivationKey, true);
+      close.removeEventListener("click", observeCloseActivation, true);
       frames.mockRestore();
     }
-    expect(list(), "Escape before the list took the focus left the list open").toBeNull();
+    expect(list(), "Escape after the opening activation key left the list open").toBeNull();
     expect(details.hasAttribute("hidden"), "that Escape closed Details under the list").toBe(false);
 
     await user.keyboard("?");
     await user.click(screen.getByRole("heading", { name: "Keyboard shortcuts" }));
-    expect(document.activeElement, "a press on the list's text kept the focus").toBe(document.body);
+    const helpAfterHeading = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(
+      helpAfterHeading.contains(document.activeElement),
+      "a press on the list's text left the focus outside Help"
+    ).toBe(true);
     await user.keyboard("{Escape}");
-    expect(list(), "Escape with the focus on the page left the list open").toBeNull();
+    expect(list(), "Escape after the heading click left the list open").toBeNull();
     expect(details.hasAttribute("hidden"), "that Escape closed Details under the list").toBe(false);
   } finally {
     await unmountMargin(view);
@@ -1877,6 +1912,11 @@ for (const close of ["Close", "backdrop", "drag", "Escape"] as const) {
         screen.queryByRole("dialog", { name: "Review panel" }),
         `${close} left the review dialog open`
       ).toBeNull();
+      if (close === "drag") {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
       expect(document.activeElement, `the reader's ${close} lost the review return`).toBe(
         fixture.opener
       );
@@ -1946,6 +1986,9 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
         screen.queryByRole("dialog", { name: site }),
         "the breakpoint left modal behavior active"
       ).toBeNull();
+      await act(async () => {
+        await Promise.resolve();
+      });
       expect(document.activeElement, `the viewport crossing lost ${site}'s return`).toBe(
         fixture.opener
       );

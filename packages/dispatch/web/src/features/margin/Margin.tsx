@@ -417,7 +417,7 @@ function DetailsDrawer({
       onOpenChange={(next) => {
         if (!next) setOpenNow.current(false, "reader");
       }}
-      restoreFocusTo={() => (restorePhone() === null ? false : undefined)}
+      restoreFocusTo={restorePhone}
     >
       <OverlayModalProvider modal={phoneOpen}>
         {createPortal(
@@ -474,7 +474,17 @@ function DetailsDrawer({
             }}
             className="w-full gap-0! border-0! p-0!"
             {...{ [DETAILS_ATTRIBUTE]: "" }}
-            initialFocus={closeButton}
+            initialFocus={() => {
+              const close = closeButton.current;
+              if (
+                close?.isConnected &&
+                box.current?.hidden === false &&
+                window.matchMedia(PHONE_VIEWPORT_QUERY).matches
+              ) {
+                close.focus({ preventScroll: true });
+              }
+              return false;
+            }}
             placement="right"
             panelMarker={false}
             ref={content.popupRef}

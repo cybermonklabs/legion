@@ -6,7 +6,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { Profiler, type ReactNode, useEffect, useState } from "react";
-import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   marginClient,
@@ -48,7 +48,11 @@ import {
   anchoredAsk,
   comment,
   DESKTOP_WIDTH,
+  DocumentActionBar,
   issue,
+  MarginNavigation,
+  type MarginNavigationDriver,
+  navigateMargin,
   PHONE_WIDTH,
   SelectedItemLabel,
   specArtifact,
@@ -151,17 +155,19 @@ function MarkComposerProbe(): ReactNode {
 
   return (
     <>
-      <button onClick={() => compose(markComposerAnchor, setFirstOutcome)} type="button">
-        Compose first
-      </button>
-      <button
-        onClick={() =>
-          compose({ artifact: "artifact-1", mark_id: "m-2", quote: "second" }, setSecondOutcome)
-        }
-        type="button"
-      >
-        Compose second
-      </button>
+      <DocumentActionBar>
+        <button onClick={() => compose(markComposerAnchor, setFirstOutcome)} type="button">
+          Compose first
+        </button>
+        <button
+          onClick={() =>
+            compose({ artifact: "artifact-1", mark_id: "m-2", quote: "second" }, setSecondOutcome)
+          }
+          type="button"
+        >
+          Compose second
+        </button>
+      </DocumentActionBar>
       <output aria-label="First composer outcome">{firstOutcome}</output>
       <output aria-label="Second composer outcome">{secondOutcome}</output>
     </>
@@ -179,19 +185,6 @@ function OpenAskComposerButton(): ReactNode {
       type="button"
     >
       Open ask composer
-    </button>
-  );
-}
-
-function NavigateToSecondIssue(): ReactNode {
-  const navigate = useNavigate();
-
-  return (
-    <button
-      onClick={() => navigate(buildIssuePath({ key: "CORE-2", kind: "issue" }))}
-      type="button"
-    >
-      Open second issue
     </button>
   );
 }
@@ -473,6 +466,7 @@ test("Margin keeps an open comment composer when its issue closes, and it sends"
 
 test("Margin hides an open composer when navigating to a different artifact", async () => {
   const user = userEvent.setup();
+  const navigation: MarginNavigationDriver = {};
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -491,7 +485,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <OpenAskComposerButton />
-          <NavigateToSecondIssue />
+          <MarginNavigation driver={navigation} />
           <Margin />
         </MarginProvider>
       </QueryClientProvider>
@@ -502,7 +496,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
     await screen.findByText("No comments, asks, or suggestions on this document.");
     await user.click(screen.getByRole("button", { name: "Open ask composer" }));
     await screen.findByRole("form", { name: "Comment composer" });
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    act(() => navigateMargin(navigation, "CORE-2"));
 
     await waitFor(() =>
       expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument()
@@ -1194,27 +1188,21 @@ function RegisterBridge({ bridge }: { bridge: DocumentBridge }): ReactNode {
 /** What a remounted `ProofDocument` does (a new artifact): the old editor unregisters and a fresh
  *  one registers, while the margin and its open composer stay. It does so at once, or in two
  *  steps, with the fresh editor still binding between them. */
-function ReopenDocument({ bridge }: { bridge: DocumentBridge }): ReactNode {
+function ReopenDocument({
+  bridge,
+  driver,
+}: {
+  bridge: DocumentBridge;
+  driver: { reopen?: () => void; unbind?: () => void; bind?: () => void };
+}): null {
   const { registerDocument } = useMargin();
-  return (
-    <>
-      <button
-        onClick={() => {
-          registerDocument(undefined);
-          registerDocument(bridge);
-        }}
-        type="button"
-      >
-        Reopen the document
-      </button>
-      <button onClick={() => registerDocument(undefined)} type="button">
-        Close the document's editor
-      </button>
-      <button onClick={() => registerDocument(bridge)} type="button">
-        Bind the reopened editor
-      </button>
-    </>
-  );
+  driver.unbind = () => registerDocument(undefined);
+  driver.bind = () => registerDocument(bridge);
+  driver.reopen = () => {
+    registerDocument(undefined);
+    registerDocument(bridge);
+  };
+  return null;
 }
 
 /** The query client a margin test renders under, which a test can seed before the margin draws. */
@@ -1244,12 +1232,13 @@ function renderMarginWithBridge(
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
   ];
+  const editor: { reopen?: () => void; unbind?: () => void; bind?: () => void } = {};
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <RegisterBridge bridge={bridge} />
-          {reopened === undefined ? null : <ReopenDocument bridge={reopened} />}
+          {reopened === undefined ? null : <ReopenDocument bridge={reopened} driver={editor} />}
           <MarkComposerProbe />
           <Margin />
         </MarginProvider>
@@ -1258,6 +1247,7 @@ function renderMarginWithBridge(
   );
   return {
     ...view,
+    editor,
     unmount: () => {
       view.unmount();
       for (const read of reads) read.mockRestore();
@@ -1349,7 +1339,7 @@ test("the margin removes the composer's mark when the composer is cancelled or r
     await waitFor(() => expect(fake.removed).toEqual(["m-1-ask"]));
 
     // A fresh editor registers under the open composer.
-    await user.click(screen.getByRole("button", { name: "Reopen the document" }));
+    act(() => view.editor.reopen?.());
 
     // Cancelling removes the mark the composer holds, in the document now open.
     await user.click(
@@ -1384,14 +1374,14 @@ test("a compose closed while its document's editor is still binding takes its ma
   try {
     await user.click(screen.getByRole("button", { name: "Compose first" }));
     const composer = await screen.findByRole("form", { name: "Comment composer" });
-    await user.click(screen.getByRole("button", { name: "Close the document's editor" }));
+    act(() => view.editor.unbind?.());
     // Nothing is typed, so Close ends the compose at once.
     await user.click(within(composer).getByRole("button", { name: "Close" }));
     await waitFor(() =>
       expect(screen.getByLabelText("First composer outcome").textContent).toBe("composer closed")
     );
     const whileBinding = removed();
-    await user.click(screen.getByRole("button", { name: "Bind the reopened editor" }));
+    act(() => view.editor.bind?.());
     expect({ bound: removed(), whileBinding }).toEqual({
       bound: { first: [], reopened: ["m-1"] },
       whileBinding: { first: [], reopened: [] },
@@ -1521,6 +1511,7 @@ function SecondDocumentCompose(): ReactNode {
 // resolves rather than rejecting, which would take the mark back.
 test("a compose after leaving a document mid-send opens, and that send's landing leaves it open", async () => {
   const user = userEvent.setup();
+  const navigation: MarginNavigationDriver = {};
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -1542,7 +1533,7 @@ test("a compose after leaving a document mid-send opens, and that send's landing
         <MarginProvider>
           <MarkComposerProbe />
           <SecondDocumentCompose />
-          <NavigateToSecondIssue />
+          <MarginNavigation driver={navigation} />
           <Margin />
         </MarginProvider>
       </QueryClientProvider>
@@ -1556,7 +1547,7 @@ test("a compose after leaving a document mid-send opens, and that send's landing
     await user.paste("why?");
     await user.click(within(first).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    act(() => navigateMargin(navigation, "CORE-2"));
     await waitFor(() =>
       expect(screen.getByLabelText("First composer outcome").textContent).toBe("saved")
     );
@@ -1587,23 +1578,12 @@ test("a compose after leaving a document mid-send opens, and that send's landing
   }
 });
 
-function NavigateToFirstIssue(): ReactNode {
-  const navigate = useNavigate();
-  return (
-    <button
-      onClick={() => navigate(buildIssuePath({ key: "CORE-1", kind: "issue" }))}
-      type="button"
-    >
-      Back to the first issue
-    </button>
-  );
-}
-
 // A compose whose document the reader leaves while its send is out is held: its composer stays,
 // hidden, and so does the mark the send names. A refusal while the reader is away hands the draft
 // back to it, and coming back finds both, the open compose again.
 test("a compose left mid-send keeps its draft, its refusal and its mark for the reader's return", async () => {
   const user = userEvent.setup();
+  const navigation: MarginNavigationDriver = {};
   const fake = fakeBridge((markId, kind) => ({
     markId: `${markId}-${kind}`,
     placement: null,
@@ -1630,8 +1610,7 @@ test("a compose left mid-send keeps its draft, its refusal and its mark for the 
         <MarginProvider>
           <RegisterBridge bridge={fake.bridge} />
           <MarkComposerProbe />
-          <NavigateToSecondIssue />
-          <NavigateToFirstIssue />
+          <MarginNavigation driver={navigation} />
           <Margin />
         </MarginProvider>
       </QueryClientProvider>
@@ -1646,7 +1625,7 @@ test("a compose left mid-send keeps its draft, its refusal and its mark for the 
     await user.click(within(first).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
 
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    act(() => navigateMargin(navigation, "CORE-2"));
     await waitFor(() =>
       expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument()
     );
@@ -1656,7 +1635,7 @@ test("a compose left mid-send keeps its draft, its refusal and its mark for the 
     });
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
 
-    await user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+    act(() => navigateMargin(navigation, "CORE-1"));
     const back = await screen.findByRole("form", { name: "Comment composer" });
     expect(within(back).getByText("selected")).toBeTruthy();
     expect(within(back).getByLabelText<HTMLTextAreaElement>("Comment").value).toBe("why?");
@@ -1682,6 +1661,7 @@ test("a compose left mid-send keeps its draft, its refusal and its mark for the 
 // lands on the compose and the mark it was sent from.
 test("a newer compose on a document whose send is out waits on it, after visits to another document with a send out", async () => {
   const user = userEvent.setup();
+  const navigation: MarginNavigationDriver = {};
   const fake = fakeBridge((markId, kind) => ({
     markId: `${markId}-${kind}`,
     placement: null,
@@ -1715,19 +1695,14 @@ test("a newer compose on a document whose send is out waits on it, after visits 
           <RegisterBridge bridge={fake.bridge} />
           <MarkComposerProbe />
           <SecondDocumentCompose />
-          <NavigateToSecondIssue />
-          <NavigateToFirstIssue />
+          <MarginNavigation driver={navigation} />
           <Margin />
         </MarginProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
   const goTo = async (document: "first" | "second", quote: string) => {
-    await user.click(
-      screen.getByRole("button", {
-        name: document === "first" ? "Back to the first issue" : "Open second issue",
-      })
-    );
+    act(() => navigateMargin(navigation, document === "first" ? "CORE-1" : "CORE-2"));
     const shown = await screen.findByRole("form", { name: "Comment composer" });
     await waitFor(() => expect(within(shown).getByText(quote)).toBeTruthy());
   };
@@ -1740,7 +1715,7 @@ test("a newer compose on a document whose send is out waits on it, after visits 
     await user.click(within(first).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
 
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    act(() => navigateMargin(navigation, "CORE-2"));
     await waitFor(() =>
       expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument()
     );
@@ -1796,6 +1771,7 @@ test("a newer compose on a document whose send is out waits on it, after visits 
 // another document to remove it.
 test("a compose on another document leaves the first open with its mark, and each newer compose takes out its own document's mark", async () => {
   const user = userEvent.setup();
+  const navigation: MarginNavigationDriver = {};
   const retype = (markId: string, kind: string) => ({
     markId: `${markId}-${kind}`,
     placement: null,
@@ -1823,8 +1799,7 @@ test("a compose on another document leaves the first open with its mark, and eac
           <RegisterRouteDocument first={first.bridge} second={second.bridge} />
           <MarkComposerProbe />
           <SecondDocumentCompose />
-          <NavigateToSecondIssue />
-          <NavigateToFirstIssue />
+          <MarginNavigation driver={navigation} />
           <Margin />
         </MarginProvider>
       </QueryClientProvider>
@@ -1838,7 +1813,7 @@ test("a compose on another document leaves the first open with its mark, and eac
     await user.click(within(opened).getByLabelText("Comment"));
     await user.paste("On the first");
 
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    act(() => navigateMargin(navigation, "CORE-2"));
     await waitFor(() =>
       expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument()
     );
@@ -1851,7 +1826,7 @@ test("a compose on another document leaves the first open with its mark, and eac
       removed: removed(),
     }).toEqual({ outcome: "idle", removed: { first: [], second: [] } });
 
-    await user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+    act(() => navigateMargin(navigation, "CORE-1"));
     const back = await screen.findByRole("form", { name: "Comment composer" });
     await waitFor(() => expect(within(back).getByText("selected")).toBeTruthy());
     expect(within(back).getByLabelText<HTMLTextAreaElement>("Comment").value).toBe("On the first");
@@ -1870,7 +1845,7 @@ test("a compose on another document leaves the first open with its mark, and eac
     }).toEqual({ outcome: "idle", removed: { first: ["m-1"], second: [] } });
 
     // Closing the second document's compose there takes its mark out of that document alone.
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    act(() => navigateMargin(navigation, "CORE-2"));
     const stillOpen = await screen.findByRole("form", { name: "Comment composer" });
     await waitFor(() => expect(within(stillOpen).getByText("elsewhere")).toBeTruthy());
     await user.click(within(stillOpen).getByRole("button", { name: "Close" }));
@@ -3127,7 +3102,7 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
         expect(dialog.contains(document.activeElement), "the compose opened no dialog").toBe(true);
       }
       expect(screen.queryByRole("form", { name: "Comment composer" })).toBe(null);
-      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      const elsewhere = () => screen.getByRole("button", { name: "Elsewhere" });
       await act(async () => {
         if (loss === "removed") source.remove();
         else if (loss === "disabled") source.setAttribute("disabled", "");
@@ -3135,12 +3110,12 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
           source.hidden = true;
           // happy-dom lacks the browser's focus fixup for hidden ancestors.
           source.blur();
-        } else if (loss === "focus moved") elsewhere.focus();
+        } else if (loss === "focus moved") elsewhere().focus();
       });
       const expected = compact
         ? document.activeElement
         : loss === "focus moved"
-          ? elsewhere
+          ? elsewhere()
           : document.body;
       expect(document.activeElement, "the setup did not lose or move the source focus").toBe(
         expected
@@ -3163,10 +3138,13 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
       }
       expect(within(composer).getByText("selected")).toBeDefined();
     } finally {
-      view.unmount();
-      stopFixup();
-      viewport();
-      for (const request of reads) request.mockRestore();
+      try {
+        view.unmount();
+      } finally {
+        stopFixup();
+        viewport();
+        for (const request of reads) request.mockRestore();
+      }
     }
   }
 );
