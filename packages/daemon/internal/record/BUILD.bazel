@@ -280,12 +280,13 @@ go_test(
 
 # The read fence's walk of the daemon module's source: claimwalk.WalkTables runs packages.Load of
 # every package of the module, outside the sandbox and in the checkout (testcheckout), with the data
-# textcheck's textcheck_claims_walk_test gives the same load; the load and the walk of 57 tables
-# take minutes. The test also calls the fenced reads on the Postgres server the job runs.
+# textcheck's textcheck_claims_walk_test gives the same load. The load and the walk of 57 tables
+# take about 4 minutes, and 38 under -race (2,286 s on the daemon Go job), past "long"'s 15. The
+# test also calls the fenced reads on the Postgres server the job runs.
 # keep
 go_test_part(
     name = "record_project_reads_test",
-    timeout = "long",
+    timeout = "eternal",
     of = "record_test",
     args = [
         "-test.run",
