@@ -19,10 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 )
 
 // inbox is the subscription every user of a rig holds: nats.go's reply inboxes, where its
-// requests' replies and its ordered consumers' deliveries arrive.
+// requests' replies arrive.
 var inbox = []string{natsgo.InboxPrefix + ">"}
 
 // presenceStream is the stream behind the presence bucket.
@@ -55,9 +56,8 @@ func startRig(t *testing.T, users ...testnats.StaticUser) *rig {
 	return &rig{cluster: cluster, js: js, kv: kv}
 }
 
-// settle waits until every copy of the presence bucket stores what its leader holds now. A
-// consumer is placed on any copy, and reads that copy's store, so a read made before a copy
-// applied a write could miss it.
+// settle waits until every copy of the presence bucket stores what its leader holds now, for a
+// test's own read through a direct get, which any copy close to the leader may answer.
 func (r *rig) settle(t *testing.T) {
 	t.Helper()
 	stream, err := r.js.Stream(testnats.Context(t), presenceStream)
@@ -65,22 +65,34 @@ func (r *rig) settle(t *testing.T) {
 	r.cluster.AwaitStreamStored(t, "$G", presenceStream, 3, stream.CachedInfo().State.LastSeq)
 }
 
-// awaitNoConsumer fails the test when the presence bucket's stream holds a consumer once every
-// member has applied the meta group as far as its leader has committed it: a consumer's delete is
-// answered by the consumer's own leader, which can apply it before the meta leader that lists the
-// stream's consumers does.
-func (r *rig) awaitNoConsumer(t *testing.T) {
+// readGranted is ReadSession of sid on js, the connection whose asynchronous errors are errs, and
+// its answer. A permissions violation the read draws fails the test at once naming it, since a
+// refused request draws no answer and would otherwise end only as its context does.
+func readGranted(t *testing.T, js jetstream.JetStream, errs <-chan error, sid string) (presence.SessionPresence, error) {
 	t.Helper()
-	r.cluster.AwaitStreamApplied(t, "$G", presenceStream)
-	stream, err := r.js.Stream(testnats.Context(t), presenceStream)
-	require.NoError(t, err)
-	names := stream.ConsumerNames(testnats.Context(t))
-	var left []string
-	for name := range names.Name() {
-		left = append(left, name)
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	type answer struct {
+		session presence.SessionPresence
+		err     error
 	}
-	require.NoError(t, names.Err())
-	require.Empty(t, left, "the read left its consumer on %s", presenceStream)
+	answered := make(chan answer, 1)
+	go func() {
+		session, err := presence.ReadSession(ctx, js, sid)
+		answered <- answer{session, err}
+	}()
+	for {
+		select {
+		case a := <-answered:
+			return a.session, a.err
+		case err := <-errs:
+			if errors.Is(err, natsgo.ErrPermissionViolation) {
+				cancel()
+				<-answered
+				t.Fatalf("the read of %s drew %v", sid, err)
+			}
+		}
+	}
 }
 
 // connect connects to the rig as the nkey user whose seed is seed, and returns its JetStream

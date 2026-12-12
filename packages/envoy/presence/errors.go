@@ -102,14 +102,14 @@ func failure(op string, err error, conn *nats.Conn, before error) error {
 	return &Outage{Op: op, Err: err}
 }
 
-// publishFailure is failure for a publish to a key of kv's bucket. A publish no stream answered
-// is a refusal when a read of the bucket's stream shows the bucket gone, since no stream then
-// captures the key, and an outage otherwise: a stream electing a leader answers no publish either.
-func publishFailure(ctx context.Context, kv jetstream.KeyValue, op string, err error, conn *nats.Conn, before error) error {
+// publishFailure is failure for a publish to a key of the presence bucket. A publish no stream
+// answered is a refusal when readStream, a read of the bucket's stream, shows the bucket gone,
+// since no stream then captures the key, and an outage otherwise: a stream electing a leader
+// answers no publish either.
+func publishFailure(ctx context.Context, op string, err error, conn *nats.Conn, before error, readStream func(context.Context) error) error {
 	if errors.Is(err, jetstream.ErrNoStreamResponse) && grantRefusal(conn, before) == nil {
-		_, statusErr := kv.Status(ctx)
-		if errors.Is(statusErr, jetstream.ErrStreamNotFound) {
-			return &Refused{Op: op, Err: fmt.Errorf("%w: the bucket's stream is gone: %w", err, statusErr)}
+		if streamErr := readStream(ctx); errors.Is(streamErr, jetstream.ErrStreamNotFound) {
+			return &Refused{Op: op, Err: fmt.Errorf("%w: the bucket's stream is gone: %w", err, streamErr)}
 		}
 	}
 	return failure(op, err, conn, before)

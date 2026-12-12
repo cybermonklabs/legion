@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -20,7 +19,9 @@ import (
 // StopIf's outcomes for a user holding natsgrant.KVRead("envoy_presence") and the delete of a key
 // at a revision (a publish on $KV.envoy_presence.>), the Legion daemon's grant on the bucket, on a
 // three-server cluster. Each row stops the presence of an ended process with the conditions the
-// daemon's read of it gives (ReadSession), and reads the session again after:
+// daemon's read of it gives (ReadSession), and reads the session again after. Each read follows the
+// writes before it at once, with no wait for the stream's copies, as only a read at the stream's
+// leader is sure to see them:
 //   - the process's entry, stored exactly at the moment it ended, is stopped, and a successor under
 //     a new instance id keeps its own entry;
 //   - a session with no entry is absent;
@@ -42,24 +43,23 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		testnats.StaticUser{NKey: readOnlyKey, Publish: read, Subscribe: inbox},
 	)
 	ctx := testnats.Context(t)
-	daemon, _ := r.connect(t, daemonSeed)
+	daemon, daemonErrs := r.connect(t, daemonSeed)
 	first, second, missing := instanceVectors(t)
 
 	// write writes v's record as session sid's presence through the admin and returns the revision
-	// the bucket stored it at, once every copy stores it.
+	// the bucket stored it at.
 	write := func(t *testing.T, sid string, v presenceVector) uint64 {
 		t.Helper()
 		record := v.record(t)
 		record.SessionID = sid
 		revision, err := presence.Write(ctx, r.kv, sid, record)
 		require.NoError(t, err)
-		r.settle(t)
 		return revision
 	}
-	// readOn is ReadSession of sid on js, failing the test on an error.
-	readOn := func(t *testing.T, js jetstream.JetStream, sid string) presence.SessionPresence {
+	// readOn is the daemon's read of sid (readGranted), failing the test on an error.
+	readOn := func(t *testing.T, sid string) presence.SessionPresence {
 		t.Helper()
-		session, err := presence.ReadSession(ctx, js, sid)
+		session, err := readGranted(t, daemon, daemonErrs, sid)
 		require.NoError(t, err)
 		return session
 	}
@@ -67,7 +67,7 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	entryOf := func(t *testing.T, sid string, v presenceVector) presence.PresenceEntry {
 		t.Helper()
 		record := v.record(t)
-		session := readOn(t, daemon, sid)
+		session := readOn(t, sid)
 		at := slices.IndexFunc(session.Entries, func(e presence.PresenceEntry) bool {
 			return e.ClientInstanceID == record.ClientInstanceID && e.InstanceMissing == record.InstanceMissing()
 		})
@@ -89,11 +89,9 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		outcome, err := presence.StopIf(ctx, daemon, sid, conditions(t, first, entry, entry.StoredAt))
 		require.NoError(t, err)
 		require.Equal(t, presence.StopOutcome{Result: presence.Stopped}, outcome)
-		r.settle(t)
-		session := readOn(t, daemon, sid)
+		session := readOn(t, sid)
 		require.Len(t, session.Entries, 1, "the stop left %+v", session.Entries)
 		require.Equal(t, successor, session.Entries[0].Revision, "the successor's entry")
-		r.awaitNoConsumer(t)
 	})
 
 	t.Run("a session with no entry is absent", func(t *testing.T) {
@@ -115,7 +113,7 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		outcome, err := presence.StopIf(ctx, daemon, sid, conditions(t, first, entry, time.Now()))
 		require.NoError(t, err)
 		require.Equal(t, presence.StopOutcome{Result: presence.Kept, Reason: presence.OtherInstance}, outcome)
-		session := readOn(t, daemon, sid)
+		session := readOn(t, sid)
 		require.Len(t, session.Entries, 1)
 		require.Equal(t, other, session.Entries[0].Revision, "the other instance's entry")
 	})
@@ -144,7 +142,6 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		outcome, err := presence.StopIf(ctx, daemon, sid, conditions(t, first, entry, endedAt))
 		require.NoError(t, err)
 		require.Equal(t, presence.StopOutcome{Result: presence.Kept, Reason: presence.NewerWrite}, outcome)
-		r.settle(t)
 		require.Equal(t, heartbeat, entryOf(t, sid, first).Revision, "the heartbeat's entry")
 	})
 

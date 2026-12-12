@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -80,15 +81,16 @@ func kept(reason KeptReason) StopOutcome {
 }
 
 // StopIf is the clean stop of an ended process's presence in session sid, on js. It reads the
-// session's presence as ReadSession does and answers Absent when the session holds no entry, and
-// Kept with OtherInstance when it holds entries but none under the process's own key. The
-// process's entry is kept when the server stored it after conditions.EndedAt (RegisteredAfter).
-// Otherwise the entry is deleted only at conditions.Revision, by a header-only publish to its key
-// with KV-Operation: DEL and Nats-Expected-Last-Subject-Sequence: <Revision>, so a write the key
-// took after the read the conditions come from refuses the delete, which answers Kept with
-// NewerWrite; a delete the bucket takes answers Stopped. A successor that writes a new instance id
-// writes a key of its own, which the stop never reaches. Conditions that name no one process, no
-// revision or no moment are refused before anything is sent.
+// session's presence from the bucket's stream leader as ReadSession does (readSession), and answers
+// Absent when the session holds no entry, and Kept with OtherInstance when it holds entries but none
+// under the process's own key. The process's entry is kept when the server stored it after
+// conditions.EndedAt (RegisteredAfter). Otherwise the entry is deleted only at
+// conditions.Revision, by a header-only publish to its key's subject with KV-Operation: DEL and
+// Nats-Expected-Last-Subject-Sequence: <Revision>, so a write the key took after the read the
+// conditions come from refuses the delete, which answers Kept with NewerWrite; a delete the bucket
+// takes answers Stopped. A successor that writes a new instance id writes a key of its own, which
+// the stop never reaches. Conditions that name no one process, no revision or no moment are
+// refused before anything is sent.
 func StopIf(ctx context.Context, js jetstream.JetStream, sid string, conditions StopConditions) (StopOutcome, error) {
 	op := "stop the presence of " + sid
 	key, err := conditions.key(sid)
@@ -97,7 +99,7 @@ func StopIf(ctx context.Context, js jetstream.JetStream, sid string, conditions 
 	}
 	conn := js.Conn()
 	before := conn.LastError()
-	kv, entries, err := readSession(ctx, js, sid, op)
+	entries, err := readSession(ctx, js, sid, op)
 	if err != nil {
 		return StopOutcome{}, err
 	}
@@ -113,12 +115,25 @@ func StopIf(ctx context.Context, js jetstream.JetStream, sid string, conditions 
 	case entries[own].StoredAt.After(conditions.EndedAt):
 		return kept(RegisteredAfter), nil
 	}
-	err = kv.Delete(ctx, key, jetstream.LastRevision(conditions.Revision))
+	marker := &nats.Msg{Subject: keyPrefix + key, Header: nats.Header{kvOperationHeader: []string{kvDeleteMarker}}}
+	_, err = js.PublishMsg(ctx, marker, jetstream.WithExpectLastSequencePerSubject(conditions.Revision))
 	switch {
-	case errors.Is(err, jetstream.ErrKeyRevisionMismatch):
+	case wrongLastSequence(err):
 		return kept(NewerWrite), nil
 	case err != nil:
-		return StopOutcome{}, publishFailure(ctx, kv, op+": delete "+key, err, conn, before)
+		return StopOutcome{}, publishFailure(ctx, op+": delete "+key, err, conn, before, func(ctx context.Context) error {
+			_, err := js.Stream(ctx, presenceStream)
+			return err
+		})
 	}
 	return StopOutcome{Result: Stopped}, nil
+}
+
+// wrongLastSequence reports whether err is the stream's refusal of a publish whose expected last
+// subject sequence is not the subject's: code 10071, or 10164 from a replicated stream whose
+// winning write is still being replicated (nats.go v1.55.0 jetstream/errors.go:59-65).
+func wrongLastSequence(err error) bool {
+	var apiErr *jetstream.APIError
+	return errors.As(err, &apiErr) &&
+		(apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
 }

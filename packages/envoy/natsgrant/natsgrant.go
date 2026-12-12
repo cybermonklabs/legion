@@ -502,47 +502,34 @@ func KVRecordStore(bucket string) []string {
 }
 
 // KVRead are the subjects of the read presence.ReadSession makes on bucket, which presence.StopIf
-// makes before its delete: the last entry of each of one session's keys, delivered by one ordered
-// consumer that the read then deletes. In the order they are sent, each with the nats.go v1.55.0
-// call that sends it:
-//   - $JS.API.STREAM.INFO.KV_<bucket>: the open of the bucket's handle, jetstream's
-//     (*jetStream).KeyValue (jetstream/kv.go:509), which reads the stream through
-//     (*jetStream).Stream (jetstream/jetstream.go:815).
-//   - $JS.API.CONSUMER.CREATE.KV_<bucket>.*.$KV.<bucket>.*.*: the create of the ordered consumer,
-//     ephemeral and filtered to one session's keys, $KV.<bucket>.<sid>.*, delivering the last entry
-//     of each: jetstream's (*kvs).Watch (jetstream/kv.go:1393), through WatchFiltered (:1245),
-//     subscribes with nats.go's (*js).Subscribe (js.go:1523), nats.OrderedConsumer and
-//     nats.DeliverLastPerSubject, which creates the consumer under a name of its own with
-//     (*js).upsertConsumer (jsm.go:488), on the subject that ends in the consumer's one filter
-//     subject (jsm.go:515-525). The two tokens after the bucket admit one session's filter, so a
-//     create filtered to the whole bucket or to no subject is refused. The reset of an ordered
-//     consumer after a gap or a missed heartbeat creates its next consumer the same way
-//     ((*Subscription).resetOrderedConsumer, js.go:2313).
-//   - $JS.FC.KV_<bucket>.>: the consumer's flow control: the empty publish nats.go answers a
-//     flow-control request with (nats.go:3852), and a heartbeat that carries the
-//     Nats-Consumer-Stalled header (nats.go:3993), on the reply the server names,
-//     $JS.FC.<stream>.<consumer>.<n>.
-//   - $JS.API.CONSUMER.DELETE.KV_<bucket>.*: the delete of that consumer once the read has its last
-//     entry: (*watcher).Stop (jetstream/kv.go:1236) unsubscribes, and (*Subscription).Unsubscribe
-//     (nats.go:5477) deletes the consumer the library created, through (*js).DeleteConsumer
-//     (jsm.go:599). A reset deletes the consumer it replaces the same way (js.go:2399).
+// makes before its delete: the last entry of each of one session's keys, read at the bucket's
+// stream leader. In the order they are sent:
+//   - $JS.API.STREAM.INFO.KV_<bucket>: the stream info with subjects_filter $KV.<bucket>.<sid>.*,
+//     one request for each page, which presence sends on the connection itself
+//     ((*nats.Conn).RequestWithContext), since nats.go's stream info gathers the pages and keeps
+//     only the last page's cluster; the stream's leader answers it. The same subject is the read
+//     of the stream's configuration that presence.StopIf makes when its delete draws no responder,
+//     jetstream's (*jetStream).Stream (nats.go v1.55.0 jetstream/jetstream.go:815).
+//   - $JS.API.STREAM.MSG.GET.KV_<bucket>: the stream message get of each key's last message
+//     (last_by_subj), which only the stream's leader answers: nats.go's legacy (*js).GetLastMsg
+//     (jsm.go:1294), which sends it through getMsg (jsm.go:1304-1334) unless asked for a direct
+//     get.
 //
-// The consumer's deliveries and every request's reply arrive on the connection's reply inbox,
-// which the grant this set joins subscribes. The set holds no write of a key, no create, update,
-// delete or purge of the bucket's stream, no direct or stored-message get and no durable consumer,
-// so its holder changes nothing in the bucket; a delete at a revision, presence.StopIf's, is a key
-// write that a grant adds beside it. NATS authorizes subjects alone: the session token of the
-// create is a wildcard, so the holder reads every session's presence, as the Legion daemon must,
-// and the create's body names the consumer's deliver subject, which nats-server checks against no
-// permission, so the holder can have a session's entries delivered on a subject of its choosing
-// (Edge's comment, "What the lists do not hold back", says what such a delivery reaches).
+// Every reply arrives on the connection's reply inbox, which the grant this set joins subscribes.
+// The set holds no direct get, which a copy of the stream behind its leader may answer, and no
+// consumer create, flow control or consumer delete, since a consumer reads whichever copy holds it.
+// It holds no write of a key and no create, update, delete or purge of the stream, so its holder
+// changes nothing in the bucket; a delete at a revision, presence.StopIf's, is a key write that a
+// grant adds beside it. NATS authorizes subjects alone, and the info's filter and the get's subject
+// are in the request's body, so the holder reads every key and every stored message of the bucket,
+// every session's presence, as the Legion daemon must. As every grant that holds a JetStream API
+// request, it can have the server publish a JetStream answer on a reply subject of its choosing;
+// operatorReleased's comment says what that reaches.
 func KVRead(bucket string) []string {
 	stream := kvStream + bucket
 	return []string{
 		jsAPI + "STREAM.INFO." + stream,
-		jsAPI + "CONSUMER.CREATE." + stream + ".*." + kvSubjects + bucket + ".*.*",
-		jsFlow + stream + ".>",
-		jsAPI + "CONSUMER.DELETE." + stream + ".*",
+		jsAPI + "STREAM.MSG.GET." + stream,
 	}
 }
 

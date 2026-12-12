@@ -6,6 +6,7 @@ go_library(
         "doc.go",
         "errors.go",
         "presence.go",
+        "read.go",
         "stop.go",
     ],
     importpath = "github.com/sjawhar/envoy/presence",
