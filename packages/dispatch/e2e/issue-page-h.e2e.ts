@@ -1888,7 +1888,12 @@ test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Sa
       await expect(box, `at ${width} px the save landed and its editor is still open`).toHaveCount(
         0
       );
-      await expect(row.getByRole("link", { exact: true, name: added })).toBeVisible();
+      // The saved blocker's link is found by the key and the destination it carries, as the
+      // Parent row's is (`parentIssueLink`): its name holds the issue's status word and title.
+      const savedBlocker = row
+        .getByRole("link")
+        .and(page.locator(`[data-sidebar-issue="${added}"][href="/issues/${added}"]`));
+      await expect(savedBlocker).toBeVisible();
       await expect(
         row.getByRole("button", { name: blockedByControlName(two, waitsOn + 1) }),
         `at ${width} px a pointer press of Save closed the editor as its save landed and the focus did not go back to the row's control`
