@@ -1889,8 +1889,13 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 For a shallow scratch repository, fetch the requested SHA into it before running the script.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
-`--receipt <file>` writes the final receipt line, including its newline, to exactly `<file>` before printing the same line to standard error.
-The receipt says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
+The script's last lines on standard error, its receipt, say that `<dir>` holds the build.
+The first says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
+Each after it is `sha256sum`'s line, `<sha-256 in hex>  <path from <dir>>`, for one part a later test reads, in this order: `envoy-dispatch`, `dispatch.js`, `web/index.html`, and the entry chunk `web/assets/<name>.js`, the one `<script type="module" crossorigin src="/assets/<name>.js"></script>` that `web/index.html` names.
+So a caller that reads only the receipt can compare those parts with another digest of them.
+A `--web-only` request lists only `web/index.html` and the entry chunk, also when `<dir>` holds a full build.
+A `web/index.html` that names no entry chunk, or more than one, fails the run without a receipt.
+`--receipt <file>` writes the receipt, each line with its newline, to exactly `<file>` before printing it.
 The run fails without printing a success receipt if the file cannot be written; it creates no parent directory.
 Without `--receipt` it writes no receipt file, since callers that build in parallel must not share one.
 `--resolve` rejects `--receipt`.

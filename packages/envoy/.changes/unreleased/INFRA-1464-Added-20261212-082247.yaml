@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The receipt of `packages/envoy/scripts/build-dispatch-build.sh`, on standard error and in the
+  `--receipt <file>`, follows its status line with one `sha256sum` line
+  (`<sha-256 in hex>  <path from <dir>>`) for each part a later test reads, in this order:
+  `envoy-dispatch`, `dispatch.js`, `web/index.html`, and the entry chunk `web/assets/<name>.js`
+  that `web/index.html` names. A fresh build and a run on a `<dir>` that already holds the build
+  both print them. A `--web-only` request lists only `web/index.html` and the entry chunk, also
+  when `<dir>` holds a full build. A `web/index.html` that names no entry chunk, or more than one,
+  fails the run without a receipt. The script needs `sha256sum`.
+time: 2026-12-12T08:22:47Z
+custom:
+    Issue: INFRA-1464
