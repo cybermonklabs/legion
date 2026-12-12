@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -230,13 +231,22 @@ func TestDiscoverIsOneReadForConcurrentCallers(t *testing.T) {
 func TestDiscoverOutlivesACallerThatGoesAway(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret)
-	issuer.DelayDiscovery(300 * time.Millisecond)
+	release := issuer.HoldDiscovery(t)
 	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
-	impatient, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	fake := clocktest.New(time.Now())
+	impatient, cancel := fake.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if err := flow.Discover(impatient); !errors.Is(err, ErrIssuerUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+	left := make(chan error, 1)
+	go func() { left <- flow.Discover(impatient) }()
+	testwait.Until(t, "the impatient caller's discovery read to reach the issuer", func() (int, bool) {
+		got := issuer.DiscoveryRequests()
+		return got, got >= 1
+	})
+	fake.Advance(50 * time.Millisecond)
+	if err := testwait.Receive(t, "the impatient caller to leave at its deadline", left); !errors.Is(err, ErrIssuerUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Discover on a context that ends mid-read: err = %v, want ErrIssuerUnavailable from the context's deadline", err)
 	}
+	release()
 	if err := flow.Discover(context.Background()); err != nil {
 		t.Fatalf("Discover after the impatient caller left: %v", err)
 	}
