@@ -30,11 +30,14 @@ import (
 // issue.claimed and issue.released events (intake.DispatchClaim), which say nothing else of the
 // issue and are kept even when they arrive before the issue's first row.
 //
-// One path it never sees: an intake.ObservedIssue of an issue already recorded whose event was
-// prepared in place of none applies no handler at all (intake.settleObserved sets handlers to
-// nil), so its view of the issue reaches no mirror write. Nothing depends on that observation —
-// the issue's next event, the periodic turn or the next boot's reconcile writes the row, and until
-// then the row holds the last thing Dispatch said.
+// Two paths it never sees, since intake.settleObserved applies no handler at all to either. An
+// intake.ObservedIssue of an issue already recorded whose event was prepared in place of none: its
+// view of the issue reaches no mirror write, and nothing depends on that observation — the issue's
+// next event, the periodic turn or the next boot's reconcile writes the row, and until then the row
+// holds the last thing Dispatch said. And an issue fact of an issue the workflow records nothing
+// of, older than an issue fact of it the daemon applied (record.Outdated against the row's applied
+// sequence): that newer fact wrote each of the row's five values at its own sequence or a later
+// one, so the older fact would change none of them.
 type Mirror struct {
 	store   record.Store
 	project string

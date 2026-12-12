@@ -97,6 +97,8 @@ go_test(
         "no_transaction_test.go",
         "nul_consume_test.go",
         "opened_read_test.go",
+        "outdated_issue_fact_test.go",
+        "outdated_redelivery_test.go",
         "parallel_rule_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",

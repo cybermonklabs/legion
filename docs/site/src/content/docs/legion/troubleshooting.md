@@ -3122,6 +3122,18 @@ tells nothing: that completion decides the issue.
   no fact, and none of an event not yet applied. A recreated consumer's delivery of its last
   applied message reads 1 and stands outside the rate, although JetStream did hand the fact over
   twice.
+- **`intake: an issue fact older than one the daemon applied of the same unrecorded issue applied
+  nothing`** (an info line with `event_id`, `issue`, `seq`, `applied`, `subject`, `stream_seq`
+  and `delivery_seq`, or `replay` in place of `delivery_seq`). An issue event, or Dispatch's view
+  prepared in its place, of an issue the daemon records nothing of reached intake after the daemon
+  had applied a newer issue event or view of it: `seq` is its sequence in the issue's log and
+  `applied` the newer one's (`dispatch_issues.applied_seq`). An event at `applied` or below, and a
+  view below it, would set the issue back to what Dispatch said before, so intake ran no handler
+  for it, and acknowledged the message or, on a replay, closed the give-up as applied. It is most
+  often a JetStream redelivery of an event whose first handling failed, delivered once the
+  issue's next event had applied. The line asks nothing of an operator. An answer, comment, ask,
+  claim or result of the issue is no issue event and never writes it. An issue the daemon records
+  writes it neither: its record's own sequence fences an older event in each handler.
 - **`webhook App missing on <repo>: <reason>`** in `legion state` (its entry in
   `repositories.withoutWebhookApp` in `--json`). Dispatch's GitHub App, the Envoy App whose
   webhook carries GitHub's events, is not known to be installed on a repository a live record

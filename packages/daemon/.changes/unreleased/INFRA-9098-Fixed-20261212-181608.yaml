@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  An older Dispatch event of an issue the daemon records nothing of, delivered again after a newer
+  event of that issue applied (a nak's redelivery, or a replay of a give-up), no longer acts on its
+  older state. Before, the workflow and admission handled it as news: a labelled triage root's
+  event queued a person's handover, an unhanded todo woke the controller, and an event that no
+  preparation replaced with Dispatch's current view recorded the issue as a new root. The daemon now
+  applies no handler to an issue event at or below the newest issue event or view of that issue it
+  applied (`dispatch_issues.applied_seq`), the rule a recorded issue's own sequence already held,
+  and logs `intake: an issue fact older than one the daemon applied of the same unrecorded issue
+  applied nothing` at info for each one. Only issue events and views count: an answer, comment,
+  ask, claim or result of the issue applies as before, whatever its sequence.
+time: 2026-12-12T18:16:08Z
+custom:
+    Issue: INFRA-9098
