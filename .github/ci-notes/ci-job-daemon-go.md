@@ -44,7 +44,7 @@ Missing programs or extensions fail those tests on GitHub Actions rather than sk
 
 The workflow held two jobs, which ran at the same time: daemon-go-race ran the race step, and
 daemon-go ran the plain step, the race-impossible step and the Stage 1 proof. The plain step's
-package list is every package of the module less the race step's five (and the text checks), so
+package list is every package of the module less the race step's packages (and the text checks), so
 the two steps share no package and nothing orders them. Each now runs in legs
 ([below](#why-the-daemons-tests-run-in-legs)).
 
