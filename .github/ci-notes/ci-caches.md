@@ -94,8 +94,10 @@ build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
 out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispatch-memory.yaml
-(not its dispatch-memory-cistore, which restores no Go family) and
-dispatch-multiprocess, whose ceiling step and tests read its modules and objects),
+(not its dispatch-memory-cistore, which restores no Go family),
+dispatch-multiprocess, whose ceiling step and tests read its modules and objects, and pi-legion,
+after its go-daemon restore, for its suite's Dispatch server, listener and connections builds,
+.github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
 go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
 lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and

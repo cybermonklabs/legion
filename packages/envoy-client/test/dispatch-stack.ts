@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { accessSync, constants, mkdirSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
@@ -44,8 +44,8 @@ export interface DispatchStack {
 }
 
 /**
- * Reserves the directory one stack works in — its Go binary, the server's home and its log — and
- * returns its path.
+ * Reserves the directory one stack works in — its Go binary, unless it is given a prebuilt one
+ * (`server`), the server's home and its log — and returns its path.
  *
  * Every test file that starts a stack calls this once per stack, at its own module scope, as
  * `const stackDirectory = useDispatchStackDirectory()`, and hands the path to `startDispatchStack`.
@@ -54,6 +54,26 @@ export interface DispatchStack {
  */
 export function useDispatchStackDirectory(): string {
   return temporaryDirectory("dispatch-stack", { removeInBackground: true });
+}
+
+/**
+ * Reserves the directory a file builds its one Dispatch server in, and returns what builds it
+ * there: the first call builds `./cmd/dispatch` from this checkout ({@link buildDispatchServer})
+ * and every later call answers that same build, so a file that starts several stacks links the
+ * server once and hands each stack the binary as `server`, where each stack would otherwise link
+ * its own. A build that failed fails every call after it, with the same error.
+ *
+ * Called once per file, at its own module scope, as `const dispatchServer =
+ * useDispatchServerBuild()`, for the reasons `useDispatchStackDirectory` states; the build itself
+ * starts at the first call, inside the first row that makes it.
+ */
+export function useDispatchServerBuild(): () => Promise<string> {
+  const bin = temporaryDirectory("dispatch-server", { removeInBackground: true });
+  let built: Promise<string> | undefined;
+  return () => {
+    built ??= buildDispatchServer({ bin });
+    return built;
+  };
 }
 
 /** What a caller may change about the stack it starts. */
@@ -66,7 +86,15 @@ export interface DispatchStackOptions {
   readonly work: string;
   /** The source checkout to build and run. Left out, this helper's own checkout. */
   readonly checkout?: string;
-  /** An isolated build environment for a separately pinned candidate. */
+  /**
+   * The absolute path of a Dispatch server already built from `checkout`
+   * ({@link buildDispatchServer}, {@link useDispatchServerBuild}), which the stack starts in place
+   * of building its own into `work`. A path that names no executable regular file fails the start,
+   * naming the path, before the stack makes its database.
+   */
+  readonly server?: string;
+  /** An isolated build environment for a separately pinned candidate. A stack given a `server`
+   *  builds nothing, so it refuses one. */
   readonly buildEnv?: Readonly<Record<string, string>>;
   /** Aborts startup and stops waiting for its database or readiness when its caller stops. */
   readonly signal?: AbortSignal;
@@ -102,12 +130,56 @@ export function testDatabaseServer(): string {
   return DISPATCH_TEST_DATABASE_URL;
 }
 
+/** What {@link buildDispatchServer} builds, and where. */
+export interface DispatchServerBuild {
+  /** The directory the binary goes in, as `dispatch`. */
+  readonly bin: string;
+  /** The source checkout to build. Left out, this helper's own checkout. */
+  readonly checkout?: string;
+  /** An explicit build environment. Left out, the caller's environment. */
+  readonly buildEnv?: Readonly<Record<string, string>>;
+  /** Aborted to stop the build. */
+  readonly signal?: AbortSignal;
+}
+
+/** Builds `./cmd/dispatch` from `build.checkout` into `build.bin`, and answers the binary's path. */
+export async function buildDispatchServer(build: DispatchServerBuild): Promise<string> {
+  const root = build.checkout ?? path.resolve(import.meta.dir, "../../..");
+  await buildGoBinaries({
+    bin: build.bin,
+    packages: ["./cmd/dispatch"],
+    stack: "Dispatch",
+    binaries: "./cmd/dispatch",
+    module: path.join(root, "packages", "envoy"),
+    ...(build.buildEnv === undefined ? {} : { env: build.buildEnv }),
+    ...(build.signal === undefined ? {} : { signal: build.signal }),
+  });
+  return path.join(build.bin, "dispatch");
+}
+
+/** `server`, a prebuilt Dispatch server a stack was given, or the error that names why it cannot
+ *  start it: it is no absolute path, no regular file, or not executable. */
+function prebuiltServer(server: string): string {
+  const named = `the Dispatch stack's prebuilt server ${JSON.stringify(server)}`;
+  if (!path.isAbsolute(server)) throw new Error(`${named} is no absolute path`);
+  if (statSync(server, { throwIfNoEntry: false })?.isFile() !== true) {
+    throw new Error(`${named} is no regular file`);
+  }
+  try {
+    accessSync(server, constants.X_OK);
+  } catch {
+    throw new Error(`${named} is not executable`);
+  }
+  return server;
+}
+
 /**
  * Starts a real Dispatch server, built from the selected checkout, on a loopback port and a database of
  * its own: a copy of template1 that `@legion/test-fixtures/postgres` makes on the server
  * `DISPATCH_TEST_DATABASE_URL` names, which the server migrates itself as it boots. It resolves
  * once `GET /api/v1` answers 200, and throws, naming why, when `go` or the DSN is missing, the
- * build fails, or the server does not come up.
+ * build fails, the prebuilt `options.server` is no executable file, or the server does not come
+ * up.
  *
  * The server runs with NATS off and with header identity on (`X-Dispatch-User`), as
  * `startScratchDispatchOn` runs it for the daemon's own tests: no event leaves the process, and a
@@ -126,6 +198,12 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
   const root = options.checkout ?? path.resolve(import.meta.dir, "../../..");
   const module = path.join(root, "packages", "envoy");
   const webDist = path.join(root, "packages", "dispatch", "web", "dist");
+  if (options.server !== undefined && options.buildEnv !== undefined) {
+    throw new Error(
+      "the Dispatch stack builds nothing when it is given a prebuilt server, so it takes no buildEnv"
+    );
+  }
+  const prebuilt = options.server === undefined ? undefined : prebuiltServer(options.server);
   // The server applies its migrations into this database at boot.
   options.signal?.throwIfAborted();
   const acquiring = ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL");
@@ -155,16 +233,14 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     }
   };
   try {
-    const bin = path.join(work, "bin");
-    await buildGoBinaries({
-      bin,
-      packages: ["./cmd/dispatch"],
-      stack: "Dispatch",
-      binaries: "./cmd/dispatch",
-      module,
-      ...(options.buildEnv === undefined ? {} : { env: options.buildEnv }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    });
+    const server =
+      prebuilt ??
+      (await buildDispatchServer({
+        bin: path.join(work, "bin"),
+        ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
+        ...(options.buildEnv === undefined ? {} : { buildEnv: options.buildEnv }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      }));
     options.signal?.throwIfAborted();
     const token = fixtureSecret("dsp");
     const home = path.join(work, "home");
@@ -192,7 +268,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           settings[name] = value;
         }
         return {
-          command: [path.join(bin, "dispatch")],
+          command: [server],
           cwd: module,
           env: settings,
           log,

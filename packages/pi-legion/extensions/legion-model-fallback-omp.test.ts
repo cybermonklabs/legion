@@ -723,8 +723,12 @@ test.skipIf(skip)(
 );
 
 /** How long the stronger model's overload asks the session to wait: the cooldown the router
- * records for that model when it serves the turn on the weaker one. */
-const OVERLOAD_COOLDOWN_MS = 3_000;
+ * records for that model when it serves the turn on the weaker one. The rows below wait it out
+ * (`startBarrier`), so it is short; it must still outlast the time from the overload to the
+ * weaker model's first request, which came 50 to 130 ms after the overload in a loaded pod
+ * (2026-12-12), or the router could serve that request on the stronger model again and no
+ * fallback run would start. One second is more than seven times that. */
+const OVERLOAD_COOLDOWN_MS = 1_000;
 
 /** The file in the session's working directory that the weaker model's one tool call waits on.
  * The case makes it only once the router's recorded cooldown of the stronger model is over, so

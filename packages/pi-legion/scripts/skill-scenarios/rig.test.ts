@@ -2432,9 +2432,10 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
 
 /**
  * A stand-in of Oh My Pi in RPC mode for launch_rpc: it answers `prompt` and `get_state` as the
- * real one does, runs each turn as agent_start and agent_end, and writes to the daemon stand-in's
- * log (`$SKILL_SCENARIO_RUN/daemon.log`) the claim's claims/ready and the activity reports its plan
- * (FAKE_OMP_PLAN) gives, as the label's plugin does at the claim's boot and at session_stop.
+ * real one does, runs each turn as agent_start and agent_end, its plan's (FAKE_OMP_PLAN)
+ * turnSeconds apart (0.2 unless the plan says), and writes to the daemon stand-in's log
+ * (`$SKILL_SCENARIO_RUN/daemon.log`) the claim's claims/ready and the activity reports its plan
+ * gives, as the label's plugin does at the claim's boot and at session_stop.
  */
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN
@@ -2448,7 +2449,7 @@ report() {
 turn() {
   : >"$run/fake-omp.streaming"
   echo '{"type":"agent_start"}'
-  sleep 0.2
+  sleep "$(jq -r '.turnSeconds // 0.2' "$plan")"
   report 0
   rm -f "$run/fake-omp.streaming"
   echo '{"type":"agent_end"}'
@@ -2477,19 +2478,22 @@ done
 
 interface FakeOmpPlan {
   reports?: { running: boolean }[];
+  turnSeconds?: number;
 }
 
 /** FAKE_OMP's own release, made by the first rpcRun: rig_omp holds each run's copy of FAKE_OMP to
  * bin/omp of this archive, at the archive's digest. */
 let fakeOmpRelease: FakeRelease | undefined;
 
-/** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own. PANE's lines go
- * after the run's own, and its bin goes first on the pane's PATH and on the rig's. */
+/** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, with rpc_poll at POLL
+ * seconds. PANE's lines go after the run's own, and its bin goes first on the pane's PATH and on
+ * the rig's. */
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,
   starts: string[],
-  pane: { bin?: string; lines?: string[] }
+  pane: { bin?: string; lines?: string[] },
+  poll = 0.3
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
   fakeOmpRelease ??= fakeRelease(FAKE_OMP, "1.2.3-4");
@@ -2523,7 +2527,7 @@ function rpcRun(
     '. "$root/scripts/e2e/lib/rig.sh"',
     defs("pinned_omp", "pinned_omp_sha256", "rig_omp"),
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
-    `rpc_poll=0.3 rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
+    `rpc_poll=${poll} rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
@@ -2590,6 +2594,31 @@ describe("launch_rpc", () => {
       paneUses: PANE_USES,
       stdinMode: "600",
     });
+  });
+
+  // Catches: a look at a run's end that waits out rpc_poll once the turn has ended, as launch_rpc's
+  // sleep of rpc_poll between two looks did: a scored run sat up to 10 s past its last turn. The
+  // frame loop wakes the look at each agent_end (rpc_rest), so the get_state that confirms the end
+  // follows the agent_end at once; with rpc_poll at 20 s and a 2 s turn, a look that slept would
+  // send it about 18 s after. rpc_end removes the wake FIFO, so a run's pack has none to leave out.
+  test("a turn's agent_end wakes the look at the run's end at once, and rpc_poll only bounds it", () => {
+    const poll = 20;
+    const run = rpcRun("rpc-wake", { turnSeconds: 2 }, ["Do the work.\n"], {}, poll);
+    expect({
+      code: run.code,
+      out: run.out,
+      wake: existsSync(path.join(run.R, "rpc.wake")),
+    }).toEqual({ code: 0, out: "exit=0\n", wake: false });
+    type Frame = { ms: number; sent?: { type?: string }; got?: { type?: string } };
+    const frames = readFileSync(path.join(run.R, "rpc.jsonl"), "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Frame);
+    const end = frames.find(({ got }) => got?.type === "agent_end");
+    const look = end && frames.find(({ ms, sent }) => sent?.type === "get_state" && ms >= end.ms);
+    if (end === undefined || look === undefined)
+      throw new Error(`no get_state after an agent_end in ${path.join(run.R, "rpc.jsonl")}`);
+    expect(look.ms - end.ms).toBeLessThan((poll / 2) * 1000);
   });
 });
 
@@ -2819,9 +2848,10 @@ export default function routeProbe(pi) {
   // and a model of any other api keeps the catalog's host (model-registry.ts, `baseUrlApis`). The
   // row builds each family's profile from the `providers.yml` scored-job.sh itself writes
   // (jobProfile), lists every model kind of the provider with the pinned omp, and reads each row's
-  // baseUrl from the same registry (routeProbe). Its control runs first: the GPT profile with the
-  // api moved back onto the provider and off each model, the shape scored-job.sh wrote before,
-  // which must leave rows off the gateway's root, with the same row count as the profile itself.
+  // baseUrl from the same registry (routeProbe). Its control is built first and listed beside
+  // them: the GPT profile with the api moved back onto the provider and off each model, the shape
+  // scored-job.sh wrote before, which must leave rows off the gateway's root, with the same row
+  // count as the profile itself.
   //
   // Catches: a provider block that leaves a model of its provider's catalog on the vendor's host
   // with the gateway key, and a listing that read nothing.
@@ -2829,25 +2859,29 @@ export default function routeProbe(pi) {
     "every model of the built-in provider the Job's file replaces has its baseUrl under the gateway's root, where a provider-level api leaves catalog models on the vendor's host",
     async () => {
       if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
-      const reading = async (
+      const gateways: { stop: () => void }[] = [];
+      /** A reading's profile, built at once, its models file in `shape`, under a directory and a
+       *  gateway stand-in of its own; and the listing that reads it, which runs when called. */
+      const profiled = (
         family: "claude" | "gpt",
         model: string,
         shape: "file" | "provider-level api"
       ) => {
         const dir = freshDir(`route-${family}-${shape === "file" ? "file" : "control"}`);
         const gateway = gatewayStandIn();
-        try {
-          const { profile, agent, provider, runs } = jobProfile(dir, family, model, gateway.url);
-          const root = family === "claude" ? gateway.url : `${gateway.url}/v1`;
-          const file = path.join(agent, "models.yml");
-          const models = JSON.parse(readFileSync(file, "utf8"));
-          const block: { api?: string; models: { id: string; api?: string; baseUrl?: string }[] } =
-            models.providers[provider];
-          if (shape === "provider-level api") {
-            block.api = "openai-responses";
-            block.models = block.models.map(({ api: _a, baseUrl: _b, ...entry }) => entry);
-            writeFileSync(file, `${JSON.stringify(models, null, 2)}\n`);
-          }
+        gateways.push(gateway);
+        const { profile, agent, provider, runs } = jobProfile(dir, family, model, gateway.url);
+        const root = family === "claude" ? gateway.url : `${gateway.url}/v1`;
+        const file = path.join(agent, "models.yml");
+        const models = JSON.parse(readFileSync(file, "utf8"));
+        const block: { api?: string; models: { id: string; api?: string; baseUrl?: string }[] } =
+          models.providers[provider];
+        if (shape === "provider-level api") {
+          block.api = "openai-responses";
+          block.models = block.models.map(({ api: _a, baseUrl: _b, ...entry }) => entry);
+          writeFileSync(file, `${JSON.stringify(models, null, 2)}\n`);
+        }
+        return async () => {
           const read = await registryRows(omp, dir, profile, provider);
           const off = read.rows.filter(
             (row) => row.baseUrl !== root && !row.baseUrl.startsWith(`${root}/`)
@@ -2864,14 +2898,27 @@ export default function routeProbe(pi) {
           const ids = new Set(read.rows.map((row) => `${provider}/${row.id}`));
           expect(read.listed.filter((selector) => !ids.has(selector))).toEqual([]);
           return { read, off, root, runs };
-        } finally {
-          gateway.stop();
-        }
+        };
       };
-      // Every reading is taken before any is judged, so a file that fails one still shows the rest.
-      const control = await reading("gpt", "gpt-6.1-sol", "provider-level api");
-      const gpt = await reading("gpt", "gpt-6.1-sol", "file");
-      const claude = await reading("claude", "claude-opus-5-5", "file");
+      // Every profile is built before any listing starts: jobProfile runs the planted Job and
+      // rig.sh through spawnSync, which holds the event loop the gateway stand-ins answer on. The
+      // three listings then run at once, each in its own directory under its own home against its
+      // own gateway. Every reading is taken before any is judged, so a file that fails one still
+      // shows the rest.
+      const [control, gpt, claude] = await (async () => {
+        try {
+          const listings = [
+            profiled("gpt", "gpt-6.1-sol", "provider-level api"),
+            profiled("gpt", "gpt-6.1-sol", "file"),
+            profiled("claude", "claude-opus-5-5", "file"),
+          ];
+          const readings = listings.map((list) => list());
+          await Promise.allSettled(readings);
+          return await Promise.all(readings);
+        } finally {
+          for (const gateway of gateways) gateway.stop();
+        }
+      })();
       expect(control.off.length).toBeGreaterThan(0);
       // A listing that read nothing passes no reading: OpenAI's catalog at the pin is 79 models, and
       // the control lists and holds as many as the file does.

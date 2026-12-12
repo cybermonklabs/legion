@@ -285,6 +285,7 @@ import {
   cardWakeRecord,
   type EnvoyCardMarker,
   STARTUP_TURN_CAP_MS,
+  startupTurnCap,
 } from "../src/card-wake";
 import { type ControllerInbound, controllerInbound, readBackTold } from "../src/controller-inbound";
 import {
@@ -1864,6 +1865,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     sendMessage: (message, options) => pi.sendMessage(message, options),
     startupTurn: () => publishedInterface?.startupTurn,
     isOwnSession: (session) => sessionOpen(session),
+    // A sent start-turn mark's cap: STARTUP_TURN_CAP_MS, or the shorter one a test sets in
+    // ENVOY_STARTUP_TURN_CAP_MS, which no deployment sets and which never lengthens it.
+    startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
     // The tests' record of the startup phase, written only where ENVOY_CARD_WAKE_RECORD_FILE
     // names a file.
     record: cardWakeRecord(process.env),

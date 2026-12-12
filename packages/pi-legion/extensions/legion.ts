@@ -77,7 +77,7 @@ import {
 } from "../src/capability-report";
 import {
   CAPABILITY_SEND_TIMEOUT_MS,
-  type CapabilitySchedule,
+  CAPABILITY_TICK_MS,
   createCapabilitySchedule,
 } from "../src/capability-schedule";
 import { createClaimSession } from "../src/claim-session";
@@ -93,6 +93,7 @@ import { ompHostStop } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
+import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
@@ -409,12 +410,12 @@ export default function legionExtension(pi: PiApi): void {
    * hold the pod for ever — and between turns only when the report's content changes.
    *
    * Oh My Pi fires no event for background work, so what it is running is read rather than
-   * waited for: `SESSION_ACTIVITY_PERIOD_MS` apart, the host's own managed interval reads
+   * waited for: `activityPeriodMs` apart, the host's own managed interval reads
    * `ctx.getAsyncJobSnapshot()`, which is an in-memory look at this session's own job manager,
    * and compares the report it builds with the last one sent. Nothing leaves the pane unless
-   * that content changed, so the cost between turns is one object comparison, and five seconds
-   * bounds how stale the daemon's view of a job that just started can be against a release rule
-   * measured in minutes.
+   * that content changed, so the cost between turns is one object comparison, and the five
+   * seconds every deployment reads on bound how stale the daemon's view of a job that just
+   * started can be against a release rule measured in minutes.
    *
    * The turn-end report is sent under `ACTIVITY_REPORT_BOUND_MS` (`reportActivityWithin`), because
    * `session_stop` awaits it: a daemon that does not answer holds the turn end here for at most
@@ -436,8 +437,14 @@ export default function legionExtension(pi: PiApi): void {
    * A failed report is not what the daemon holds, so the next reading sends again whether or not
    * its content moved. The failure clears `lastActivity` only while it is still the report that
    * failed: a newer report may have been sent since, and that one may have landed.
+   *
+   * The period the readings run on is read once at load (`sessionActivityPeriodMs`,
+   * src/session-activity-period.ts): 5 s, as every deployment reads, unless a test names a
+   * shorter one. The capability schedule does not ride this period: it counts its ticks in 5 s
+   * steps, so it has a managed interval of its own (`CAPABILITY_TICK_MS`, armed at session_start
+   * below).
    */
-  const SESSION_ACTIVITY_PERIOD_MS = 5_000;
+  const activityPeriodMs = sessionActivityPeriodMs(process.env, logger);
   /**
    * Whether a warn line about the failed activity reports of one claim may be written now, keyed
    * by its claim token: one line per claim per hour, counted from the line written, through the
@@ -914,21 +921,32 @@ export default function legionExtension(pi: PiApi): void {
       // whether it is owed. The guard drops that timer when any turn started meanwhile, which is
       // exactly the case to drop — the daemon re-sending an interrupted task arrives as a prompt.
       if (phaseWorkerSession(context)) phaseReminder.armResumeReminder();
+      // Between turns, the host's own managed interval is the only sight of this session's
+      // background work; it sends nothing unless what it reads has changed. Every claimed
+      // session reports, an architect's as much as a phase worker's: the daemon releases a pod
+      // only when each of its live roles has said it runs nothing. The stall watch's sweep has
+      // its own interval, above, and so has the capability schedule, below.
+      context.setInterval(() => {
+        if (paneContext !== undefined) {
+          void reportActivity(paneContext, { turnEnd: false });
+        }
+      }, activityPeriodMs);
       /**
-       * INFRA-927: the session measures its six capability rows on this interval, while it is
-       * idle, up to three times, until every row is present — a check that lost the boot-time
-       * race stayed reported open for the session's whole life, since the boot measured once and
-       * never again. The architect measures first at the sixth tick as every other role does
-       * (`CAPABILITY_FIRST_DUE_TICK` plus its index in `LEGION_ROLES`); its extra readies make
-       * its waiting notices due at once, which is the same release a relaunched architect's ready
-       * already makes.
+       * INFRA-927: the session measures its six capability rows on a managed interval of the
+       * schedule's own, while it is idle, up to three times, until every row is present — a check
+       * that lost the boot-time race stayed reported open for the session's whole life, since the
+       * boot measured once and never again. The architect measures first at the sixth tick as
+       * every other role does (`CAPABILITY_FIRST_DUE_TICK` plus its index in `LEGION_ROLES`); its
+       * extra readies make its waiting notices due at once, which is the same release a
+       * relaunched architect's ready already makes. The schedule counts its ticks in 5 s steps
+       * (`CAPABILITY_TICK_MS`), so its interval keeps that period whatever period the readings
+       * above run on.
        *
        * The measurement's input is snapshotted here, since the host's accessors answer only from
        * a handler and throw at factory time, and it is read before `registerLegionTool()` below,
        * so the rows see the tool surface `session_start` exposes.
        */
       const capabilityClaim = claimSession.capability(context.sessionManager.getSessionId());
-      let capabilitySchedule: CapabilitySchedule | undefined;
       if (capabilityClaim !== undefined) {
         const capabilityInput = {
           cwd: context.cwd,
@@ -938,7 +956,7 @@ export default function legionExtension(pi: PiApi): void {
           activeTools: pi.getActiveTools(),
           agentsExposed: pi.agents !== undefined,
         };
-        capabilitySchedule = createCapabilitySchedule({
+        const capabilitySchedule = createCapabilitySchedule({
           claim: capabilityClaim,
           measure: () => measureCapabilities(capabilityHost(), capabilityInput, capabilityBudgets),
           send: (report, signal) =>
@@ -958,20 +976,12 @@ export default function legionExtension(pi: PiApi): void {
           isIdle: () => paneContext?.isIdle?.(),
           log: (message, fields) => logger.warn(message, fields),
         });
+        // Not awaited: a measurement that runs for up to 10 s never delays the activity report
+        // the daemon reads to decide whether the pod may be released.
+        context.setInterval(() => {
+          void capabilitySchedule.tick();
+        }, CAPABILITY_TICK_MS);
       }
-      // Between turns, the host's own managed interval is the only sight of this session's
-      // background work; it sends nothing unless what it reads has changed. Every claimed
-      // session reports, an architect's as much as a phase worker's: the daemon releases a pod
-      // only when each of its live roles has said it runs nothing. The stall watch's sweep has
-      // its own interval, above.
-      context.setInterval(() => {
-        if (paneContext !== undefined) {
-          void reportActivity(paneContext, { turnEnd: false });
-        }
-        // Neither is awaited: a measurement that runs for up to 10 s never delays the activity
-        // report the daemon reads to decide whether the pod may be released.
-        void capabilitySchedule?.tick();
-      }, SESSION_ACTIVITY_PERIOD_MS);
     }
     registerLegionTool();
     await activateLegionTool();
