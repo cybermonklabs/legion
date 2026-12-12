@@ -81,6 +81,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-chain-p0", false, false, (*deliveryRankProof).p0},
 		{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
 		{"c-event-own-project", false, false, (*deliveryRankProof).ownEvent},
+		{"c-event-unrelated-during-read", false, false, (*deliveryRankProof).unrelatedDuringRead},
 		{"c-event-ancestor-during-read", false, false, (*deliveryRankProof).ancestorDuringRead},
 		{"c-event-lender", false, false, (*deliveryRankProof).lenderEvent},
 		{"c-event-lender-during-read", false, false, (*deliveryRankProof).lenderDuringRead},

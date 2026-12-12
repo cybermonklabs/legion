@@ -36,6 +36,7 @@ type rankGate struct {
 	arrived   chan rankExchange
 	release   chan struct{}
 	completed chan error
+	snapshot  rankExchange
 	once      sync.Once
 }
 
@@ -188,6 +189,7 @@ func (p *deliveryRankProof) snapshot(g *rankGate, expected ...string) rankExchan
 	if !slices.Equal(expected, actual) {
 		p.t.Fatalf("held snapshot order %v, want %v", actual, expected)
 	}
+	g.snapshot = answer
 	return answer
 }
 
@@ -377,6 +379,32 @@ func (p *deliveryRankProof) refusal() {
 	a.newWinner(n1, working.Key)
 }
 
+// The returned decision must survive a title-only event while its response is in flight.
+// A second response is held so a retry cannot conceal a rejected first decision.
+func (p *deliveryRankProof) unrelatedDuringRead() {
+	a, _, proxy := p.unreadBoards(1)
+	a.boot()
+	holder := a.putWorkerHolder("Slot holder")
+	first, second := a.file("First waiting issue", 2, nil), a.file("Second waiting issue", 2, nil)
+	a.todo(first, second)
+	a.line(rankBoard, first, second)
+	held := p.holdAfterFree(a, proxy, holder, first.Key, second.Key)
+	retry := proxy.hold(p.t)
+	original := p.rankDecision(held.snapshot).ReadAt
+	changed := a.patch(first.Key, asPerson, map[string]any{"title": "First waiting issue renamed"})
+	a.waitIssueAppliedWithin(changed, 5*time.Second)
+	held.openLive(p.t)
+	if !testwait.Holds(5*time.Second, 25*time.Millisecond, func() bool {
+		state := a.d.state()
+		return state.Admission.Rank != nil && state.Admission.Rank.ReadAt != nil &&
+			state.Admission.Rank.ReadAt.Equal(original) && slices.Contains(holders(state), first.Key)
+	}) {
+		p.t.Fatal("unrelated invalidation assertion: the original answer did not admit the issue")
+	}
+	retry.open()
+	a.newWinner(first)
+}
+
 // The priority source and the intermediate ancestor of a foreign lender are part of the read.
 func (p *deliveryRankProof) ancestorDuringRead() {
 	board := p.board()
@@ -480,7 +508,12 @@ func (p *deliveryRankProof) moveDuringRead() {
 // waitIssueApplied waits for the daemon to commit the issue fact from Dispatch.
 func (r *rankProject) waitIssueApplied(issue scratchIssue) {
 	r.t.Helper()
-	testwait.WithinPolling(r.t, 10*time.Second, 50*time.Millisecond, "the Dispatch fact for "+issue.Key+" to commit", func() bool {
+	r.waitIssueAppliedWithin(issue, 10*time.Second)
+}
+
+func (r *rankProject) waitIssueAppliedWithin(issue scratchIssue, bound time.Duration) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, bound, 50*time.Millisecond, "the Dispatch fact for "+issue.Key+" to commit", func() bool {
 		seq, err := store.ReadOnly(r.t.Context(), r.pool, "read the applied Dispatch sequence", func(ctx context.Context, tx pgx.Tx) (int64, error) {
 			return record.NewStore().DispatchIssueApplied(ctx, tx, issue.Key)
 		})
