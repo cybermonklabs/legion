@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -463,7 +464,13 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 //
 // The decision is a closed stream's (supervise.StreamClosed), held inside the probe it makes of
 // the claim's process (fake.Runtime.HoldProbe) until the test lets it go; the probe finds the
-// process running, so the claim stays at its launch.
+// process running, so the claim stays at its launch. The test lets it go only once the route has
+// asked for the claim's machine (testSupervisor.beforeMachine), past which every step it takes
+// waits for that machine: its authentication reads the claim (supervise.Machine.Claim), which waits
+// out the decision in flight, before the report is handed to the machine. Each write the claim's
+// machine makes of the report is recorded with the event the machine was deciding at that moment
+// (machineActivityWrites): a write beside the held decision, one outside any decision of the
+// machine's, or one the route makes without the machine, fails here.
 func TestAStaleClaimsReportBehindADecisionIsRecorded(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -476,18 +483,21 @@ func TestAStaleClaimsReportBehindADecisionIsRecorded(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newDrainHarness(t)
+			writes := recordMachineActivityWrites(h)
 			worker := staleIdleWorker(t, h)
 			generation := h.stored(worker.token).Generation
 			machine, ok := h.supervisor.Machine(worker.token)
 			if !ok {
 				t.Fatalf("no machine for %s", worker.token)
 			}
+			writes.watch(machine)
 			release := holdInDecision(t, h, machine, worker.token)
 
 			report := runningJob(time.Now())
 			ctx, giveUp := context.WithCancel(context.Background())
 			defer giveUp()
-			answered := make(chan *httptest.ResponseRecorder, 1)
+			answered, arrived := make(chan *httptest.ResponseRecorder, 1), make(chan struct{})
+			h.supervisor.beforeMachine = func() { close(arrived) }
 			go func() {
 				request := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/activity", strings.NewReader(fmt.Sprintf(
 					`{"claimToken":%q,"sessionId":%q,"secret":%q,"activity":{"at":%q,"backgroundWork":{"running":true,"kinds":["async-job"]}}}`,
@@ -496,22 +506,96 @@ func TestAStaleClaimsReportBehindADecisionIsRecorded(t *testing.T) {
 				h.handler.ServeHTTP(recorder, request)
 				answered <- recorder
 			}()
+			testwait.Receive(t, "the report's route to ask for the machine of "+string(worker.token), arrived)
 			if tc.gaveUp {
 				giveUp()
 			}
+			writes.release()
 			release()
 			first := testwait.Receive(t, "the answer to the report sent while the machine decided", answered)
 
+			want := 1
 			if tc.gaveUp {
 				// The client is gone; it sends the same report again.
 				first = worker.reportOver(worker.secret, report)
+				want = 2
 			}
 			if first.Code != http.StatusNoContent {
 				t.Fatalf("the report = %d %s, want 204 once the decision it waited behind ended", first.Code, first.Body)
 			}
+			taken := writes.taken()
+			if len(taken) != want {
+				t.Fatalf("the claim's machine wrote the report %d times, want %d: a stale claim's report is written by the machine's own decision", len(taken), want)
+			}
+			for i, w := range taken {
+				if !w.released {
+					t.Errorf("write %d of the report was made while the closed stream's decision still held the machine", i+1)
+				}
+				if decided, ok := w.deciding.(supervise.RequestActivity); !ok || !decided.Activity.At.Equal(report.At) {
+					t.Errorf("write %d of the report was made while the machine decided %#v, want the report's own RequestActivity", i+1, w.deciding)
+				}
+			}
 			rowReads(t, h, worker.token, generation, report, "after the decision ended")
 		})
 	}
+}
+
+// machineActivityWrite is one activity write a claim's machine made through the store: the event
+// that machine was deciding then, and whether the test had let the held decision go.
+type machineActivityWrite struct {
+	deciding supervise.Event
+	released bool
+}
+
+// machineActivityWrites records each activity write the claims' machines make
+// (Deps.PutClaimActivity) after watch, with what machineActivityWrite reads at that moment.
+type machineActivityWrites struct {
+	mu       sync.Mutex
+	machine  *supervise.Machine
+	released bool
+	writes   []machineActivityWrite
+}
+
+// recordMachineActivityWrites wraps the machines' activity write; it must run before the claim's
+// machine exists, since a machine keeps the Deps it was made with.
+func recordMachineActivityWrites(h *harness) *machineActivityWrites {
+	recorded := &machineActivityWrites{}
+	put := h.supervisor.deps.PutClaimActivity
+	h.supervisor.deps.PutClaimActivity = func(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error) {
+		recorded.note()
+		return put(ctx, token, generation, activity)
+	}
+	return recorded
+}
+
+// watch starts recording machine's writes, forgetting any of the setup's.
+func (r *machineActivityWrites) watch(machine *supervise.Machine) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.machine, r.writes = machine, nil
+}
+
+// release marks that the test lets the held decision go; it runs before the release itself.
+func (r *machineActivityWrites) release() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.released = true
+}
+
+func (r *machineActivityWrites) note() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.machine == nil {
+		return
+	}
+	r.writes = append(r.writes, machineActivityWrite{deciding: r.machine.Deciding(), released: r.released})
+}
+
+// taken is every write recorded since watch.
+func (r *machineActivityWrites) taken() []machineActivityWrite {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.writes)
 }
 
 // holdInDecision has machine, the machine of token, decide a closed stream inside the probe of
