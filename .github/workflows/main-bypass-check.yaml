@@ -85,9 +85,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.after }}
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
-          # The commit main pointed at before this push: the dispatched run's envoy-go-build
-          # compares every migration it held with main's tip (ci.yaml's migration-base input), so
-          # an edit any commit of the push made is judged, not only the head's.
+          # The commit main pointed at before this push: envoy-go-build compares landed migrations
+          # and envoy-go-race's store unit compares their apply orders against it, through ci.yaml's
+          # migration-base input, so the comparison covers the whole push, not only its last commit.
           BASE_SHA: ${{ github.event.before }}
         run: |
           # Every call below waits out a spent API budget within this job's limit, and fails by

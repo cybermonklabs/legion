@@ -37,17 +37,28 @@ const (
 	dropShape  = "DROP INDEX CONCURRENTLY IF EXISTS <one index>"
 )
 
+// oneStatementRefusal begins the refusal of a text that holds no statement or more than one, in
+// concurrentIndex and scanConcurrentIndex alike.
+const oneStatementRefusal = "non-transactional migration must contain exactly one statement, " + buildShape + " or " + dropShape
+
 // concurrentIndex accepts exactly one idempotent concurrent index statement: a non-unique build of
 // one index, or a drop of one index. Keeping this mode idempotent makes a successful statement
 // safe to repeat if recording its version fails: unlike a transactional migration, the statement
 // and version cannot commit atomically. The build's IF NOT EXISTS skips an index already built,
-// and the drop's IF EXISTS skips an index already dropped. Load and ExecNonTransactional call it,
-// so the two admit and refuse the same texts. It refuses, in this order: a text the parser refuses
-// (concurrentIndexParseError); a count other than one, and a statement that is neither an
-// IndexStmt nor a DropStmt, each naming both shapes; for a build, a UNIQUE index, refused before
-// the flags, keeping the fields read, and a build without CONCURRENTLY, without IF NOT EXISTS, or
-// with no index name or no table name; for a drop, a drop of anything but an index, a drop of two
-// or more indexes, a drop with CASCADE, and a drop without CONCURRENTLY or without IF EXISTS.
+// and the drop's IF EXISTS skips an index already dropped.
+// It reads the statement with libpg_query, for Load. A runner reads a marked migration with
+// scanConcurrentIndex instead (ExecNonTransactional says why).
+// TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the two readings to one answer
+// on each marked migration of Dispatch's set, and
+// TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds both to refusing each shape it lists.
+// The scanner reads a build's head alone, so Postgres refuses the rest of what this refuses when
+// it runs the statement.
+// This parser refuses, in this order: a text the parser refuses (concurrentIndexParseError);
+// a count other than one, and a statement that is neither an IndexStmt nor a DropStmt, each naming
+// both shapes; for a build, a UNIQUE index, refused before the flags, keeping the fields read,
+// and a build without CONCURRENTLY, without IF NOT EXISTS, or with no index name or no table name;
+// for a drop, a drop of anything but an index, a drop of two or more indexes, a drop with CASCADE,
+// and a drop without CONCURRENTLY or without IF EXISTS.
 func concurrentIndex(sql string) (concurrentStatement, error) {
 	tree, err := parseTree(sql)
 	if err != nil {
@@ -57,7 +68,7 @@ func concurrentIndex(sql string) (concurrentStatement, error) {
 	statements, _ := statementsOf(sql, tree)
 	var admitted concurrentStatement
 	if len(statements) != 1 {
-		return admitted, errors.New("non-transactional migration must contain exactly one statement, " + buildShape + " or " + dropShape)
+		return admitted, errors.New(oneStatementRefusal)
 	}
 	if drop := statements[0].GetDropStmt(); drop != nil {
 		return concurrentStatement{Drop: true}, concurrentDropRefusal(drop)
@@ -74,7 +85,7 @@ func concurrentIndex(sql string) (concurrentStatement, error) {
 	index.Relation.Relname = build.GetRelation().GetRelname()
 	index.Relation.Schemaname = build.GetRelation().GetSchemaname()
 	if index.Unique {
-		return admitted, errors.New("non-transactional migration must create a non-unique index")
+		return admitted, errUniqueIndex
 	}
 	if !index.Concurrent || !index.IfNotExists || index.Idxname == "" || index.Relation.Relname == "" {
 		return admitted, errors.New("non-transactional migration must be " + buildShape)
@@ -115,7 +126,16 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 }
 
 // ExecNonTransactional runs a marked migration's one statement on an idle connection: a
-// concurrent index build, or a concurrent drop of one index (concurrentIndex).
+// concurrent index build, or a concurrent drop of one index.
+// It reads the statement with this package's own scanner (scanConcurrentIndex), not with
+// libpg_query (concurrentIndex), whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of
+// heap to compile at its first parse in a process, and about ten times that time under -race: a
+// runner reads its set with LoadBuilt, which parses nothing, so this is the only reading a marked
+// migration gets at a boot. It refuses, before it touches the session, a text that holds no
+// statement, every statement whose head is neither CREATE INDEX CONCURRENTLY IF NOT EXISTS
+// <name> ON [ONLY] <table> nor DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT], and every
+// second statement. A build's head gives the index's name and table for the leftover check below.
+// The rest of what Load refuses, Postgres refuses when it runs the statement.
 // It takes no first lock: neither statement can run inside a transaction that holds one.
 // Its own lock waits, and those of the drop of a build's leftover below, run under l's
 // IndexBuildTimeout (IndexBuildLockTimeout says why), which it sets for the session once the
@@ -184,7 +204,7 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	statement, err := concurrentIndex(migration.SQL)
+	statement, err := scanConcurrentIndex(migration.SQL)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}

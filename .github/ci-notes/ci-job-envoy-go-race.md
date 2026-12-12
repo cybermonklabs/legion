@@ -37,3 +37,18 @@ A target's package deadlines are not extra steps outside that 900-second bound.
 The three non-exclusive targets can overlap, followed by the exclusive v2.10.29 target.
 If all three fit concurrently, those are two execution waves of at most 900 seconds each: 30 minutes of test actions.
 Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the unchanged 45-minute job ceiling.
+
+## The store migration checks
+
+Both legs of the `envoy-go-race/store` unit install PostgreSQL 18's client for schema dumps and fetch the real comparison base with `.github/scripts/edited-migrations-base.sh`.
+The store test targets run the apply-order, down-file and seed checks under `--config=race`.
+The store step sets `DISPATCH_MIGRATION_BASE` and an explicit `DISPATCH_MIGRATION_HEAD` in its environment, and the `envoy-go-race-store` configuration in `.github/ci/configurations.json` passes both through `--test_env`, so both commit values are test inputs.
+The tests read those commits from the real checkout.
+Both store test targets carry `no-sandbox`, which `test_tags` (`bazel/sh/defs.bzl`) turns into `external`, so Bazel runs them on each invocation and serves no cached result for them.
+
+Store leg 1 runs the cold-migration command before the store tests and connection sampler use its Postgres service.
+It builds with `-race`, prints `go version -m` as build-mode evidence, and times `Store.Migrate` on an empty database on `ubuntu-24.04-arm`.
+The delivery target remains at most 10 seconds, and the command fails above 20 seconds.
+The two-build upgrade suite remains in its existing job under `--config=twobuild`.
+
+The store job's ceiling stays at 45 minutes and its Bazel test timeout stays at 1,800 seconds.

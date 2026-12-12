@@ -840,10 +840,14 @@ job_steps_test(
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:github_workflows",
+        # The landed-migration step builds and runs edited-migrations over both stores' migrations.
         "//:go_work",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
+        "//packages/envoy:edited_migrations_go_srcs",
         "//packages/envoy:tree",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",
     ],
@@ -888,6 +892,14 @@ job_steps_test(
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race.yaml",
+        # Store legs fetch the apply-order base through edited-migrations-base.sh (which uses
+        # fetch-depth-if-shallow.sh), install PostgreSQL 18's client using worker.Dockerfile's
+        # ARG PGDG_KEY_SHA256, and build coldmigration with -race in leg 1.
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//:go_work",
+        "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/envoy:cold_migration_go_srcs",
         "//packages/envoy:go.mod",
     ],
 )

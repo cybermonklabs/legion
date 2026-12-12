@@ -42,6 +42,13 @@ Every step that runs bazel stays a plain step, the OpenAPI check, the spec-check
 The setup, cache-restore and base steps stay plain steps too: each pooled command takes the PATH and caches left before it.
 The wait comes before the `legion-envoy-binaries-pr` upload, since the pack writes those archives in the pool.
 
+## The landed-migration check
+
+The step builds and runs the edited-migrations command with Bazel, then compares the real checkout with the base that `.github/scripts/edited-migrations-base.sh` fetched.
+Dispatch uses the statement rule: a landed statement's tokens and its `-- pgmigrate:` directive lines cannot change, even with a `-- replaces:` line.
+The broker keeps the replaces rule.
+The job's existing step-input target declares the command's Go sources, both stores' migrations and the root Go workspace, so Bazel reaches this step when any of those inputs changes.
+
 ## The Bazel targets of four plain steps
 
 Four of the job's plain or pooled steps also have a Bazel target each, which the `envoy-go-build` unit runs beside its tests:

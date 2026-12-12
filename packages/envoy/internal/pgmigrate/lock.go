@@ -1056,10 +1056,11 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 				sent()
 			}
 			// pgx sends a call with no arguments as one simple Query, which runs every statement of
-			// its text, and each text here holds one: a migration's own, which concurrentIndex
-			// refused for more than one statement before the session was touched
+			// its text, and each text here holds one: a migration's own, which scanConcurrentIndex
+			// refused for any token after the statement's semicolon before the session was touched
 			// (execNonTransactional), and the drop of a build's leftover, which dropOwnLeftover
-			// writes from one sanitized identifier.
+			// writes from one sanitized identifier. Postgres refuses CREATE INDEX CONCURRENTLY in a
+			// query string of several statements too (SQLSTATE 25001).
 			_, err = conn.Exec(statementCtx, migration.SQL)
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)

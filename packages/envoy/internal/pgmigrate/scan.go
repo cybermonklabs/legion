@@ -13,8 +13,9 @@ func nonTransactionalHeader(sql string) bool {
 	return strings.TrimSuffix(line, "\r") == nonTransactionalMarker
 }
 
-// nonTransactionalMarker is the first-line marker nonTransactionalHeader reads.
-const nonTransactionalMarker = "-- pgmigrate:non-transactional"
+// nonTransactionalMarker is the first-line marker nonTransactionalHeader reads, a directive line
+// (directivePrefix).
+const nonTransactionalMarker = directivePrefix + "non-transactional"
 
 // misplacedMarker refuses a migration name of text sql that holds the non-transactional marker as
 // a comment of its own anywhere but its first line, naming the line: the author meant the marker,
@@ -75,6 +76,9 @@ func (k sqlTokenKind) opaque() bool {
 type sqlToken struct {
 	kind       sqlTokenKind
 	start, end int
+	// identifier is a quoted name with its doubled quotes decoded, for the concurrent-index
+	// scanner. Empty for every other token kind.
+	identifier string
 }
 
 // scanSQL reads text token by token as Postgres reads it with standard_conforming_strings on,

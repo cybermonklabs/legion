@@ -659,7 +659,10 @@ Once a preceding group merges, main's tip advances to its head and that comparis
 
 The native workflow steps that check a merge group's history obtain their comparison independently
 of the Bazel test environment. Envoy-go-build's edited-migrations check, pmdoc differential and
-migration lint use that producer's `migration-base` output. Other readers find their own base:
+migration lint use that producer's `migration-base` output, and envoy-go-race's store unit reads it
+too: its step passes the base and the run's head to the apply-order test as
+`DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD`, which the `envoy-go-race-store`
+configuration forwards with `--test_env`. Other readers find their own base:
 the README guard's base step,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
@@ -705,15 +708,16 @@ These checkers honour the fact, and each one's header says which of its rules ru
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read. It has two readers, and a
-change to the input's name or to what the bypass check passes changes both.
+The commit main pointed at before the push the bypass check read reaches the comparisons below.
+A change to the input's name or to what the bypass check passes changes each reader.
 
-- envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
+- envoy-go-build, envoy-go-race and text-checks take it as an input ci.yaml passes their jobs, and
   .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
-  and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
-  push landed. The `changes` job's scope step refuses a dispatch on main without it, naming the
-  input, since the base step could not tell what the run lands. A dispatch on another branch
-  without it compares with the branch's merge base with main.
+  envoy-go-race's store unit compares their apply orders, and text-checks the move registry
+  (tools/moves/registry), with this run's tree, the range the push landed. The `changes` job's
+  scope step refuses a dispatch on main without it, naming the input, since the base step could
+  not tell what the run lands. A dispatch on another branch without it compares with the
+  branch's merge base with main.
 - The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
   reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
   ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass
