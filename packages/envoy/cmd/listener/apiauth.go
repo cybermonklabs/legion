@@ -381,8 +381,9 @@ func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path st
 // even where /v1 would have served the request with no credential at all. A token that passes
 // every check but whose broker answers its person held is refused 401 MEMBERSHIP_HELD
 // (refuseHeldBrokerToken), and served again once the broker answers otherwise; one whose broker
-// answers its person not held only until a deadline that has passed is 503 BROKER_UNAVAILABLE
-// (refuseLapsedBrokerToken), and served again once the broker answers a later deadline.
+// answers its person not held only until a deadline that has passed, an answer that holds for no
+// time (ciphertoken.ErrStandingLapsed), is 503 BROKER_UNAVAILABLE (refuseBrokerToken), and served
+// again once the broker answers a later deadline.
 //
 // A listener with none of the broker variables set reads that header as it read every
 // Authorization header it did not know before this credential existed: the open listener serves
@@ -464,23 +465,24 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		if auth.brokers != nil && presented {
 			// An edge listener gives a body-less request its proof back on a 503
 			// (proofReleasingWriter), so the one retry Google's load balancer sends of it is not
-			// refused as a replay. No other listener has that balancer in front of it.
-			var spend *proofSpend
+			// refused as a replay. No other listener has that balancer in front of it. The writer
+			// answers the whole request from here on: the broker-token check's refusals, among
+			// them those after the proof was spent, which come from the second answer Verify asks
+			// for when the first ran out while the proof was recorded, and the route the request
+			// is admitted to. Only a first status of 503 gives a spent proof back: the held
+			// refusal (401) and the edge's refusal (403) keep it spent.
 			if r.ContentLength == 0 && len(auth.edgeProjects) > 0 {
-				spend = &proofSpend{}
+				spend := &proofSpend{}
 				r = r.WithContext(withProofSpend(r.Context(), spend))
+				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
 			caller, err := auth.brokers.verify(r)
 			if err != nil {
 				refuseBrokerToken(w, auth.logger, r, auth.brokers, err)
 				return
 			}
-			switch {
-			case caller.Held:
+			if caller.Held {
 				refuseHeldBrokerToken(w, auth.logger, r, caller)
-				return
-			case auth.brokers.lapsed(caller):
-				refuseLapsedBrokerToken(w, auth.logger, r)
 				return
 			}
 			ctx := withBrokerCaller(r.Context(), caller)
@@ -495,9 +497,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 					return
 				}
 				ctx = withEdgeHold(ctx, auth.logger)
-			}
-			if spend != nil {
-				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
 			admit(w, r.WithContext(ctx), credentialBroker)
 			return
@@ -586,25 +585,36 @@ func (a listenerAPIAuth) readEdgeCaller(w http.ResponseWriter, r *http.Request) 
 // Retry-After is the wait the broker's own 503 named (ciphertoken.RetryAfter), as the broker
 // answers when it could not check this listener's own account token because the key set of that
 // token's issuer could not be read, rounded up to whole seconds, and 1 where the broker named
-// none. A spent-proof store that did not answer is the same 503: the listener could not run the
-// check, which is its own failure rather than the token's, and a client does not retry a 401, so
-// a NATS fault of a few seconds would otherwise fail every send a live token makes. A source
-// address with no introspection left in its bucket is the 429 that bucket exists to write,
-// carrying the wait it must come back after; nothing of it reached the broker. Every other
-// outcome is the same 401 and the same body every other refused credential gets here, but one: a
-// token the broker says is not live carries the code oauthwire.TokenNotActiveCode, as Dispatch's
-// answer to one does, so a client drops it and trades again at once rather than present it until
-// its renewal comes due (packages/envoy/internal/cipherclient's tokenTransport). A Legion daemon's
-// token the broker ended early would otherwise fail every listener call for up to ten minutes.
-// That this listener takes broker tokens is no secret its other answers keep: its configuration
-// and code both say so.
+// none. So is an answer that named no validity this listener reads, or that ran out before the
+// request was admitted (ciphertoken.Exhausted). An answer whose not-held deadline has passed
+// (ciphertoken.ErrStandingLapsed) is that 503 in its own words, BROKER_UNAVAILABLE with
+// Retry-After 60 (refuseLapsedBrokerToken). A spent-proof store that did not answer is the same
+// 503: the listener could not run the check, which is its own failure rather than the token's,
+// and a client does not retry a 401, so a NATS fault of a few seconds would otherwise fail every
+// send a live token makes. A source address with no introspection left in its bucket is the 429
+// that bucket exists to write, carrying the wait it must come back after; nothing of it reached
+// the broker. Every other outcome is the same 401 and the same body every other refused
+// credential gets here, but one: a token the broker says is not live carries the code
+// oauthwire.TokenNotActiveCode, as Dispatch's answer to one does, so a client drops it and trades
+// again at once rather than present it until its renewal comes due
+// (packages/envoy/internal/cipherclient's tokenTransport). A Legion daemon's token the broker
+// ended early would otherwise fail every listener call for up to ten minutes. That this listener
+// takes broker tokens is no secret its other answers keep: its configuration and code both say
+// so.
 //
-// None of the 503s here comes after the proof is spent, so a retry of the same request with the
-// same proof, the one Google's load balancer sends after a 503, is judged afresh: the broker is
-// asked before the proof is checked (ciphertoken.Verify), and a spent-proof store that did not
-// answer recorded nothing the listener knows of. That store's create may still land after it
-// stopped waiting, and the retry then meets it as a replay; proofReleasingWriter says why no
-// release follows it.
+// One 503 here comes after the proof is spent. An answer that ran out while the spent-proof store
+// recorded the proof has ciphertoken.Verifier.Verify ask the broker once more and decide the
+// request on that answer, so the 503 comes only where that second ask fails too: the broker gave
+// no answer, its answer ran out on its way, or its person's not-held deadline has passed. An edge
+// listener gives a body-less request's proof back on it, as on a route's 503
+// (proofReleasingWriter), so the retry Google's load balancer sends is judged afresh; on every
+// other listener, and for a request with a body, the retry with that proof meets it as a replay,
+// and the client's own retry signs a fresh one.
+// Every other 503 comes before the proof is spent, so a retry of the same request with the same
+// proof is judged afresh: the broker is asked before the proof is checked
+// (ciphertoken.Verify), and a spent-proof store that did not answer recorded nothing the
+// listener knows of. That store's create may still land after it stopped waiting, and the retry
+// then meets it as a replay; proofReleasingWriter says why no release follows it.
 func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, brokers *brokerTokens, err error) {
 	reason := brokerTokenReason(err)
 	logger.Warn("listener: broker token rejected",
@@ -614,6 +624,8 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 	case errors.Is(err, errBrokerTokensStarting):
 		w.Header().Set("Retry-After", "1")
 		writeJSONError(w, http.StatusServiceUnavailable, "service starting")
+	case errors.Is(err, ciphertoken.ErrStandingLapsed):
+		refuseLapsedBrokerToken(w)
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 		retryAfter := 1
 		if wait, named := ciphertoken.RetryAfter(err); named {
@@ -650,18 +662,14 @@ func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *htt
 		"Dispatch holds %s's credentials; they work again once Dispatch confirms them", caller.Person)})
 }
 
-// refuseLapsedBrokerToken answers a broker token that passed every check of this listener whose
-// broker answered its person not held only until a deadline that has passed
-// (ciphertoken.Verifier.Lapsed): an IAP deployment's Dispatch has had no active Workspace Directory
-// answer for that person in 24 hours, so whether they may still act cannot be read. It is 503
-// BROKER_UNAVAILABLE with Retry-After 60, as its words ask, and never a refusal of the token, which
-// is served again once the broker answers a later deadline (Dispatch reads no deadline yet, and
-// serves such a token). It logs the rejection line every refused presentation writes, under the
-// class deadline_passed.
-func refuseLapsedBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request) {
-	logger.Warn("listener: broker token rejected",
-		slog.String("reason", relaySocketReasonDeadlinePassed),
-		slog.String("path", r.URL.Path))
+// refuseLapsedBrokerToken answers a broker token whose broker answered its person not held only
+// until a deadline that has passed, an answer that holds for no time
+// (ciphertoken.ErrStandingLapsed): an IAP deployment's Dispatch has had no active Workspace
+// Directory answer for that person in 24 hours, so whether they may still act cannot be read. It
+// is 503 BROKER_UNAVAILABLE with Retry-After 60, as its words ask, and never a refusal of the
+// token, which is served again once the broker answers a later deadline. refuseBrokerToken logs
+// the rejection line under the class deadline_passed (brokerTokenReason).
+func refuseLapsedBrokerToken(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "60")
 	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: "BROKER_UNAVAILABLE",
 		Error: "whether this token's person may still act could not be read; try again in a minute"})
@@ -688,6 +696,8 @@ func brokerTokenReason(err error) string {
 		return "not_a_session"
 	case errors.Is(err, ciphertoken.ErrRateLimited):
 		return "rate_limited"
+	case errors.Is(err, ciphertoken.ErrStandingLapsed):
+		return relaySocketReasonDeadlinePassed
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 		return "unavailable"
 	}

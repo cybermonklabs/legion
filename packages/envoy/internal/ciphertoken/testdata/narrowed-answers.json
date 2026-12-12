@@ -1,5 +1,5 @@
 {
-  "_comment": "answers holds the broker's introspection answer (oauthwire.Introspection) for a token narrowed to reading, keyed by the kind of trade that minted it. Before it reads an answer, a test replaces each JSON string ${jkt}, ${session} and ${exp}, its quotes included: ${jkt} with the thumbprint of the key the token is bound to and ${session} with the token's session, both strings, and ${exp} with the token's expiry in seconds since the epoch, a number. The key the token is bound to is the holder key's for person-sign-in, machine-login and machine-login-with-a-cut, whose read trades send a DPoP-Holder proof by a key made for the token's holder, and the caller's DPoP proof key for every other kind. Everything else is literal.",
+  "_comment": "answers holds the broker's introspection answer (oauthwire.Introspection) for a token narrowed to reading, keyed by the kind of trade that minted it. Before it reads an answer, a test replaces each JSON string ${jkt}, ${session} and ${exp}, its quotes included: ${jkt} with the thumbprint of the key the token is bound to and ${session} with the token's session, both strings, and ${exp} with the token's expiry in seconds since the epoch, a number. The key the token is bound to is the holder key's for person-sign-in, machine-login and machine-login-with-a-cut, whose read trades send a DPoP-Holder proof by a key made for the token's holder, and the caller's DPoP proof key for every other kind. valid_for is the eight seconds the broker answers for a token with more than nine seconds left; a test of the broker's own answers copies the broker's count in its place, since the broker counts it at the moment it answers. Everything else is literal.",
   "answers": {
     "pod-entry": {
       "active": true,
@@ -9,6 +9,7 @@
       "projects": ["ACME"],
       "scope": "read",
       "exp": "${exp}",
+      "valid_for": 8,
       "client_id": "dispatch-token-exchange",
       "jkt": "${jkt}"
     },
@@ -19,6 +20,7 @@
       "project_scope": "read-named",
       "scope": "read",
       "exp": "${exp}",
+      "valid_for": 8,
       "client_id": "dispatch-token-exchange",
       "jkt": "${jkt}"
     },
@@ -29,6 +31,7 @@
       "project_scope": "read-none",
       "scope": "read",
       "exp": "${exp}",
+      "valid_for": 8,
       "client_id": "dispatch-token-exchange",
       "jkt": "${jkt}"
     },
@@ -40,6 +43,7 @@
       "projects": ["ACME"],
       "scope": "read",
       "exp": "${exp}",
+      "valid_for": 8,
       "client_id": "dispatch-token-exchange",
       "jkt": "${jkt}"
     },
@@ -50,6 +54,7 @@
       "project_scope": "read-person",
       "scope": "read",
       "exp": "${exp}",
+      "valid_for": 8,
       "client_id": "dispatch-token-exchange",
       "jkt": "${jkt}"
     },
@@ -61,6 +66,7 @@
       "projects": ["ACME"],
       "scope": "read",
       "exp": "${exp}",
+      "valid_for": 8,
       "client_id": "dispatch-token-exchange",
       "jkt": "${jkt}"
     },
@@ -72,6 +78,7 @@
       "project_scope": "read-person",
       "scope": "read person",
       "exp": "${exp}",
+      "valid_for": 8,
       "client_id": "dispatch-token-exchange",
       "jkt": "${jkt}"
     },
@@ -82,6 +89,7 @@
       "project_scope": "read-person",
       "scope": "read person",
       "exp": "${exp}",
+      "valid_for": 8,
       "client_id": "dispatch-token-exchange",
       "jkt": "${jkt}"
     },
@@ -93,6 +101,7 @@
       "scope": "read person",
       "as_of": "2026-11-18T09:30:00.123456Z",
       "exp": "${exp}",
+      "valid_for": 8,
       "client_id": "dispatch-token-exchange",
       "jkt": "${jkt}"
     }

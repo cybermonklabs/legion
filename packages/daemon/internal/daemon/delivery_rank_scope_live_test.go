@@ -48,7 +48,9 @@ func (p *deliveryRankProof) scopedRankBoard() (*rankBoardRig, func(string) (stri
 			p.t.Fatal(err)
 		}
 		token := "rank-scope-fixture-" + project
-		answers.Store(token, ciphertest.Introspection{Active: true, Session: "legion-daemon:" + project, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{project}, ClientID: "dispatch-token-exchange", Scope: "legion-status", Thumbprint: keyThumbprint(p.t, key), ExpiresAt: time.Now().Add(time.Hour).Unix()})
+		// The broker's whole eight seconds of validity (valid_for): the Dispatch board this tree
+		// builds refuses a live answer that names none as a broker it could not reach.
+		answers.Store(token, ciphertest.Introspection{Active: true, Session: "legion-daemon:" + project, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{project}, ClientID: "dispatch-token-exchange", Scope: "legion-status", Thumbprint: keyThumbprint(p.t, key), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8))})
 		signer := cipherclient.NewDPoPTransport(key, rankCaptureRequest{})
 		present := func(req *http.Request) {
 			toSign := req.Clone(req.Context())

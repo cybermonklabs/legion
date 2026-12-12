@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -3129,26 +3130,35 @@ func endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *str
 	return tokens, nil
 }
 
-// Lookup answers proof.Verifier's Lookup callback. id comes from an untrusted proof's eid claim,
-// so a value that is not even a well-formed UUID is refused as "not live" here — never handed to
-// Postgres, whose uuid column would otherwise reject it with a type-mismatch error (SQLSTATE
-// 22P02) that propagates out as a Lookup error instead of ("", false, nil), which
-// proof.Verifier.Verify would in turn surface as a 500 instead of the 401 a forged eid deserves.
-func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
+// Lookup answers proof.Verifier's Lookup callback: the enrollment's row as proof.Enrollment, the
+// key it pins and the facts of the session it is (its kind, its Envoy session, its operator, its
+// subject, its projects and, through the join requests.Machine's enrollment read takes, the
+// service of the launcher credential that enrolled it), and whether it is live, all in one read.
+// So the API normalizes a session's principal from the read that verified its proof
+// (requests.Machine.ProvedSession) and reads the row no second time.
+//
+// id comes from an untrusted proof's eid claim, so a value that is not even a well-formed UUID is
+// refused as "not live" here — never handed to Postgres, whose uuid column would otherwise reject
+// it with a type-mismatch error (SQLSTATE 22P02) that propagates out as a Lookup error instead of
+// (no row, false, nil), which proof.Verifier.Verify would in turn surface as a 500 instead of the
+// 401 a forged eid deserves.
+func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool, error) {
 	if _, err := uuid.Parse(id); err != nil {
-		return "", false, nil
+		return proof.Enrollment{}, false, nil
 	}
-	var thumbprint string
+	var row proof.Enrollment
 	var live bool
-	err := s.Store.Pool.QueryRow(ctx, `select thumbprint, revoked_at is null and enrollment_lease_live(lease_expires_at)
-		from enrollments where id=$1`, id).Scan(&thumbprint, &live)
+	err := s.Store.Pool.QueryRow(ctx, `select e.thumbprint, e.revoked_at is null and enrollment_lease_live(e.lease_expires_at),
+		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.projects
+		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, id).
+		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return proof.Enrollment{}, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return proof.Enrollment{}, false, err
 	}
-	return thumbprint, live, nil
+	return row, live, nil
 }
 
 // Get answers this enrollment's own metadata (kind, operator, slot, lease expiry) for

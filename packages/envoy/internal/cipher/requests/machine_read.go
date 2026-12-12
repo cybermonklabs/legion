@@ -431,13 +431,18 @@ func (m *Machine) endJudgedGrant(ctx context.Context, grantID string, chainErr e
 // (mintRequest). It holds no pooled connection across a Secrets Manager read: the grant's names
 // are read into memory before the first value is fetched.
 //
-// A granted name the airlock's rules name is released as placeholders instead of as its value:
-// its value is read or minted exactly as every other name's is, which is what says the value
-// exists and which slots it fills, and is then discarded, a minted one given back to its upstream
-// once the release is recorded (giveBack, heldBack), since the proxy mints a value of its own
-// (AirlockValues). Such a name is left out of Values altogether — a CLI from before the airlock
-// finds it missing and runs nothing, rather than running the command with a placeholder it does
-// not understand — and what the session needs to reach it is Release.Airlock.
+// A granted name the airlock's rules name is released as placeholders instead of as its value. A
+// stored one is read as every other name's is, which is what says the value exists and which of
+// its document's fields fill slots. A minted one calls no minter: its slots come from its type and
+// the non-secret metadata its type's reader answers (airlockSlots, Machine.Minters), and the
+// proxy mints the value itself when it first carries a call of the grant (AirlockValues). The one
+// minted name a release mints is one whose provider check its metadata cannot answer
+// (secrets.Metadata.CheckMints); that value is handed to this pod's proxy as the grant's first
+// value generation there once the release is recorded (handOff), rather than discarded, so the
+// grant costs no second mint on this pod. Such a name is left out of Values altogether — a CLI
+// from before the airlock finds it missing and runs nothing, rather than running the command with
+// a placeholder it does not understand — and what the session needs to reach it is
+// Release.Airlock.
 //
 // call is what the session says of this release: the command it starts and the reason its own
 // call gave. The release records both, with the reason of the grant's request, in its grant.used
@@ -524,9 +529,11 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 		m.giveBack(ctx, read)
 		return Release{}, err
 	}
-	m.giveBack(ctx, heldBack(read))
+	// A value the release minted for a check that must mint goes to this pod's proxy as the
+	// grant's next value generation, and back to its upstream where no proxy takes it.
+	m.handOff(grantID, checked, read)
 	if narrowing != nil {
-		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, checked.enr, *narrowing, "grant", grantID)
+		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, m.principalOf(checked.enr), checked.enr, *narrowing, "grant", grantID)
 	}
 	return release, nil
 }
@@ -544,21 +551,27 @@ func grantLocations(granted []requestedSecret) []string {
 }
 
 // readValue is one granted name's value and, for a minted type, when that value stops working and
-// what it was minted from (mintedFrom), with the refusals every release answers: a name the store
-// no longer holds (ErrSecretNotInStore), a profile's scope the minter refused, which is logged as
-// a refused scope and handed back as it is, and any other failure named with the secret.
+// what it was minted from (mintedFrom), with the refusals every release answers (readFailed).
 func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret) (secrets.Minted, mintedFrom, error) {
 	minted, from, err := m.release(ctx, g, served)
-	if errors.Is(err, secretstore.ErrNotFound) {
-		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %s", ErrSecretNotInStore, g.name)
-	}
-	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
-		m.logger().Warn(NarrowingRefusedMessage, "grant", grantID, "enrollment", enrollmentID, "name", g.name, "error", err)
-	}
 	if err != nil {
-		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("read %s: %w", g.name, err)
+		return secrets.Minted{}, mintedFrom{}, m.readFailed(grantID, enrollmentID, g.name, err)
 	}
 	return minted, from, nil
+}
+
+// readFailed is err, the failed read of granted name, as every release answers it, the one that
+// mints and the one that reads metadata alike (airlockSlots): a name the store no longer holds
+// (ErrSecretNotInStore), a profile's scope the minter refused, which is logged as a refused scope
+// and handed back as it is, and any other failure named with the secret.
+func (m *Machine) readFailed(grantID, enrollmentID, name string, err error) error {
+	if errors.Is(err, secretstore.ErrNotFound) {
+		return fmt.Errorf("%w: %s", ErrSecretNotInStore, name)
+	}
+	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
+		m.logger().Warn(NarrowingRefusedMessage, "grant", grantID, "enrollment", enrollmentID, "name", name, "error", err)
+	}
+	return fmt.Errorf("read %s: %w", name, err)
 }
 
 // recheckStoredSources checks every name of grantID that releases its stored value (a source no
@@ -840,54 +853,102 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		}
 		return secrets.Minted{Value: m.trimmedValue(stored, g.name)}, mintedFrom{}, nil
 	}
-	if secretType == policy.TypeAzureLogin && m.AzureLoginSecret != "" && mintSource(g.name, served) == m.AzureLoginSecret && g.decision != policy.Approval {
-		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w: Azure login requires a person's approval", ErrMintFailed, secrets.ErrMintRefused)
+	if err := m.azureApproval(g, served, secretType); err != nil {
+		return secrets.Minted{}, mintedFrom{}, err
 	}
-	mint := m.Minters[secretType]
-	if mint == nil {
-		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", g.name, secretType)
-	}
-	// The scope in effect of the GitHub profile the name is served as: its request's target's, or
-	// the profile's own. Create refused a target the profile cannot serve (checkTarget), and an
-	// edit of the profile since ends the grant (checkRelease), so a refusal here is one no release
-	// reaches; it is answered rather than minted, since a scope it cannot build is never widened.
-	scope, err := gitHubScope(g.name, served, g.target)
+	mint, err := m.minterOf(g.name, secretType)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
-	// The version the policy lists for the value this release reads, which a refusal of that
-	// value below is keyed on: a load that lists a newer one meanwhile decodes that one itself.
+	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source)
+	if err != nil {
+		return secrets.Minted{}, mintedFrom{}, err
+	}
+	return m.mintWith(ctx, mint, g.name, request, scope, version)
+}
+
+// minterOf is this broker's minter of secretType, for a release of name, and an error naming both
+// where it has none.
+func (m *Machine) minterOf(name, secretType string) (Minter, error) {
+	mint := m.Minters[secretType].Mint
+	if mint == nil {
+		return nil, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", name, secretType)
+	}
+	return mint, nil
+}
+
+// mintWith is one release's mint of name with mint, the minter of request's type: the token it
+// answered and what it was minted from (mintedFromOf), with each entry the cut of scope left out
+// noted (noteLeftOut), or the minter's failure as a release answers it (typeRefused), version being
+// the value version request's stored value was read at (typeRequest).
+func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, request secrets.MintRequest, scope *secrets.GitHubScope, version string) (secrets.Minted, mintedFrom, error) {
+	token, err := mint(ctx, request)
+	if err != nil {
+		return secrets.Minted{}, mintedFrom{}, m.typeRefused(ctx, name, request.Type, version, err)
+	}
+	if scope != nil {
+		m.noteLeftOut(name, scope, token)
+	}
+	return token, mintedFromOf(request.Type, request.Value, scope), nil
+}
+
+// azureApproval refuses the release of g, a name of secretType served as served, where secretType
+// is azure-login, the stored secret it reads is the one BROKER_AZURE_LOGIN_SECRET names
+// (Machine.AzureLoginSecret, compared by mintSource) and g's grant decision is not a person's
+// approval: that secret is released to an approved grant alone, whether its release mints or reads
+// metadata. Every other azure-login secret releases at the tier its owner chose.
+func (m *Machine) azureApproval(g requestedSecret, served policy.Secret, secretType string) error {
+	if secretType == policy.TypeAzureLogin && m.AzureLoginSecret != "" && mintSource(g.name, served) == m.AzureLoginSecret && g.decision != policy.Approval {
+		return fmt.Errorf("%w: %w: Azure login requires a person's approval", ErrMintFailed, secrets.ErrMintRefused)
+	}
+	return nil
+}
+
+// typeRequest is the input a release of g, a minted name of secretType served as served from
+// source, gives its minter or its metadata reader (mintRequest), the GitHub scope in effect inside
+// it, and the value version the policy lists for the stored value read, which a refusal of that
+// value is keyed on (typeRefused): a load that lists a newer one meanwhile decodes that one
+// itself. The scope is its request's target's, or the profile's own. Create refused a target the
+// profile cannot serve (checkTarget), and an edit of the profile since ends the grant
+// (checkRelease), so a refusal of the scope here is one no release reaches; it is answered rather
+// than read, since a scope it cannot build is never widened.
+func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served policy.Secret, secretType, source string) (secrets.MintRequest, *secrets.GitHubScope, string, error) {
+	scope, err := gitHubScope(g.name, served, g.target)
+	if err != nil {
+		return secrets.MintRequest{}, nil, "", err
+	}
 	version := m.Policy.Get().ValueVersion(g.name)
 	value, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
 	if err != nil {
-		return secrets.Minted{}, mintedFrom{}, err
+		return secrets.MintRequest{}, nil, "", err
 	}
-	spend := m.trimmedValue(value, g.name)
-	token, err := mint(ctx, mintRequest(g.name, secretType, served, spend, scope))
+	return mintRequest(g.name, secretType, served, m.trimmedValue(value, g.name), scope), scope, version, nil
+}
+
+// typeRefused is err, the failure of the minter or the metadata reader of name's type secretType
+// on the stored value of value version version, as a release answers it. A refusal of the
+// profile's scope is answered as it is (secrets.ErrMintNarrowingRefused). Any other failure is a
+// failed mint (ErrMintFailed), logged as MintFailedMessage with the class and the attempts the
+// error names, which never quote the stored value or a token, unless the release's caller went
+// away first: that failure is the caller's leaving, not the upstream's, and writes no line. A
+// refusal of the stored value itself (secrets.ErrMintStoredValue) is no leaving, since it was made
+// before any call and the value is as bad whoever waits: it also has the policy refuse the secret
+// as value-malformed, at version and under secretType, under the release's bound rather than its
+// caller's cancellation (withoutCaller).
+func (m *Machine) typeRefused(ctx context.Context, name, secretType, version string, err error) error {
 	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
-		return secrets.Minted{}, mintedFrom{}, err
+		return err
 	}
-	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, secrets.ErrMintStoredValue) {
-			// The release's caller went away first, so this failure is its leaving, not the
-			// upstream's: it writes no line. A refusal of the stored value is not one: the minter
-			// made it before any call, and the value is as bad whoever waits.
-			return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
-		}
-		// The minter's error names its class and why, never the stored value or a token, so the
-		// line is safe to log; the session sees the same words as MINT_FAILED.
-		m.logger().Error(MintFailedMessage, "name", g.name, "type", secretType, "class", secrets.MintErrorClass(err), "attempts", secrets.MintAttempts(err), "error", err)
-		if errors.Is(err, secrets.ErrMintStoredValue) {
-			refusal, stop := withoutCaller(ctx)
-			m.Policy.RefuseValue(refusal, g.name, version, secretType, err)
-			stop()
-		}
-		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
+	if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, secrets.ErrMintStoredValue) {
+		return fmt.Errorf("%w: %w", ErrMintFailed, err)
 	}
-	if scope != nil {
-		m.noteLeftOut(g.name, scope, token)
+	m.logger().Error(MintFailedMessage, "name", name, "type", secretType, "class", secrets.MintErrorClass(err), "attempts", secrets.MintAttempts(err), "error", err)
+	if errors.Is(err, secrets.ErrMintStoredValue) {
+		refusal, stop := withoutCaller(ctx)
+		m.Policy.RefuseValue(refusal, name, version, secretType, err)
+		stop()
 	}
-	return token, mintedFromOf(secretType, spend, scope), nil
+	return fmt.Errorf("%w: %w", ErrMintFailed, err)
 }
 
 // withoutCaller is ctx's values and deadline without the cancellation its caller's leaving
@@ -1022,9 +1083,9 @@ func mintRequest(name, secretType string, served policy.Secret, value string, sc
 
 // mintSource is the policy name of the stored secret a release of name, served as served, reads
 // its value from: the source of the profile name is served as, else name itself. It is what
-// mintRequest puts in secrets.MintRequest.Source, and what release's Azure gate compares with
-// Machine.AzureLoginSecret, so the gate holds exactly the releases the azure-login minter gives
-// the projected token to.
+// mintRequest puts in secrets.MintRequest.Source, and what the Azure gate compares with
+// Machine.AzureLoginSecret (azureApproval), so the gate holds exactly the releases the azure-login
+// minter gives the projected token to.
 func mintSource(name string, served policy.Secret) string {
 	if served.Profile != nil {
 		return served.Profile.Source
@@ -1788,7 +1849,7 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // ApplyDecision, whose attempt is abandoned when the request moved under it), and a grant whose own
 // row names another enrollment than the caller's is one its release refuses the caller anyway
 // (checkRelease, ErrNotYours).
-func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
+func (m *Machine) reuseLiveGrant(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
 	matches, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, sorted)
 	if err != nil {
 		return Request{}, false, err
@@ -1825,7 +1886,7 @@ candidates:
 		recheck := rulesVersion != set.Version || anyServiceOwned(set, granted) || anyListed(set, granted) || anyGroupOwned(set, granted) || anyProjectTagged(set, granted) || personPodGrant(enr)
 		var requester policy.Requester
 		if recheck {
-			if requester, err = m.requester(ctx, m.Store.Pool, enr, facts); err != nil {
+			if requester, err = m.requesterFor(ctx, m.Store.Pool, principal, enr, facts); err != nil {
 				return Request{}, false, err
 			}
 		}

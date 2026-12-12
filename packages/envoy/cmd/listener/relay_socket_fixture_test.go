@@ -25,6 +25,7 @@ import (
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -47,10 +48,10 @@ const (
 )
 
 // relaySocketClock is the rig's reading of now for the verifier's cache and for the socket's own
-// test of whether a token's expiry has passed, so a row moves past the five seconds a live answer
-// is reused for (ciphertoken.AffirmativeCacheTTL) without sleeping through them. A proof's own
-// window is the library's, on the real clock, which is why this clock starts at the real one and
-// only moves forward.
+// test of whether a token's expiry has passed, so a row moves past the eight seconds a live answer
+// is kept for at most (oauthwire.MaxValidFor, counted on this clock from its introspection's send)
+// without sleeping through them. A proof's own window is the library's, on the real clock, which
+// is why this clock starts at the real one and only moves forward.
 type relaySocketClock struct {
 	mu     sync.Mutex
 	offset time.Duration
@@ -274,7 +275,8 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 }
 
 // relaySocketAnswer is the broker's answer about a token traded for session acting for the rig's
-// person, listing projects and expiring after life: what an outside agent's access token is.
+// person, listing projects, expiring after life and holding for the broker's whole eight seconds
+// (ciphertoken.Introspection.ValidFor): what an outside agent's access token is.
 func relaySocketAnswer(session, jkt string, life time.Duration, projects ...string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -283,6 +285,7 @@ func relaySocketAnswer(session, jkt string, life time.Duration, projects ...stri
 		ProjectScope: ciphertoken.ProjectScopePerson,
 		Projects:     projects,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -342,10 +345,11 @@ func (rig *relaySocketRig) openWith(t *testing.T, session, token string) *relayS
 }
 
 // revoke has the broker hold token live no longer, as a revoke does, and moves the rig's clock past
-// the time its last live answer is reused for (ciphertoken.AffirmativeCacheTTL).
+// the longest its last live answer is kept for (oauthwire.MaxValidFor from its introspection's
+// send).
 func (rig *relaySocketRig) revoke(token string) {
 	rig.broker.Says(token, ciphertoken.Introspection{})
-	rig.clock.advance(ciphertoken.AffirmativeCacheTTL + time.Second)
+	rig.clock.advance(oauthwire.MaxValidFor + time.Second)
 }
 
 // describeUpgrade is an upgrade's refusal as a failure names it: its status and its body.

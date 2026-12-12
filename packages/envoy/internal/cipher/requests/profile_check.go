@@ -107,16 +107,15 @@ func gitHubProfile(served policy.Secret) bool {
 // refused before a person is asked as a repository the installation does not reach is. A request
 // that names none returns at once, reading nothing. The whole check runs only where the policy
 // would send this request to a person, which is the only case that spends an approval on a
-// profile the broker will not mint. To learn that, it reads the requester on the pool and
-// evaluates the policy once more for this one decision. That read races the transaction's own
-// read of the same rows — a name withheld, or an operator changed, in between — and the race is
-// harmless: it decides nothing but whether to check, and the transaction decides the request
-// itself. An error from either read, which includes policy.ErrUnknownSecret and
+// profile the broker cannot mint. It reads live withheld names on the pool and evaluates the
+// authenticated principal once more for this decision. A withhold can commit before the
+// transaction's own read, which is harmless: this check decides only whether to check the profile.
+// The transaction decides the request itself. An error from either read, including policy.ErrUnknownSecret and
 // ErrMixedApprovers, skips the check and changes no answer for the same reason: the transaction
 // answers those in a moment, in the order a caller reads them. A state that is not pending
 // skips it too, so an agent-tier request and the Legion daemon's own token command reach GitHub
 // for nothing.
-func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []string, set *policy.Set, facts projectFacts, reason string, target record.Target) error {
+func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, names []string, set *policy.Set, facts projectFacts, reason string, target record.Target) error {
 	profiled := false
 	for _, name := range names {
 		if gitHubProfile(set.Secrets[name]) {
@@ -127,7 +126,7 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 	if !profiled {
 		return nil
 	}
-	requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
+	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
 	if err != nil {
 		m.skippedNarrowingCheck(enr.ID, "", "the requester could not be read", err)
 		return nil
@@ -153,7 +152,7 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 		}
 		// The minter of the profile's own type: github-app's asks GitHub, and
 		// github-installations' reads the tokens its minter stored, as the release does.
-		mint := m.Minters[secretType]
+		mint := m.Minters[secretType].Mint
 		if mint == nil {
 			m.skippedNarrowingCheck(enr.ID, d.Name, "this broker has no "+secretType+" minter", nil)
 			return nil

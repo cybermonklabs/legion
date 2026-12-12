@@ -148,7 +148,7 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 		// handed over raw. An App outside it is refused, which
 		// TestAnAppTheDeploymentDoesNotNameIsRefused holds.
 		d.Machine.GitHubAppFieldSecrets = "LEGION_IMPLEMENT_APP,GITHUB_APP_ADA"
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	return s
 }
@@ -169,6 +169,18 @@ func (s *gitHubAppFieldServer) mint(_ context.Context, req secrets.MintRequest) 
 	}
 	value, err := json.Marshal(map[string]any{"installations": installations})
 	return secrets.Minted{Value: string(value), Expires: expires}, err
+}
+
+// metadata answers what mint would mint for req without minting it, as secrets.GitHubApp.Metadata
+// answers a release behind the airlock: an installation of each account its scope names, and a
+// check that must mint where the scope names repositories, which the release then mints through
+// mint. It records nothing, so take counts the mints alone.
+func (s *gitHubAppFieldServer) metadata(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+	var installations []secrets.Installation
+	for i, account := range req.GitHub.Accounts {
+		installations = append(installations, secrets.Installation{Account: account, ID: int64(7 + i)})
+	}
+	return secrets.Metadata{Installations: installations, Accounts: req.GitHub.Accounts, CheckMints: len(req.GitHub.Repositories) > 0}, nil
 }
 
 // take returns the requests the minter was handed since the last take, and forgets them.
@@ -886,7 +898,7 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService}
 		d.Machine.GitHubAppFieldRequesters = oldClientService
 		d.Machine.GitHubAppFieldSecrets = "TAGGED_APP"
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	pod := s.legionPod(t, "claim-tagged", "")
 	body := strings.ReplaceAll(oldClientBodies[0].request, "LEGION_IMPLEMENT_APP", "TAGGED_APP")

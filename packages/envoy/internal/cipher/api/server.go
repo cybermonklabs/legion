@@ -134,11 +134,13 @@ type Deps struct {
 	RereadRate *RereadRate
 	// TokenLimit bounds POST /v1/oauth/token per source address; nil means DefaultTokenLimit.
 	TokenLimit *ratelimit.Limit
-	// AccountLimit bounds every route accountAuth authenticates per source address, in one bucket
-	// the whole class shares and spent before the caller's token is verified, and with it the
-	// approval page's routes and the sign-in's (authenticate, signInStatus); nil means
-	// DefaultAccountLimit.
+	// AccountLimit bounds non-introspection account routes, the service, operator and
+	// edge-listener classes, and the approval and sign-in routes per source address.
+	// It is spent before verification or page reads. Nil means DefaultAccountLimit.
 	AccountLimit *ratelimit.Limit
+	// IntrospectionLimit bounds routes declaring readsTokensBack per source address.
+	// It is spent once before caller verification. Nil means DefaultIntrospectionLimit.
+	IntrospectionLimit *ratelimit.Limit
 	// TrustedProxyHeader names a request header (e.g. "X-Forwarded-For") the rate limiters'
 	// per-address buckets trust for the real client address; empty means keying on r.RemoteAddr,
 	// correct only when the broker is reached directly rather than through a reverse proxy or load
@@ -146,8 +148,8 @@ type Deps struct {
 	TrustedProxyHeader string
 	// OAuth is the machine login's OAuth provider and the token exchange. POST
 	// /v1/oauth/device_authorization, POST /v1/oauth/token, POST /v1/oauth/introspect, POST
-	// /v1/oauth/revoke, POST /v1/oauth/exchange/pod-sessions and POST
-	// /v1/oauth/exchange/pod-sessions/release are mounted only when it is set, with DeviceLogin
+	// /v1/oauth/introspect/batch, POST /v1/oauth/revoke, POST /v1/oauth/exchange/pod-sessions
+	// and POST /v1/oauth/exchange/pod-sessions/release are mounted only when it is set, with DeviceLogin
 	// and both TokenHooks, which it then requires (Register panics without them).
 	OAuth *oauth.Provider
 	// DeviceLogin opens a device login's record from the device authorization request's form and
@@ -237,11 +239,12 @@ type server struct {
 	// a change of the replica count moves the rates this route really runs at.
 	rereadLimiter *ratelimit.Keyed
 	rereadOverall *ratelimit.Bucket
-	// tokenLimiter is TokenLimit applied per source address (address), over its route's own
-	// bucket, and accountLimiter AccountLimit, over the bucket every accountAuth route and every
-	// route of the approval page share.
+	// tokenLimiter is TokenLimit applied per source address (address).
+	// accountLimiter is the bucket approval traffic and non-introspection bearer traffic share.
 	tokenLimiter   *ratelimit.Keyed
 	accountLimiter *ratelimit.Keyed
+	// introspectionLimiter is independent of accountLimiter, keyed on the same address rule.
+	introspectionLimiter *ratelimit.Keyed
 	// holdFloors is this process's floor of each NATS writer hold record (recordFloors), kept
 	// for as long as the routes Register mounted serve. holdRowFloor is its floor of the hold row
 	// (NATSHold.RowFloor, which the auth service's hold view shares): the highest verified row
@@ -333,20 +336,25 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.AccountLimit != nil {
 		account = *deps.AccountLimit
 	}
+	introspection := DefaultIntrospectionLimit
+	if deps.IntrospectionLimit != nil {
+		introspection = *deps.IntrospectionLimit
+	}
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
-		deps:            deps,
-		launcherLimiter: newLauncherLimiter(limits, address),
-		rereadLimiter:   rereadLimiter,
-		rereadOverall:   rereadBucket,
-		tokenLimiter:    ratelimit.NewKeyed(token),
-		accountLimiter:  ratelimit.NewKeyed(account),
-		holdFloors:      newRecordFloors(),
-		holdRowFloor:    deps.NATSHold.RowFloor,
-		address:         address,
-		repositoryCalls: newCallsInFlight(maxRepositoryCallsInFlight),
-		ownOnlyLogged:   ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
-		clock:           deps.timers(),
+		deps:                 deps,
+		launcherLimiter:      newLauncherLimiter(limits, address),
+		rereadLimiter:        rereadLimiter,
+		rereadOverall:        rereadBucket,
+		tokenLimiter:         ratelimit.NewKeyed(token),
+		accountLimiter:       ratelimit.NewKeyed(account),
+		introspectionLimiter: ratelimit.NewKeyed(introspection),
+		holdFloors:           newRecordFloors(),
+		holdRowFloor:         deps.NATSHold.RowFloor,
+		address:              address,
+		repositoryCalls:      newCallsInFlight(maxRepositoryCallsInFlight),
+		ownOnlyLogged:        ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
+		clock:                deps.timers(),
 	}
 	if s.holdRowFloor == nil {
 		s.holdRowFloor = &signedrecord.Floor{}
@@ -424,9 +432,10 @@ const (
 // the NATS writer hold's routes. A route a ServiceAccount token authenticates — one a
 // listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
 // and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
-// bucket (DefaultAccountLimit), a refusal being 429 RATE_LIMITED with Retry-After, so a flood of
-// forged tokens past that bucket costs no verification and no fetch of the issuer's keys; a
-// listed caller must then hold the power its row declares, a service's token must name an
+// bucket. A route declaring readsTokensBack spends DefaultIntrospectionLimit, and the other
+// classes spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After.
+// Forged tokens past the bucket cost no verification and no fetch of the issuer's keys.
+// A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
 // an edge listener's must name an account an edge-listener entry of BROKER_NATS_SERVICES names
 // (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) spend that bucket before the
@@ -440,7 +449,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 	case authNone:
 		return caller{}, true
 	case authAccount:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		who, ok := s.accountCaller(w, r)
@@ -458,17 +467,17 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		}
 		return who, true
 	case authService:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		return s.serviceCaller(w, r)
 	case authOperator:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		return s.operatorCaller(w, r)
 	case authEdgeListener:
-		if s.refuseAccountAddress(w, r) {
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
 		return s.edgeListenerCaller(w, r)
@@ -502,33 +511,16 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 }
 
 // answerCaller is the caller class and identity the answer's record names for a request
-// authenticate let through on route (answer.Recorder.NoteCaller): the launcher credential, the
+// authenticate let through on route (answer.Recorder.NoteCaller), read off the caller's one
+// normalized Principal (caller.principal, Principal.record): the launcher credential, the
 // enrollment, the listed account, the service and the account it presented, the writer hold's
 // operator, as the service operator@<its account>, the edge listener's account, or the signed-in
 // person. A route that takes no credential is public, and a route of the approval page reached
 // with no live sign-in unauthenticated; a handler that authenticates its own caller notes its
-// class over this one (tokenLogin, and rereadSecret for a session's proof).
+// principal over this one once its proof holds (tokenLogin, and rereadSecret for a session's
+// proof).
 func (c caller) answerCaller(route routeHandler) (class, id string) {
-	switch route.auth {
-	case authLauncher:
-		return answer.CallerLauncher, c.launcher.ID.String()
-	case authProof, authRenewProof:
-		return answer.CallerSession, c.enrollment
-	case authAccount:
-		return answer.CallerAccount, c.account.Name
-	case authService:
-		return answer.CallerService, serviceIdentity(c.service)
-	case authOperator:
-		return answer.CallerService, "operator@" + c.operator
-	case authEdgeListener:
-		return answer.CallerEdgeListener, c.edge.Account.Address
-	case authSignIn:
-		if c.signIn.Login == "" {
-			return answer.CallerUnauthenticated, ""
-		}
-		return answer.CallerSignIn, c.signIn.Login
-	}
-	return answer.CallerPublic, ""
+	return c.principal(route.auth).record()
 }
 
 // serviceIdentity is a service's identity in the answer's record: the service it logs in as and
@@ -608,7 +600,15 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "this route needs a session proof, not a launcher proof")
 		return caller{}, false
 	}
-	return caller{enrollment: subject.EnrollmentID}, true
+	// The session the proof's enrollment is, normalized as the policy reads it from the row the
+	// proof's own verification read (requests.Machine.ProvedSession): its actual Envoy session,
+	// person, service and projects, with no second read of the enrollment. The hold step asks
+	// about that row's operator column as it stands (refuseHeldProof), from the same read.
+	session := requests.SessionPrincipal{Enrollment: subject.EnrollmentID}
+	if s.deps.Machine != nil {
+		session = s.deps.Machine.ProvedSession(subject)
+	}
+	return caller{enrollment: subject.EnrollmentID, enrollmentOperator: derefOr(subject.Enrollment.Operator, ""), session: session}, true
 }
 
 // refuseHeldLauncher is launcherAuth's hold step: refuseHeld of the person the machine login's
@@ -617,32 +617,15 @@ func (s *server) refuseHeldLauncher(w http.ResponseWriter, r *http.Request, who 
 	return s.refuseHeld(w, r, derefOr(who.launcher.Operator, ""))
 }
 
-// refuseHeldProof is sessionAuth's hold step: refuseHeldSession of the session's enrollment.
+// refuseHeldProof is sessionAuth's hold step: refuseHeld of the person the session's enrollment
+// names as its operator, read off the row its proof's verification read (sessionCaller), so a
+// session request reads its enrollment once. A pod's enrollment names the person
+// BROKER_POD_OPERATORS mapped its account to when its login was made, and is asked about that
+// person, as a person's session is; any other pod's names none, and is asked nothing.
+// It runs on every session route but those that only end access or renew, and rereadSecret runs it
+// on a reread a session signs.
 func (s *server) refuseHeldProof(w http.ResponseWriter, r *http.Request, who caller) bool {
-	return s.refuseHeldSession(w, r, who.enrollment)
-}
-
-// refuseHeldSession is refuseHeld for a session proof, whose proof row names no operator: it reads
-// the enrollment's own (enroll.Service.EnrollmentOperator), and only when the broker has a gate to
-// ask. An enrollment gone since its proof verified is refused as a proof that is not live. A pod's
-// enrollment names the person BROKER_POD_OPERATORS mapped its account to when its login was made,
-// and is asked about that person, as a person's session is; any other pod's names none, and is
-// asked nothing. sessionAuth's hold step calls it on every session route but those that only end
-// access or renew, and rereadSecret on a reread a session signs.
-func (s *server) refuseHeldSession(w http.ResponseWriter, r *http.Request, enrollmentID string) bool {
-	if s.deps.Hold == nil {
-		return false
-	}
-	operator, err := s.deps.Enroll.EnrollmentOperator(r.Context(), enrollmentID)
-	switch {
-	case errors.Is(err, enroll.ErrNoEnrollment):
-		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "proof invalid: not live")
-		return true
-	case err != nil:
-		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the enrollment's operator", err)
-		return true
-	}
-	return s.refuseHeld(w, r, operator)
+	return s.refuseHeld(w, r, who.enrollmentOperator)
 }
 
 // refuseHeld asks the hold gate (Deps.Hold) whether Dispatch holds person, the operator a
@@ -689,7 +672,7 @@ func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	if !issuerNamed(w, verified, listed.Issuers, "ACCOUNT_NOT_LISTED", "BROKER_API_ACCOUNTS entry") {
 		return caller{}, false
 	}
-	return caller{account: listed}, true
+	return caller{account: listed, verified: verified.Account}, true
 }
 
 // edgeListenerCaller authenticates an edge listener's own identity token for authenticate, the
@@ -1267,8 +1250,8 @@ type signInStatusResponse struct {
 // signInStatus answers the broker's sign-in status to any caller. It is read from Postgres on
 // every call rather than from this process's memory, so every replica and every restart answers
 // the same thing. It spends its source address's bucket first, the one the approval page's
-// routes and the routes a ServiceAccount token authenticates share (accountAddressAllows,
-// DefaultAccountLimit), so no caller drives this read unmetered; the route takes no credential,
+// routes and the non-introspection bearer routes share (accountAddressAllows,
+// DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
 // so nothing else bounds it. Being JSON and public, it refuses in JSON, but names the address
 // rather than the ServiceAccount token refuseAccountAddress names: this caller sent none.
 func (s *server) signInStatus(w http.ResponseWriter, r *http.Request) {

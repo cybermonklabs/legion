@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -251,12 +252,16 @@ func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Caller, error) {
 	return verifier.Verify(r.Context(), r)
 }
 
-// lapsed reports whether caller, one verify answered, is a not-held answer whose deadline has
-// passed by the verifier's own clock (ciphertoken.Verifier.Lapsed), which apiAuth refuses as
-// unavailable.
-func (b *brokerTokens) lapsed(caller ciphertoken.Caller) bool {
-	verifier := b.verifier.Load()
-	return verifier != nil && verifier.Lapsed(caller)
+// registerGauges registers the broker-token verifier's two gauges on met
+// (ciphertoken.RegisterGauges): envoy_listener_broker_token_live_peak and
+// envoy_listener_broker_token_cache_capacity. Each writes no sample before the spent-proof bucket
+// opens and the verifier is built (open), and a listener that takes no broker token (b nil)
+// registers neither.
+func (b *brokerTokens) registerGauges(met *metrics.Registry) {
+	if b == nil {
+		return
+	}
+	ciphertoken.RegisterGauges(met, "envoy_listener", "this listener", b.verifier.Load)
 }
 
 // retryAfter is the wait a rate-limited caller is given, in seconds.
@@ -417,13 +422,15 @@ func (s *proofSpend) release(ctx context.Context) error {
 	return err
 }
 
-// proofReleasingWriter is the writer a body-less request an edge listener admitted on a broker
-// token is served through. The first status it writes, when that status is 503, releases the
+// proofReleasingWriter is the writer a body-less request that presents a broker token to an edge
+// listener is answered through, from its broker-token check on: the check's refusals and, once
+// admitted, its route. The first status it writes, when that status is 503, releases the
 // request's proof (proofSpend.release) before the status is written, so the balancer in front of
-// the edge cannot send its retry before the record is gone. Every other status keeps the proof
-// spent: the request was served, or refused, and a proof reused after that is a replay. No other
-// listener has that balancer in front of it, so no other listener releases a proof: there a
-// release would gain nothing and would leave the proof good for one more request.
+// the edge cannot send its retry before the record is gone; a proof not yet spent has no record,
+// and its release is no call. Every other status keeps the proof spent: the request was served,
+// or refused, and a proof reused after that is a replay. No other listener has that balancer in
+// front of it, so no other listener releases a proof: there a release would gain nothing and would
+// leave the proof good for one more request.
 //
 // A 503 says the listener cannot tell whether it acted, and a client may ask again: a route
 // answers it for a fault it met before it served the request (a list copy refilling, a bus that

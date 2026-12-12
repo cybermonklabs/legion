@@ -14,10 +14,14 @@ go_test(
     srcs = [
         "airlock_fuzz_test.go",
         "airlock_test.go",
+        "github_profile_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":proxyrules"],
-    deps = ["//packages/envoy/internal/fold"],
+    deps = [
+        "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/fold",
+    ],
 )
 
 # The airlock model's comparison rows over the Lean model's binary, which AIRLOCK_MODEL names;

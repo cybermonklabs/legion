@@ -26,7 +26,7 @@ func TestEveryReaderReadsTheProjectsOfBothCredentials(t *testing.T) {
 		// reads it (everyonesPod).
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, podKey := everyonesPod(t, m, "pod-r-shared", "")
-		req, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "rotate the shared key", "SHARED_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "rotate the shared key", "SHARED_KEY"), "")
 		if err != nil || req.RecordID == nil {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending for anyone to decide", req, err)
 		}
@@ -64,7 +64,7 @@ func TestEveryReaderReadsTheProjectsOfBothCredentials(t *testing.T) {
 		retag(t, m, policytest.Secret("GROUP_KEY", approversForm, policy.TierHuman, "group-v1"))
 		withGroupApprovers(t, m, insider, outsider)
 		pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-g-asking-"+t.Name())
-		req, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "rotate the group key", "GROUP_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "rotate the group key", "GROUP_KEY"), "")
 		if err != nil || req.RecordID == nil {
 			t.Fatalf("Create(GROUP_KEY) = %+v, %v; want a pending group request", req, err)
 		}

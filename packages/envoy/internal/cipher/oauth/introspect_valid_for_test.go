@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -93,5 +94,82 @@ func TestIntrospectionBoundsValidityByStoredExpiry(t *testing.T) {
 	answer := f.introspected(t, token)
 	if !answer.Active || answer.ExpiresAt != expires.Unix() || answer.ValidFor == nil || *answer.ValidFor > 5 {
 		t.Fatalf("the token expiring in seven seconds = %+v, want active, its stored exp and valid_for at most 5", answer)
+	}
+}
+
+// TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment holds IntrospectBatch to Introspect's
+// valid_for where the count depends on the moment the clock is read. The provider's clock
+// (Config.IntrospectionNow) stands at one moment, half a second past a whole second and an hour
+// ahead, so the OAuth library, which judges expiry on the system clock, takes every token; both
+// routes read it. A token's stored expiry and a person's not-held deadline each fall within eight
+// seconds of it. Every position, a duplicate included, answers what Introspect answers for its
+// token, valid_for included: 2 for ada's token, whose deadline 2.8 s on is written rounded down to
+// its second; 4 for the token whose expiry 5.6 s on is written the same way, less a second; and
+// the 8-second cap for the third. The api package's
+// TestABatchMatchesSingleIntrospectionForEveryTokenShape compares the two routes at moments apart,
+// where every count is the cap or 0, which no moment changes.
+//
+// Control: counting the batch's validity before its hold answers fails ada's positions, at 8.
+func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
+	d := newHoldDispatch(t, nil, person, servedBob)
+	moment := time.Now().Add(time.Hour).Truncate(time.Second).Add(500 * time.Millisecond)
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		d.configure(c)
+		c.IntrospectionNow = func() time.Time { return moment }
+	})
+	// The deadline is set before ada's token is minted: her machine login's redemption asks the
+	// gate, and the client keeps that answer.
+	d.standIn.SetNotHeldUntil(person, moment.Add(2800*time.Millisecond))
+	ada := f.devBoxToken(t, newKey(t), person)
+	expiring := f.devBoxToken(t, newKey(t), servedBob)
+	capped := f.devBoxToken(t, newKey(t), servedBob)
+	for token, expires := range map[string]time.Time{
+		ada: moment.Add(time.Hour), expiring: moment.Add(5600 * time.Millisecond), capped: moment.Add(time.Hour),
+	} {
+		_, signature, _ := strings.Cut(token, ".")
+		if tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set expires_at = $2,
+			request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($2::timestamptz))
+			where signature = $1`, signature, expires); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set the token's stored expiry: %v, want its one row updated", err)
+		}
+	}
+	rows := []struct {
+		// validFor is the position's count, or none for an answer that is not active.
+		name, token, validFor string
+	}{
+		{"ada, served until 2.8 s on", ada, "2"},
+		{"bob's token expiring 5.6 s on", expiring, "4"},
+		{"bob's token expiring an hour on", capped, "8"},
+		{"ada again", ada, "2"},
+		{"a token the broker never issued", "not-issued", "none"},
+	}
+	tokens := make([]string, len(rows))
+	for i, row := range rows {
+		tokens[i] = row.token
+	}
+	results, err := f.provider.IntrospectBatch(t.Context(), tokens)
+	if err != nil || len(results) != len(rows) {
+		t.Fatalf("IntrospectBatch = %d results, %v; want %d", len(results), err, len(rows))
+	}
+	// count is an answer's valid_for as a line names it: the count, or none.
+	count := func(answer oauthwire.Introspection) string {
+		if answer.ValidFor == nil {
+			return "none"
+		}
+		return strconv.FormatInt(*answer.ValidFor, 10)
+	}
+	for i, row := range rows {
+		single, err := f.provider.Introspect(t.Context(), row.token)
+		if err != nil || results[i].Err != nil {
+			t.Fatalf("%s: Introspect failed with %v and the batch with %v, want both to answer", row.name, err, results[i].Err)
+		}
+		got := results[i].Answer
+		if !reflect.DeepEqual(got, single) {
+			t.Errorf("%s: the batch answers valid_for %s at position %d and Introspect %s at the same moment (batch %+v, Introspect %+v)",
+				row.name, count(got), i, count(single), got, single)
+		}
+		if count(got) != row.validFor {
+			t.Errorf("%s: the batch answers valid_for %s, want %s", row.name, count(got), row.validFor)
+		}
 	}
 }

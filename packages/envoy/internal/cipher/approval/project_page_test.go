@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -76,7 +77,12 @@ func (r *rig) requestSignedElsewhere(t *testing.T, enrollmentID string, key *ecd
 	}
 	current := r.machine.Audience
 	r.machine.Audience = elsewhere
-	created, err := r.machine.Create(t.Context(), enrollmentID, compact, "")
+	subject, live, err := r.enrollments.Lookup(t.Context(), enrollmentID)
+	if err != nil || !live {
+		t.Fatalf("read the requesting enrollment: live %t, %v", live, err)
+	}
+	principal := r.machine.ProvedSession(proof.Subject{EnrollmentID: enrollmentID, Enrollment: subject})
+	created, err := r.machine.Create(t.Context(), principal, compact, "")
 	r.machine.Audience = current
 	if err != nil || created.RecordID == nil || created.State != "pending" {
 		t.Fatalf("Create under %s = %+v, %v; want a pending request on a record", elsewhere, created, err)

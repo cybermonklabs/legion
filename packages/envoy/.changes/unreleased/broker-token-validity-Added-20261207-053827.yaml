@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A test on the compiled broker holds the 10-second revocation bound at every independent holder.
+  It revokes an access token and an airlock grant while a `ciphertoken.Verifier`, a batch renewer
+  of `POST /v1/oauth/introspect/batch` and the airlock admit them, probing each every 100 ms, and
+  holds the answers written before the commit on their way past it. Each holder's last admission
+  comes at most 10 seconds after the revocation was sent, and each still admits the token and the
+  grant the revocation left alone. `internal/ciphertoken/revocation.qnt` states the bound as a
+  Quint model, checked by bounded simulation and not by exhaustive verification: its traces cover
+  answers on their way across the commit, a holder clock up to 1 second off and a reconciler that
+  can stop, and they are replayed against the actual verifier. A mutant that counts validity from
+  the answer's arrival must produce a late admission, or its test fails. The envoy-go job installs
+  the pinned Quint in leg 2, which runs that replay, as well as leg 5.
+time: 2026-12-07T05:38:27Z
+custom:
+    Issue: broker-token-validity

@@ -66,8 +66,15 @@ const unservedFiles = temporaryDirectory("ci-results-unserved-spec");
 const lackingFiles = temporaryDirectory("ci-results-lacking-spec");
 /** The observed texts the rows below read from files, as a job's step writes its log. */
 const observedFiles = temporaryDirectory("ci-results-observed");
-/** The stack of row A4, whose result grants last three seconds, and the directory its gated step
- *  and the test hand each other files in. */
+/** How long a result grant of row A4's stack lasts, in seconds. Dispatch admits the results token
+ *  only while the broker's introspection gives it a whole second of validity or more, and the
+ *  broker counts that validity to a second before the token's expiry, which it reads in whole
+ *  seconds (validFor, packages/envoy/internal/cipher/oauth/introspect.go): so a grant admits
+ *  writes for its length less two to three seconds from the exchange. Nine leave the first write
+ *  more than six seconds, room for a busy runner's exchange, CONNECT and introspection. */
+const SHORT_GRANT_SECONDS = 9;
+/** The stack of row A4, whose result grants last SHORT_GRANT_SECONDS, and the directory its gated
+ *  step and the test hand each other files in. */
 const shortGrantDirectory = useCIResultsStackDirectory();
 const gates = temporaryDirectory("ci-results-gates");
 
@@ -896,13 +903,16 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
 
 // A4. A result grant ends with the time the broker gave it, and the proxy carries none of its
 // writes after that: the next write is refused at the CONNECT, by the broker that took it, and
-// Dispatch hears nothing of it. A stack of its own, whose grants last three seconds.
+// Dispatch hears nothing of it. A stack of its own, whose grants last SHORT_GRANT_SECONDS.
 describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy's use", () => {
   let stack: CIResultsStack | undefined;
 
   beforeAll(async () => {
     writeProbeSpec(specFiles);
-    stack = await startCIResultsStack({ work: shortGrantDirectory, grantSeconds: 3 });
+    stack = await startCIResultsStack({
+      work: shortGrantDirectory,
+      grantSeconds: SHORT_GRANT_SECONDS,
+    });
   }, 600_000);
   afterAll(async () => {
     await stack?.stop();
@@ -935,10 +945,10 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       60_000
     );
     const storedFirst = (await live.results(at)).length;
-    // The grant's three seconds run from the exchange, before the first write: four seconds after
-    // that write ended, the grant has ended on the brokers' clock. Real time is the thing under
-    // test here, so the wait is real.
-    await Bun.sleep(4_000);
+    // The grant's SHORT_GRANT_SECONDS run from the exchange, before the first write: a second more
+    // than that after the write ended, the grant has ended on the brokers' clock a second ago at
+    // least. Real time is the thing under test here, so the wait is real.
+    await Bun.sleep((SHORT_GRANT_SECONDS + 1) * 1_000);
     const mark = live.logMark();
     writeFileSync(join(gate, "go"), "");
     const ran = await step;

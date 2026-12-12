@@ -132,7 +132,7 @@ func TestTheExchangeClientPermitsEveryRegisteredType(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	store := oauthstore.New(f.pool)
 	if _, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		ProofSkew: time.Second, Exchange: oauth.ExchangeConfig{Registry: identities{}.registry(t)},
 	}, store); err != nil {
 		t.Fatalf("oauth.New: %v", err)

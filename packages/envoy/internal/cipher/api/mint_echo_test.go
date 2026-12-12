@@ -49,8 +49,9 @@ func TestAMintFailureEchoingTheRefreshTokenReachesNeitherTheSessionNorTheLog(t *
 	// retry waits no real time: the row is about what the failure quotes, not the backoff.
 	retry := &secrets.Retry{Sleep: func(context.Context, time.Duration) error { return nil }}
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.Machine.Minters = map[string]requests.Minter{
-			policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: "http://" + listener.Addr().String(), Retry: retry}.Mint,
+		login := secrets.GoogleLogin{TokenURL: "http://" + listener.Addr().String(), Retry: retry}
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGoogleLogin: {Mint: login.Mint, Metadata: login.Metadata},
 		}
 	})
 	value := `{"type":"authorized_user","client_id":"client-id","client_secret":"` + "client-secret" + `","refresh_token":"` + canary + `"}`

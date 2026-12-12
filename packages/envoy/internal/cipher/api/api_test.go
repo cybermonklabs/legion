@@ -97,6 +97,9 @@ type testServer struct {
 	// handler is what the server serves, behind the answer recorder: a row that must end a
 	// request's context at a moment of its own serves the request through it directly.
 	handler http.Handler
+	// deps is what the server registered its routes with, which a second broker on the same
+	// database (replica, revocation_bound_test.go) registers its own with.
+	deps api.Deps
 }
 
 // podAudience is the audience the test server's pod verifier checks and podToken mints for.
@@ -242,7 +245,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	adjust(&deps)
 	api.Register(mux, deps)
 
-	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
+	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler, deps: deps}
 	ts.uiToken = ts.accountToken(t, dispatchAccount, "", time.Hour)
 	return ts
 }
@@ -1213,10 +1216,10 @@ func TestAFailedMintIs502MintFailed(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.Machine.Minters = map[string]requests.Minter{
-			policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{}, fmt.Errorf("%w: Google login needs a new sign-in: invalid_grant (invalid_rapt)", secrets.ErrMintRefused)
-			},
+			}},
 		}
 	})
 	const canary = "refresh-not-a-secret-canary-4e1d"

@@ -55,6 +55,12 @@ type MintRequest struct {
 	// leaves its token live until it lapses. So a caller learns the verdict before it spends
 	// anything on the release itself.
 	Check bool
+
+	// Listed is the installations listing this release's GitHubApp.Metadata read from GitHub
+	// (Metadata.Listed), which the github-app minter mints from in place of listing the App's
+	// installations again, so a release whose check must mint lists them once; nil, and a listing
+	// of another App, has it list them for itself. Every other minter ignores it.
+	Listed *InstallationListing
 }
 
 // named is how a minter's refusal names the secret a release is for: its name, and, for a profile
@@ -94,12 +100,16 @@ type GitHubScope struct {
 // "<permission>" for a permission the installation holds none of, and "<permission>:<level>" for
 // one it holds at a lower level, which was asked for in place of the higher one. An account whose
 // cut left nothing out is not in it, and it is nil when the cut left nothing out on any account,
-// and for every other type.
+// and for every other type. Installations is each GitHub App installation a github-app or
+// github-installations token of installations was minted or served for, in account order: for a
+// value-token profile its one installation, beside the bare token of it. It is nil for every other
+// type and for an App's own JSON Web Token, which no installation holds.
 type Minted struct {
-	Value    string
-	Expires  time.Time
-	Accounts []string
-	LeftOut  map[string][]string
+	Value         string
+	Expires       time.Time
+	Accounts      []string
+	LeftOut       map[string][]string
+	Installations []Installation
 }
 
 // The classes of a minter's failure. Every error a minter returns wraps exactly one, so the

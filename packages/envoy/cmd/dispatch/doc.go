@@ -310,6 +310,13 @@
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
+// envoy_dispatch_broker_token_live_peak and envoy_dispatch_broker_token_cache_capacity, with no
+// label, are the broker token check's: the most distinct tokens whose introspection answers were
+// live at once since the process started, counted whether or not its answer cache had room for
+// them (ciphertoken.Verifier.LivePeak), and the answers that cache holds at most
+// (ciphertoken.CacheCapacity, 44,000). The capacity must stay at least twice the peak. A Dispatch
+// with no DISPATCH_AGENT_SECRETS_URL takes no broker token and writes no sample of either.
+//
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.
 //

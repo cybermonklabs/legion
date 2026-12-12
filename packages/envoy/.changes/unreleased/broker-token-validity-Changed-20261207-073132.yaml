@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  The broker now reads and writes a token's claims through one typed declaration
+  (`oauthwire.Claims`), and stores each claim as it always has: `projects` as their joined string,
+  times as numbers, and a named token's one project under the legacy `project` claim too. So a
+  broker release reads every row an earlier or a later release stored. A stored claim of a type
+  the broker never writes is now refused. Scalar introspection answers it
+  `500 STORED_CLAIM_MALFORMED`, whichever claim it is, and batch introspection gives that error at
+  the token's position; a failed dependency, such as the database, is still 503. Token issuance and
+  exchange answer a malformed claim the broker wrote `500 server_error`. The device grant's existing
+  `invalid_grant` refusals are unchanged. Each identity provider reads its verified tokens
+  through a typed reader of its own. Each API route's authentication now yields one principal,
+  which the answer's record names; a session's principal names the Envoy session its enrollment
+  recorded, apart from the enrollment's id, and a session's request is decided and audited under
+  the same person and service.
+time: 2026-12-07T07:31:32Z
+custom:
+    Issue: broker-token-validity

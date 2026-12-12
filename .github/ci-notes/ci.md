@@ -2444,12 +2444,13 @@ No job of envoy-go installs Bun.
 pmdoc's Go tests read the browser editor's answers from testdata/engine-answers.json, which
 envoy-go-build's `//packages/envoy/internal/dispatch/pmdoc/gen:check` holds current.
 
-## Why envoy-go leg 5 installs Quint
+## Why envoy-go legs 2 and 5 install Quint
 
-Leg 5 runs `modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
-The install step runs only in leg 5 and does not install Java. The `modelreplay/fixturelock` test
-is a target of the formal-models unit, not of envoy-go's, and runs in the formal-models fixture
-leg, which installs its own tools.
+Leg 2 runs `internal/ciphertoken`, whose revocation tests replay traces of `revocation.qnt` from the pinned Quint and its Rust evaluator against the actual verifier, and require a late-admission witness from its mutant.
+Leg 5 runs `modelreplay`, which checks that a Go counter agrees with traces from the same tools.
+The `modelreplay/fixturelock` test is a target of the formal-models unit, not of envoy-go's, and runs in the formal-models fixture leg, which installs its own tools.
+The install step runs only in legs 2 and 5 and does not install Java, since a replay runs no TLC.
+If one of those packages moves to a leg without the install step, its tests fail when they cannot find Quint, and none of them skips.
 
 ## Why envoy's Go tests run in legs
 
@@ -3146,7 +3147,8 @@ tests/models/manifest.json names it.
 `//.github/ci/jobs:formal-models_steps` holds what the models command reads beside the files the
 job's steps read; the comment above it in .github/ci/jobs/BUILD.bazel lists them file by file.
 The unit's Go comparison targets, `//packages/envoy/modelreplay/fixturelock:fixturelock_test`,
-`//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test` and `proxyrules_fuzz_test`,
+`//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test`, `proxyrules_fuzz_test` and
+`//packages/envoy/internal/ciphertoken:ciphertoken_revocation_test`,
 hold each package a comparison compiles and every package it imports, and
 `//packages/envoy/internal/cipher/proxyrules:airlock_model` the Lean project.
 A change to any of those starts the job; a change to none of them does not.

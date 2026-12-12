@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "jws",
+    srcs = ["jws.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/jws",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@com_github_go_jose_go_jose_v4//:go-jose"],
+)
+
+go_test(
+    name = "jws_test",
+    srcs = ["jws_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":jws",
+        "//packages/envoy/internal/cipher/jws/jwstest",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+    ],
+)

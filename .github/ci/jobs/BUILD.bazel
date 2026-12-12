@@ -1035,12 +1035,16 @@ job_steps_test(
 #   airlock.go, its fuzz input (testdata/fuzz/FuzzAirlock) and its fault patches
 #   (testdata/mutants), all of them under the directory of its Go comparison, which the command
 #   copies whole, the package proxyrulestest below it included (internal/cipher/proxyrules' tree);
+# - every file of the revocation model's directory, internal/ciphertoken, which is also the package
+#   directory of its Go comparison and holds the code paths it lists (brokertoken.go, cache.go and
+#   introspect.go), with the package ciphertokentest below it (each package's all_files);
 # - the other code paths the manifest lists: modelreplay/fixturelock/lock.go (that package's
 #   all_files) and the whole package internal/fold (its all_files);
 # - the airlock's axioms script, and the models command's Go sources, module files and the root
 #   workspace it runs a model's Go comparison under.
-# The unit's Go comparison targets (fixturelock_test, proxyrules_airlock_test and
-# proxyrules_fuzz_test) hold the closure of each package a comparison compiles.
+# The unit's Go comparison targets (fixturelock_test, proxyrules_airlock_test,
+# proxyrules_fuzz_test and ciphertoken_revocation_test) hold the closure of each package a
+# comparison compiles.
 go_srcs(
     name = "formal_models_go_srcs",
     deps = ["//tools/models/cmd/models"],
@@ -1058,6 +1062,8 @@ job_steps_test(
         ":postgres_service_settings",
         "//:go_work",
         "//packages/envoy/internal/cipher/proxyrules:tree",
+        "//packages/envoy/internal/ciphertoken:all_files",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",

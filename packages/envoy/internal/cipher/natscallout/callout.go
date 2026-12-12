@@ -614,6 +614,10 @@ func (a *answerer) hubGaveUp(claims *jwt.AuthorizationRequestClaims, received ti
 // its curve key, which a drop would hide. The expiry does not set the budget either: written in
 // whole seconds, it can name a moment up to a second before the server gives up, and would cut a
 // budget of 1.5 s by as much.
+//
+// The user an answer admits lives userLife at most from the moment answer reads on Deps.Now just
+// before it settles the request (admit): the time the decision takes and the time its answer
+// takes to go out are spent from that life, never added to it.
 func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	serverXKey := msg.Header.Get(serverXKeyHeader)
 	data := msg.Data
@@ -642,6 +646,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	kind := credentialKind(req)
 	var decision Decision
 	var refused *Refusal
+	var anchor time.Time
 	switch {
 	case serverXKey == "":
 		// The service always holds a curve key, and a hub configured with it seals every request,
@@ -656,9 +661,10 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		}
 		return
 	default:
+		anchor = a.deps.now()
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, req, decision, refused)
+	user, refused := admit(a.account, req, anchor, decision, refused)
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -722,23 +728,37 @@ func asRefusal(err error) *Refusal {
 	return refuse(labelServiceFailed, "the service failed").because(err)
 }
 
+// userLife is the longest a user the service admits lives, from the moment the answerer read
+// before it settled the request (answer, admit), whatever the credential it was admitted with. The
+// user's expiry is its protocol expiry, which the server enforces (nats-server client.go, the
+// expiration timer). It is a constant, so no setting of a token's life widens it. A user expires
+// sooner where its decision says (Decision.Expires): at its credential's expiry, at a session's
+// not-held deadline, or at the operator's operatorLife.
+const userLife = 900 * time.Second
+
 // admit is the verdict an answer carries, settled before it is counted: refused when the decision
 // refused, and otherwise the user decision admits, once the grant guard (guard) passes it, placed
 // in account, which the user's audience names: a hub in config mode places the client in the
 // account its user's audience names (nats-server server/auth_callout.go,
-// assignAccountAndPermissions). Every answer the service sends passes here, whatever decided it, so
-// this is the one place the guard runs and the one place the account is named.
-func admit(account string, req Request, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
+// assignAccountAndPermissions). The user expires at decision.Expires or userLife after anchor,
+// whichever comes first; anchor is the moment the answerer read before it settled the request.
+// Every answer the service sends passes here, whatever decided it, so this is the one place the
+// guard runs, the one place the account is named and the one place a user's life is bounded.
+func admit(account string, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
 	if refused := guard(decision.Grant); refused != nil {
 		return nil, refused
 	}
+	expires := anchor.Add(userLife)
+	if decision.Expires.Before(expires) {
+		expires = decision.Expires
+	}
 	user := jwt.NewUserClaims(req.UserNkey)
 	user.Audience = account
 	user.Name = decision.Name
-	user.Expires = decision.Expires.Unix()
+	user.Expires = expires.Unix()
 	user.Pub.Allow.Add(decision.Grant.Publish...)
 	user.Sub.Allow.Add(decision.Grant.Subscribe...)
 	user.Pub.Deny.Add(decision.Grant.PublishDeny...)

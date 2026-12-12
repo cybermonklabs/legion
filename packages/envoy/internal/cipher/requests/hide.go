@@ -331,7 +331,7 @@ func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, fact
 		Scan(caller.credentialDest()...); err != nil {
 		return err
 	}
-	person, named := m.credentialProjects(caller)
+	person, named := m.credentialProjects(m.principalOf(caller), caller)
 	read, cancel := projectaccess.ReadContext(ctx, 0, sessionRuleReserve)
 	defer cancel()
 	may, err := atDecision(read, m.Projects, func(ctx context.Context, _ bool) (bool, time.Time, error) {

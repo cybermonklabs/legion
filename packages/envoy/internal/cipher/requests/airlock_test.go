@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"errors"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
@@ -15,7 +17,9 @@ import (
 // newAirlockFixture is newFixture with a profiles file, file, whose profiles hold fixture names
 // behind the proxy, so the policy folds each profile's fingerprint into what a request records. It
 // is a fixture of its own because newFixture's loader has no profiles file at all, which is the
-// deployment every other row of this package is about.
+// deployment every other row of this package is about. Its machine reads each type's metadata
+// through fixtureMinters, as a session's release of a minted name behind the proxy does in place
+// of a mint.
 func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey) {
 	t.Helper()
 	st := storetest.Open(t)
@@ -30,9 +34,36 @@ func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID stri
 		Skew:              time.Minute,
 		Replay:            replayer(st),
 		ServicesByAccount: map[string]string{fixtureSubject: fixtureService},
+		Minters:           fixtureMinters(),
 	}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 	return m, enrollmentID, requesterKey
+}
+
+// fixtureMinters registers metadata readers for the fixture's stored values. The mint is left
+// unset until a test supplies one: metadata-only releases must not need it. A github-app's
+// installations are GitHub's to list, so a row that releases one behind the proxy sets that
+// type's reader itself (installationsMetadata).
+func fixtureMinters() map[string]TypeMinter {
+	decoded := func(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+		value, err := secrets.ParseValue(req.Type, req.Value)
+		return secrets.Metadata{Azure: value.AzureLogin}, err
+	}
+	return map[string]TypeMinter{
+		policy.TypeGoogleLogin:          {Metadata: decoded},
+		policy.TypeGoogleServiceAccount: {Metadata: decoded},
+		policy.TypeAnthropicFederation:  {Metadata: decoded},
+		policy.TypeAzureLogin:           {Metadata: decoded},
+		policy.TypeGitHubInstallations:  {Metadata: secrets.GitHubInstallations{}.Metadata},
+	}
+}
+
+// installationsMetadata is a github-app metadata reader that answers installations as the ones the
+// App's listing selects for every release, as GitHubApp.Metadata answers them, and asks nobody.
+func installationsMetadata(installations ...secrets.Installation) MetadataReader {
+	return func(context.Context, secrets.MintRequest) (secrets.Metadata, error) {
+		return secrets.Metadata{Installations: installations}, nil
+	}
 }
 
 // rollProfiles serves file in m's place as the pod a profiles change rolls in does, with its own
@@ -113,7 +144,7 @@ func TestARequestRecordsEachNamesProfileDigest(t *testing.T) {
 	t.Parallel()
 	file := proxied("example", "AUTO_TOKEN")
 	m, enr, key := newAirlockFixture(t, file)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read both", "AUTO_TOKEN", "DEEL_API_KEY"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read both", "AUTO_TOKEN", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -135,12 +166,12 @@ func TestAChangedProfileEndsTheGrantsItAffects(t *testing.T) {
 	before := policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": "example"}`, `{"name": "SHARED_KEY", "proxy": "slack"}`)
 	changed := policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": "github"}`, `{"name": "SHARED_KEY", "proxy": "slack"}`)
 	m, enr, key := newAirlockFixture(t, before)
-	moved, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the token", "AUTO_TOKEN"), "")
+	moved, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the token", "AUTO_TOKEN"), "")
 	if err != nil || moved.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want a grant", moved, err)
 	}
 	// SHARED_KEY is human tier, so its grant comes of an approval; its entry never moves.
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}
@@ -188,7 +219,7 @@ func TestARequestApprovedAcrossAProfilesChangeIsReleasedUnderTheEntryItWasDecide
 	one, two, three := proxied("example", "SHARED_KEY"), proxied("slack", "SHARED_KEY"), proxied("github", "SHARED_KEY")
 	m, enr, key := newAirlockFixture(t, one)
 	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}
@@ -232,7 +263,7 @@ func TestAGrantDecidedUnderAnotherEntryEndsWhenTheVersionReturnsToTheRequests(t 
 	one, two := proxied("example", "SHARED_KEY"), proxied("slack", "SHARED_KEY")
 	m, enr, key := newAirlockFixture(t, one)
 	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}

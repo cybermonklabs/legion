@@ -79,6 +79,7 @@ packages/envoy:
       - internal/cipher/identity/kubernetes
       - internal/cipher/identity/github
       - internal/cipher/identity
+      - internal/cipher/identity/cmd/captureclaims
       - internal/cipher/secretstore
       - internal/cipher/secretstore/aws/awstest
       - internal/cipher/secretstore/gcp/gcptest
@@ -99,6 +100,8 @@ packages/envoy:
       - internal/cipher/logmask
       - internal/cipher/rulehost
       - internal/cipher/proof
+      - internal/cipher/jws
+      - internal/cipher/jws/jwstest
       - internal/cipher/wake
       - internal/cipher/exchange
       - internal/cipher/proxyrules

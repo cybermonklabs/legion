@@ -145,7 +145,7 @@ func TestRequestsArrivingAtOnceWithOneTokenCostOneIntrospection(t *testing.T) {
 
 // The three tests below hold R11 of INFRA-4425, the give-back rule Verifier.known states. Each
 // runs on newRig's default bucket (DefaultAddressLimit) and its held clock, which none of them
-// advances, so the bucket refills nothing and every answer falls inside one AffirmativeCacheTTL.
+// advances, so the bucket refills nothing and every answer falls inside its own validity.
 // Every request comes from one source address, presents a token no request before it presented,
 // and is sent only once the one before it has its answer.
 

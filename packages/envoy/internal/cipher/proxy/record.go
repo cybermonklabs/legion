@@ -298,6 +298,17 @@ const (
 	codeHeader      = "Cipher-Proxy-Code"
 )
 
+// valuesRemovedHeader is the count a request's 407 carries when the read that refused it found
+// its grant ended and took the grant's entry out of this pod's value cache (valuesRemoved): the
+// entries taken out, in broker_airlock_value_entries' own units, set once that removal has
+// finished and before the 407 is written. An answer that took nothing out carries none, nor does
+// a refusal of a placeholder no row holds, which names no grant. A service's answer the proxy
+// carried never carries one, to a bound host (serveBound's ModifyResponse, statusWriter) or in the
+// clear to an unbound one (servePlain's ModifyResponse, plainWriter); a tunnel's bytes the proxy
+// never reads. So the header reads as the proxy's own only on an answer that says
+// Cipher-Proxy-Forwarded: false.
+const valuesRemovedHeader = "Cipher-Proxy-Values-Removed"
+
 // ownAnswer marks an answer the proxy writes itself, before its status is written.
 func ownAnswer(w http.ResponseWriter, code string) {
 	forwarded := "false"

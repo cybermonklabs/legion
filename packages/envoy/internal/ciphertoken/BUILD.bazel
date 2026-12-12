@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "ciphertoken",
@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
@@ -43,19 +44,22 @@ go_test(
         "brokertoken_test.go",
         "connection_test.go",
         "connection_ts_test.go",
+        "deadline_test.go",
         "dpopproof_origin_test.go",
+        "export_test.go",
         "googleaccount_test.go",
         "googleaccounts_test.go",
         "membership_held_test.go",
         "principal_test.go",
         "resultstoken_test.go",
+        "revocation_model_test.go",
     ],
     data = glob(["testdata/**"]),
+    embed = [":ciphertoken"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
-        ":ciphertoken",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
@@ -68,9 +72,31 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/modelreplay",
+        "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# The revocation model's replays, which tests/models/manifest.json's revocation entry names: they
+# run revocation.qnt through the pinned Quint and replay its traces against the verifier. They are
+# targets of formal-models' unit, whose job runs them through the models command
+# (`models run revocation`), not through bazel test; envoy-go's leg 2 runs them in its native go
+# test of this package.
+# keep
+go_test_part(
+    name = "ciphertoken_revocation_test",
+    of = "ciphertoken_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAModelCountingFromTheAnswerBreaksTheBound",
+            "TestTheRevocationModelHoldsItsBound",
+        ]),
+        "-test.v",
+    ],
+    data = glob(["testdata/**"]) + ["revocation.qnt"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

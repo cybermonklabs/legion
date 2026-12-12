@@ -111,6 +111,8 @@ var settingRoles = map[string]settingRole{
 
 	"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL": givesNone("a test-only duration"),
 
+	"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE": givesNone("a test-only file path"),
+
 	"BROKER_SECRETS_KMS_KEY_ARN":        givesNone("a KMS key"),
 	"BROKER_SECRETS_KMS_KEY_NAME":       givesNone("a KMS key"),
 	"BROKER_MEMORY_SECRETS_FILE":        givesNone("a file path"),

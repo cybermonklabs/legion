@@ -293,7 +293,7 @@ func TestWebhookDeliveryServicesStaySeparate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	denied, err := m.Create(t.Context(), pr.enrollmentID, signed, "")
+	denied, err := m.Create(t.Context(), fixturePrincipal(t, m, pr.enrollmentID), signed, "")
 	if err != nil || denied.State != "denied" || denied.GrantID != nil {
 		t.Fatalf("second service's request = state %q, grant present %t, error %v; want denied", denied.State, denied.GrantID != nil, err)
 	}

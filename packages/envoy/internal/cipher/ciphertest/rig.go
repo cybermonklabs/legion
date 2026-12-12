@@ -214,7 +214,7 @@ type Option func(*rigConfig)
 type rigConfig struct {
 	lease          time.Duration
 	maxConns       int
-	minters        map[string]requests.Minter
+	minters        map[string]requests.TypeMinter
 	accessLifetime time.Duration
 	personPods     []personPod
 	projectAccess  *projectaccess.Client
@@ -346,10 +346,9 @@ func WithPoolMaxConns(n int) Option {
 	return func(c *rigConfig) { c.maxConns = n }
 }
 
-// WithMinters gives the broker a minter for each type minters names, as cmd/cipherd/main.go's
-// typeMinters does, so a test releases a type secret through a minter aimed at its own stub
-// upstream; none by default.
-func WithMinters(minters map[string]requests.Minter) Option {
+// WithMinters registers each type's mint and metadata reader together, as cmd/cipherd's
+// typeMinters does, so a test can aim both at its own upstream. No type is registered by default.
+func WithMinters(minters map[string]requests.TypeMinter) Option {
 	return func(c *rigConfig) { c.minters = minters }
 }
 
@@ -878,7 +877,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	oauthStore := oauthstore.New(st.Pool)
 	oauthStore.Reused = enroll.RevokeReusedCredential
-	secret, err := oauthStore.Secret(context.Background())
+	_, err := oauthStore.Secret(context.Background())
 	if err != nil {
 		t.Fatalf("OAuth secret: %v", err)
 	}
@@ -899,7 +898,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		exchangeConfig.PersonSignIns = enroll.PersonSignIns(true)
 	}
 	provider, err := oauth.New(oauth.Config{
-		Secret: secret, DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
+		DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
 		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
 		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
 	}, oauthStore)

@@ -867,3 +867,60 @@ func TestTheGitHubStandListsATokensRepositories(t *testing.T) {
 		t.Errorf("a credential the stand never minted read the listing: %d %s; want 401", status, body)
 	}
 }
+
+// TestTheGitHubStandRoutesARequestByItsOneTable: route reads githubRoutes alone. A request is the
+// route of the first row it is, with the account, repository, commit and permission its path and
+// its row name. GET and HEAD /app are the one route, and another method of /app is none. A token
+// request is the route of the owner whose installation id it names, and no route for an id no owner
+// holds or one that is no number. A path of more or fewer segments than a row's, or an empty
+// segment where the row names one, is no route, and a path of three segments under /repos/ is a
+// repository even where its name is keys. A change to what GitHubOperations answers changes no
+// route.
+func TestTheGitHubStandRoutesARequestByItsOneTable(t *testing.T) {
+	stand := NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7, "zed-org": 9}})
+	statuses := "/repos/acme-org/proofs/statuses/" + GitHubCommitSHA
+	for _, row := range []struct {
+		method, path string
+		want         githubRoute
+	}{
+		{http.MethodGet, "/app", githubRoute{name: "app"}},
+		{http.MethodHead, "/app", githubRoute{name: "app"}},
+		{http.MethodPost, "/app", githubRoute{}},
+		{http.MethodGet, "/app/", githubRoute{}},
+		{http.MethodGet, "/app/installations", githubRoute{name: "installations"}},
+		{http.MethodPost, "/app/installations/9/access_tokens", githubRoute{name: "token", owner: "zed-org"}},
+		{http.MethodPost, "/app/installations/8/access_tokens", githubRoute{}},
+		{http.MethodPost, "/app/installations/seven/access_tokens", githubRoute{}},
+		{http.MethodPost, "/app/installations//access_tokens", githubRoute{}},
+		{http.MethodGet, "/app/installations/7/access_tokens", githubRoute{}},
+		{http.MethodGet, "/installation/repositories", githubRoute{name: "installation-repositories"}},
+		{http.MethodDelete, "/installation/token", githubRoute{name: "revoke"}},
+		{http.MethodGet, "/installation/token", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org/proofs", githubRoute{name: "repository", owner: "acme-org", repository: "proofs"}},
+		{http.MethodGet, "/repos/acme-org/keys", githubRoute{name: "repository", owner: "acme-org", repository: "keys"}},
+		{http.MethodGet, "/repos/acme-org/proofs/", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org", githubRoute{}},
+		{http.MethodGet, "/repos//proofs", githubRoute{}},
+		{http.MethodPost, "/repos/acme-org/proofs", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org/proofs/keys", githubRoute{name: "keys", owner: "acme-org", repository: "proofs", permission: "administration", level: "read"}},
+		{http.MethodGet, "/repos/acme-org/proofs/keys/1", githubRoute{}},
+		{http.MethodGet, "/orgs/acme-org/installations", githubRoute{name: "org-installations", owner: "acme-org", permission: "organization_administration", level: "read"}},
+		{http.MethodGet, "/orgs//installations", githubRoute{}},
+		{http.MethodPost, statuses, githubRoute{name: "statuses", owner: "acme-org", repository: "proofs", sha: GitHubCommitSHA, permission: "statuses", level: "write"}},
+		{http.MethodPost, "/repos/acme-org/proofs/statuses/", githubRoute{}},
+		{http.MethodGet, statuses, githubRoute{}},
+	} {
+		if got := stand.route(Request{Method: row.method, Path: row.path}); got != row.want {
+			t.Errorf("%s %s routes as %+v; want %+v", row.method, row.path, got, row.want)
+		}
+	}
+
+	operations := GitHubOperations()
+	operations[0] = GitHubOperation{Method: http.MethodPost, Path: "/app"}
+	if got := stand.route(Request{Method: http.MethodPost, Path: "/app"}); got != (githubRoute{}) {
+		t.Errorf("POST /app routes as %+v after a change to what GitHubOperations answered; want no route", got)
+	}
+	if again := GitHubOperations(); again[0] != (GitHubOperation{Method: http.MethodGet, Path: "/app"}) {
+		t.Errorf("GitHubOperations answers %+v first after a change to its last answer; want GET /app", again[0])
+	}
+}

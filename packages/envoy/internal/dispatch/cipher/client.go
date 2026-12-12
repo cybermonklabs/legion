@@ -329,11 +329,9 @@ const deviceCodeGrant = "urn:ietf:params:oauth:grant-type:device_code"
 
 // metadataTTL is how long one read of that document answers for every later ask of it. The
 // facts it carries change only when the broker is deployed again, so a long window would cost
-// nothing in correctness; it is seconds all the same, for the two reasons the token check's own
-// window is (ciphertoken.AffirmativeCacheTTL, the same five seconds against the same broker): it
-// collapses the burst of asks a wave of page loads makes into one read, and it leaves an
-// operator who has just redeployed the broker watching Dispatch follow rather than wondering how
-// long it will take.
+// nothing in correctness; it is seconds all the same: it collapses the burst of asks a wave of
+// page loads makes into one read, and it leaves an operator who has just redeployed the broker
+// watching Dispatch follow rather than wondering how long it will take.
 const metadataTTL = 5 * time.Second
 
 // Capabilities is what the broker's RFC 8414 metadata says it serves of what Dispatch's pages

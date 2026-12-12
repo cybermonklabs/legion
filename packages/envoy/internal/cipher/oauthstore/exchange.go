@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // What the exchange's handlers ask of the session they run on: the token exchange's own
@@ -23,6 +24,13 @@ var (
 	_ rfc8693.Session         = (*ExchangeSession)(nil)
 	_ oauth2.DPoPBoundSession = (*ExchangeSession)(nil)
 )
+
+// ErrUnsupportedActorClaim is the issuance failure SetClaimActor records, wrapping the reader's
+// error, when the delegation act claim built by rfc8693 cannot be represented in the broker's
+// typed Actor schema (oauthwire.ActorFrom), such as a nested subject-token act map with extra
+// members. Storage refuses to persist the session, so no token is issued with its actor chain
+// silently dropped.
+var ErrUnsupportedActorClaim = errors.New("oauthstore: delegation act claim cannot be stored")
 
 // PodSessionRetention is how long a pod's registration to write under a session name
 // (RegisterPodSession) is kept past the last write of it: 24 hours.
@@ -39,10 +47,6 @@ var (
 // so a daemon that stops registering costs its pods their writes within this window, and a
 // registration is renewed by writing it again.
 const PodSessionRetention = 24 * time.Hour
-
-// claimActor is the RFC 8693 Section 4.1 'act' claim, which names the party acting for the
-// subject in a delegation. The library spells it in a package its users cannot import.
-const claimActor = "act"
 
 // ExchangeSession is the session an exchanged token's request runs on: the *oauth2.DefaultSession
 // every other grant of this provider uses, with the subject and actor token claims the RFC 8693
@@ -124,6 +128,17 @@ type ExchangeSession struct {
 	// none. CreateAccessTokenSession clamps a narrowed token's expiry to it, so a narrowed token
 	// never outlives its subject. It is not stored either.
 	SubjectExpiresAt time.Time `json:"-"`
+
+	// Decided holds the typed claims the exchange builds across its decision and issuance steps,
+	// avoiding repeated decoding of Extra between steps. It is written to Extra once before
+	// issuance (SetClaims) and is not serialized directly.
+	Decided oauthwire.Claims `json:"-"`
+
+	// actorErr records a failure of SetClaimActor, whose library interface returns no error:
+	// ErrUnsupportedActorClaim for an act claim the typed schema cannot hold, or the failure to
+	// read the session's own claims. Storage checks it in sessionOf before persisting any token
+	// row.
+	actorErr error
 }
 
 // NewExchangeSession is an empty exchange session with its extra claims ready to be written, the
@@ -175,21 +190,58 @@ func (s *ExchangeSession) SetActorToken(token map[string]any) { s.ActorToken = t
 // GetActorToken is the actor token's verified claims, nil when none were set.
 func (s *ExchangeSession) GetActorToken() map[string]any { return s.ActorToken }
 
-// SetClaimActor records the 'act' claim of a delegation among the session's extra claims, which
-// is where this provider's opaque access tokens carry everything an introspection answers.
+// SetClaimActor records the 'act' claim of a delegation among the session's claims, which is where
+// this provider's opaque access tokens carry everything an introspection answers. The library's
+// buildActClaim builds it from the actor token's sub and client_id and copies any nested act map
+// from the subject token whole, including additional members. Because oauthwire.Actor accepts only
+// sub, client_id and nested act and the library's interface returns no error, an act claim that
+// oauthwire.ActorFrom rejects is never silently dropped: SetClaimActor records
+// ErrUnsupportedActorClaim on the session without wiping existing claims, and storage refuses
+// token issuance before writing any row (sessionOf). A session whose own claims do not read
+// (Claims) has that failure recorded as itself, so issuance is refused naming the malformed
+// claim and not the act claim.
 func (s *ExchangeSession) SetClaimActor(act map[string]any) {
+	actor, err := oauthwire.ActorFrom(act)
+	if err != nil {
+		s.actorErr = fmt.Errorf("%w: %w", ErrUnsupportedActorClaim, err)
+		return
+	}
+	claims, err := s.Claims()
+	if err != nil {
+		s.actorErr = fmt.Errorf("oauthstore: session claims: %w", err)
+		return
+	}
+	s.actorErr = nil
+	claims.Act = actor
+	s.SetClaims(claims)
+}
+
+// Claims are the session's claims, read through the one reader (oauthwire.ReadClaims), the zero
+// Claims for a session that holds none.
+func (s *ExchangeSession) Claims() (oauthwire.Claims, error) {
+	if s.DefaultSession == nil {
+		return oauthwire.Claims{}, nil
+	}
+	return oauthwire.ReadClaims(s.Extra)
+}
+
+// SetClaims writes claims onto the session through the one writer (oauthwire.Claims.WriteExtra),
+// where the library stores them with the token and an introspection reads them back.
+func (s *ExchangeSession) SetClaims(claims oauthwire.Claims) {
 	if s.DefaultSession == nil {
 		s.DefaultSession = &oauth2.DefaultSession{}
 	}
 	if s.Extra == nil {
 		s.Extra = map[string]any{}
 	}
-	s.Extra[claimActor] = act
+	claims.WriteExtra(s.Extra)
 }
 
 // AccessTokenClaimsMap is what an exchanged access token says about itself: its subject, its
-// username and every extra claim the exchange wrote, which is what an introspection answer is
-// built from.
+// username and every claim the exchange wrote, in their stored form, which is what the library
+// hands a later trade of the token as its subject token's claims and what an introspection answer
+// is built from. The claims are copied whole, read by no key: a trade reads them back through
+// oauthwire.ReadClaims.
 func (s *ExchangeSession) AccessTokenClaimsMap() map[string]any {
 	claims := map[string]any{"sub": s.GetSubject(), "username": s.GetUsername()}
 	if s.DefaultSession != nil {
@@ -217,6 +269,8 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		AccessDeadline:   s.AccessDeadline,
 		SubjectSignature: s.SubjectSignature,
 		SubjectExpiresAt: s.SubjectExpiresAt,
+		Decided:          s.Decided,
+		actorErr:         s.actorErr,
 	}
 	if s.DefaultSession != nil {
 		cloned.DefaultSession, _ = s.DefaultSession.Clone().(*oauth2.DefaultSession)
@@ -573,8 +627,8 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 // CredentialAccount is what a token minted from a credential records about it: the Google account
 // it records, issuer then `sub`, empty for none, and when the credential was made, read from the
 // broker database's own clock (the row's created_at, which its insert's default wrote). The
-// exchange writes the time to oauth.ClaimCredentialCreatedAt; no resource server in this tree
-// reads it yet.
+// exchange writes the time as the token's oauthwire.Claims.CredentialCreatedAt; no resource server
+// in this tree reads it yet.
 type CredentialAccount struct {
 	Issuer, Subject string
 	CreatedAt       time.Time

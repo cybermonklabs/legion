@@ -284,10 +284,21 @@ func decideOn(t *testing.T, provider *Provider, subject claimsSubject, session *
 		// sign-in through (rfc8693.CustomJWTTypeHandler).
 		session.SetActorToken(subject.actor)
 	}
-	if _, err := provider.decide(context.Background(), request, subject.token); err != nil {
+	// exchangeGrant reads the claims of a machine access token before it decides, and the library
+	// hands a JWT subject type's decision none.
+	var claims oauthwire.Claims
+	if subject.tokenType == tokenTypeAccessToken {
+		read, err := oauthwire.ReadClaims(subject.token)
+		if err != nil {
+			t.Fatalf("read the claims of the %s subject token this check decides against: %v", subject.tokenType, err)
+		}
+		claims = read
+	}
+	if _, err := provider.decide(context.Background(), request, subject.token, claims); err != nil {
 		t.Fatalf("the exchange refused the %s subject token this check decides against: %v; "+
 			"the claims are then unknown and nothing is being held to the list", subject.tokenType, err)
 	}
+	session.SetClaims(session.Decided)
 	return request
 }
 

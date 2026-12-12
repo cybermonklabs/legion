@@ -2,18 +2,21 @@
 // (authelia.com/provider/oauth2), which runs a machine login as a device authorization grant
 // (RFC 8628) with DPoP-bound (RFC 9449), rotating refresh tokens and an RFC 8693 token exchange
 // minting Dispatch access tokens. It keeps the device codes, the access and refresh token
-// sessions, DPoP proof replay records and nonces, the provider's HMAC secret, which identity
-// holds a session name, and the exchange's replay records, in the tables migrations 0016 and
-// 0018 create, and the tokens a trade narrowed to reading in the table migration 0042 creates.
+// sessions, DPoP proof replay records and nonces, which identity holds a session name, and the
+// exchange's replay records, in the tables migrations 0016 and 0018 create, and the tokens a trade
+// narrowed to reading in the table migration 0042 creates. The keys that sign and verify every
+// token and code, and the committed signer, are the issuer ring of migration 0061
+// (issuer_keys.go); each credential row names the key that signed it.
 //
 // A stored request is the JSON of its oauth2.Request fields plus its client's id; reading it back
 // re-hydrates the client with GetClient and the session into the kind the caller hands it, an
 // *oauth2.DefaultSession or the *ExchangeSession an exchanged token runs on. Every machine
-// login's token row names the launcher credential its session's Extra["credential_id"] carries,
-// so EndCredential ends a revoked credential's tokens in the revoke's own transaction. A token
-// exchanged for a machine access token names the same credential, because the library reads the
-// subject token's session into the session the new token is issued on; one exchanged for a pod's
-// or a workflow run's token follows no login and its row names none.
+// login's token row names the launcher credential its session's credential_id claim carries
+// (oauthwire.Claims.CredentialID), so EndCredential ends a revoked credential's tokens in the
+// revoke's own transaction. A token exchanged for a machine access token names the same
+// credential, because the library reads the subject token's session into the session the new
+// token is issued on; one exchanged for a pod's or a workflow run's token follows no login and its
+// row names none.
 //
 // Every method runs in the transaction the context carries (WithTx, or BeginTX), and on the pool
 // when it carries none.
@@ -25,6 +28,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -102,7 +108,7 @@ var sweepStatements = []struct{ what, sql string }{
 // sweepRefreshCandidates reads the next $1 refresh tokens after the cursor ($2, $3) in
 // (expires_at, signature) order, through 0016's oauth_refresh_tokens_sweep index.
 const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
-	where (expires_at, signature) > ($2, $3) order by expires_at, signature limit $1`
+	where (expires_at, signature) > (coalesce($2::timestamptz, '-infinity'), $3) order by expires_at, signature limit $1`
 
 // sweepRefreshDelete deletes those of the candidates $1 that are not redeemable on their own
 // terms (inactive, expired, or past their grace) and whose family (rows sharing request_id) has
@@ -115,7 +121,7 @@ const sweepRefreshDelete = `delete from oauth_refresh_tokens t where signature =
 // sweepCursor is where the refresh sweep's walk over oauth_refresh_tokens stands: the last
 // (expires_at, signature) it examined. Its zero value sorts before every row.
 type sweepCursor struct {
-	expiresAt time.Time
+	expiresAt pgtype.Timestamptz
 	signature string
 }
 
@@ -131,7 +137,8 @@ type sweepCursor struct {
 // short or sweepMaxBatches have run; what is left waits for the next Sweep. Refresh tokens are
 // walked with a cursor held on the Store: each batch examines the sweepBatch rows after the last
 // one examined, deleted or kept, and a short batch returns the cursor to the start, so a live
-// family's rows are read once per pass over the table rather than every tick.
+// family's rows are read once per pass over the table rather than every tick. Issuer-key
+// retirement runs separately (RetireIssuerKeys), as its own sweeper step.
 func (s *Store) Sweep(ctx context.Context) error {
 	db := s.db(ctx)
 	for _, q := range sweepStatements {
@@ -185,6 +192,10 @@ const deviceInvalidated = -1
 // Store is the provider's storage on a broker Postgres pool.
 type Store struct {
 	pool *pgxpool.Pool
+
+	// issuers is the store's snapshot of the issuer key ring, which PinIssuer hands every
+	// issuance and verification (issuer_keys.go).
+	issuers issuerRing
 
 	// Reused ends the launcher credential a reused refresh token's family names, in the
 	// transaction the library's reuse response runs in (RevokeRefreshToken). It must be set before
@@ -255,13 +266,16 @@ type txKey struct{}
 type txState struct {
 	tx    pgx.Tx
 	owned bool
+	// fence is the issuer fence the transaction took, shared by every context that joins it, so
+	// its writes read the generation row once (fenceIssuer). It holds nothing before the first.
+	fence *issuerFence
 }
 
 // WithTx returns ctx carrying tx, so every store method called with it runs in tx and the
 // library's own BeginTX/Commit/Rollback join tx without ending it: the caller commits or rolls
 // back tx itself.
 func WithTx(ctx context.Context, tx pgx.Tx) context.Context {
-	return context.WithValue(ctx, txKey{}, txState{tx: tx})
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, fence: &issuerFence{}})
 }
 
 // TxFrom is the transaction ctx carries (from WithTx or BeginTX), so a caller handed the
@@ -283,13 +297,13 @@ func (s *Store) db(ctx context.Context) Querier {
 // leave that transaction to whoever opened it.
 func (s *Store) BeginTX(ctx context.Context) (context.Context, error) {
 	if state, ok := ctx.Value(txKey{}).(txState); ok {
-		return context.WithValue(ctx, txKey{}, txState{tx: state.tx}), nil
+		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence}), nil
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return ctx, fmt.Errorf("begin OAuth storage transaction: %w", err)
 	}
-	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true}), nil
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true, fence: &issuerFence{}}), nil
 }
 
 // Commit commits the transaction ctx's BeginTX opened; for a transaction it joined it does nothing.
@@ -338,6 +352,9 @@ func sessionOf(request oauth2.Requester) (*oauth2.DefaultSession, error) {
 	switch session := request.GetSession().(type) {
 	case *ExchangeSession:
 		if session != nil && session.DefaultSession != nil {
+			if session.actorErr != nil {
+				return nil, session.actorErr
+			}
 			return session.DefaultSession, nil
 		}
 	case *oauth2.DefaultSession:
@@ -430,22 +447,28 @@ func (s *Store) hydrate(ctx context.Context, raw []byte, session oauth2.Session,
 	return nil
 }
 
-// credentialOf is the launcher credential id a token session's Extra names, and "" for a token
-// that follows no machine login: a token exchanged for a pod's or a workflow run's token, or an
-// asserted one, is issued against a subject token or an assertion, no credential was ever issued
-// for it, and its row holds none, which is what 0016 leaves the column nullable for. A token
-// exchanged for a machine access token carries that token's credential id over, so its row names
-// the credential and a revoke ends it. A machine login's tokens are issued only after an
-// approval, which names the credential, so a session of that client naming none is still an
-// error: its row would hold no credential a revoke could end it by.
+// credentialOf is the launcher credential id a token session's claims name
+// (oauthwire.Claims.CredentialID), and "" for a token that follows no machine login: a token
+// exchanged for a pod's or a workflow run's token, or an asserted one, is issued against a subject
+// token or an assertion, no credential was ever issued for it, and its row holds none, which is
+// what 0016 leaves the column nullable for. A token exchanged for a machine access token carries
+// that token's credential id over, so its row names the credential and a revoke ends it. A machine
+// login's tokens are issued only after an approval, which names the credential, so a session of
+// that client naming none, or naming it as anything but a string, is still an error: its row would
+// hold no credential a revoke could end it by. Any other claim that does not read is its reader's
+// to refuse (oauth.Provider.Introspect).
 func credentialOf(request oauth2.Requester, session *oauth2.DefaultSession) (string, error) {
-	if id, ok := session.Extra[oauthwire.ExtraCredentialID].(string); ok && id != "" {
-		return id, nil
+	claims, err := oauthwire.ReadClaims(session.Extra)
+	if claims.CredentialID != "" {
+		return claims.CredentialID, nil
 	}
 	if client := request.GetClient(); client == nil || client.GetID() != oauthwire.ClientID {
 		return "", nil
 	}
-	return "", fmt.Errorf("oauthstore: a machine login's token session has %s %#v, want a credential id", oauthwire.ExtraCredentialID, session.Extra[oauthwire.ExtraCredentialID])
+	if err != nil {
+		return "", fmt.Errorf("oauthstore: a machine login's token session names no credential id that reads: %w", err)
+	}
+	return "", fmt.Errorf("oauthstore: a machine login's token session names no %s, want a credential id", oauthwire.ClaimCredentialID)
 }
 
 // expiry is the session's expiry for kind; a token with none (zero) never expires.
@@ -457,19 +480,22 @@ func expiry(session *oauth2.DefaultSession, kind oauth2.TokenType) pgtype.Timest
 	return pgtype.Timestamptz{Time: at, Valid: true}
 }
 
-// CreateDeviceCodeSession stores a new device code under its device and user code signatures.
+// CreateDeviceCodeSession stores a new device code under its device and user code signatures, and
+// the key id of its signer, after the issuer fence (issuerWrite).
 func (s *Store) CreateDeviceCodeSession(ctx context.Context, signature string, request oauth2.DeviceAuthorizeRequester) error {
 	raw, session, err := deviceJSON(request)
 	if err != nil {
 		return err
 	}
-	_, err = s.db(ctx).Exec(ctx, `insert into oauth_device_codes (signature, user_code_signature, request, status, expires_at)
-		values ($1, $2, $3, $4, $5)`,
-		signature, request.GetUserCodeSignature(), raw, int(request.GetStatus()), expiry(session, oauth2.DeviceCode))
-	if err != nil {
-		return fmt.Errorf("store device code: %w", err)
-	}
-	return nil
+	return s.issuerWrite(ctx, func(ctx context.Context, signer string) error {
+		_, err := s.db(ctx).Exec(ctx, `insert into oauth_device_codes (signature, user_code_signature, request, status, expires_at, signer_key_id)
+			values ($1, $2, $3, $4, $5, $6)`,
+			signature, request.GetUserCodeSignature(), raw, int(request.GetStatus()), expiry(session, oauth2.DeviceCode), signer)
+		if err != nil {
+			return fmt.Errorf("store device code: %w", err)
+		}
+		return nil
+	})
 }
 
 // UpdateDeviceCodeSession rewrites a stored device code's request (its status and last poll); an
@@ -477,6 +503,12 @@ func (s *Store) CreateDeviceCodeSession(ctx context.Context, signature string, r
 // keeps its status and stored request, and only its last poll moves: the library records a
 // pending poll by writing back the code it read before the poll's transaction, so that write can
 // land after an approval committed, and it must not undo the approval.
+//
+// A write that moves a pending code's expiry later extends it, and takes the issuer fence. It is
+// refused *IssuerGenerationError unless the code's own signer is the committed one, which ctx
+// pinned: a later expiry of a code whose key was rotated since would outlive the usage activation
+// read for that key. No decision and no poll moves the expiry, since the library writes back the
+// stored one, so neither takes the fence, and both still land after an activation.
 func (s *Store) UpdateDeviceCodeSession(ctx context.Context, signature string, request oauth2.DeviceAuthorizeRequester) error {
 	raw, session, err := deviceJSON(request)
 	if err != nil {
@@ -485,6 +517,31 @@ func (s *Store) UpdateDeviceCodeSession(ctx context.Context, signature string, r
 	lastChecked, err := json.Marshal(request.GetLastChecked())
 	if err != nil {
 		return fmt.Errorf("encode device code poll time: %w", err)
+	}
+	ctx, err = s.BeginTX(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.Rollback(ctx)
+	var extends bool
+	var signer string
+	err = s.db(ctx).QueryRow(ctx, `select status = $3 and $2 > expires_at, signer_key_id
+		from oauth_device_codes where signature = $1 for update`,
+		signature, expiry(session, oauth2.DeviceCode), int(oauth2.DeviceAuthorizeStatusNew)).Scan(&extends, &signer)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return retryable(fmt.Errorf("update device code: %w", err))
+	}
+	if extends {
+		committed, err := s.fenceIssuer(ctx)
+		if err != nil {
+			return err
+		}
+		if committed != signer {
+			return &IssuerGenerationError{Stale: true, Cause: fmt.Errorf("the device code was signed by key %s, and key %s signs now, so its expiry is not extended", signer, committed)}
+		}
 	}
 	_, err = s.db(ctx).Exec(ctx, `update oauth_device_codes set
 		user_code_signature = case when status = $6 then $2 else user_code_signature end,
@@ -495,9 +552,9 @@ func (s *Store) UpdateDeviceCodeSession(ctx context.Context, signature string, r
 		signature, request.GetUserCodeSignature(), raw, int(request.GetStatus()), expiry(session, oauth2.DeviceCode),
 		int(oauth2.DeviceAuthorizeStatusNew), lastChecked)
 	if err != nil {
-		return fmt.Errorf("update device code: %w", err)
+		return retryable(fmt.Errorf("update device code: %w", err))
 	}
-	return nil
+	return s.Commit(ctx)
 }
 
 func deviceJSON(request oauth2.DeviceAuthorizeRequester) ([]byte, *oauth2.DefaultSession, error) {
@@ -649,43 +706,35 @@ func sessionJSON(request oauth2.Requester) ([]byte, *oauth2.DefaultSession, any,
 // and the answer agree. Its row also names the key it is bound to and, for a machine login's
 // trade, that login's access token (ExchangeSession.SubjectSignature), which
 // GetAccessTokenSession reads its end from.
+//
+// Either row names the key id of its signer. The issuer fence is taken once, before anything else
+// the transaction does, and its verified signer is handed to the insert (issuerWrite).
 func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, request oauth2.Requester) error {
-	if !request.GetGrantedScopes().Has(oauthwire.ScopeRead) {
-		return s.insertAccessToken(ctx, signature, request)
-	}
-	ctx, err := s.BeginTX(ctx)
-	if err != nil {
-		return fmt.Errorf("store read token: %w", err)
-	}
-	defer s.Rollback(ctx)
-	session, err := sessionOf(request)
-	if err != nil {
-		return err
-	}
-	thumbprint := session.GetDPoPJWKThumbprint()
-	if thumbprint == "" {
-		return errors.New("oauthstore: a read token's session is bound to no key")
-	}
-	held, err := keyHoldsLauncherCredential(ctx, s.db(ctx), thumbprint)
-	if err != nil {
-		return fmt.Errorf("store read token: %w", err)
-	}
-	narrowed := NarrowedRequest(request)
-	if held {
-		return launcherKeyRefusal(narrowed)
-	}
-	if narrowed {
-		err = s.insertNarrowedToken(ctx, signature, request, session)
-	} else {
-		err = s.insertAccessToken(ctx, signature, request)
-	}
-	if err != nil {
-		return err
-	}
-	if err := s.Commit(ctx); err != nil {
-		return fmt.Errorf("store read token: %w", err)
-	}
-	return nil
+	return s.issuerWrite(ctx, func(ctx context.Context, signer string) error {
+		if !request.GetGrantedScopes().Has(oauthwire.ScopeRead) {
+			return s.insertAccessToken(ctx, signature, request, signer)
+		}
+		session, err := sessionOf(request)
+		if err != nil {
+			return err
+		}
+		thumbprint := session.GetDPoPJWKThumbprint()
+		if thumbprint == "" {
+			return errors.New("oauthstore: a read token's session is bound to no key")
+		}
+		held, err := keyHoldsLauncherCredential(ctx, s.db(ctx), thumbprint)
+		if err != nil {
+			return fmt.Errorf("store read token: %w", err)
+		}
+		narrowed := NarrowedRequest(request)
+		if held {
+			return launcherKeyRefusal(narrowed)
+		}
+		if narrowed {
+			return s.insertNarrowedToken(ctx, signature, request, session, signer)
+		}
+		return s.insertAccessToken(ctx, signature, request, signer)
+	})
 }
 
 // NarrowedRequest reports whether request is a trade narrowed to reading: one that asked for
@@ -708,14 +757,15 @@ func launcherKeyRefusal(narrowed bool) error {
 	return oauth2.ErrInvalidRequest.WithHint("The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.")
 }
 
-// insertAccessToken writes request's session into oauth_access_tokens.
-func (s *Store) insertAccessToken(ctx context.Context, signature string, request oauth2.Requester) error {
+// insertAccessToken writes request's session into oauth_access_tokens, signed by the key signer
+// names, which the caller's fence verified.
+func (s *Store) insertAccessToken(ctx context.Context, signature string, request oauth2.Requester, signer string) error {
 	raw, session, credential, err := sessionJSON(request)
 	if err != nil {
 		return err
 	}
-	_, err = s.db(ctx).Exec(ctx, `insert into oauth_access_tokens (signature, request_id, credential_id, request, expires_at)
-		values ($1, $2, $3, $4, $5)`, signature, request.GetID(), credential, raw, expiry(session, oauth2.AccessToken))
+	_, err = s.db(ctx).Exec(ctx, `insert into oauth_access_tokens (signature, request_id, credential_id, request, expires_at, signer_key_id)
+		values ($1, $2, $3, $4, $5, $6)`, signature, request.GetID(), credential, raw, expiry(session, oauth2.AccessToken), signer)
 	if err != nil {
 		return fmt.Errorf("store access token: %w", err)
 	}
@@ -723,9 +773,9 @@ func (s *Store) insertAccessToken(ctx context.Context, signature string, request
 }
 
 // insertNarrowedToken writes a narrowed token's session into oauth_narrowed_access_tokens, with
-// its expiry clamped (clampNarrowed), the key it is bound to, and the machine login's access
-// token it was traded from, where it was.
-func (s *Store) insertNarrowedToken(ctx context.Context, signature string, request oauth2.Requester, session *oauth2.DefaultSession) error {
+// its expiry clamped (clampNarrowed), the key it is bound to, the machine login's access token it
+// was traded from, where it was, and the key signer names, which the caller's fence verified.
+func (s *Store) insertNarrowedToken(ctx context.Context, signature string, request oauth2.Requester, session *oauth2.DefaultSession, signer string) error {
 	credential, err := credentialOf(request, session)
 	if err != nil {
 		return err
@@ -747,9 +797,9 @@ func (s *Store) insertNarrowedToken(ctx context.Context, signature string, reque
 		named = credential
 	}
 	_, err = s.db(ctx).Exec(ctx, `insert into oauth_narrowed_access_tokens
-		(signature, request_id, credential_id, request, expires_at, subject_signature, jwk_thumbprint)
-		values ($1, $2, $3, $4, $5, $6, $7)`,
-		signature, request.GetID(), named, raw, expiry(session, oauth2.AccessToken), subject, session.GetDPoPJWKThumbprint())
+		(signature, request_id, credential_id, request, expires_at, subject_signature, jwk_thumbprint, signer_key_id)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		signature, request.GetID(), named, raw, expiry(session, oauth2.AccessToken), subject, session.GetDPoPJWKThumbprint(), signer)
 	if err != nil {
 		return fmt.Errorf("store narrowed access token: %w", err)
 	}
@@ -790,9 +840,11 @@ func (s *Store) clampNarrowed(ctx context.Context, exchanged *ExchangeSession, s
 // revoke both end the credential, a revoke of the login's token deactivates that token, and a
 // retire deletes it, on every broker build, so each of them ends the narrowed token too.
 //
-// It is the one text of that rule. Introspection reads it (GetAccessTokenSession), and so does the
-// count of the tokens a sign-in revoke ends (store.RevokePersonSignInTx), so a change to it changes
-// both alike.
+// Introspection reads it (accessTokenRow, which GetAccessTokenSession and GetAccessTokenSessions
+// share), and so does the count of the tokens a sign-in revoke ends (store.RevokePersonSignInTx),
+// so a change to it changes all of them alike. The issuer ring's count of what a key still
+// verifies (outstandingIssuerUsage) spells out a looser copy of the rule, which ends no token at
+// its launcher credential's expiry: a change that lets a narrowed token live longer changes both.
 const NarrowedLive = `n.active and n.expires_at > now()
 	and (n.credential_id is null or exists (select 1 from launcher_credentials c
 		where c.id = n.credential_id and c.revoked_at is null and c.expires_at > now()))
@@ -807,9 +859,144 @@ const NarrowedLive = `n.active and n.expires_at > now()
 // or a sweep made by a broker build before migration 0042, which never touches this table, ends
 // it too, and the broker rolls one replica at a time.
 func (s *Store) GetAccessTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
-	return s.getToken(ctx, `select request, active from oauth_access_tokens where signature = $1
+	return s.getToken(ctx, accessTokenRow("$1"), signature, session)
+}
+
+// accessTokenRow is the query that reads the row of the access token whose signature is the SQL
+// expression signature, from either table: its stored request and whether it is live, by the
+// liveness rule of its table (GetAccessTokenSession). It is the one text of that read, which a
+// single token's read (GetAccessTokenSession) and a batch's (GetAccessTokenSessions) share. A
+// signature names at most one row: each is the HMAC of a token's own random key.
+func accessTokenRow(signature string) string {
+	return `select a.request, a.active from oauth_access_tokens a where a.signature = ` + signature + `
 		union all
-		select n.request, `+NarrowedLive+` from oauth_narrowed_access_tokens n where n.signature = $1`, signature, session)
+		select n.request, ` + NarrowedLive + ` from oauth_narrowed_access_tokens n where n.signature = ` + signature
+}
+
+// TokenSession is what GetAccessTokenSessions reads for one signature: what GetAccessTokenSession
+// answers for it alone. Err is oauth2.ErrNotFound for a signature no row holds; the request with
+// oauth2.ErrInactiveToken for a row that is no longer live; and the row's own decode error, which
+// never wraps oauth2.ErrNotFound (hydrate), for a row the store cannot read back.
+type TokenSession struct {
+	Request oauth2.Requester
+	Err     error
+}
+
+// maxTokenDecoders is the most goroutines one GetAccessTokenSessions call decodes its rows on.
+const maxTokenDecoders = 8
+
+// GetAccessTokenSessions is GetAccessTokenSession for each of signatures, in one statement: an
+// array parameter read with its ordinality, joined to the same read of each signature
+// (accessTokenRow), so the rows of both tables and each liveness rule are the ones a single
+// token's read reads. Its answer holds one TokenSession for each signature, at the signature's
+// position, each row decoded into a session of its own (newSession, called once a row, on the
+// caller's goroutine) through the store's one decode (tokenOf), and a row that does not decode is
+// that position's own error.
+//
+// The rows are decoded while the statement is still read, on min(GOMAXPROCS, maxTokenDecoders)
+// goroutines, and on no more than there are signatures: one after another, the decode of a call of
+// 21,700 tokens took about half a second of CPU. The read hands each row on through a channel that
+// holds one row per goroutine, so a call holds few undecoded rows at once however many it reads.
+// The statement answers a position with one row at most (its ordinality, and the read's limit 1),
+// and the read refuses a position it was already given, so each goroutine writes only the
+// TokenSession of the row it took, and no decode writes what another reads: the row's bytes are
+// its own copy (pgx copies a jsonb value it scans into a []byte), tokenOf allocates the request
+// and the storedRequest it fills, the session is that row's own (newSession), and GetClient builds
+// each client afresh from the types ExchangeTypes set before the provider served. No HTTP server
+// recovers a panic on these goroutines, so each decode recovers its own (decodeTokenRow): a decode
+// that panics is its own position's error, and every other position keeps its answer.
+//
+// A failure of the statement itself, of reading a row (rows.Scan, rows.Err), or a position the
+// statement could not have answered or answered twice, is its error, with no answer: a reader that
+// sent many tokens learns of none rather than of some. It returns, either way, only once every
+// goroutine has ended.
+func (s *Store) GetAccessTokenSessions(ctx context.Context, signatures []string, newSession func() oauth2.Session) ([]TokenSession, error) {
+	read := make([]TokenSession, len(signatures))
+	for i := range read {
+		read[i].Err = oauth2.ErrNotFound
+	}
+	if len(signatures) == 0 {
+		return read, nil
+	}
+	rows, err := s.db(ctx).Query(ctx, `select t.position, state.request, state.active
+		from unnest($1::text[]) with ordinality as t(signature, position)
+		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures)
+	if err != nil {
+		return nil, fmt.Errorf("read token sessions: %w", err)
+	}
+	defer rows.Close()
+	decoders := min(runtime.GOMAXPROCS(0), maxTokenDecoders, len(signatures))
+	undecoded := make(chan tokenRow, decoders)
+	var decoding sync.WaitGroup
+	for range decoders {
+		decoding.Go(func() {
+			for row := range undecoded {
+				s.decodeTokenRow(ctx, row)
+			}
+		})
+	}
+	err = readTokenRows(rows, read, newSession, undecoded)
+	decoding.Wait()
+	if err != nil {
+		return nil, err
+	}
+	return read, nil
+}
+
+// tokenRow is one row of GetAccessTokenSessions's statement on its way to a decoder: the
+// position's TokenSession it is decoded into, and the row and session it is decoded from.
+type tokenRow struct {
+	at      *TokenSession
+	raw     []byte
+	active  bool
+	session oauth2.Session
+}
+
+// decodeTokenRow decodes row into its position's TokenSession (tokenOf). It runs on one of
+// GetAccessTokenSessions's goroutines, where no HTTP server recovers a panic, so it recovers its
+// own: a decode that panics is that position's error, naming the panic's value, with no request,
+// and wrapping no sentinel the library reads as an answer; the panic is logged once at ERROR with
+// its stack.
+func (s *Store) decodeTokenRow(ctx context.Context, row tokenRow) {
+	defer func() {
+		if p := recover(); p != nil {
+			err := fmt.Errorf("decode stored OAuth request: the decode panicked: %v", p)
+			slog.Error("broker: decoding a stored token row panicked", "error", err, "stack", string(debug.Stack()))
+			row.at.Request, row.at.Err = nil, err
+		}
+	}()
+	row.at.Request, row.at.Err = s.tokenOf(ctx, row.raw, row.active, row.session)
+}
+
+// readTokenRows reads GetAccessTokenSessions's rows into undecoded, each with the TokenSession of
+// its position in read and a session of newSession's, and closes undecoded once it stops: at the
+// last row, or at the first failure, which is its error. A position it was already given is such a
+// failure: two rows of one position would have two goroutines write one TokenSession.
+func readTokenRows(rows pgx.Rows, read []TokenSession, newSession func() oauth2.Session, undecoded chan<- tokenRow) error {
+	defer close(undecoded)
+	given := make([]bool, len(read))
+	for rows.Next() {
+		var (
+			position int64
+			raw      []byte
+			active   bool
+		)
+		if err := rows.Scan(&position, &raw, &active); err != nil {
+			return fmt.Errorf("read token sessions: %w", err)
+		}
+		if position < 1 || position > int64(len(read)) {
+			return fmt.Errorf("read token sessions: the statement answered position %d of %d signatures", position, len(read))
+		}
+		if given[position-1] {
+			return fmt.Errorf("read token sessions: the statement answered position %d twice", position)
+		}
+		given[position-1] = true
+		undecoded <- tokenRow{at: &read[position-1], raw: raw, active: active, session: newSession()}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read token sessions: %w", err)
+	}
+	return nil
 }
 
 // DeleteAccessTokenSession removes an access token's session from either table, in one statement;
@@ -833,7 +1020,7 @@ func (s *Store) RevokeAccessToken(ctx context.Context, requestID string) error {
 }
 
 // CreateRefreshTokenSession stores a refresh token's session alongside the access token issued
-// with it.
+// with it, and the key id of its signer, after the issuer fence (issuerWrite).
 func (s *Store) CreateRefreshTokenSession(ctx context.Context, signature string, accessSignature string, request oauth2.Requester) error {
 	raw, session, credential, err := sessionJSON(request)
 	if err != nil {
@@ -843,12 +1030,14 @@ func (s *Store) CreateRefreshTokenSession(ctx context.Context, signature string,
 	if accessSignature != "" {
 		access = accessSignature
 	}
-	_, err = s.db(ctx).Exec(ctx, `insert into oauth_refresh_tokens (signature, request_id, access_signature, credential_id, request, expires_at)
-		values ($1, $2, $3, $4, $5, $6)`, signature, request.GetID(), access, credential, raw, expiry(session, oauth2.RefreshToken))
-	if err != nil {
-		return fmt.Errorf("store refresh token: %w", err)
-	}
-	return nil
+	return s.issuerWrite(ctx, func(ctx context.Context, signer string) error {
+		_, err := s.db(ctx).Exec(ctx, `insert into oauth_refresh_tokens (signature, request_id, access_signature, credential_id, request, expires_at, signer_key_id)
+			values ($1, $2, $3, $4, $5, $6, $7)`, signature, request.GetID(), access, credential, raw, expiry(session, oauth2.RefreshToken), signer)
+		if err != nil {
+			return fmt.Errorf("store refresh token: %w", err)
+		}
+		return nil
+	})
 }
 
 // GetRefreshTokenSession reads a refresh token's session: oauth2.ErrNotFound for none, and the
@@ -870,6 +1059,12 @@ func (s *Store) getToken(ctx context.Context, query, signature string, session o
 	if err != nil {
 		return nil, fmt.Errorf("read token session: %w", err)
 	}
+	return s.tokenOf(ctx, raw, active, session)
+}
+
+// tokenOf decodes one token row and applies its liveness result. Both scalar and batch reads
+// hydrate before testing active, so an unreadable stored row is never reported as inactive.
+func (s *Store) tokenOf(ctx context.Context, raw []byte, active bool, session oauth2.Session) (oauth2.Requester, error) {
 	request := oauth2.NewRequest()
 	if err := s.hydrate(ctx, raw, session, &storedRequest{Request: request}); err != nil {
 		return nil, err
@@ -894,22 +1089,28 @@ func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string)
 // every other token of its family first: the branch its earlier redemption started, so the family
 // never has two live branches and a token of the ended one presented later is a reuse. The
 // redeemed token's row lock, taken first, serializes two redemptions of it.
+//
+// It takes the issuer fence before anything else, as each write of the refresh does, so a refresh
+// that pinned a superseded signer rotates nothing. Its writes then commit or roll back with the
+// tokens the refresh issues, in the one transaction the provider opened.
 func (s *Store) RotateRefreshToken(ctx context.Context, requestID string, signature string) error {
-	var again bool
-	err := s.db(ctx).QueryRow(ctx, `select grace_until is not null from oauth_refresh_tokens where signature = $1 for update`, signature).Scan(&again)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("rotate refresh token: %w", err)
-	}
-	if again {
-		if _, err := s.db(ctx).Exec(ctx, `update oauth_refresh_tokens set active = false where request_id = $1 and signature <> $2 and active`, requestID, signature); err != nil {
-			return fmt.Errorf("end the earlier redemption's branch: %w", err)
+	return s.issuerWrite(ctx, func(ctx context.Context, _ string) error {
+		var again bool
+		err := s.db(ctx).QueryRow(ctx, `select grace_until is not null from oauth_refresh_tokens where signature = $1 for update`, signature).Scan(&again)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("rotate refresh token: %w", err)
 		}
-	}
-	if _, err := s.db(ctx).Exec(ctx, `update oauth_refresh_tokens set grace_until = coalesce(grace_until, now() + make_interval(secs => $2))
-		where signature = $1`, signature, refreshGrace.Seconds()); err != nil {
-		return fmt.Errorf("rotate refresh token: %w", err)
-	}
-	return s.RevokeAccessToken(ctx, requestID)
+		if again {
+			if _, err := s.db(ctx).Exec(ctx, `update oauth_refresh_tokens set active = false where request_id = $1 and signature <> $2 and active`, requestID, signature); err != nil {
+				return fmt.Errorf("end the earlier redemption's branch: %w", err)
+			}
+		}
+		if _, err := s.db(ctx).Exec(ctx, `update oauth_refresh_tokens set grace_until = coalesce(grace_until, now() + make_interval(secs => $2))
+			where signature = $1`, signature, refreshGrace.Seconds()); err != nil {
+			return fmt.Errorf("rotate refresh token: %w", err)
+		}
+		return s.RevokeAccessToken(ctx, requestID)
+	})
 }
 
 // RevokeRefreshToken deactivates every refresh token of the request, the whole rotation family
@@ -1160,20 +1361,31 @@ func (s *Store) IsDPoPNonceValid(ctx context.Context, nonce string) (bool, error
 	return valid, nil
 }
 
-// Secret is the provider's 32-byte HMAC secret, which signs every code and token it issues. The
-// first call creates it; every later call, from any broker replica, reads the same one.
+// Secret answers the secret of the issuer ring's committed signer, and on a database whose ring
+// has no signer yet it first makes one. It makes it the way a broker before the ring did: a random
+// 32-byte insert into the singleton oauth_provider_secret that does nothing when a row is there.
+// Migration 0061's trigger on that table copies the row into the ring as the key "initial" and
+// commits generation 1, so brokers of this build and of the one before it, starting together on a
+// new database, make one key between them, and no second secret authority. The broker calls it
+// once at boot. Every later call reads the ring and never the singleton, so it answers the key the
+// last activation made the signer.
 func (s *Store) Secret(ctx context.Context) ([]byte, error) {
+	secret, err := s.issuerSigner(ctx)
+	if err == nil {
+		return secret, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("read the OAuth issuer signer: %w", err)
+	}
 	fresh := make([]byte, 32)
 	if _, err := rand.Read(fresh); err != nil {
 		return nil, fmt.Errorf("generate OAuth provider secret: %w", err)
 	}
-	db := s.db(ctx)
-	if _, err := db.Exec(ctx, `insert into oauth_provider_secret (secret) values ($1) on conflict do nothing`, fresh); err != nil {
+	if _, err := s.db(ctx).Exec(ctx, `insert into oauth_provider_secret (secret) values ($1) on conflict do nothing`, fresh); err != nil {
 		return nil, fmt.Errorf("store OAuth provider secret: %w", err)
 	}
-	var secret []byte
-	if err := db.QueryRow(ctx, `select secret from oauth_provider_secret`).Scan(&secret); err != nil {
-		return nil, fmt.Errorf("read OAuth provider secret: %w", err)
+	if secret, err = s.issuerSigner(ctx); err != nil {
+		return nil, fmt.Errorf("read the OAuth issuer signer: %w", err)
 	}
 	return secret, nil
 }

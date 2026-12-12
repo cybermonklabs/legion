@@ -5,14 +5,15 @@
 // token by, the header of a read trade's holder proof, the fields the broker adds to a token
 // answer, the run a result entry's token carries and the one reading of it every reader holds it
 // to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, the longest an
-// introspection answer says it holds (MaxValidFor), and the one grammar of a token's list of
-// projects. It imports nothing of the broker — only the standard library and the project-key
+// introspection answer says it holds (MaxValidFor), the body, answer and bounds of a batch
+// introspection (IntrospectionBatch), the one grammar of a token's list of projects, and a token
+// session's claims, typed, with the one writer and the one reader of their stored form (Claims,
+// ReadClaims). It imports nothing of the broker — only the standard library and the project-key
 // rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
 // storage.
 package oauthwire
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -289,7 +290,7 @@ type AirlockName struct {
 }
 
 // The wire names of a token's project scope, which an introspection answer's ProjectScope carries
-// and the exchange writes onto the session it stores (internal/cipher/oauth, ClaimProjectScope).
+// and the exchange writes onto the session it stores (Claims.ProjectScope, ClaimProjectScope).
 // They are short and fixed so a reader of either reads one word rather than the prose
 // exchange.ProjectScope.String prints for an operator.
 const (
@@ -474,32 +475,6 @@ type CIRun struct {
 	RunnerEnvironment string `json:"runner_environment"`
 	// CheckRunID is the check run of the job the token was minted in.
 	CheckRunID string `json:"check_run_id"`
-}
-
-// ClaimCI is the claim a result entry's token, and the result grant its trade wrote, carry the run
-// under: the JSON object CIRun declares. It is written beside the results scope alone and is absent
-// from every other token, which no run minted.
-const ClaimCI = "ci"
-
-// CIRunOf is the run a stored row carries under ClaimCI, read back through the one declaration it
-// was written with (CIRun), and nil for a row that carries none. The store hands a row's claims
-// back as the JSON object it wrote, so the claim is decoded the way it was encoded rather than
-// read field by field under names spelled a second time. A claim that is no such object is an
-// error: each caller says what that means for it (introspection answers the broker's failure, a
-// proxy line names no check run).
-func CIRunOf(claim any) (*CIRun, error) {
-	if claim == nil {
-		return nil, nil
-	}
-	raw, err := json.Marshal(claim)
-	if err != nil {
-		return nil, fmt.Errorf("encode the %s claim: %w", ClaimCI, err)
-	}
-	var run CIRun
-	if err := json.Unmarshal(raw, &run); err != nil {
-		return nil, fmt.Errorf("the %s claim is not a run: %w", ClaimCI, err)
-	}
-	return &run, nil
 }
 
 // Run is a CIRun read whole by ParseCIRun: each field in the form the broker mints it in, the
@@ -779,7 +754,8 @@ type Introspection struct {
 	// its hold gate (internal/cipher/hold), for an active token naming a person, as `person` or,
 	// for a machine login's own token, as its operator. The Envoy listener reads it
 	// (ciphertoken.Caller.Held) after its own checks and refuses the token 401 MEMBERSHIP_HELD;
-	// Dispatch will refuse it the same way once it reads it, and does not yet.
+	// Dispatch does not read it yet. A held answer still says how long it holds (ValidFor), and
+	// every reader keeps it no longer than that, as it keeps every live answer.
 	// A held token is still active: a hold revokes nothing, and the token works again once the
 	// hold ends. It is false for a token naming no person.
 	Held bool `json:"held,omitempty"`
@@ -787,12 +763,14 @@ type Introspection struct {
 	// being good, in seconds since the epoch, rounded down: the deadline an IAP deployment's
 	// Dispatch put on that answer (its not_held_until), which the broker's hold gate serves until
 	// and not at (hold.Gate.Decide). The broker's introspection writes it beside a not-held
-	// answer that has one. The Envoy listener keeps the answer no later than it
-	// (ciphertoken.Caller.NotHeldUntil), and refuses the token as unavailable once it has passed;
-	// Dispatch will do the same once it reads it, and does not yet. A
+	// answer that has one, and counts the answer's validity (ValidFor) no later than it. A reader
+	// in this tree times nothing by it: the verifier (internal/ciphertoken) and the NATS auth
+	// service keep the answer for its validity from their own send of the introspection, and the
+	// NATS auth service expires a session's user at it where it comes before the token's expiry. A
 	// not-held answer the gate judged past its deadline is written NotHeldUntilPassed, 1, a moment
-	// every reader's clock is past. It is 0, and absent, for a held answer, a token naming no
-	// person, and every answer outside IAP.
+	// every reader's clock is past, with a validity of 0, which every reader refuses as
+	// unavailable (ciphertoken.ErrStandingLapsed). It is 0, and absent, for a held answer, a token
+	// naming no person, and every answer outside IAP.
 	NotHeldUntil int64 `json:"not_held_until,omitempty"`
 	// CredentialCreatedAt is when the credential behind a token naming a person was made, as Unix
 	// seconds from the broker database's own clock: the person's sign-in on a machine, or the
@@ -861,8 +839,12 @@ type Introspection struct {
 	// expiry, a not-held answer whose deadline has passed (NotHeldUntilPassed), less than a second
 	// left, or an answer that names no expiry. It is absent, and nil, on an answer that is not
 	// active and on every answer of a broker built before it. The pointer distinguishes an omitted
-	// member from an explicit 0. A reader built before it reads exp and not_held_until as it always
-	// has.
+	// member from an explicit 0. The readers in this tree, the verifier Dispatch and the Envoy
+	// listener mount (internal/ciphertoken) and the NATS auth service (internal/cipher/natscallout),
+	// count it from their own send of the introspection on their monotonic clocks, admit nobody
+	// once it has passed, and admit nobody on an active answer that names none or names a count
+	// outside 0 to MaxValidFor, which each answers as a broker that could not be reached. A reader
+	// built before it reads exp and not_held_until as it always has.
 	ValidFor *int64 `json:"valid_for,omitempty"`
 	// ClientID is the OAuth client the token was issued to.
 	ClientID string `json:"client_id,omitempty"`
@@ -870,4 +852,55 @@ type Introspection struct {
 	// It is what makes a stolen token useless: whoever reads this answer checks the caller's
 	// proof against it.
 	Thumbprint string `json:"jkt,omitempty"`
+}
+
+// MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST
+// /v1/oauth/introspect/batch) names: 50,000, so one edge replica can renew every connection it
+// holds at ten times today's load while another replica stops. A body that names one more is
+// refused whole, at that token, before the rest of it is read.
+const MaxIntrospectionBatchTokens = 50_000
+
+// MaxIntrospectionBatchBytes is the most bytes the body of one batch introspection may hold: 32
+// MiB. MaxIntrospectionBatchTokens of the broker's 87-character tokens, each character written
+// as JSON's longest escape (\u00XX), take 26,250,012 bytes with their quotes, commas and the
+// object around them, so the longest list the count admits fits however a client escapes it.
+const MaxIntrospectionBatchBytes = 32 << 20
+
+// IntrospectionBatchRequest is the body of a batch introspection: the tokens to read back, each
+// answered as POST /v1/oauth/introspect answers it.
+type IntrospectionBatchRequest struct {
+	// Tokens are the access tokens to read back: 0 to MaxIntrospectionBatchTokens strings, in the
+	// order the answer keeps. A token named twice is answered at each of its positions.
+	Tokens []string `json:"tokens"`
+}
+
+// IntrospectionBatch is the answer of a batch introspection: one item for each token the request
+// named, at that token's position. The items name no token.
+type IntrospectionBatch struct {
+	// Results holds one item for each token of the request, in the request's order, a token named
+	// twice included; empty, never null, for a request that named none.
+	Results []IntrospectionBatchItem `json:"results"`
+}
+
+// IntrospectionBatchItem is one position of a batch introspection's answer: exactly one of Answer
+// and Error.
+type IntrospectionBatchItem struct {
+	// Answer is the token's introspection answer, the body POST /v1/oauth/introspect answers the
+	// same token with, its valid_for counted the same way; absent when Error is set.
+	Answer *Introspection `json:"answer,omitempty"`
+	// Error is the refusal POST /v1/oauth/introspect answers the same token with, in place of an
+	// answer: 503 HOLD_UNCHECKABLE, 500 STORED_CLAIM_MALFORMED or 503 DATABASE_UNAVAILABLE for a
+	// row the broker could not read back; absent when Answer is set.
+	Error *IntrospectionBatchError `json:"error,omitempty"`
+}
+
+// IntrospectionBatchError is the refusal one position of a batch introspection carries: the
+// status, code and message POST /v1/oauth/introspect refuses the same token with.
+type IntrospectionBatchError struct {
+	// Status is the HTTP status POST /v1/oauth/introspect refuses the token with.
+	Status int `json:"status"`
+	// Code is that refusal's code.
+	Code string `json:"code"`
+	// Message is that refusal's message, which names no token.
+	Message string `json:"message"`
 }

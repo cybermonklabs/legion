@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  A session's release of a name behind the airlock no longer mints a value to learn its slots
+  and then revokes it. It reads the slots from the name's type and from metadata that holds no
+  credential: a GitHub App's installations listing, which each broker process holds for 10
+  minutes and lists again at once when a release needs an account the held listing does not
+  show; the stored tokens of a `github-installations` secret; the tenant and client ids of an
+  `azure-login` value, with no read of the projected token file; and the fields of a stored
+  object. The release still makes each refusal that the minter makes before it asks for a
+  credential. A release of a GitHub profile that names repositories still mints a token, since
+  only GitHub's answer to a token request says whether the installation reaches a repository,
+  and hands that token to the proxy of its own pod, which spends it at the grant's first call
+  there. So a grant costs one mint for each pod and value generation, and the calls that arrive
+  together on a pod share it. A token that no call spends goes back to GitHub. The proxy's call
+  line names the GitHub installation whose token it swapped in (`installation`).
+time: 2026-12-07T04:06:24Z
+custom:
+    Issue: broker-token-validity

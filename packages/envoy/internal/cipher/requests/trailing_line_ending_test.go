@@ -32,7 +32,7 @@ func valueDigest(value string) string {
 func grantAndRelease(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.PrivateKey, secret memory.Secret, name string) string {
 	t.Helper()
 	retag(t, m, secret)
-	request, err := m.Create(t.Context(), enrollmentID, signRequest(t, m, key, "read "+name, name), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signRequest(t, m, key, "read "+name, name), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s) = state %q, grant %v, %v; want an automatic grant", name, request.State, request.GrantID, err)
 	}
@@ -146,11 +146,11 @@ func TestTheBrokerTrimsAStoredValuesTrailingLineEnding(t *testing.T) {
 		input := policytest.TypeValue(policy.TypeGitHubApp)
 		stored := input + "\n"
 		given := ""
-		m.Minters = map[string]Minter{
-			policy.TypeGitHubApp: func(_ context.Context, request secrets.MintRequest) (secrets.Minted, error) {
+		m.Minters = map[string]TypeMinter{
+			policy.TypeGitHubApp: {Mint: func(_ context.Context, request secrets.MintRequest) (secrets.Minted, error) {
 				given = request.Value
 				return secrets.Minted{Value: token}, nil
-			},
+			}},
 		}
 		released := grantAndRelease(t, m, enrollmentID, key,
 			policytest.TypeSecret(secret, fixtureOperator, policy.TierAgent, policy.TypeGitHubApp, stored), secret)

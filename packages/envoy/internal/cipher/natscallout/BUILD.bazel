@@ -49,6 +49,7 @@ go_test(
         "decide_test.go",
         "deny_test.go",
         "drops_test.go",
+        "expiry_image_test.go",
         "hold_budget_test.go",
         "holdview_test.go",
         "hubclock_test.go",

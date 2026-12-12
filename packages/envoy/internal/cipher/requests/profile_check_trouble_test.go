@@ -125,7 +125,8 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		{
 			name: "GitHub cannot be reached at all",
 			trouble: func(t *testing.T, f *profileFixture) {
-				f.Minters[policy.TypeGitHubApp] = secrets.GitHubApp{Base: "http://" + testport.Refused(t)}.Mint
+				refused := secrets.GitHubApp{Base: "http://" + testport.Refused(t)}
+				f.Minters[policy.TypeGitHubApp] = requests.TypeMinter{Mint: refused.Mint, Metadata: refused.Metadata}
 			},
 			reason: "GitHub's answer decided nothing about the narrowing",
 			want:   requests.ErrMintFailed,

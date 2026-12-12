@@ -1667,6 +1667,7 @@
             "//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test",
             "//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test",
             "//packages/envoy/internal/cipher/proxyrules:airlock_model",
+            "//packages/envoy/internal/ciphertoken:ciphertoken_revocation_test",
             "//.github/ci/jobs:formal-models_steps"
           ]
         }

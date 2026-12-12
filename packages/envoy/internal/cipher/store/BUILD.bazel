@@ -50,6 +50,7 @@ go_test(
         "iam_test.go",
         "identity_test.go",
         "migrate_guard_test.go",
+        "migrations_test.go",
         "person_signin_fold_test.go",
         "person_signin_test.go",
         "person_standing_test.go",

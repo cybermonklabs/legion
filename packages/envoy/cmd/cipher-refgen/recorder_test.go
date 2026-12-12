@@ -56,11 +56,15 @@ type Server struct{}
 
 type statusWriter struct{ http.ResponseWriter }
 
+type plainWriter struct{ http.ResponseWriter }
+
 type answerWriter struct{ http.ResponseWriter }
 
 func (s *Server) refuse(w http.ResponseWriter, status int) { http.Error(w, "refused", status) }
 
 func (w *statusWriter) WriteHeader(status int) { w.ResponseWriter.WriteHeader(status) }
+
+func (w plainWriter) WriteHeader(status int) { w.ResponseWriter.WriteHeader(status) }
 
 func (w *answerWriter) WriteHeader(status int) { w.ResponseWriter.WriteHeader(status) }
 

@@ -7,7 +7,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -19,8 +18,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/go-jose/go-jose/v4"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -347,18 +346,14 @@ func SecretDetails(names, locations []string) []AuthorizationDetail {
 	return details
 }
 
-// SignedLocations is the locations of the one detail the request object compact signs, nil when
-// it signs none or more than one detail. It reads them without checking the signature or any
-// claim, so it serves a signer's check of an object another process signed for it to send,
-// never a decision about the request.
+// SignedLocations returns the locations of a request object's one detail, or nil for any
+// other number of details. It verifies the compact request signature, typ, public key and jti.
+// It serves a signer's check of another process's signed object. Audience, time, detail policy
+// and replay remain the broker's checks.
 func SignedLocations(compact string) ([]string, error) {
-	sig, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
+	c, _, err := verifiedRequest(compact)
 	if err != nil {
-		return nil, fmt.Errorf("not an ES256 JWS: %w", err)
-	}
-	var c requestClaims
-	if err := json.Unmarshal(sig.UnsafePayloadWithoutVerification(), &c); err != nil {
-		return nil, fmt.Errorf("decode the request object: %w", err)
+		return nil, fmt.Errorf("%w: %s", ErrRequestInvalid, err)
 	}
 	if len(c.AuthorizationDetails) != 1 {
 		return nil, nil
@@ -390,6 +385,21 @@ func (o RequestObject) Service() string {
 		return o.Details[0].Service
 	}
 	return ""
+}
+
+// verifiedRequest is a request object's claims and the public key that signed it, once its
+// compact JWS, every unicode space stripped (jws.StripSpaces), verifies in full (jws.Verify): one
+// ES256 signature, which verifies under the embedded key, the protected typ RequestTyp, an
+// embedded public P-256 key and a string jti. SignedLocations and verifyRequestObject read the
+// object here. ClaimedLoginHint reads it with the same grammar and the same requestClaims
+// decoder through the compact parse alone (jws.Parse), so the three decode its claims alike.
+func verifiedRequest(compact string) (requestClaims, *ecdsa.PublicKey, error) {
+	var c requestClaims
+	key, err := jws.Verify(jws.StripSpaces(compact), RequestTyp, &c, &c.JTI)
+	if err != nil {
+		return requestClaims{}, nil, err
+	}
+	return c, key.Key.(*ecdsa.PublicKey), nil
 }
 
 // requestClaims is the JSON payload of a credential-request object (RFC 9101 §4 shape, RAR
@@ -440,19 +450,20 @@ func VerifyRequestObject(compact, audience string, skew time.Duration, now time.
 	return obj, nil
 }
 
-// ClaimedLoginHint is the login_hint the request object compact claims, read with no check of its
-// signature, and "" for an object that is no ES256 JWS or whose claims do not decode. It decodes
-// the payload into the claims verifyRequestObject decodes once the signature verifies
-// (requestClaims), with the same decoder, so a gate that reads the hint before the verifier runs
-// reads the one the verifier then reads: a key in any case, and the last of two keys that name
-// the field, are read alike by both.
+// ClaimedLoginHint returns the login_hint a compact request object claims, or "" for an object
+// the compact parse refuses (jws.Parse): not one compact ES256 JWS, a protected typ other than
+// RequestTyp, no embedded public P-256 key, or claims without a nonempty string jti. It does not
+// verify the signature, so the hint authenticates nobody: an object whose signature does not
+// verify, or that names another public key, gives its hint all the same. The edge's Workspace
+// gate alone reads it, to refuse a request before any bucket is spent
+// (api.refuseWorkspaceLogin), and nothing that hint names passes to the device handler, which
+// spends its buckets and verifies the request object in full before it opens a login. It checks
+// no audience, time or replay. It strips every space and decodes the verifier's requestClaims,
+// so both readers take one grammar, match field names case-insensitively and read the last of
+// duplicate fields.
 func ClaimedLoginHint(compact string) string {
-	sig, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil {
-		return ""
-	}
 	var c requestClaims
-	if json.Unmarshal(sig.UnsafePayloadWithoutVerification(), &c) != nil {
+	if err := jws.Parse(jws.StripSpaces(compact), RequestTyp, &c, &c.JTI); err != nil {
 		return ""
 	}
 	return c.LoginHint
@@ -464,30 +475,11 @@ func ClaimedLoginHint(compact string) string {
 // VerifyRequestObject holds aud to one address exactly; VerifyStoredRequestObject to the origin
 // of one of the broker's two, the edge's for a machine login alone.
 func verifyRequestObject(compact string, ours func(aud string, details []AuthorizationDetail) bool, skew time.Duration, now time.Time) (RequestObject, error) {
-	sig, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(sig.Signatures) != 1 {
-		return RequestObject{}, fmt.Errorf("%w: not a single ES256 JWS", ErrRequestInvalid)
-	}
-	header := sig.Signatures[0].Protected
-	if typ, _ := header.ExtraHeaders[jose.HeaderType].(string); typ != RequestTyp {
-		return RequestObject{}, fmt.Errorf("%w: typ is not %s", ErrRequestInvalid, RequestTyp)
-	}
-	if header.JSONWebKey == nil {
-		return RequestObject{}, fmt.Errorf("%w: no embedded key", ErrRequestInvalid)
-	}
-	pub, ok := header.JSONWebKey.Key.(*ecdsa.PublicKey)
-	if !ok || pub.Curve.Params().Name != "P-256" {
-		return RequestObject{}, fmt.Errorf("%w: key is not EC P-256", ErrRequestInvalid)
-	}
-	payload, err := sig.Verify(pub)
+	c, key, err := verifiedRequest(compact)
 	if err != nil {
-		return RequestObject{}, fmt.Errorf("%w: signature", ErrRequestInvalid)
+		return RequestObject{}, fmt.Errorf("%w: %s", ErrRequestInvalid, err)
 	}
-	var c requestClaims
-	if err := json.Unmarshal(payload, &c); err != nil || c.JTI == "" {
-		return RequestObject{}, fmt.Errorf("%w: claims", ErrRequestInvalid)
-	}
-	thumbprint, err := proof.Thumbprint(pub)
+	thumbprint, err := proof.Thumbprint(key)
 	if err != nil || c.Issuer == "" || c.Issuer != thumbprint {
 		return RequestObject{}, fmt.Errorf("%w: iss is not the embedded key's thumbprint", ErrRequestInvalid)
 	}

@@ -13,6 +13,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/contracts",
@@ -26,6 +27,7 @@ go_test(
     name = "record_test",
     srcs = [
         "canonical_login_test.go",
+        "compact_test.go",
         "groups_test.go",
         "login_hint_test.go",
         "origin_test.go",
@@ -36,6 +38,7 @@ go_test(
     embed = [":record"],
     deps = [
         "//packages/envoy/internal/cipher/groups/groupstest",
+        "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/proof",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",

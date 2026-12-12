@@ -218,12 +218,12 @@ func TestTheWaitLimitEndsInsideTheRequestDeadline(t *testing.T) {
 	}
 }
 
-// airlockTestSettings is the eighteen test-only settings of the broker's local stack: the
+// airlockTestSettings is the nineteen test-only settings of the broker's local stack: the
 // airlock's eleven, the result grant's one, the time unit's one, project access's one, the proxy
-// chain's three and the judge's one, each as a Config the refusal below reads and as the
-// environment a real broker is started with, with what else that environment needs for the setting
-// to load at all (with). One row per setting: the refusal has to name whichever one it found,
-// since an operator reads from it which setting to take out.
+// chain's three, the introspection clock's one and the judge's one, each as a Config the refusal
+// below reads and as the environment a real broker is started with, with what else that
+// environment needs for the setting to load at all (with). One row per setting: the refusal has
+// to name whichever one it found, since an operator reads from it which setting to take out.
 func airlockTestSettings() []struct {
 	name string
 	cfg  func(*config.Config)
@@ -256,12 +256,15 @@ func airlockTestSettings() []struct {
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", func(c *config.Config) { c.ProjectAccessTestFailureTTL = 50 * time.Millisecond }, "50ms", []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}},
 		{"BROKER_PROXY_TEST_CA_URL", func(c *config.Config) { c.ProxyTestCAURL = "http://127.0.0.1:18082" }, "http://127.0.0.1:18082", pool},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) { c.ProxyTestClockOffsetFile = "/run/stack/clock-offset" }, "/run/stack/clock-offset", nil},
+		{"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) {
+			c.IntrospectionTestClockOffsetFile = "/run/stack/introspection-clock-offset"
+		}, "/run/stack/introspection-clock-offset", nil},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", func(c *config.Config) { c.ProxyTestRenewalMargin = &margin }, "0s", pool},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", func(c *config.Config) { c.JudgeTestSkipChecks = true }, "true", nil},
 	}
 }
 
-// TestEachAirlockTestSettingIsRefusedInProduction: every one of the eighteen points the broker at
+// TestEachAirlockTestSettingIsRefusedInProduction: every one of the nineteen points the broker at
 // a stand-in, lets it dial what no production proxy may, shortens a grant, time unit or failure
 // cache below what production gives it, moves its clock, or turns a check off, so each on its own
 // refuses a start that is not a local run, naming itself.
@@ -281,7 +284,7 @@ func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
 	}
 }
 
-// TestEveryAirlockTestSettingIsFineForALocalRun: all eighteen at once, on the development store
+// TestEveryAirlockTestSettingIsFineForALocalRun: all nineteen at once, on the development store
 // that makes a start a local run, are accepted - and a production start naming none of them is
 // accepted too, since this refusal must not stand in the way of an ordinary boot.
 func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
@@ -291,7 +294,7 @@ func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
 		setting.cfg(&cfg)
 	}
 	if err := refuseAirlockTestSettingsInProduction(cfg, localStore); err != nil {
-		t.Fatalf("all eighteen on the memory store: want nil, got %v", err)
+		t.Fatalf("all nineteen on the memory store: want nil, got %v", err)
 	}
 	if err := refuseAirlockTestSettingsInProduction(config.Config{}, productionStore); err != nil {
 		t.Fatalf("a production start naming none of them: want nil, got %v", err)
@@ -317,7 +320,7 @@ func awsSecretsConfig(t *testing.T, prefix string) secretstore.Config {
 }
 
 // TestMainRefusesAnAirlockTestSettingInProduction drives the REAL compiled binary with each of
-// the eighteen, as the port-0 row above drives it: the helper's rows prove it is correct, and this
+// the nineteen, as the port-0 row above drives it: the helper's rows prove it is correct, and this
 // proves the broker runs it at boot, before it migrates the database or binds a socket. The
 // database it is given is unreachable, so a broker that read these settings later would fail on
 // the host instead of on the setting.
@@ -415,7 +418,7 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 		t.Fatalf("request Machine's ServicesByAccount = %v, want %v", m.ServicesByAccount, want)
 	}
 	for _, secretType := range policy.Types {
-		if m.Minters[secretType] == nil {
+		if m.Minters[secretType].Mint == nil {
 			t.Errorf("request Machine has no minter for type %q, which the policy serves", secretType)
 		}
 	}
@@ -470,7 +473,7 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
-	minted, err := m.Minters[policy.TypeAnthropicFederation](t.Context(), secrets.MintRequest{
+	minted, err := m.Minters[policy.TypeAnthropicFederation].Mint(t.Context(), secrets.MintRequest{
 		Name: secret, Source: secret, Type: policy.TypeAnthropicFederation, HumanTier: true, Value: storedVal,
 	})
 	if err != nil || minted.Value != standIn {
@@ -954,8 +957,16 @@ func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET http://%s/metrics = %d, %v; want 200:\n%s", addr, resp.StatusCode, err, body)
 	}
+	return metricSamples(t, addr, string(body), metric)
+}
+
+// metricSamples is each sample of metric in scrape, the body of a GET /metrics at addr, by the
+// label text between its braces, as scrapeMetric answers them, so one scrape serves every series
+// a caller reads from it.
+func metricSamples(t *testing.T, addr, scrape, metric string) map[string]float64 {
+	t.Helper()
 	samples := map[string]float64{}
-	for line := range strings.Lines(string(body)) {
+	for line := range strings.Lines(scrape) {
 		line = strings.TrimSuffix(line, "\n")
 		// The value is the line's last field: a label value may hold a space, never a line's end.
 		cut := strings.LastIndexByte(line, ' ')

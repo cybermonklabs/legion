@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "oauthwire",
     srcs = [
+        "claims.go",
         "connection.go",
         "oauthwire.go",
     ],
@@ -14,6 +15,7 @@ go_library(
 go_test(
     name = "oauthwire_test",
     srcs = [
+        "claims_test.go",
         "oauthwire_test.go",
         "projects_test.go",
         "valid_for_test.go",
