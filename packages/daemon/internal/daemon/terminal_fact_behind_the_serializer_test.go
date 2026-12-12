@@ -22,11 +22,12 @@ import (
 // restart, and a restart is what started INFRA-3169.
 //
 // The test holds the serializer until PostgreSQL shows the fact's transaction waiting for it, an
-// ungranted request of the fact lock in the database's pg_locks, then frees it, and reads the
-// context the fact was applied on: it carries no deadline, so no bound ends the wait, however long
-// the queue ahead of it. A deadline there, such as bootTimeout, the bound the boot's replay gives
-// each fact and the bound a live terminal fact had at 52f51bd6, would fail a fact queued longer
-// than it, and the test reads that deadline rather than waiting it out.
+// ungranted request of the fact lock in the database's pg_locks, and from then a little longer
+// than bootTimeout, the bound the boot's replay gives each fact, then frees it. A bound shorter
+// than that span fails the fact wherever it is set: a deadline on the context the fact is applied
+// on, or a lock_timeout or statement_timeout of the fact's own transaction, which no read of the
+// context shows. The test also reads that context: it carries no deadline, so no bound ends the
+// wait, however long the queue ahead of it.
 func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -67,6 +68,7 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testi
 		}
 		return waiting
 	})
+	time.Sleep(bootTimeout + 5*time.Second)
 	if err := live.Rollback(context.Background()); err != nil {
 		t.Fatalf("free the fact lock: %v", err)
 	}
@@ -80,7 +82,7 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testi
 	}
 	select {
 	case err := <-w.failed:
-		t.Fatalf("a failure fact that waited on the serializer stopped the workflow: %v", err)
+		t.Fatalf("a failure fact that waited %s on the serializer stopped the workflow: %v", bootTimeout+5*time.Second, err)
 	default:
 	}
 	want := intake.ClaimFailed{Issue: failed.Issue, Role: failed.Role, Reason: failed.Failure, Cause: failed.FailureCause, Budgets: failed.Budgets, Limits: replayLimits}

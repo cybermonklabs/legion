@@ -60,20 +60,19 @@ func admissionReconcileSleeping(t *testing.T, sleep time.Duration) (config.Confi
 }
 
 // The admission reconcile has a bound of its own (admissionReconcileBound) and runs on none of the
-// boot's budgets, so a reconcile longer than a budget still lets the boot serve. The boot's budget
-// here is 500 ms in place of production's thirty seconds (overrides.bootTimeout), and the
-// reconcile's insert takes 1.5 s, three budgets, as the name's thirty seconds and more stand to
-// production's budget.
+// boot's budgets, so a reconcile longer than a budget still lets the boot serve. The test runs on
+// production's budgets, with no overrides.bootTimeout, and the reconcile's insert takes 32 s, past
+// bootTimeout's thirty seconds: a reconcile cut at that constant fails the boot here, and a test's
+// shorter budget would leave such a cut unreached. The wait is a real span past the constant.
 //
 // Put the delay in the reconcile's PostgreSQL transaction, not in Dispatch's HTTP response:
 // an individual Dispatch request has its own, shorter deadline.
 func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.T) {
 	t.Parallel()
-	cfg, pool := admissionReconcileSleeping(t, 1500*time.Millisecond)
+	cfg, pool := admissionReconcileSleeping(t, 32*time.Second)
 	ctx := testwait.Context(t)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
-	o.bootTimeout = 500 * time.Millisecond
 	startDaemon(t, cfg, o)
 
 	var status string

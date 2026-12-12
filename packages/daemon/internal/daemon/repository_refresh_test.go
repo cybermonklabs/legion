@@ -2395,10 +2395,13 @@ func TestARecoveryWhoseHoldFlapsIsToldOnceAtTheBound(t *testing.T) {
 // checks the refresher waits its backoff (1 s here) after a run past the bound, not a busy loop:
 // the refresher's clock (recheckAfter) records each wait it asks for with the listings made by
 // then, and the wait asked as the loop comes back from a run that listed past the bound must be
-// at least half the backoff, not none. It then clears the fault with clear, and the notice comes
-// once: the turn of the refresher after the telling pass arms no wait, or one at least half the
-// backoff after the notice (noPassSoon), so no pass runs at once to tell again. Once the notice is
-// told the runs may list no more, so the check reads the refresher's turn, not its listings.
+// at least half the backoff, not none. The passes past the bound must also read GitHub and
+// Dispatch no more than that backoff lets them: in the next 2 s, two backoffs of real time, fewer
+// than five Dispatch listings and five installation reads of zeta/tools. It then clears the fault
+// with clear, and the notice comes once: the turn of the refresher after the telling pass arms no
+// wait, or one at least half the backoff after the notice (noPassSoon), so no pass runs at once to
+// tell again. Once the notice is told the runs may list no more, so the check reads the
+// refresher's turn, not its listings.
 func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 	t.Helper()
 	const backoff = time.Second
@@ -2450,6 +2453,11 @@ func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 	testwait.Eventually(t, "a wait asked after a run that listed past the bound", func() bool { _, ok := afterARunPastTheBound(); return ok })
 	if next, _ := afterARunPastTheBound(); next.wait < backoff/2 {
 		t.Fatalf("the wait asked for after a run past the bound = %s, want the %s backoff, not a busy loop", next.wait, backoff)
+	}
+	listed, read := h.client.listingCount(), h.installs.reads("implement zeta/tools")
+	time.Sleep(2 * backoff)
+	if got, reads := h.client.listingCount()-listed, h.installs.reads("implement zeta/tools")-read; got >= 5 || reads >= 5 {
+		t.Fatalf("in 2 s past the bound: %d Dispatch listings and %d installation reads of zeta/tools, want fewer than 5 each at a 1 s backoff", got, reads)
 	}
 	if n := h.notices(t) - before; n != 0 {
 		t.Fatalf("notices while the fault lasts = %d, want none", n)

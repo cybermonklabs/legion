@@ -953,6 +953,8 @@ func TestAReadyArchitectReleasesOnlyItsOwnNotices(t *testing.T) {
 
 // The ready route's hook only records a ready architect, so the agent's ready is answered without
 // waiting on a release; the workflow's release loop then releases the architect's waiting notice.
+// The notice is queued noticeReholdDelays[1] ahead and comes due on its own then, so the wait for
+// the release ends a third of the way there: inside it only a release makes the notice due.
 func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -960,7 +962,8 @@ func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateRegistered, "ses_arch")
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Resends: 1}, time.Now().Add(noticeReholdDelays[1])))
+	comesDue := time.Now().Add(noticeReholdDelays[1])
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Resends: 1}, comesDue))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now}
 	w := &workflowRuntime{outbox: runner, log: quietLogger(), readied: newWakeSet[claim.Token]()}
 	due := func() bool {
@@ -986,7 +989,9 @@ func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 		cancel()
 		<-stopped
 	}()
-	testwait.Eventually(t, "the release loop to release the ready architect's notice", due)
+	if !testwait.Holds(time.Until(comesDue)/3, 20*time.Millisecond, due) {
+		t.Fatalf("the release loop left the ready architect's notice waiting")
+	}
 }
 
 // A claim can read live while its session hears nothing: a pane's NATS connection is reconnecting,
