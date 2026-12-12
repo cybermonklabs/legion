@@ -60,6 +60,7 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
+import { useLoadedMarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { watchPicturePath } from "../refs/reference-target";
@@ -159,6 +160,27 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
       : issueAsksQuery(issueKey);
   return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
 };
+
+/**
+ * The server's read of the ask each block of the document `artifactId` shows (`servedAskOfBlock`),
+ * from `asks`, the asks of its owner, and `text`, its live text, as the document page and the
+ * Inbox's reading pane both read it. A live text of a Dispatch of the release before answers no
+ * `asks`, and its blocks' answers are read off their opening lines by the one Markdown engine
+ * (`renderedAskOf`): such a text warms the engine, and the reads draw again once it has loaded.
+ */
+export function useServedAsk(
+  asks: readonly Ask[],
+  text: Parameters<typeof servedAskOfBlock>[1],
+  artifactId: string
+): (blockId: string) => ServedAsk | undefined {
+  const engine = useLoadedMarkdownEngine();
+  // kept for one release: release-before-text
+  const releaseBefore = text !== undefined && (text.asks === undefined || text.asks === null);
+  useEffect(() => {
+    if (releaseBefore && engine === undefined) void warmMarkdownRenderer().catch(() => undefined);
+  }, [engine, releaseBefore]);
+  return (blockId) => servedAskOfBlock(asks, text, artifactId, blockId, engine);
+}
 
 /** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
  * Proof schema the page offers to repair from markdown, a stored history that cannot load the page
@@ -557,9 +579,8 @@ export function ProofDocument({
   );
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
-  // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).
-  const servedAsk = (blockId: string): ServedAsk | undefined =>
-    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifact.id, blockId);
+  // The server's read of the ask the block `blockId` shows (`useServedAsk`).
+  const servedAsk = useServedAsk(asksQuery.data ?? [], liveTextQuery.data, artifact.id);
   // The server's read of the ask each mounted block shows, by block id, read once per render for
   // the cards below and for the editor's refusal of a reading in an open ask, which reads the
   // answer states at each edit: a ref, so the editor made once reads the latest asks read.

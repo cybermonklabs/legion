@@ -122,8 +122,19 @@ export interface MarkdownEngine extends MarkdownDisplay {
    * @legion/proof-editor). A caller that needs a fact of the syntax - where code, a link or a
    * list item stands - reads it here and never from the characters. `undefined` for a source
    * the parser refuses.
+   *
+   * `typedBlocks: "none"` reads the raw syntax, with no typed-block step: every container
+   * directive stays a directive with every attribute its opening line writes, each value as
+   * written with its character references read back, the server-owned ones that the read-only
+   * step drops included, and none is drawn as text, as the server's question-block reader reads
+   * a text.
    */
-  syntax(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): SyntaxTree | undefined;
+  syntax(
+    markdown: string,
+    softBreaks?: SoftBreaks,
+    rawHtml?: RawHtml,
+    typedBlocks?: "none"
+  ): SyntaxTree | undefined;
   /** The Markdown the one serializer writes for `doc`, a document of `schema`. */
   serialize(doc: ProseMirrorNode): string;
 }

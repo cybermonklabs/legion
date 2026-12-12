@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import type {
   AgentStreamCommand,
   AgentStreamFrame,
@@ -12,6 +12,7 @@ import {
 } from "@legion/contracts/agent-stream";
 
 import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
 import {
   type AgentStreamContextFrame,
@@ -29,6 +30,12 @@ import {
   toThreadMessages,
   turnSaysBody,
 } from "./conversation";
+
+// A streamed row and the body it says it delivered are read by the one Markdown engine, which
+// loads lazily, and the rows run in random order, so the file loads it before its first row.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 function message(
   seq: number,
@@ -369,7 +376,7 @@ describe("a streamed row read against the body it says it delivered", () => {
   // the body's side it makes of the row's: a row the session wrote with its own line endings,
   // indenting and blank lines says the body still. Were the page to keep a copy of the step,
   // a later change to the shared rule - dropping no empty line, collapsing the spaces inside a
-  // line as `pictureCaption` does - would reach the body's side alone, no honest row would
+  // line as `pictureCaptionText` does - would reach the body's side alone, no honest row would
   // match, and every message would show twice (INFRA-1026, reviewer).
   test("the row's lines are read by the shared step, so its own spacing says the body", () => {
     const body = "  Look at  this  \n\n\tand this\n";

@@ -1,16 +1,14 @@
-import {
-  askOpenerAttributes,
-  askOpenerLines,
-  askOpeners,
-  parseBlockPointerValue,
-} from "@legion/contracts/dispatch-block-ref";
+import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
+import { type AskBlockTree, askBlockNodes } from "@legion/proof-editor/ask-block-reader";
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
 
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
 import { askBlockTint, askUrgencyAccent, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { URGENCY_LABELS } from "../inbox/ask-urgency";
+import type { MarkdownEngine } from "../refs/markdown-engine";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
+import { compiledBlockSchema } from "./schema";
 
 /**
  * `blockId` is the block's own identity rather than one of its schema attributes, so it is the
@@ -349,19 +347,43 @@ export function servedAskOf(
  * the block's own ask, or of the ask on another document of the owner the block is a copy of,
  * with that ask's id and document (`copied_from`, `copied_from_document`). A Dispatch of this
  * release writes none of them into the text and answers them in its `asks` (`liveAskOf`). Only a
- * real opener of the block counts, as the CLI reads one (`askOpenerLines`, `askOpeners`), and its
- * attributes are read as the CLI reads them (`askOpenerAttributes`): a line that quotes the opener
- * in fenced code or in front matter is the document's own text. Undefined where the text renders
- * the block no state, or holds no real opener of it, or more than one.
+ * real question-block node of the engine's syntax tree counts (`askBlockNodes`), with every
+ * attribute its opening line writes, including the server-owned ones: a line that quotes the
+ * opener in fenced code or front matter is the document's own text. Undefined before the engine
+ * loads, where the text renders the block no state, or holds no real opener of it, or more than
+ * one.
  */
 // kept for one release: release-before-text
 export function renderedAskOf(
   markdown: string | undefined,
-  blockId: string
+  blockId: string,
+  engine: MarkdownEngine | undefined
 ): ServedAsk | undefined {
-  const openers = markdown === undefined ? [] : askOpeners(askOpenerLines(markdown), blockId);
-  const ask = openers.length === 1 ? askOpenerAttributes(openers[0]) : undefined;
-  return ask?.state === undefined ? undefined : { rendered: recordedAnswer(ask) };
+  if (markdown === undefined) return undefined;
+  const tree = engine?.syntax(markdown, "space", "refuse", "none");
+  if (tree === undefined) return undefined;
+  const blocks = askBlockNodes(tree as unknown as AskBlockTree, compiledBlockSchema).filter(
+    (node) => node.attributes?.id === blockId
+  );
+  const attrs = blocks.length === 1 ? blocks[0]?.attributes : undefined;
+  if (attrs?.state !== "open" && attrs?.state !== "answered" && attrs?.state !== "resolved") {
+    return undefined;
+  }
+  let selected: unknown;
+  try {
+    selected = JSON.parse(attrs.selected ?? "");
+  } catch {
+    // An absent or malformed selection records no options, as the live text's answer does.
+  }
+  return {
+    rendered: recordedAnswer({
+      ...attrs,
+      selected:
+        Array.isArray(selected) && selected.every((value) => typeof value === "string")
+          ? selected
+          : undefined,
+    }),
+  };
 }
 
 /**
@@ -376,11 +398,12 @@ export function renderedAskOf(
  */
 export function liveAskOf(
   text: { readonly markdown: string; readonly asks?: readonly TextAsk[] | null } | undefined,
-  blockId: string
+  blockId: string,
+  engine: MarkdownEngine | undefined
 ): ServedAsk | undefined {
   // kept for one release: release-before-text
   if (text?.asks === undefined || text.asks === null) {
-    return renderedAskOf(text?.markdown, blockId);
+    return renderedAskOf(text?.markdown, blockId, engine);
   }
   const entries = text.asks.filter((entry) => entry.block_id === blockId);
   const entry = entries.length === 1 ? entries[0] : undefined;
@@ -418,11 +441,12 @@ export function servedAskOfBlock(
   asks: readonly Ask[],
   text: { readonly markdown: string; readonly asks?: readonly TextAsk[] | null } | undefined,
   artifactId: string,
-  blockId: string
+  blockId: string,
+  engine: MarkdownEngine | undefined
 ): ServedAsk | undefined {
   const own = servedAskOf(asks, artifactId, blockId);
   if (own !== undefined) return own;
-  const live = liveAskOf(text, blockId);
+  const live = liveAskOf(text, blockId, engine);
   const copied = live !== undefined && "rendered" in live ? live.rendered.copiedFrom : undefined;
   if (copied === undefined) return live;
   const source = asks.find((ask) => ask.id === copied.ask);

@@ -2,6 +2,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
+import { useLoadedMarkdownEngine } from "./markdown-engine";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
 import { ReferenceReadsHeld } from "./reference-reads-held";
@@ -76,8 +77,11 @@ export function useTextReferences(
   const origins = dispatchOrigins();
   // The first reading: it resolves every `dispatch://` reference and dashboard address on its
   // own, and says which keys, question and prefixes the rest waits on. It is read again when the
-  // origins whoami names change (`dispatchOrigins` keeps one list while they do not).
-  const written = useMemo(() => readText(text, { origins }), [origins, text]);
+  // origins whoami names change (`dispatchOrigins` keeps one list while they do not), and once the
+  // engine loads, which reads where a link's address ends (`markdownReferenceSpans`).
+  const engine = useLoadedMarkdownEngine();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `readTextReferences` reads the loaded engine itself
+  const written = useMemo(() => readText(text, { origins }), [engine, origins, text]);
   const { keys: writtenKeys, prefixes, questions } = written.needs;
 
   // A word shaped like an issue key whose prefix is no project the page holds is asked nothing

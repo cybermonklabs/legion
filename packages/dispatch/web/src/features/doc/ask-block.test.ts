@@ -1,11 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
-import { askOpenerAttributes } from "@legion/contracts";
 import {
   askBlockEditingPlugin,
   editingAskBlockPos,
   readingsInOpenAsks,
   readingsInOpenAsksPlugin,
 } from "@legion/proof-editor";
+import { type AskBlockTree, askBlockNodes } from "@legion/proof-editor/ask-block-reader";
 import {
   DOMSerializer,
   EditorState,
@@ -15,7 +15,8 @@ import {
 } from "@legion/proof-editor/testing";
 
 import type { BlockTypeSchema } from "../../api/types";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { compiledBlockSchema } from "./schema";
 import {
   askBlockFacts,
   recordsAnswerState,
@@ -505,7 +506,7 @@ test.each([
       },
     };
     const contained = [...lines, ""].join("\n");
-    expect(renderedAskOf(contained, "q1")).toEqual(real);
+    expect(renderedAskOf(contained, "q1", loadedEngine())).toEqual(real);
     const quoted = [
       "---",
       forgedOpener,
@@ -524,28 +525,51 @@ test.each([
       "> ```",
       "",
     ].join("\n");
-    expect(renderedAskOf(quoted, "q1")).toEqual(real);
-    expect(renderedAskOf(`${contained}\n${forgedOpener}\nForged?\n:::\n`, "q1")).toBeUndefined();
+    expect(renderedAskOf(quoted, "q1", loadedEngine())).toEqual(real);
+    expect(
+      renderedAskOf(`${contained}\n${forgedOpener}\nForged?\n:::\n`, "q1", loadedEngine())
+    ).toBeUndefined();
   }
 );
 
 // The release before writes an opener's values with the references the renderer writes, and the
-// CLI reads every numeric reference and five named ones there, in one pass (`askOpenerAttributes`
-// in packages/contracts). The page reads one opener as the CLI does: a decimal quote, `&quot;`,
-// `&apos;` and a decimal letter read back, and a reference that a decoded `&amp;` spells stays
-// as written.
+// one Markdown engine reads every character reference there in one pass, as the CLI's reader of
+// the same engine does (`questionBlocks` in packages/envoy-client). The page reads one opener so:
+// a decimal quote, `&quot;`, `&apos;` and a decimal letter read back, and a reference that a
+// decoded `&amp;` spells stays as written.
 test("an opener the release before renders is read as the CLI reads its attribute values", () => {
   const opener =
     ':::ask{#q1 state="answered" answered_by="b&#111;b" answered_at="2026-11-16T09:00:00Z" selected="[&#34;Ship&#34;]" answer="Plain &quot;HTTP&quot;, &apos;REST&apos; &amp;#x22;."}';
   const answer = `Plain "HTTP", 'REST' &#x22;.`;
-  expect(askOpenerAttributes(opener)?.answer).toBe(answer);
-  expect(renderedAskOf(`${opener}\nShip it?\n:::\n`, "q1")).toEqual({
+  const markdown = `${opener}\nShip it?\n:::\n`;
+  const tree = loadedEngine()?.syntax(markdown, "space", "refuse", "none");
+  if (tree === undefined) throw new Error("the Markdown engine read no tree");
+  const [block] = askBlockNodes(tree as unknown as AskBlockTree, compiledBlockSchema);
+  expect(block?.attributes?.answer).toBe(answer);
+  expect(renderedAskOf(markdown, "q1", loadedEngine())).toEqual({
     rendered: {
       answerText: answer,
       answeredAt: "2026-11-16T09:00:00Z",
       answeredBy: "bob",
       copiedFrom: undefined,
       selected: ["Ship"],
+      state: "answered",
+    },
+  });
+});
+
+// The engine the page builds reads a body's typed blocks read-only, which drops the attributes the
+// server owns; the release before's live text keeps them on the opening line, so its answer is read
+// from the raw syntax, where each attribute stands as written.
+test("a live text of the release before reads the answer its opener records", () => {
+  const markdown = ':::ask{#q1 state="answered" answer="Ship it."}\nShip it?\n:::\n';
+  expect(renderedAskOf(markdown, "q1", loadedEngine())).toEqual({
+    rendered: {
+      answerText: "Ship it.",
+      answeredAt: undefined,
+      answeredBy: "",
+      copiedFrom: undefined,
+      selected: [],
       state: "answered",
     },
   });

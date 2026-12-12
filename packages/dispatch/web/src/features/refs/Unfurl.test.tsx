@@ -2,8 +2,17 @@ import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  type RenderResult,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
+import { type ReactNode, useSyncExternalStore } from "react";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -18,8 +27,11 @@ import type {
   IssueReferenceSummary,
   ReferenceQuestions,
 } from "../../api/types";
-import { warmMarkdownRenderer } from "./markdown-engine";
+import * as markdownEngine from "./markdown-engine";
+import { type MarkdownEngine, warmMarkdownRenderer } from "./markdown-engine";
 import { Unfurl } from "./Unfurl";
+import * as textReferences from "./text-references";
+import { useTextReferences } from "./useTextReferences";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1084,3 +1096,89 @@ for (const [code, status, asksAgain] of [
       }
     }));
 }
+
+/** The engine as a page sees it before its load lands: none, to every reader of it, until `load`
+ *  hands them the one the file's `beforeAll` loaded and draws again every component that reads it
+ *  (`useLoadedMarkdownEngine`), as `MentionComposer.test.tsx` holds it. */
+function coldEngine() {
+  const real = markdownEngine.loadedEngine();
+  if (real === undefined) throw new Error("the Markdown engine did not load");
+  let shown: MarkdownEngine | undefined;
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  const read = () => shown;
+  const spies = [
+    spyOn(markdownEngine, "loadedEngine").mockImplementation(read),
+    spyOn(markdownEngine, "useLoadedMarkdownEngine").mockImplementation(() =>
+      useSyncExternalStore(subscribe, read, read)
+    ),
+  ];
+  return {
+    load: () =>
+      act(() => {
+        shown = real;
+        for (const listener of listeners) listener();
+      }),
+    restore: () => {
+      for (const spy of spies) spy.mockRestore();
+    },
+  };
+}
+
+// A body's readings read a link's address where the one engine read its destination to end
+// (`markdownReferenceSpans`), so a mounted body reads them again once the engine loads: before,
+// the address of `[@Bob](dispatch://agent/hook-abc)hello` runs on to the word after the link, as
+// the span reader alone reads it; after, it names the session `hook-abc`, as main read it.
+test("a body's readings are read again once the engine loads", () => {
+  const engine = coldEngine();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  const view = renderHook(() => useTextReferences("Ask [@Bob](dispatch://agent/hook-abc)hello"), {
+    wrapper,
+  });
+  try {
+    expect([...view.result.current.cited]).toEqual(["dispatch://agent/hook-abc)hello"]);
+    engine.load();
+    expect([...view.result.current.cited]).toEqual(["dispatch://agent/hook-abc"]);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    engine.restore();
+  }
+});
+
+// The card's own reading of its body is read again once the engine loads, as a body's readings
+// are. A reference at a link's address is never a body of one reference, so no card shows either
+// way: the row reads the references the mounted card read its body to.
+test("Unfurl reads its body again once the engine loads", () => {
+  const body = "[@Bob](dispatch://agent/unfurl-abc)hello";
+  const engine = coldEngine();
+  const read = spyOn(textReferences, "readTextReferences");
+  const named = () => {
+    for (let at = read.mock.calls.length - 1; at >= 0; at -= 1) {
+      const result = read.mock.results[at];
+      if (read.mock.calls[at]?.[0] === body && result?.type === "return") {
+        return result.value.references.map((found) => found.reference);
+      }
+    }
+    return undefined;
+  };
+  const view = renderUnfurl(body);
+  try {
+    expect(named()).toEqual(["dispatch://agent/unfurl-abc)hello"]);
+    engine.load();
+    expect(named()).toEqual(["dispatch://agent/unfurl-abc"]);
+    expect(view.container.querySelector("section")).toBeNull();
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    engine.restore();
+  }
+});

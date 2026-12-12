@@ -55,6 +55,11 @@
       "bun": "./src/raw-html.ts",
       "default": "./src/raw-html.ts"
     },
+    "./ask-block-reader": {
+      "types": "./src/ask-block-reader.ts",
+      "bun": "./src/ask-block-reader.ts",
+      "default": "./src/ask-block-reader.ts"
+    },
     "./roots": {
       "types": "./src/roots.ts",
       "bun": "./src/roots.ts",

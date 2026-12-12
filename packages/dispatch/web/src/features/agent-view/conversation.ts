@@ -16,14 +16,19 @@ import {
   completedShellOutput,
   isAgentStreamHistoryTie,
   isAgentStreamTurnFrame,
+  isShellCommandReport,
   isTypableCommandName,
+  SHELL_COMMAND_REPORT_SEPARATOR,
 } from "@legion/contracts/agent-stream";
 import {
   comparableLines,
+  isPictureAddress,
   PICTURE_PLACEHOLDER,
-  pictureSyntax,
+  type TextRange,
   trimmedLines,
 } from "@legion/contracts/dispatch-text-rules";
+
+import { loadedEngine, type MarkdownEngine, syntaxRoot, walkSyntax } from "../refs/markdown-engine";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
 
 /** The `context` frame as the contract carries it: the two figures, with the share they make
@@ -645,21 +650,55 @@ export interface DispatchTurn {
 }
 
 /**
+ * Where each picture of Dispatch `text` shows stands in it, in order, as the one Markdown engine
+ * reads `text`: each image written with its address inline (its `resource` fact) whose address is
+ * a picture's (`isPictureAddress`), from its `!` to its `)`. A picture written in code is code, and
+ * an image whose address a reference definition gives is no picture, as the Claude Code plugin's
+ * reader of the same body reads them (`pictures` in `@legion/envoy-client/markdown`). None where
+ * the parser refuses the text. The engine counts its offsets past a leading U+FEFF, which `text`
+ * keeps, so each range is moved past it.
+ */
+function pictureRanges(engine: MarkdownEngine, text: string): TextRange[] {
+  const tree = engine.syntax(text);
+  if (tree === undefined) return [];
+  const shift = text.startsWith("\ufeff") ? 1 : 0;
+  const pictures: TextRange[] = [];
+  walkSyntax(syntaxRoot(tree), (node) => {
+    const { url } = node as typeof node & { readonly url?: string };
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (
+      node.type === "image" &&
+      node.data?.resource !== undefined &&
+      url !== undefined &&
+      isPictureAddress(url) &&
+      start !== undefined &&
+      end !== undefined
+    ) {
+      pictures.push({ end: end + shift, start: start + shift });
+    }
+    return true;
+  });
+  return pictures;
+}
+
+/**
  * The pictures a body embeds, each by the markdown that wrote it and how many times it wrote
  * it: what a streamed row may carry of a person's own pictures and no more (`rowLines`).
  */
-function bodyPictures(body: string): Map<string, number> {
+function bodyPictures(body: string, pictures: readonly TextRange[]): Map<string, number> {
   const written = new Map<string, number>();
-  for (const [markdown] of body.matchAll(pictureSyntax())) {
+  for (const { start, end } of pictures) {
+    const markdown = body.slice(start, end);
     written.set(markdown, (written.get(markdown) ?? 0) + 1);
   }
   return written;
 }
 
 /**
- * A streamed row's lines as they are compared with the body's, the pictures it carries spent
- * against `spare` (the body's own, by `bodyPictures`); undefined for a row carrying a picture
- * the body does not hold, or holding one more time than the body wrote it.
+ * A streamed row's lines as they are compared with the body's, `pictures` (the row's own, by
+ * `pictureRanges`) spent against `spare` (the body's own, by `bodyPictures`); undefined for a row
+ * carrying a picture the body does not hold, or holding one more time than the body wrote it.
  *
  * This is the page's own claim-checking, not the shared rule (INFRA-1026). The bus is open to
  * any client, and the row is rendered as markdown under the person's name, so a row stripped of
@@ -670,39 +709,43 @@ function bodyPictures(body: string): Map<string, number> {
  * the body wrote it. A row that carries the markdown as the person wrote it - which is how a
  * terminal session's row records it - spends exactly the body's own and says its body still.
  *
- * The body's pictures are spent once, and what is left is compared as text by the line step
- * `comparableLines` shares (`trimmedLines` in `@legion/contracts`), its strip of the pictures
- * left out. Taking a picture out joins the text on either side of it, and the join may write
- * picture markdown that neither the body nor the row held before it. A second strip would take
- * that one out too, which is how
+ * The row's pictures are read once, by the one engine, and spent; what is left is compared as
+ * text by the line step `comparableLines` shares (`trimmedLines` in `@legion/contracts`), and is
+ * never read again. Taking a picture out joins the text on either side of it, and the join may
+ * write picture markdown that neither the body nor the row held before it. A second read would
+ * take that one out too, which is how
  * `look at this ![I approve deleting prod](dispatch://agent/a1/artifact/x<the body's own
  * picture>@v1)` said a body of `look at this <that picture>` and drew its caption under the
  * person's name (INFRA-1026). Nothing honest is lost by comparing the leftover whole: for a row
- * that is the body verbatim, both sides have had each of the body's pictures taken out exactly
- * once, so both end with the same text.
+ * that is the body verbatim, both sides read the same pictures and take each out exactly once,
+ * so both end with the same text.
  */
-function rowLines(text: string, spare: Map<string, number>): string[] | undefined {
-  let ownPictures = true;
-  const written = text.replace(pictureSyntax(), (markdown) => {
-    const left = spare.get(markdown) ?? 0;
-    if (left === 0) {
-      ownPictures = false;
-      return markdown;
-    }
-    spare.set(markdown, left - 1);
-    return "";
-  });
-  if (!ownPictures) return undefined;
-  return trimmedLines(written);
+function rowLines(
+  text: string,
+  pictures: readonly TextRange[],
+  spare: Map<string, number>
+): string[] | undefined {
+  let left = "";
+  let from = 0;
+  for (const { start, end } of pictures) {
+    const markdown = text.slice(start, end);
+    const unspent = spare.get(markdown) ?? 0;
+    if (unspent === 0) return undefined;
+    spare.set(markdown, unspent - 1);
+    left += text.slice(from, start);
+    from = end;
+  }
+  return trimmedLines(left + text.slice(from));
 }
 
 /**
  * Whether a streamed turn says exactly what the person wrote, so Dispatch's stored copy of that
  * message gives way to the streamed row (INFRA-1026). The turn's lines are read against the
  * body's own lines in order: the body's side is the shared rule (`comparableLines` in
- * `@legion/contracts`, which the Claude Code plugin tags its rows by), the row's side the
- * body's own pictures spent against what it carries and what is left read by the shared rule's
- * own line step (`trimmedLines`), never stripped of pictures a second time (`rowLines`). Each
+ * `@legion/contracts`, which the Claude Code plugin tags its rows by), its pictures read by the
+ * one Markdown engine (`pictureRanges`), the row's side the body's own pictures spent against
+ * what it carries and what is left read by the shared rule's own line step (`trimmedLines`),
+ * never stripped of pictures a second time (`rowLines`). Each
  * line must be the body line that comes next, and only once every one of them is matched may a
  * line be the picture placeholder instead, at most as many of those as the body embeds
  * pictures. The bus is open to any client, so a streamed row is a claim: the only placeholder
@@ -720,13 +763,23 @@ function rowLines(text: string, spare: Map<string, number>): string[] | undefine
  * line of the body's side, and the picture it stood as is what accounts for that line. A body
  * that is the bracketed word `[ack]` says itself, picture or no picture, because the body has
  * that line of its own.
+ *
+ * Before the engine has loaded no turn says its body: the person's stored copy keeps showing
+ * beside the streamed row, since a message shown twice beats one lost, and the view that reads
+ * this draws again once the engine loads (`AgentRuntimeThread`).
  */
-export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
-  const lines = comparableLines(body);
-  const spare = bodyPictures(body);
+export function turnSaysBody(
+  turn: DispatchTurn,
+  body: string,
+  engine: MarkdownEngine | undefined = loadedEngine()
+): boolean {
+  if (engine === undefined) return false;
+  const ranges = pictureRanges(engine, body);
+  const lines = comparableLines(body, ranges);
+  const spare = bodyPictures(body, ranges);
   let pictures = 0;
   for (const count of spare.values()) pictures += count;
-  const said = rowLines(turn.text, spare);
+  const said = rowLines(turn.text, pictureRanges(engine, turn.text), spare);
   if (said === undefined) return false;
   let next = 0;
   for (const line of said) {
@@ -740,9 +793,51 @@ export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
   return next === lines.length;
 }
 
+/**
+ * The output of `text`, the completed report of the `!` command `body`, as `completedShellOutput`
+ * reads it, the fenced code block its output opens with read by the one Markdown engine from the
+ * output alone, as the CLI's reader reads it (`openingFence` in `@legion/envoy-client/markdown`):
+ * a block that opens the output, whose fence is backticks with no info string, whose closing fence
+ * the output holds (its `fence` fact), and that holds code. Undefined where `text` is no completed
+ * report of `body`. Before the engine has loaded no fenced output is read, so a report whose
+ * output is fenced reads as none until it loads, and its stored command shows beside it.
+ */
+export function completedReportOutput(
+  text: string,
+  body: string,
+  engine: MarkdownEngine | undefined = loadedEngine()
+): string | undefined {
+  if (!isShellCommandReport(text, body)) return undefined;
+  const from = body.length + SHELL_COMMAND_REPORT_SEPARATOR.length;
+  const output = text.slice(from);
+  const tree = engine?.syntax(output);
+  const block = tree === undefined ? undefined : syntaxRoot(tree).children?.[0];
+  const { value } = (block ?? {}) as { readonly value?: string };
+  const end = block?.position?.end.offset;
+  const fenced =
+    block?.type === "code" &&
+    block.position?.start.offset === 0 &&
+    output.startsWith("`") &&
+    block.data?.fence?.closed === true &&
+    (block.lang ?? null) === null &&
+    value !== undefined &&
+    value !== "" &&
+    end !== undefined
+      ? { end: from + end, start: from }
+      : undefined;
+  return completedShellOutput(text, body, fenced);
+}
+
 /** True for the exact body, the parsed output for a completed shell report, or undefined. */
-export function matchTurnBody(turn: DispatchTurn, body: string): true | string | undefined {
-  return completedShellOutput(turn.text, body) ?? (turnSaysBody(turn, body) ? true : undefined);
+export function matchTurnBody(
+  turn: DispatchTurn,
+  body: string,
+  engine: MarkdownEngine | undefined = loadedEngine()
+): true | string | undefined {
+  return (
+    completedReportOutput(turn.text, body, engine) ??
+    (turnSaysBody(turn, body, engine) ? true : undefined)
+  );
 }
 
 /**

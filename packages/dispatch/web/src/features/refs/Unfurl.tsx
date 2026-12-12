@@ -1,6 +1,6 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
-import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
+import { trimReference } from "@legion/contracts/reference-spans";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
@@ -17,10 +17,12 @@ import {
 } from "../../theme/shell-classes";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
+import { useLoadedMarkdownEngine } from "./markdown-engine";
 import { ReferenceHostIs } from "./reference-host";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
 import { buildDispatchReference, type DispatchReferenceRoute, referenceHref } from "./routes";
 import {
+  markdownReferenceSpans,
   readTextReferences,
   type TextReading,
   type TextReference,
@@ -198,8 +200,9 @@ function referenceWords(body: string, references: readonly TextReference[]): Ref
   // Every URL span, `http://` and `https://` alike (a span that is no `dispatch://` one starts
   // with `http`), is read by the web app's one reading of a GitHub address, so a plain `http://`
   // address and a host in another case card as the issue page reads them. The card asks
-  // GitHub's issues endpoint, which answers for a pull request too.
-  for (const span of referenceSpans(body, "http")) {
+  // GitHub's issues endpoint, which answers for a pull request too. The body is Markdown
+  // source, so a link's address ends where the one parser read its destination to end.
+  for (const span of markdownReferenceSpans(body, "http")) {
     const address = parseGitHubAddress(span.value);
     if (address !== undefined) {
       words.push({
@@ -369,7 +372,11 @@ export function UnfurlRead({
  */
 export function Unfurl({ body, source, surface }: UnfurlProps): ReactNode {
   const origins = dispatchOrigins();
-  const written = useMemo(() => readTextReferences(body, { origins }), [body, origins]);
+  // Read again once the engine loads, which reads where a link's address ends
+  // (`markdownReferenceSpans`).
+  const engine = useLoadedMarkdownEngine();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `readTextReferences` reads the loaded engine itself
+  const written = useMemo(() => readTextReferences(body, { origins }), [body, engine, origins]);
   const shaped = useMemo(
     () => soleReference(body, referenceWords(body, written.references)) !== undefined,
     [body, written]

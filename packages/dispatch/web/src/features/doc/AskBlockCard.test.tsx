@@ -30,7 +30,7 @@ import type {
   CreateCommentInput,
   TextAsk,
 } from "../../api/types";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
 import {
@@ -528,7 +528,14 @@ test("a copy reads its source's state and answer from the ask its live text name
     copied_from_document: "dispatch://CORE-1/artifact/plan",
     state: "answered",
   });
-  const served = servedAskOfBlock([sameIdElsewhere, copySource], text, "artifact-copy", "b-1");
+  const engine = loadedEngine();
+  const served = servedAskOfBlock(
+    [sameIdElsewhere, copySource],
+    text,
+    "artifact-copy",
+    "b-1",
+    engine
+  );
   expect(served).toEqual({ ask: copySource, copiedFrom: "dispatch://CORE-1/artifact/plan" });
   const card = renderCard({ indexed: false, node: askNode({ state: "open" }), served });
   try {
@@ -557,8 +564,11 @@ const openRead: ServedAsk = {
 };
 
 test("a block whose live text names no source takes no other document's ask under its block id", () => {
+  const engine = loadedEngine();
   const open = copyText({ state: "open" });
-  expect(servedAskOfBlock([sameIdElsewhere], open, "artifact-copy", "b-1")).toEqual(openRead);
+  expect(servedAskOfBlock([sameIdElsewhere], open, "artifact-copy", "b-1", engine)).toEqual(
+    openRead
+  );
   // A source the asks do not list - a project document's, whose asks list no other document's -
   // is read from the live text's entry, which names it, never from the ask of the same block id.
   const unlisted = copyText({
@@ -570,7 +580,7 @@ test("a block whose live text names no source takes no other document's ask unde
     selected: [],
     state: "answered",
   });
-  expect(servedAskOfBlock([sameIdElsewhere], unlisted, "artifact-copy", "b-1")).toEqual({
+  expect(servedAskOfBlock([sameIdElsewhere], unlisted, "artifact-copy", "b-1", engine)).toEqual({
     rendered: {
       answerText: "Ship it.",
       answeredAt: "2026-11-16T09:00:00Z",
@@ -581,9 +591,11 @@ test("a block whose live text names no source takes no other document's ask unde
     },
   });
   // Until the live text is read, nothing names a source.
-  expect(servedAskOfBlock([sameIdElsewhere], undefined, "artifact-copy", "b-1")).toBeUndefined();
+  expect(
+    servedAskOfBlock([sameIdElsewhere], undefined, "artifact-copy", "b-1", engine)
+  ).toBeUndefined();
   // The block's own ask is read whatever the text says.
-  const own = servedAskOfBlock([sameIdElsewhere], open, "artifact-notes", "b-1");
+  const own = servedAskOfBlock([sameIdElsewhere], open, "artifact-notes", "b-1", engine);
   expect(own).toEqual({ ask: sameIdElsewhere });
 });
 
@@ -591,16 +603,17 @@ test("a block whose live text names no source takes no other document's ask unde
 // (`copied_from`), which the page reads where the member is absent: by that id, as it reads a
 // text of this release's, and by no ask of another document that shares the block id.
 test("a copy on a text of the release before reads the source its opening line names", () => {
+  const engine = loadedEngine();
   const asks = [sameIdElsewhere, copySource];
   const named = {
     markdown: `:::ask{#b-1 urgency="high" state="answered" answered_by="bob" copied_from="ask-source" copied_from_document="dispatch://CORE-1/artifact/plan"}\n${COPY_BODY}`,
   };
-  expect(servedAskOfBlock(asks, named, "artifact-copy", "b-1")).toEqual({
+  expect(servedAskOfBlock(asks, named, "artifact-copy", "b-1", engine)).toEqual({
     ask: copySource,
     copiedFrom: "dispatch://CORE-1/artifact/plan",
   });
   const unnamed = { markdown: `:::ask{#b-1 urgency="high" state="open"}\n${COPY_BODY}` };
-  expect(servedAskOfBlock(asks, unnamed, "artifact-copy", "b-1")).toEqual(openRead);
+  expect(servedAskOfBlock(asks, unnamed, "artifact-copy", "b-1", engine)).toEqual(openRead);
 });
 
 test("a read-only block reads who answered, when and what from the server, whatever its attributes hold", () => {

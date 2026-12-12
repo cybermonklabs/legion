@@ -9,11 +9,7 @@ import type {
   AgentStreamCommand,
   MessageDeliveryMode,
 } from "@legion/contracts";
-import {
-  completedShellOutput,
-  SHELL_COMMAND_REPORT_SEPARATOR,
-  shellCommandFrom,
-} from "@legion/contracts/agent-stream";
+import { SHELL_COMMAND_REPORT_SEPARATOR, shellCommandFrom } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message } from "../../api/types";
@@ -28,10 +24,12 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { withdrawnFromSession } from "../agents/attempts";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
+import { type MarkdownEngine, useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { postDeletion } from "../refs/post-marks";
 import { AgentThread, type SendAgainControl, type StopPresentation } from "./AgentThread";
 import {
   type AgentConversation,
+  completedReportOutput,
   type DispatchTurn,
   dispatchTurns,
   matchTurnBody,
@@ -151,11 +149,14 @@ interface ShellEcho {
 }
 
 /** Only a reply from this session to the exact stored command can supply its output. A reply's
- *  parent is the Dispatch id it names, not necessarily the root read that contains it. */
+ *  parent is the Dispatch id it names, not necessarily the root read that contains it. A report
+ *  whose output is fenced is read by `engine` (`completedReportOutput`), so before it loads such a
+ *  report is none, and the command and the reply each draw as their own row. */
 function collectStoredShellReports(
   stored: readonly AgentConversationMessage[],
   storedById: ReconciledRows["storedById"],
-  sessionId: string
+  sessionId: string,
+  engine: MarkdownEngine | undefined
 ): StoredShellReports {
   const byCommand = new Map<string, StoredShellReport>();
   const replies = new Set<string>();
@@ -169,7 +170,7 @@ function collectStoredShellReports(
     }
     const command = storedById.get(reply.in_reply_to);
     if (command?.author.kind !== "user") continue;
-    const output = completedShellOutput(reply.body, command.body);
+    const output = completedReportOutput(reply.body, command.body, engine);
     if (output === undefined) continue;
     const report = byCommand.get(command.id);
     if (report === undefined) {
@@ -248,7 +249,8 @@ function borrowStreamIds(
  *  `holders` names the row each frame is drawn in, by the frame's raw id: the frame's own row,
  *  or the row that shows it in its stead - the Send row that holds it back or took its message,
  *  or the stored command whose report it repeats. History names turns by raw id, so a gap's line
- *  and a fetched turn's mark find their row here, whichever row that is. */
+ *  and a fetched turn's mark find their row here, whichever row that is. Each match is read by
+ *  `engine` (`matchTurnBody`): before it loads no streamed turn takes a stored message over. */
 function mergeTranscript(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
@@ -257,7 +259,8 @@ function mergeTranscript(
   shellReports: StoredShellReports,
   rows: ReconciledRows,
   sessionId: string,
-  viewer: string | undefined
+  viewer: string | undefined,
+  engine: MarkdownEngine | undefined
 ) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
   const timeline: TranscriptMessage[] = [];
@@ -404,7 +407,7 @@ function mergeTranscript(
       timeline.push(message);
       continue;
     }
-    const match = matchTurnBody(turn, source.body);
+    const match = matchTurnBody(turn, source.body, engine);
     if (match === undefined) {
       timeline.push(message);
       continue;
@@ -582,11 +585,14 @@ export function AgentRuntimeThread({
     [results, streamedMessages]
   );
   const turns = useMemo(() => dispatchTurns({ messages: streamedMessages }), [streamedMessages]);
+  // A turn's match to a stored message and a stored report's fenced output are read by the one
+  // Markdown engine, so both are read again once it loads; `AgentThread` warms it after paint.
+  const engine = useLoadedMarkdownEngine();
   const previous = useRef<SendRowsCommit | null>(null);
   const rows = useSendRows(previous, sends.pending, storedRows, turns, sessionId, viewer);
   const shellReports = useMemo(
-    () => collectStoredShellReports(storedRows, rows.storedById, sessionId),
-    [rows.storedById, sessionId, storedRows]
+    () => collectStoredShellReports(storedRows, rows.storedById, sessionId, engine),
+    [engine, rows.storedById, sessionId, storedRows]
   );
   const merged = useMemo(
     () =>
@@ -598,9 +604,10 @@ export function AgentRuntimeThread({
         shellReports,
         rows,
         sessionId,
-        viewer
+        viewer,
+        engine
       ),
-    [rows, sessionId, shellReports, storedRows, stream, turns, viewer]
+    [engine, rows, sessionId, shellReports, storedRows, stream, turns, viewer]
   );
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(
