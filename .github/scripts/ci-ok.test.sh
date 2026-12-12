@@ -882,6 +882,44 @@ check "lists every whole-held race matrix leg" \
 check "lists the partial held daemon-go legs and whole-held rest job too" \
   "$(is "$(contains "$out" 'not run at this head: daemon-go / daemon-go (share 1) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go (share 3) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (rest and merge-order share) ')" "true/true/true")"
 
+echo "case: PR whole-held matrix jobs resolve full matrices when changes holds back every caller the committed held-back file names"
+# The held projection is the one changes emits: bazel-shards plan hands its outputs to
+# ci_ok_classes.py's placement reader (projectPlacement), here with a reach of every unit and leg
+# the catalog gives each caller of .github/ci/pull-request-held-back.json. Each of them succeeds.
+held_file="$script_dir/../ci/pull-request-held-back.json"
+echo '{}' > "$work/pull-request-event.json"
+held_outputs=$(jq -c --slurpfile held "$held_file" '
+  {planner_failed: "false",
+   bazel_units: (reduce (.configurations[] | (.executor.matrix | length) as $n
+                         | .pattern_sets[].from | split("/") + [$n]) as [$caller, $unit, $legs]
+                   ({}; if $held[0] | has($caller) then .[$caller][$unit] = [range(1; $legs + 1)] else . end)
+                 | tojson)}
+' "$script_dir/../ci/configurations.json" \
+  | PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/ci_ok_classes.py" --configured-plan --root "$script_dir/../.." \
+    --event pull_request --event-path "$work/pull-request-event.json" | jq -c .outputs)
+held_needs=$(jq -c --argjson outputs "$held_outputs" --slurpfile held "$held_file" '
+  . as $classes
+  | {changes: {result: "success", outputs: $outputs}}
+  | reduce ($classes.always_run[] | select(. != "changes")) as $j (.; .[$j] = {result: "success", outputs: {}})
+  | reduce ($classes.selected_by | to_entries[]) as $e (.; .[$e.key] = {outputs: {}, result:
+      (if $held[0] | has($e.key) then "success" else "skipped" end)})
+' <<<"$daemon_classes")
+: > "$work/step-summary"
+set +e
+out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
+  GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$held_needs EVENT=pull_request GITHUB_RUN_ATTEMPT=1 \
+  SELECTED_BY="$(jq -c .selected_by <<<"$daemon_classes")" \
+  PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$daemon_classes")" \
+  PULL_REQUEST_ON_SCHEDULE="$(jq -c .pull_request_on_schedule <<<"$daemon_classes")" \
+  MERGE_GROUP_ONLY="$(jq -c .merge_group_only <<<"$daemon_classes")" \
+  ALWAYS_RUN="$(jq -c .always_run <<<"$daemon_classes")" \
+  GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
+status=$?
+set -e
+check "passes with every caller of the committed held-back file held" "$(is "$status" 0)"
+check "lists every whole-held envoy-go-race-api leg" \
+  "$(is "$(contains "$out" 'not run at this head: envoy-go-race-api / envoy-go-race-api (share 1) ')/$(contains "$out" 'not run at this head: envoy-go-race-api / envoy-go-race-api (share 2) ')/$(contains "$out" 'not run at this head: envoy-go-race-api / envoy-go-race-api (share 3) ')" "true/true/true")"
+
 
 echo "case: ci_unit_results.py separates plan-producer vs invocation-execution provenance and refuses forged evidence"
 unit_results_cases=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$work" <<'PY'
