@@ -184,7 +184,7 @@ runs:
         # Another workflow's setup must not invalidate this job's cached test results.
         LEGION_TEST_RUNTIME_ID=$(sha256sum -- "$WORKFLOW_FILE" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
         LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
-        runtime_inputs=$(python3 "$GITHUB_ACTION_PATH/../setup-bazel/runtime_inputs.py" services \
+        runtime_inputs=$("$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" services \
           --services-json "${SERVICES_JSON:-}" --images-json "${SERVICE_IMAGES_JSON:-}" \
           --docker-images-json "${DOCKER_IMAGES_JSON:-}" \
           --settings-json "${SERVICE_SETTINGS_JSON:-}")
@@ -430,6 +430,9 @@ runs:
         WORKFLOW_FILE: ${{ inputs.workflow }}
       run: |
         set -euo pipefail
+        # As in the first invocation: no OIDC request variable in this step's Bazel commands, since
+        # Bazel writes its client's whole environment into the build events the job uploads.
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
         if [ "$GITHUB_EVENT_NAME" != schedule ] || [ "$GITHUB_REF" != refs/heads/main ]; then
           echo "::error::bazel-test: daily-compare is only valid on scheduled main" >&2
           exit 1
@@ -456,7 +459,7 @@ runs:
           . "$OUT/runtime.env"
           set +a
         else
-          runtime_inputs=$(python3 "$GITHUB_ACTION_PATH/../setup-bazel/runtime_inputs.py" services \
+          runtime_inputs=$("$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" services \
             --services-json "${SERVICES_JSON:-}" --images-json "${SERVICE_IMAGES_JSON:-}" \
             --docker-images-json "${DOCKER_IMAGES_JSON:-}" \
             --settings-json "${SERVICE_SETTINGS_JSON:-}")
@@ -470,6 +473,7 @@ runs:
         bazel "${startup[@]}" test --config=ci "${flags[@]}" \
           --nocache_test_results --noremote_accept_cached --noremote_upload_local_results \
           --nozip_undeclared_test_outputs --build_event_json_file="$OUT/daily/fresh-bep.json" \
+          --nobuild_event_json_file_path_conversion \
           --target_pattern_file="$OUT/daily/targets.txt" || status=$?
         comparison=0
         bazel "${startup[@]}" run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \

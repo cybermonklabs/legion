@@ -1,7 +1,7 @@
 ---
 title: Release engineering
 parent: legion
-paths: [BUILD.bazel, .github/workflows, .github/scripts, .github/ci-images.yaml, .github/actions/install-crane, .github/actions/setup-bazel, .bazelrc, MODULE.bazel, MODULE.bazel.lock, bazel/ci_tools.bzl, bazel/bun, bazel/go, bazel/sh, bazel/nats, bazel/postgres, bazel/seaweedfs, bazel/tools, bazel/patches, tools/testservices/seaweedready, packages/dispatch/BUILD.bazel, packages/envoy/internal/tests3/BUILD.bazel, packages/envoy/scripts, scripts/BUILD.bazel, scripts/sessions, scripts/e2e/lib/BUILD.bazel]
+paths: [BUILD.bazel, .github/workflows, .github/scripts, .github/ci-images.yaml, .github/actions/install-crane, .github/actions/setup-bazel, .bazelrc, MODULE.bazel, MODULE.bazel.lock, bazel/ci_tools.bzl, bazel/bun, bazel/go, bazel/sh, bazel/nats, bazel/postgres, bazel/seaweedfs, bazel/tools, bazel/patches, tools/bazelci, tools/testservices/seaweedready, packages/dispatch/BUILD.bazel, packages/envoy/internal/tests3/BUILD.bazel, packages/envoy/scripts, scripts/BUILD.bazel, scripts/sessions, scripts/e2e/lib/BUILD.bazel]
 ---
 
 # Browser shard execution and reports
@@ -23,7 +23,7 @@ The existing merge and merge-references row consumer refuses missing or empty le
 The shard targets declare Bun, the exact checkout install and PostgreSQL clients with `bazel/tools/defs.bzl`'s `tool_attributes`; their workflow flags select `//bazel/tools:with_tools`.
 The image's PostgreSQL 18 server, pgvector and pg_textsearch remain the existing harness's server provider.
 Before Bazel runs, the workflow prepares the pinned historical dashboard with `ensureLegacyPre6421WebDist` and hashes the actual supplied executables, executable modes, dashboard, contracts, generated API/OpenAPI files and historical dashboard.
-It uses the shared `runtime_inputs.py` byte readers and canonical encoding, and passes these browser-specific values to the shared `service-images` and `service-settings` inputs.
+It uses `tools/bazelci/runtimeinputs` through the shared Go `runtime-inputs browser` command and the single `inputidentity` encoder, and passes these browser-specific values to the shared `service-images` and `service-settings` inputs.
 The direct-by-name route calls that same shared runtime writer.
 
 Scheduled-main CI admits the existing full and pull-request callers separately.

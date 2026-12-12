@@ -33,6 +33,14 @@ waits for their health checks and runs `<name>_run` with each server's URL in it
 The service_test holds the target's data too, so a `$(rlocationpath)` of the target's env, such as
 the path of a pinned program a test starts itself, names a file of its runfiles.
 
+go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs:
+the target holds each tool's data and env. Each macro lists the labels it added to a target's data
+for its tools, those the caller's data did not already hold, in the filegroup `<name>_tool_data`,
+on which no target depends. When data is omitted, a go_test_part with no tools leaves out those
+labels of `of` and keeps every caller-owned data label; a part naming tools keeps the base data.
+An explicit data list replaces the inherited data, with all_files, bazel_pins and the part's own
+tool data added. Tool activation is never inherited.
+
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
 
@@ -197,6 +205,35 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
+def _tool_data(name):
+    """The name of the filegroup that lists the data name's macro added for its tools."""
+    return name + "_tool_data"
+
+def _with_tool_data(name, data, declared):
+    """Returns data plus declared.data, the data of name's tools, and declares _tool_data(name)
+    with the labels this adds, if any."""
+    merged = merge_data(data, declared.data)
+    added = merged[len(data):]  # merge_data appends what it adds.
+    if added:
+        native.filegroup(
+            name = _tool_data(name),
+            # As data, not srcs: a filegroup's data_runfiles, which a go_test reads, hold the
+            # runfiles of its data (the Go SDK of //bazel/tools:go) and not those of its srcs.
+            data = added,
+            # go_test_part reads its labels; a wildcard leaves it out, so nothing builds it.
+            tags = ["manual"],
+            visibility = ["//visibility:private"],
+        )
+    return merged
+
+def _without_tool_data(of, data):
+    """Returns data, of's data, without the labels _with_tool_data added to it."""
+    added = native.existing_rule(_tool_data(of))
+    if not added:
+        return data
+    keys = {native.package_relative_label(label): True for label in added["data"]}
+    return [label for label in data if native.package_relative_label(label) not in keys]
+
 def go_test(name, data = [], tags = [], tools = [], cacheable = False, **kwargs):
     """rules_go's go_test, with the package's all_files and //:bazel_pins in its data.
 
@@ -213,7 +250,7 @@ def go_test(name, data = [], tags = [], tools = [], cacheable = False, **kwargs)
     all_files()
     if tools:
         declared = tool_attributes(tools)
-        data = merge_data(data, declared.data)
+        data = _with_tool_data(name, data, declared)
         kwargs["env"] = with_tool_env(kwargs.pop("env", {}), declared)
     _test(
         name = name,
@@ -310,11 +347,12 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
     lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
 
-    The part reads what `of` reads: `of`'s data, unless `data` names the part's own (the package's
-    all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,
-    size, timeout and tags, unless the part gives its own. Where `of` is a go_test with services,
-    these are its `<of>_inner`'s but for its tags, which are the service_test's.
-    Tool activation and the cacheable opt-out are per target: a part names its own.
+    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags unless it
+    gives its own. When data is omitted, a part with no tools drops only data the base macro added
+    solely for its tools while keeping caller-owned data; a part naming tools keeps the base data.
+    Explicit data replaces inherited data, with all_files, //:bazel_pins and the part's own tool
+    data added. Where `of` has services, inherited attributes come from `<of>_inner`, except tags,
+    which come from the public service_test. Tool activation and cacheable are per target.
 
     The part starts the services part_services gives it: its own (`services`, as go_test takes
     them) where it names them, none where it is tagged NO_TEST_SERVICES, else `of`'s. A part whose
@@ -362,11 +400,11 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
         inherited = inherited,
         **kwargs
     )
-    # `of`'s data already holds all_files and bazel_pins; an explicit data list
-    # takes those as before. Tool activation (env) is per part; merge_data drops
-    # labels already present in part_data.
-    part_data = base["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
-    _test(data = merge_data(part_data, declared.data), cacheable = cacheable, **common)
+    if data == None:
+        part_data = base["data"] if tools else _without_tool_data(of, base["data"])
+    else:
+        part_data = merge_data(data, [":all_files", "//:bazel_pins"])
+    _test(data = _with_tool_data(name, part_data, declared), cacheable = cacheable, **common)
 
 def go_vet_darwin(name, data = [], tags = []):
     """The darwin vet of the Go module whose root is this package.

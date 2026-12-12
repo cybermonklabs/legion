@@ -1,6 +1,6 @@
-// Package bucket is the Bazel remote cache's bucket as the upload job writes it and the daily
-// comparison reads it: the layout of its objects, the interface the upload writes through, the
-// tries around each call (retry.go), and Amazon S3's implementation of that interface (s3.go). The
+// Package bucket is the Bazel remote cache's bucket as the upload job writes it: the layout of
+// its objects, the interface the upload writes through, the tries around each call (retry.go),
+// and Amazon S3's implementation of that interface (s3.go). The
 // bucket's lifecycle rules, and the one reading of when they expire an object, are
 // tools/bazelci/bytehours'. bucketfake is the stand-in every test of the upload runs against.
 //
@@ -18,8 +18,7 @@
 //   - cas/<h2>/<hash>: the blob whose SHA-256 is <hash>;
 //   - index/v1/<input key>/<hash>/<run>-<attempt>-<invocation>-<shard>.json: one index row of an
 //     executed test spawn (the input key execlog.InputKey computes, its action digest, the status,
-//     the target and shard, the run, the attempt, the job, the invocation and the head commit),
-//     which the daily comparison lists by input key;
+//     the target and shard, the run, the attempt, the job, the invocation and the head commit);
 //   - uploads/<run>-<attempt>: the marker the upload of a run's attempt writes last.
 //
 // Each object the upload writes carries the metadata legion-kind (pass, failure, blob, row or

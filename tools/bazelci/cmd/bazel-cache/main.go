@@ -12,11 +12,11 @@
 //     check failures even when later evidence is incomplete (verdict.go);
 //   - bundle collects one invocation's build events, compact log, reports and disk cache into
 //     its results and cache directories with bep.Bundle (bundle.go);
-//   - daily compares two JSON-lines BEP files against an explicit target list, rejects test
-//     reuse in the second invocation, and keeps each target's evidence pair (daily.go).
+//   - daily compares two distinct invocations' JSON-lines BEP files against an explicit target
+//     list, rejects reuse in the second invocation, and keeps each target's evidence pair (daily.go).
 //
 // Exit codes: 0 done, 1 a failure (for ran --compare or ran --diff, a difference; for daily, a
-// difference, reused fresh result or incomplete evidence), 2 a usage error. verdict reports
+// difference, replayed invocation, reused fresh result or incomplete evidence), 2 a usage error. verdict reports
 // PASS, FAIL and INCOMPLETE in JSON and exits 0 for each. Only verdict --follow exits 3 for a
 // confirmed native failure whose marker write failed; other CLI errors are never check verdicts.
 package main

@@ -991,10 +991,10 @@ would end near 2,170 s (1,025 x 1.75 x 1.21).
 ## File store environment
 
 The shard wrapper sets the endpoint and exact lane bucket for the SeaweedFS process it owns.
-Before Bazel runs, `python3 .github/scripts/dispatch-browser-runtime-inputs.py <full|pull-request|references>` declares actual prepared executable bytes and modes, generated API/OpenAPI, contracts and current-dashboard bytes.
-It requires `CONNECTIONS` and an append-file `GITHUB_OUTPUT`, where it writes the existing `images` and `settings` JSON outputs.
+Before Bazel runs the shards, `"$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" browser --lane <full|pull-request|references>` declares actual prepared executable bytes and modes, generated API/OpenAPI, contracts and current-dashboard bytes.
+It requires `CONNECTIONS` and prints the existing `images` and `settings` JSON outputs, which the workflow appends to `GITHUB_OUTPUT`.
 Only `full` requires and hashes `DISPATCH_E2E_LEGACY_WEB_DIST` plus its sibling `COMMIT`.
-The helper reuses `.github/actions/setup-bazel/runtime_inputs.py` for canonical identities, tree/file bytes and executable libraries, supplementing the shared runner tools with the browser image's tools.
+The Go runtime library reads the tree/file bytes and executable libraries and uses `tools/bazelci/inputidentity` for every nested identity, supplementing the shared runner tools with the browser image's tools.
 Image/options and the image's PostgreSQL 18 server bytes at `/usr/lib/postgresql/18/bin` remain declared; the harness still owns those servers.
 `tool_attributes` and `//bazel/tools:with_tools` supply declared Bun, checkout-install and PostgreSQL-client inputs.
 The shared action takes the prepared image/settings JSON.
