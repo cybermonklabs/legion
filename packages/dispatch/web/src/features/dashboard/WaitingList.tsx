@@ -20,6 +20,7 @@ import {
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
@@ -75,7 +76,7 @@ function AskItem({
       id: ask.id,
       item: { id: ask.id, kind: "ask" },
       reference: buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" }),
-      source: textSourceOf("ask", ask.id, issueKey),
+      source: textSourceOf("ask", ask.id, issueKey, ask.question_document),
       state: NODE_STATE_WORDS.ask.open,
       text: ask.question,
       ...(ask.question_tree === undefined ? {} : { tree: ask.question_tree }),
@@ -159,7 +160,7 @@ function DecisionItem({
   palette: CardPalette;
 }): ReactNode {
   const documentId = decisionDocumentId(issue, decision);
-  const source = textSourceOf("artifact", documentId, issue.key);
+  const source = decisionTextSource(decision, documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   // The card is made from the entry alone, and the statements' names are put in after, so a new
   // names object leaves the text's reading the same object and the body is not painted again

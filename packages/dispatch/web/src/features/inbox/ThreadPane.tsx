@@ -21,12 +21,12 @@ import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
-import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
 import { ThreadBody } from "./ThreadBody";
+import { threadSubjectSource } from "./ThreadTitle";
 
 /** The subject line a thread body opens with: what the thread is about, in one line, drawn by
  *  the one renderer so it reads as the thread's root does - or the deleted line for a root its
@@ -44,7 +44,7 @@ function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
         deleted={deleted}
         lines={1}
         markdown={thread.subject}
-        source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
+        source={threadSubjectSource(thread)}
         surface="my-reply-subject"
         tree={thread.subject_tree}
       />

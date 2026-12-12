@@ -28,8 +28,8 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
-import { type TextSource, textSourceOf } from "../refs/text-references";
-import { isPersonDecision } from "./decision-entries";
+import type { TextSource } from "../refs/text-references";
+import { decisionTextSource, isPersonDecision } from "./decision-entries";
 import { useDecisionHeadingWords } from "./decision-heading";
 import {
   blocksBelowHeading,
@@ -134,11 +134,11 @@ function Section({
 }
 
 /** The tab's renderer of a decision's text (R21): each block drawn by `MarkdownBody` with the
- *  decision's own document as its source, omitting a plain naming block the heading already shows
- *  in full, and drawing an `Unsure:` doubt paragraph in the unsure accent. An ask answered by its
- *  chosen options alone holds plain labels with no stored text, so it is drawn from a single
- *  plain-text reading rather than parsed. The blocks are read once per answer of the decisions
- *  read, so a repaint of the tab repaints no body it already drew. */
+ *  source of the entry's words (`decisionTextSource`), omitting a plain naming block the heading
+ *  already shows in full, and drawing an `Unsure:` doubt paragraph in the unsure accent. An ask
+ *  answered by its chosen options alone holds plain labels with no stored text, so it is drawn
+ *  from a single plain-text reading rather than parsed. The blocks are read once per answer of the
+ *  decisions read, so a repaint of the tab repaints no body it already drew. */
 function DecisionBlocks({
   markdown,
   name,
@@ -214,8 +214,9 @@ function TabDecision({
   writes,
 }: {
   decision: DecisionEntry;
-  /** The document the decision is written in, the one its node stands in, which its `#id`s name
-   *  a question block of; undefined for an ask on the issue itself. */
+  /** The document the decision is written in, the one its node stands in: a `decision` block's
+   *  `#id`s name a question block of it (`decisionTextSource`), and a Keep is written against it;
+   *  undefined for an ask on the issue itself. */
   documentId: string | undefined;
   issueKey: string;
   /** The decision as the card draws it (`fromEntry`). */
@@ -224,7 +225,7 @@ function TabDecision({
   /** Whether the card takes the decision's Keep and Change: in its section, on an open issue. */
   writes: boolean;
 }): ReactNode {
-  const source = textSourceOf("artifact", documentId, issueKey);
+  const source = decisionTextSource(decision, documentId, issueKey);
   // The name links the node that holds the decision, which is not always the spec.
   const path = nodePath(decision.ref);
   // The heading's plain words word its link and name Keep and Change (the reading list's
@@ -324,7 +325,7 @@ function OpenQuestion({ entry, issueKey }: { entry: DecisionEntry; issueKey: str
       <Link className={`text-sm ${linkText} ${linkHoverText}`} to={path}>
         <PlainText
           markdown={entry.question ?? ""}
-          source={textSourceOf("ask", entry.node.id, issueKey)}
+          source={decisionTextSource(entry, undefined, issueKey)}
           surface="issue-open-question"
           tree={entry.text_tree}
         >

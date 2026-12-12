@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,11 +18,11 @@ import (
 )
 
 // writeAmbiguousID refuses an id written as a prefix two items or more carry, listing them for
-// the caller to choose between or to write more of the id. It is writeAmbiguousTarget's shape -
-// {error, code, candidates} under a 409 - because it is the same kind of answer: the request
-// named something the server cannot narrow to one thing, and the caller picks. The page that
-// lists the candidates is the dashboard's, rendered from this answer; there is no route of its
-// own to read them from.
+// the caller to choose between or to write more of the id (ambiguousIDError). It is
+// writeAmbiguousTarget's shape - {error, code, candidates} under a 409 - because it is the same
+// kind of answer: the request named something the server cannot narrow to one thing, and the
+// caller picks. The page that lists the candidates is the dashboard's, rendered from this answer;
+// there is no route of its own to read them from.
 //
 // A caller that asked for the trees (wantsDisplayTrees) is given each candidate's first line with
 // its tree beside it, as every other stored text is given, read in the mode of the text it was cut
@@ -38,10 +39,28 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 		}
 	})
 	code, status := refusalPair(r, apicode.IDAmbiguous)
-	WriteJSON(w, status, map[string]any{
-		"error":      ambiguous.Error(),
-		"code":       code,
-		"candidates": candidates,
+	WriteJSON(w, status, ambiguousIDError{
+		Candidates: candidates,
+		Code:       code,
+		Error:      ambiguous.Error(),
+	})
+}
+
+// answersAmbiguousID reports whether the route can answer 409 ID_AMBIGUOUS (writeAmbiguousID),
+// which is whether it resolves an id written short: one in its path, which the prefix layer
+// resolves where the route's IDs name a kind or a block (resolveIDPrefixes), or one its query
+// carries, which its handler resolves and refuses through writeIDPrefixError - the reference of
+// a references read (wholeReference) and the source of a question map (readQuestionMapWithTag).
+// A route of the second kind declares the code among its Refusals (refPrefixAmbiguousRefusal),
+// which a /api/v1 route file states as routeDecl.ResolvesQueryIDPrefix and v1Route copies there.
+// The OpenAPI emitter reads this for the code an operation lists (openAPIOperationCodes) and for
+// the body its 409 declares (responses), so the two cannot disagree.
+func (route apiRoute) answersAmbiguousID() bool {
+	if route.IDs != nil && route.IDs.resolves() {
+		return true
+	}
+	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
+		return refusal.Code == apicode.IDAmbiguous
 	})
 }
 
@@ -142,9 +161,10 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// and a bearer the conversations the session it names in ?session= is in, the claim
 		// the message routes already read. A route the decoder reads names the session it
 		// decoded (requestSession, R4); every other route reads it off the raw query, as it
-		// always did.
+		// always did. A refusal lists the candidates to the caller (writeAmbiguousID), so each
+		// names the document its first line resolves against for who (refs.Viewer.Documents).
 		who := actor.Recorded()
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins}
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Documents: true}
 		if id != "" {
 			scope := refs.Scope{}
 			if entry.WithinIssue {

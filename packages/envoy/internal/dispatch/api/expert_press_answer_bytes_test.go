@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The pre-change trace's response_body values, including their final newlines.
-// Only the generated UUID and timestamp strings are marked for substitution.
+// The response_body values the baseline holds, including their final newlines. Only generated
+// strings are marked for substitution: the UUIDs and timestamps, and the question_document
+// member of each ask's or comment's text, marked where the read writes it, whose value is the
+// issue's spec.
 //
 //go:embed testdata/expert_press_baseline.json
 var expertPressBaselineJSON []byte
@@ -50,12 +52,15 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	if !followedAt.Equal(askCreated) {
 		t.Fatalf("stored follower since = %s, want the ask's creation time %s", followedAt, askCreated)
 	}
+	specID := expertPressSpecID(t, database, issueKey)
 
 	for _, tc := range reads {
 		t.Run(tc.name, func(t *testing.T) {
 			got := rig.request(t, tc).Body.Bytes()
 			if tc.name == expertPressColdComments {
-				baseline.require(t, tc.name, got, expertPressCommentFields(t, database, issueKey, expertPressBaselineComment, "0.")...)
+				fields := expertPressCommentFields(t, database, issueKey, expertPressBaselineComment, "0.")
+				fields = append(fields, expertPressUUID(t, "0.question_document", specID))
+				baseline.require(t, tc.name, got, fields...)
 				return
 			}
 			if *expertPressDropClaimant && tc.name == "cookie-get-ask" {
@@ -68,6 +73,7 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 			baseline.require(t, tc.name, got,
 				expertPressUUID(t, "ask.id", askID),
 				expertPressTime(t, "ask.created_at", askCreated),
+				expertPressUUID(t, "ask.question_document", specID),
 				expertPressTime(t, "followers.0.since", followedAt),
 			)
 		})
@@ -136,6 +142,19 @@ func expertPressCommentFields(t *testing.T, database *store.Store, issueKey, bod
 	}
 }
 
+// expertPressSpecID is the seeded issue's spec, the document each read names as its ask's or
+// comment's question_document.
+func expertPressSpecID(t *testing.T, database *store.Store, issueKey string) string {
+	t.Helper()
+	var id string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select id::text from artifacts where issue_key = $1 and is_primary
+	`, issueKey).Scan(&id); err != nil {
+		t.Fatalf("read the issue's spec: %v", err)
+	}
+	return id
+}
+
 type expertPressGenerated struct{ field, value string }
 
 func expertPressUUID(t *testing.T, field, value string) expertPressGenerated {
@@ -164,7 +183,7 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 	t.Helper()
 	want, found := baseline.Cases[name]
 	if !found {
-		t.Fatalf("pre-change baseline has no case %q", name)
+		t.Fatalf("baseline has no case %q", name)
 	}
 	// Replace only the captured fixture's named string values. The live body is never
 	// decoded or rewritten for the comparison, so aliases, order and escaping all matter.
@@ -193,7 +212,7 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 			at++
 		}
 		start := max(0, at-40)
-		t.Errorf("response differs from pre-change %s at byte %d (got %d bytes, want %d)\n got: %.160q\nwant: %.160q",
+		t.Errorf("response differs from baseline %s at byte %d (got %d bytes, want %d)\n got: %.160q\nwant: %.160q",
 			baseline.Head, at, len(got), len(want), got[start:], want[start:])
 	}
 }

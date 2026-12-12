@@ -725,9 +725,13 @@ describe("every committed recording answers the display tree of every stored tex
   // a list of events is an array whose items `$ref` one of them. A generator that renamed the
   // map, or wrapped the list in an envelope of its own, would leave the branch matching nothing
   // and every recording would pass it in silence - the drift the row above refuses for the
-  // demand. So the ref it keys on is named here, as the pairs are.
+  // demand. So the refs it keys on are named here, as the pairs are: `Event`, and `ScopedEvent`,
+  // the event an events read answers with the documents its texts resolve against for its reader.
   test("the contract declares which schema an event is", () => {
-    expect([...eventRefs].sort()).toEqual(["#/components/schemas/Event"]);
+    expect([...eventRefs].sort()).toEqual([
+      "#/components/schemas/Event",
+      "#/components/schemas/ScopedEvent",
+    ]);
   });
 
   for (const file of files) {

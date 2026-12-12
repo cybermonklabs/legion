@@ -327,7 +327,8 @@ test("a reference read made after mount, over a read that failed, is not asked a
     new ApiError(404, { code: "NOT_FOUND", error: "no document for comment c-1" })
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const source = { id: "c-1", issue: "CORE-1", kind: "comment" } as const;
+  // No read named the comment's document, so the text reads its source's binding.
+  const source = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" } as const;
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client: queryClient }, children);
   const first = renderHook(() => useTextReferences("Decide #q2.", source), { wrapper });

@@ -14,7 +14,7 @@ import { RefLink } from "../refs/RefLink";
 import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-target";
 import { RecordIssue } from "../refs/role-holders";
 import { type DispatchReferenceRoute, referenceHref } from "../refs/routes";
-import { readTextReferences, type TextSource, textSourceOf } from "../refs/text-references";
+import { documentSourceOf, readTextReferences, type TextSource } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useTextReferences } from "../refs/useTextReferences";
 import type { ComposerAnchor, ComposerOwner, ReplyTarget } from "./composer-model";
@@ -40,13 +40,15 @@ export type DraftSource = TextSource | { readonly needsSpecOf: string } | undefi
 /**
  * The record a `#id` in the draft resolves against once the draft is written, as the server will
  * read it (`refs.ScopeOf`, through `GET /api/v1/references/questions`): a comment or an ask on a
- * document is that document; a reply to a comment is in its parent's scope; a comment or an ask
- * anchored to a document's text is that document; and anything else written on an issue - a
- * comment, an ask, a reply to a message - is its issue's spec, whose id the issue's summary
- * names (`needsSpecOf`). A message to one session belongs to no document and resolves no `#id`,
- * as the stored message does not. An edit reads none: it is a compact box, which shows no pills.
- * This is the one decision: the pills read the spec's summary only where it answers that. Each
- * source names the issue the draft is written on, and a project document's names none.
+ * document is that document; a reply to a comment is in its parent's scope, which the host's
+ * read of the parent named (`ReplyTarget.questionDocument`, read through the parent's own
+ * binding where that read left it unnamed); a comment or an ask anchored to a document's text is
+ * that document; and anything else written on an issue - a comment, an ask, a reply to a message
+ * - is its issue's spec, whose id the issue's summary names (`needsSpecOf`). A message to one
+ * session belongs to no document and resolves no `#id`, as the stored message does not. An edit
+ * reads none: it is a compact box, which shows no pills. This is the one decision: the pills read
+ * the spec's summary only where it answers that. Each source names the issue the draft is
+ * written on, and a project document's names no issue.
  */
 export function draftSource(
   owner: ComposerOwner,
@@ -55,13 +57,23 @@ export function draftSource(
 ): DraftSource {
   if (owner.kind === "session") return undefined;
   if (owner.kind === "artifact") {
-    return { id: owner.artifactId, issue: undefined, kind: "artifact" };
+    return { document: owner.artifactId, id: owner.artifactId, issue: undefined, kind: "artifact" };
   }
   if (replyTo?.parentKind === "comment") {
-    return { id: replyTo.id, issue: owner.issueKey, kind: "comment" };
+    return {
+      document: replyTo.questionDocument,
+      id: replyTo.id,
+      issue: owner.issueKey,
+      kind: "comment",
+    };
   }
   if (replyTo === null && anchor !== undefined) {
-    return { id: anchor.artifact, issue: owner.issueKey, kind: "artifact" };
+    return {
+      document: anchor.artifact,
+      id: anchor.artifact,
+      issue: owner.issueKey,
+      kind: "artifact",
+    };
   }
   return { needsSpecOf: owner.issueKey };
 }
@@ -98,7 +110,7 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
   const { reading } = useTextReferences(
     text,
     source !== undefined && "needsSpecOf" in source
-      ? textSourceOf("artifact", summarySpec(issueSummary?.data)?.id, source.needsSpecOf)
+      ? documentSourceOf(summarySpec(issueSummary?.data)?.id, source.needsSpecOf)
       : source
   );
   // The issue the draft is written on, which every pill's reference is read against.

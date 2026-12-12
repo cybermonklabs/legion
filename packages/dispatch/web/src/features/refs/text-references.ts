@@ -3,6 +3,7 @@ import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
+import type { GraphEdge } from "../../api/types";
 import { routeItem } from "./block-reference";
 import { codeRanges, isInCode } from "./code-ranges";
 import { countReferenceRead } from "./reference-reads";
@@ -81,10 +82,10 @@ export interface TextReferenceNeeds {
  *  the kind the server indexes that record under and its id - a document version's own text
  *  (`artifact`), an ask's question, answer or resolution reason, a comment, an issue message -
  *  and the issue that record is on. Which document a `#id` in it resolves against is the
- *  server's to say (`refs.ScopeOf`, read through `GET /api/v1/references/questions`): the
- *  document itself, the document an ask or a comment is written on or anchored to, an issue
- *  message's spec. Text that is no record's - an agent's conversation, a broadcast, a search
- *  hit - names no source and gets no `#id` links, which is right: a `#id` there declares
+ *  server's to say (`refs.ScopeOf`), and the read that answered the record says it for its
+ *  reader (`document`): the document itself, the document an ask or a comment is written on or
+ *  anchored to, an issue message's spec. Text that is no record's - an agent's conversation, a
+ *  broadcast - names no source and gets no `#id` links, which is right: a `#id` there declares
  *  nothing. */
 export interface TextSource {
   readonly kind: "artifact" | "ask" | "comment" | "message";
@@ -94,6 +95,18 @@ export interface TextSource {
    *  issue's collaborators record the role (`role-holders.ts`), so every record names it, and
    *  none leaves it out by accident. */
   readonly issue: string | undefined;
+  /** The document a `#id` in the text resolves against for this reader, as the read that
+   *  answered the record named it (`question_document`), in one of three states:
+   *  - an id: that document, whose question map alone is read (`useQuestionMap`);
+   *  - `null`: the server said the text belongs to no document for this reader, so no map is read
+   *    and every `#id` stays the words written;
+   *  - `undefined`: nothing named it - a text held only from a live frame, which is shared by every
+   *    reader and leaves the document out, or an answer of a Dispatch older than the field - so
+   *    the source's own binding is read (`questionsQuery` of the source) and then its document's
+   *    map.
+   *  A document's own text names itself. The field is required, so every source says which of
+   *  the three it is and an absent field is never read as `null`. */
+  readonly document: string | null | undefined;
 }
 
 /** The reference-source kind a string names, or none where it names no source. The route table
@@ -114,15 +127,47 @@ export function textSourceKind(kind: string): TextSource["kind"] | undefined {
 /** The source of one record's own text, or none where there is no record to name it by: a
  *  reply shown without its id, a row of text an issue owns but no record holds, or a kind that
  *  names no reference source (`textSourceKind`). `issue` is the issue the record is on, its own
- *  `issue_key`, and undefined only for a record on none. */
+ *  `issue_key`, and undefined only for a record on none. `document` is the record's
+ *  `TextSource.document`, passed as the read answered it: a document passes its own id, a
+ *  read's `question_document` passes through as it came (an id, `null`, or `undefined` where the
+ *  answer left it out), and a text held only from a live frame passes `undefined`. It is a
+ *  required argument, `undefined` included, so no caller leaves it out by accident. */
 export function textSourceOf(
   kind: TextSource["kind"] | undefined,
   id: string | null | undefined,
-  issue: string | null | undefined
+  issue: string | null | undefined,
+  document: string | null | undefined
 ): TextSource | undefined {
   return kind === undefined || id === null || id === undefined || id === ""
     ? undefined
-    : { id, issue: issue ?? undefined, kind };
+    : { document, id, issue: issue ?? undefined, kind };
+}
+
+/** The source of a document's own text: the document `id`, on `issue`, which names itself as the
+ *  document a `#id` in it resolves against (`TextSource.document`). */
+export function documentSourceOf(
+  id: string | null | undefined,
+  issue: string | null | undefined
+): TextSource | undefined {
+  return textSourceOf("artifact", id, issue, id);
+}
+
+/** The record a graph node's excerpt is the head of, where the node is one a `TextSource` names:
+ *  an ask, a comment or a message, or a document. A block is a block of its holder - a comment,
+ *  an ask, a message or a document - which the node carries as its `parent` (`refs/graph.go`), so
+ *  its excerpt is the holder's text and a `#id` in it names a question of the holder's document.
+ *  A comment, ask or message names its document for this reader (`question_document`), and so
+ *  does the holder of a block of one, on the `parent` that names it; a document is its own. */
+export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
+  const holder = node.kind === "block" ? node.parent : node;
+  if (holder === null) return undefined;
+  const kind = textSourceKind(holder.kind);
+  return textSourceOf(
+    kind,
+    holder.id,
+    node.issue_key,
+    kind === "artifact" ? holder.id : holder.question_document
+  );
 }
 
 /** What a caller already knows about the text. Each is read only where the text holds a

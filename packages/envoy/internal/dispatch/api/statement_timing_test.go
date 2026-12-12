@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -64,10 +65,11 @@ const (
 //     is measured. The newest event and the backlog move are gated on their top plan node's shared
 //     buffers too, for the reason given where each is measured.
 //
-//   - Protocol 2, one side alone: listIssueAsksQueryAll, listIssueRootMessagesQuery and
-//     listArtifactAsksQueryOpen. This release edits the two ask statements only to read each
-//     ask's answer state off its node (asks.NodeAnswerColumn), and listArtifactAsksQueryOpen also to
-//     pick its open asks by that state (asks.NodeStateOf); their gain is
+//   - Protocol 2, one side alone: readerIssueAsksQueryAll, listIssueRootMessagesQuery and
+//     readerArtifactAsksQueryOpen. This release edits the two ask statements only to read each
+//     ask's answer state off its node (asks.NodeAnswerColumn), and readerArtifactAsksQueryOpen
+//     also to pick its open asks by that state (asks.NodeStateOf); both, the lists the routes run,
+//     also name each ask's scope for a reader who proves no author. Their gain is
 //     asks_issue_key (20261101182426) and messages_issue_roots (20261101182433), and for the
 //     artifact list the drop of asks_open_artifact (20261101182440), whose before side needs
 //     that index present. No one schema holds both sides of those, so each is measured alone,
@@ -133,12 +135,12 @@ func TestStatementTimings(t *testing.T) {
 	if !thisReleasesSchema {
 		oneSide = runner.Before
 	}
-	oneSide(t, "listIssueAsksQueryAll",
-		benchtime.Statement{SQL: listIssueAsksQueryAll, Args: []any{subjects.Issue}})
+	oneSide(t, "readerIssueAsksQueryAll",
+		benchtime.Statement{SQL: readerIssueAsksQueryAll, Args: []any{subjects.Issue, refs.VisibilityArg(everyReader)}})
 	oneSide(t, "listIssueRootMessagesQuery",
 		benchtime.Statement{SQL: listIssueRootMessagesQuery, Args: []any{subjects.Issue}})
-	oneSide(t, "listArtifactAsksQueryOpen",
-		benchtime.Statement{SQL: listArtifactAsksQueryOpen, Args: []any{subjects.AnchoredDocument}})
+	oneSide(t, "readerArtifactAsksQueryOpen",
+		benchtime.Statement{SQL: readerArtifactAsksQueryOpen, Args: []any{subjects.AnchoredDocument, refs.VisibilityArg(everyReader)}})
 
 	// Search is measured on the middling word: a word in a handful of items ranks almost
 	// nothing, and the commonest word is a query nobody runs. The related-item check is measured

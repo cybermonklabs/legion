@@ -198,7 +198,7 @@ function AgentExchangeReply({
             <PostBody
               deleted={postDeletion(reply)}
               markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key)}
+              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
               surface="agents-row-reply"
               tree={reply.body_tree}
             />
@@ -234,7 +234,12 @@ function AgentExchangeReply({
               edited: parent.edited_at,
               excerpt: parent.body,
               excerptTree: parent.body_tree,
-              source: textSourceOf("message", parent.id, parent.issue_key),
+              source: textSourceOf(
+                "message",
+                parent.id,
+                parent.issue_key,
+                parent.question_document
+              ),
               ...(parent.issue_key === null
                 ? {}
                 : {
@@ -283,7 +288,12 @@ function AgentTargetedMessage({
               <PostBody
                 deleted={postDeletion(read.message)}
                 markdown={read.message.body}
-                source={textSourceOf("message", read.message.id, read.message.issue_key)}
+                source={textSourceOf(
+                  "message",
+                  read.message.id,
+                  read.message.issue_key,
+                  read.message.question_document
+                )}
                 surface="agents-row-message"
                 tree={read.message.body_tree}
               />

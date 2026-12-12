@@ -36,10 +36,11 @@ var (
 // statement (commentScope).
 var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
 
-const commentSpecJoin = `left join artifacts cs on cs.issue_key = c.issue_key and cs.is_primary`
+// commentSpecJoin is the spec of the issue of a comment (aliased c), joined as cs (issueSpecJoin).
+var commentSpecJoin = issueSpecJoin("left join", "cs", "c")
 
 // messageScopeJoin is the document an issue message (aliased m) belongs to: its issue's spec.
-const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is_primary`
+var messageScopeJoin = issueSpecJoin("join", "s", "m")
 
 // ScopeOf is the document the text of one reference source belongs to, the document a `#id` in
 // that text resolves against (QuestionMap), with the owner and walk metadata the question map's
@@ -61,7 +62,9 @@ const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is
 // A reply whose chain of parents loops before any of them names a document has none. ScopeSources
 // is its inverse, and the two must agree on every shape above (TestScopeOfAndScopeSourcesAgree);
 // pendingScope answers the same scope before the source's row is written, and must agree with it
-// on every shape too (TestPendingScopeAgreesWithScopeOf).
+// on every shape too (TestPendingScopeAgreesWithScopeOf); ScopeColumn answers it as a column of
+// another read's statement, and must agree with it on every shape and for every reader
+// (TestScopesOfAgreesWithScopeOf).
 //
 // It answers for who. An ask, a comment or a message who may not see belongs to no document, as
 // one no row holds does, and so does one whose walk passes through a comment who may not see or
@@ -113,17 +116,34 @@ func AskScopeColumn(ask, spec string) string {
 }
 
 // AskScopeJoin joins, as spec, the primary document of the issue of the ask aliased ask, the last
-// document AskScopeColumn reads: a left join on artifacts_one_primary, the one primary document an
-// issue has (store/migrations/0001_init.up.sql:24), so it answers no ask twice.
+// document AskScopeColumn reads: a left join on the one primary document an issue has
+// (issueSpecJoin), so it answers no ask twice.
 func AskScopeJoin(ask, spec string) string {
-	return `left join artifacts ` + spec + ` on ` + spec + `.issue_key = ` + ask + `.issue_key and ` + spec + `.is_primary`
+	return issueSpecJoin("left join", spec, ask)
 }
 
-// IssueSpec is the id, as text, of the primary document of the issue issueKey names (an SQL
-// expression of type text), the document AskScopeJoin joins, as a scalar a write can read beside
-// a value its statement already reads; null for no issue and for an issue that holds none.
+// issueSpecJoin joins (join, `join` or `left join`), as spec, the primary document of the issue of
+// the row aliased holder, by its id as the scalar issueSpecID reads it. artifacts_one_primary
+// (store/migrations/0001_init.up.sql:24) holds one row for each issue, so the join matches at most
+// one row. It is no join on `spec.issue_key = holder.issue_key and spec.is_primary`: Postgres may
+// plan that clause as a join filter over every entry of that partial index, an Index Scan with no
+// Index Cond, each time the outer row changes (TestTheReferencesReadReadsOnlyTheIssuesOwnLinks's
+// count three), while issueSpecID's key is a restriction of its own scan and so its Index Cond, and
+// the join probes artifacts by its primary key.
+func issueSpecJoin(join, spec, holder string) string {
+	return join + ` artifacts ` + spec + ` on ` + spec + `.id = ` + issueSpecID(holder+`.issue_key`)
+}
+
+// issueSpecID is the id, a uuid, of the primary document of the issue issueKey names (an SQL
+// expression of type text): null for no issue and for an issue that holds none.
+func issueSpecID(issueKey string) string {
+	return `(select issue_spec.id from artifacts issue_spec where issue_spec.issue_key = ` + issueKey + ` and issue_spec.is_primary)`
+}
+
+// IssueSpec is issueSpecID as text, the document AskScopeJoin joins, as a scalar a write can read
+// beside a value its statement already reads.
 func IssueSpec(issueKey string) string {
-	return `(select s.id::text from artifacts s where s.issue_key = ` + issueKey + ` and s.is_primary)`
+	return issueSpecID(issueKey) + `::text`
 }
 
 // AskScopeOf is AskScopeColumn's rule over the fields of an ask in hand, for a write whose ask
@@ -167,9 +187,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 			       k.issue_key,
 			       k.artifact_id::text,
 			       ` + ownerRevisionSQL(`k.issue_key`, `k.artifact_id`) + `
-			from asks k ` + askScopeJoin + `
-			left join artifacts s on s.id = ` + askScope + `
-			where k.id = ` + key + args.andVisible(who, "ask", `k.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
+			` + askScopeFrom(key, scopeVisibleTo(&args, who))
 	case "comment":
 		return commentScope(ctx, q, who, id)
 	case "message":
@@ -178,8 +196,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 			       m.issue_key,
 			       null::text,
 			       ` + ownerRevisionSQL(`m.issue_key`, `null::uuid`) + `
-			from messages m ` + messageScopeJoin + `
-			where m.id = ` + key + args.andVisible(who, "message", `m.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
+			` + messageScopeFrom(key, scopeVisibleTo(&args, who))
 	default:
 		return ScopeMeta{}, nil
 	}
@@ -221,9 +238,7 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
 	var args queryArgs
 	key := args.param(id)
-	ownVisible := args.visible(who, "artifact", `own.ref_key`)
-	specVisible := args.visible(who, "artifact", `cs.ref_key`)
-	commentVisible := args.andVisible(who, "comment", `c.id::text`)
+	ownVisible, specVisible, commentVisible := commentStepTests(scopeVisibleTo(&args, who))
 	query := `
 		with recursive walk (
 			depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,
@@ -231,15 +246,13 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 		) as (
 			select 1, c.id, ` + commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, ` + specVisible + `,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, array[c.id]
-			from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-			left join artifacts own on own.id = ` + commentOwnScope + `
+			from comments c ` + commentStepJoins + `
 			where c.id = ` + key + commentVisible + `
 			union all
 			select w.depth + 1, c.id, ` + commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, ` + specVisible + `,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, w.path || c.id
 			from walk w
-			join comments c on c.id = w.reply_to ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-			left join artifacts own on own.id = ` + commentOwnScope + `
+			join comments c on c.id = w.reply_to ` + commentStepJoins + `
 			where w.own_doc is null
 			  and w.reply_to is not null
 			  and not (w.reply_to = any(w.path))` + commentVisible + `
@@ -361,7 +374,7 @@ var pendingCommentScopeQuery = `
 
 // pendingMessageScopeQuery is the scope of a queued issue message: its issue's spec, joined as a
 // stored message's is (messageScopeJoin). A message on no issue joins nothing and has none.
-const pendingMessageScopeQuery = `
+var pendingMessageScopeQuery = `
 	with m (issue_key) as (select $1::text)
 	select s.id::text from m ` + messageScopeJoin
 

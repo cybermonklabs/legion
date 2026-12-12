@@ -270,7 +270,7 @@ function AttributeRecord({
         options={facts.options}
         rowClassName={surfaceBg}
         selected={facts.selected}
-        source={textSourceOf("ask", ask?.id, ask?.issue_key)}
+        source={textSourceOf("ask", ask?.id, ask?.issue_key, ask?.question_document)}
       />
       {otherText === "" ? null : (
         <p className={`text-sm font-medium ${textPrimaryOnSurface}`}>Other</p>

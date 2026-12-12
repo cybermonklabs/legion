@@ -56,11 +56,12 @@ export interface TextReferences extends ReferenceLinking {
  * naming the same key asks it again, and neither does a later body asking a question map or a
  * prefix Dispatch answered does not exist (`REFERENCE_READ`). A `#id` resolves against the
  * question map of the document the text's own source belongs to: the server says which document
- * that is (`questionsQuery`), and every text bound to it draws from that document's one read
- * (`useQuestionMap`); a text naming no source, or one whose text belongs to no document, links no
- * `#id`. An id written as a prefix is resolved by the graph read of the reference as
- * written (`referencesQuery`), and the item is then read under the whole id the answer carries,
- * so nothing is ever cached under a prefix.
+ * that is, in the read that answered the record (`TextSource.document`), or, for a text no read
+ * named, in the source's own binding (`questionsQuery`), and every text bound to it draws from
+ * that document's one read (`useQuestionMap`); a text naming no source, or one whose text belongs
+ * to no document, links no `#id`. An id written as a prefix is resolved by the graph read of the
+ * reference as written (`referencesQuery`), and the item is then read under the whole id the
+ * answer carries, so nothing is ever cached under a prefix.
  *
  * `text` is a body's markdown, or the distinct candidates a document editor's own reader found,
  * which are read one by one rather than joined into a text (`readTextCandidates`).
@@ -100,8 +101,9 @@ export function useTextReferences(
 
   // Only a text that writes a `#id` asks for the map (`needs.questions`), and only one that
   // names the record its text is can: the route answers for a source, not for a page. The map
-  // drawn is the one read of the document that source belongs to (`useQuestionMap`). A `#id`
-  // typed after the text mounted is such a read made late (`useReferenceQuery`).
+  // drawn is the one read of the document that source belongs to (`useQuestionMap`): the one its
+  // read named, else the one the source's binding names. A `#id` typed after the text mounted is
+  // such a read made late (`useReferenceQuery`).
   const questionMap = useQuestionMap(source, questions);
   const askedQuestions = useMemo(() => questionReferences(questionMap) ?? NO_MAP, [questionMap]);
 

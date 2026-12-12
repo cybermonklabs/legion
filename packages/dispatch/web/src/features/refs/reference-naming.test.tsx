@@ -649,7 +649,12 @@ const ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 const ASK = `dispatch://CORE-1/ask/${ASK_ID}`;
 
 /** The comment a row below is the text of: its document declares the ask above as `q2`. */
-const COMMENT: TextSource = { id: "comment-1", issue: "CORE-1", kind: "comment" };
+const COMMENT: TextSource = {
+  document: undefined,
+  id: "comment-1",
+  issue: "CORE-1",
+  kind: "comment",
+};
 
 /** An ask of CORE-1 whose question is `Ship it?`, as its own read answers it. */
 const shipIt = {
@@ -836,13 +841,13 @@ test("a role neither the registry nor the record's issue's collaborators record 
       <div data-testid="other-issue">
         <MarkdownBody
           markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
-          source={{ id: "comment-2", issue: "CORE-2", kind: "comment" }}
+          source={{ document: null, id: "comment-2", issue: "CORE-2", kind: "comment" }}
         />
       </div>
       <div data-testid="no-issue">
         <MarkdownBody
           markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
-          source={{ id: "message-2", issue: undefined, kind: "message" }}
+          source={{ document: null, id: "message-2", issue: undefined, kind: "message" }}
         />
       </div>
     </>,

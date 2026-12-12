@@ -378,10 +378,10 @@ func TestAnEmptyCommentListAnswersOneETagPerReading(t *testing.T) {
 	}
 }
 
-// A second read of an unchanged list is written from what the first read kept. Each is answered
-// before its rows are read at all - the feed from the issue's event sequence, the comment list
-// from its watermark (answerCommentList) - so no statement of either touches the table its answer
-// is built from, and both are written without encoding or compressing anything again.
+// A second read writes the kept bytes without encoding or compressing them again. Its only
+// statement is its route's validator basis: the sequence or watermark and the scope dependencies
+// of the answer's texts. Those dependencies read comments and events inside the basis; a separate
+// page or hydration query must still fail this check.
 func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -396,17 +396,42 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 		// test run reaches keeps it out of the count.
 		settle: time.Hour,
 	})
-	_, comments, feed := listTargets(t, handler, "WARML", 5)
-	for _, list := range []struct{ name, target, forbidden string }{
-		{"the comment list", comments, "from comments"},
-		{"the activity feed", feed, "from events"},
+	key, comments, feed := listTargets(t, handler, "WARML", 5)
+	for _, list := range []struct {
+		name, target string
+		basis        func(ctx context.Context) error
+	}{
+		{"the comment list", comments, func(ctx context.Context) error {
+			_, err := served.readCommentListBasis(ctx, issueOwner(key))
+			return err
+		}},
+		{"the activity feed", feed, func(ctx context.Context) error {
+			options, err := parseEventListOptions(httptest.NewRequest(http.MethodGet, feed, nil))
+			if err != nil {
+				return err
+			}
+			page, arguments, err := eventPage(issueOwner(key), options)
+			if err != nil {
+				return err
+			}
+			_, err = served.issueEventBasis(ctx, page, arguments)
+			return err
+		}},
 	} {
 		t.Run(list.name, func(t *testing.T) {
 			first := listRead(t, handler, list.target, listReadOptions{trees: true})
 			etag := listETagOf(t, first, "the first read of "+list.target)
 
-			answered := served.listAnswers.answered()
 			counter.take()
+			if err := list.basis(context.WithValue(context.Background(), countedRead{}, true)); err != nil {
+				t.Fatalf("read the basis of %s: %v", list.target, err)
+			}
+			basis := counter.take()
+			if len(basis) != 1 {
+				t.Fatalf("the basis of %s ran %d statements, want one:\n%s", list.target, len(basis), strings.Join(roundTripLines(basis), "\n"))
+			}
+
+			answered := served.listAnswers.answered()
 			second := listRead(t, handler, list.target, listReadOptions{trees: true, counted: true})
 			counted := counter.take()
 
@@ -421,14 +446,9 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 				t.Errorf("the cache wrote %d answers over the second read of %s, want the one it kept:\n%s",
 					written, list.target, strings.Join(roundTripLines(counted), "\n"))
 			}
-			if list.forbidden == "" {
-				return
-			}
-			for _, statement := range counted {
-				if strings.Contains(statement, list.forbidden) {
-					t.Errorf("the second read of %s ran %q, want an answer written without reading the page:\n%s",
-						list.target, statement, strings.Join(roundTripLines(counted), "\n"))
-				}
+			if len(counted) != 1 || counted[0] != basis[0] {
+				t.Errorf("the second read of %s ran %d statements, want the one statement of its basis alone:\n%s\nits basis:\n%s",
+					list.target, len(counted), strings.Join(roundTripLines(counted), "\n"), strings.Join(roundTripLines(basis), "\n"))
 			}
 		})
 	}

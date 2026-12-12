@@ -1,0 +1,8 @@
+{
+  "step": "qm-before-1",
+  "window_start": "2026-12-05T20:39:34.111603702Z",
+  "window_end": "2026-12-05T20:39:41.512566406Z",
+  "dispatch_commit": "d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd",
+  "build_commit": "d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd",
+  "build_dirty": false
+}
