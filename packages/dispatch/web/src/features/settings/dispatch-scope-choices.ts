@@ -78,7 +78,10 @@ export function signInScopeChoice(
 /** Whether the consent page starts a known non-explicit scope ticked. Explicit-only and unknown
  *  scopes start unticked so approval requires a separate choice. */
 export function signInScopeStartsTicked(scope: string): boolean {
-  return !(DISPATCH_EXPLICIT_ONLY_SCOPES as readonly string[]).includes(scope) && signInScopeChoice(scope) !== undefined;
+  return (
+    !(DISPATCH_EXPLICIT_ONLY_SCOPES as readonly string[]).includes(scope) &&
+    signInScopeChoice(scope) !== undefined
+  );
 }
 
 /** `scopes`, the words a sign-in asked for or was approved, as a line names them: each known scope

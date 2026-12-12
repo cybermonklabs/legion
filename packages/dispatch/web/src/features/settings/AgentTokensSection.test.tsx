@@ -354,9 +354,11 @@ function drawnSetP0Box(subject: string): Promise<HTMLInputElement> {
 function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
   return MINT_BOXES.flatMap(([id, label]) => {
     const drawn =
-      id === "p0" ? setP0Box("new token") :
-      id === "settings" ? screen.queryByRole<HTMLInputElement>("checkbox", { name: `${label} (new token)` }) :
-      box(label, "new token");
+      id === "p0"
+        ? setP0Box("new token")
+        : id === "settings"
+          ? screen.queryByRole<HTMLInputElement>("checkbox", { name: `${label} (new token)` })
+          : box(label, "new token");
     return drawn === null ? [] : [[id, drawn] as const];
   });
 }
