@@ -22,6 +22,10 @@ func write(sql string, args ...any) statement { return statement{send: textSende
 type typed struct{ raw querier }
 
 func (t *typed) exec(ctx any, s statement) { s.send(ctx, t.raw) }
+
+// tx is the typed transaction's interface, as platform/pg's Tx is: a caller sends a statement
+// through it, and the walk still reads the text at the constructor call that built it.
+type tx interface{ exec(ctx any, s statement) }
 `
 
 func TestATypedStatementIsReadWhereItsTextIsGiven(t *testing.T) {
@@ -57,6 +61,18 @@ func held(ctx any, tx querier, input []byte) {
 	(&typed{raw: tx}).exec(ctx, write(string(input)))
 }
 `,
+		},
+		{
+			// The real tree sends through the Tx interface, not a concrete method. The text is
+			// still read at the constructor call, so interface dispatch on the send changes
+			// nothing.
+			name: "a statement sent through the typed transaction's interface",
+			body: typedStatement + `
+func held(ctx any, t tx) {
+	t.exec(ctx, write("select token from claims where issue = $1"))
+}
+`,
+			want: []string{". held 1\tselect token from claims where issue = $1"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

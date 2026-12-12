@@ -36,6 +36,9 @@ func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	if err != nil {
 		return err
 	}
+	if err := checkLockArgs(key, sql, params); err != nil {
+		return err
+	}
 	_, err = q.Exec(ctx, sql, params...)
 	return err
 }
@@ -72,6 +75,9 @@ func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, args ...any) error {
 	if err != nil {
 		return err
 	}
+	if err := checkLockArgs(key, sql, args); err != nil {
+		return err
+	}
 	_, err = q.Exec(ctx, sql, args...)
 	return err
 }
@@ -88,21 +94,12 @@ func takeEachByKey(key Key) (string, error) {
 	}
 }
 
-// takeEachSQL accepts only the selections represented by the registered per-row statements.
-func takeEachSQL(key Key, column, from string) (string, error) {
-	switch {
-	case key == KeyOutboxLifecycle && column == "issue" && from == "outbox where id = $1 and kind = any($2::text[])":
-		return takeEachByKey(key)
-	case key == KeyOutboxCatchUp && column == "issue" && from == "outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'":
-		return takeEachByKey(key)
-	default:
-		return "", fmt.Errorf("pg: unsupported lock selection for %q", key.Name())
-	}
-}
-
 func TryLock(ctx context.Context, q Querier, key Key, params ...any) (bool, error) {
 	if key != KeyMergeRead {
 		return false, fmt.Errorf("pg: key %q is not a try lock", key.Name())
+	}
+	if err := checkLockArgs(key, tryMergeRead, params); err != nil {
+		return false, err
 	}
 	var took bool
 	err := q.QueryRow(ctx, tryMergeRead, params...).Scan(&took)
@@ -118,6 +115,9 @@ func Unlock(ctx context.Context, q Querier, key Key, params ...any) (bool, error
 		sql = unlockDaemon
 	default:
 		return false, fmt.Errorf("pg: key %q is not a session lock", key.Name())
+	}
+	if err := checkLockArgs(key, sql, params); err != nil {
+		return false, err
 	}
 	var unlocked bool
 	err := q.QueryRow(ctx, sql, params...).Scan(&unlocked)

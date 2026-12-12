@@ -15,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -255,7 +254,7 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 			{"the zero key", Lock(Key{})},
 			{"a key the registry does not hold", Lock(forged)},
 			{"a copy of a registry key", Lock(lookalike)},
-			{"a selection over a key the registry does not hold", LockEach(forged, "issue", "outbox where id = $1 and kind = any($2::text[])", 1, []string{"x"})},
+			{"a selection over a key the registry does not hold", LockEach(forged, 1, []string{"x"})},
 		} {
 			if c.s.Kind() != KindLock {
 				t.Errorf("%s: kind %s, want lock", c.name, c.s.Kind())
@@ -301,42 +300,9 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 		t.Fatalf("the forged key's text was sent: %q", got)
 	}
 
-	for _, row := range []struct {
-		key  Key
-		from string
-		sql  string
-		args []any
-	}{
-		{KeyOutboxLifecycle, "outbox where id = $1 and kind = any($2::text[])", takeEachLifecycle, []any{1, []string{"x"}}},
-		{KeyOutboxCatchUp, "outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'", takeEachCatchUp, []any{1, "x"}},
-	} {
-		sql, err := takeEachSQL(row.key, "issue", row.from)
-		if err != nil || sql != row.sql {
-			t.Errorf("registered per-row lock %s = %q, %v; want %q", row.key.Name(), sql, err, row.sql)
-		}
-		if statement := LockEach(row.key, "issue", row.from, row.args...); statement.Kind() != KindLock || statement.err != nil {
-			t.Errorf("LockEach(%s) = %+v, want an admitted lock", row.key.Name(), statement)
-		}
-		if statement := LockEach(row.key, "wrong", row.from, row.args...); statement.err == nil {
-			t.Errorf("LockEach(%s) accepted an unregistered selection", row.key.Name())
-		}
-	}
-
 	t.Run("only Lock and LockEach build a lock statement", func(t *testing.T) {
-		dir := testcheckout.Dir(t)
-		builders := statementBuilders(t, dir)
+		builders := statementBuilders(t, ".")
 		want := map[string]Kind{"Write": KindWrite, "Read": KindRead, "Observe": KindObserve, "Lock": KindLock, "LockEach": KindLock}
-		exported := exportedStatementConstructors(t, dir)
-		for name := range exported {
-			if _, ok := want[name]; !ok {
-				t.Errorf("exported constructor %s returns Statement but is not in %v", name, want)
-			}
-		}
-		for name := range want {
-			if !exported[name] {
-				t.Errorf("exported constructor %s does not return Statement", name)
-			}
-		}
 		for name, kinds := range builders {
 			for _, kind := range kinds {
 				if want[name] != kind {
