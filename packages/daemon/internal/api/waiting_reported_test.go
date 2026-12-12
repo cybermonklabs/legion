@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -67,9 +68,19 @@ func (s projectedSource) State(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	return state, nil, err
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s projectedSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
+}
+
 func (s projectedSource) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: s.records, Project: waitProject, Steps: s.steps, Now: waitNow})
 	return observed, nil, err
+}
+
+// Claim answers no claim: the state this source answers holds none.
+func (projectedSource) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
 }
 
 // waitingStore is a migrated database of this package's template, with the records store and the
@@ -262,9 +273,9 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatalf("decode the state %s: %v", body, err)
 	}
-	// The projection gives `p0Holders` on every state (the P0 start's entry); `p0Bound` is the daemon's
-	// source's, which this test's source is not.
-	if got, want := slices.Sorted(maps.Keys(served.Admission)), []string{"active", "blocked", "cap", "held", "p0Holders", "rank", "slots", "trees", "waiting"}; !slices.Equal(got, want) {
+	// The admission block of this daemon's own body carries no `p0Holders` and no `p0Bound`
+	// (retiredP0BoundContract): the ceiling counts every holder alike.
+	if got, want := slices.Sorted(maps.Keys(served.Admission)), []string{"active", "blocked", "cap", "held", "rank", "slots", "trees", "waiting"}; !slices.Equal(got, want) {
 		t.Fatalf("the admission object carries %v, want %v, including the delivery rank state and the slots reading", got, want)
 	}
 

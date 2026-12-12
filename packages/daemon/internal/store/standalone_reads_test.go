@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // sentStatements records every statement a pool's connections send (pgx.QueryTracer).
@@ -55,7 +57,7 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			return err
 		}},
 		{name: "IssueReleaseStop", run: func(ctx context.Context, s *Store) error {
-			_, err := s.IssueReleaseStop(ctx, "legion", "LEGION-208", 1)
+			_, err := s.IssueReleaseStop(ctx, "legion", "LEGION-208", 1, record.OutOfWorkflowStatuses)
 			return err
 		}},
 		{name: "IssueReleaseCheck", run: func(ctx context.Context, s *Store) error {
@@ -75,8 +77,36 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, _, err := s.Boots(ctx, "legion")
 			return err
 		}},
-		{name: "Claims", run: func(ctx context.Context, s *Store) error {
-			_, err := s.Claims(ctx)
+		{name: "EveryClaimOfProject", run: func(ctx context.Context, s *Store) error {
+			_, err := s.EveryClaimOfProject(ctx, "legion")
+			return err
+		}},
+		{name: "LiveClaims", run: func(ctx context.Context, s *Store) error {
+			_, err := s.LiveClaims(ctx, "legion")
+			return err
+		}},
+		{name: "IssueClaims", run: func(ctx context.Context, s *Store) error {
+			_, err := s.IssueClaims(ctx, "legion", "LEGION-208")
+			return err
+		}},
+		{name: "IssuesClaims", run: func(ctx context.Context, s *Store) error {
+			_, err := s.IssuesClaims(ctx, "legion", []string{"LEGION-208"})
+			return err
+		}},
+		{name: "TreeLiveClaims", run: func(ctx context.Context, s *Store) error {
+			_, err := s.TreeLiveClaims(ctx, "legion", "LEGION-208")
+			return err
+		}},
+		{name: "ClaimOfProject", run: func(ctx context.Context, s *Store) error {
+			_, _, err := s.ClaimOfProject(ctx, "legion", "legion-legion-legion-208-implementer")
+			return err
+		}},
+		{name: "GrantClaim", run: func(ctx context.Context, s *Store) error {
+			_, _, err := s.GrantClaim(ctx, "legion", "LEGION-208", "LEGION-208", "ses-1")
+			return err
+		}},
+		{name: "ClaimsPage", run: func(ctx context.Context, s *Store) error {
+			_, _, err := s.ClaimsPage(ctx, "legion", "", ClaimsPageLimit)
 			return err
 		}},
 		{name: "StuckPodResumes", run: func(ctx context.Context, s *Store) error {

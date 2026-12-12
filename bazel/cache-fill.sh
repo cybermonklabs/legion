@@ -3,9 +3,9 @@
 # .github/actions/setup-bazel: on a push to main, .github/workflows/ci-caches.yaml fills one shared
 # repository cache per OS and architecture (bazel-repository), and builds, with no test, what each
 # job runs with Bazel on each architecture it runs Bazel on to save that job's disk cache (bazel).
-# Pull requests and merge groups restore them and save nothing. A saved cache holds builds and
-# fetches and no test result: this runs no test, and .bazelrc's ci configuration runs each reached
-# test again (--nocache_test_results).
+# Merge groups and fork pull requests restore them and save nothing; a pull request from this
+# repository also saves each job's disk cache in its own scope (setup-bazel). A cache this fill
+# saves holds builds and fetches and no test result: this runs no test.
 #
 #   matrix
 #       Prints, as one JSON array, each job and runner label where a sub-job sets Bazel up and

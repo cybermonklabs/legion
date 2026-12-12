@@ -140,7 +140,7 @@ func TestAConfirmationRaisesWhatItsNewsToldInItsOwnTransaction(t *testing.T) {
 	}
 	r.wantTold("after the queue", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
 
-	claims, err := r.store.Claims(r.ctx)
+	claims, err := everyStoredClaim(r.ctx, r.store)
 	if err != nil {
 		t.Fatalf("read the claims back: %v", err)
 	}
@@ -853,7 +853,7 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("after %s the read of the claim answered found=%t, %v", after, found, err)
 		}
-		claims, err := r.store.Claims(r.ctx)
+		claims, err := r.store.EveryClaimOfProject(r.ctx, "legion")
 		if err != nil {
 			t.Fatalf("after %s the daemon start's read of the claims: %v", after, err)
 		}

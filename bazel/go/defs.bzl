@@ -35,7 +35,7 @@ load(
     _go_library = "go_library",
     _go_test = "go_test",
 )
-load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/sh:defs.bzl", "step_test", "test_tags")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -76,11 +76,12 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
-def go_test(name, data = [], **kwargs):
+def go_test(name, data = [], tags = [], **kwargs):
     all_files()
     _go_test(
         name = name,
         data = data + [":all_files", "//:bazel_pins"],
+        tags = test_tags(tags),
         **kwargs
     )
 
@@ -110,6 +111,7 @@ def go_test_part(name, of, args, data = None, **kwargs):
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
+    kwargs["tags"] = test_tags(kwargs.get("tags", []))
     common = dict(
         name = name,
         srcs = base["srcs"],

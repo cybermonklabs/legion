@@ -4,7 +4,7 @@ name: Dispatch browser nightly
 # recordings. ci.yaml calls the same workflow twice: its dispatch-browser-pr job runs the
 # pull-request lane on a pull request, the rows a pull request is held to, and its
 # dispatch-browser job runs the full lane - all eight parallel projects, the three `-alone` ones,
-# the two stub ones and the two-process job - in the merge queue, so the merge group runs it on
+# the three stub ones and the two-process job - in the merge queue, so the merge group runs it on
 # the tree a change lands as. This run covers a day with no such event, and is what runs the full
 # lane on main's tip (.github/workflows/dispatch-browser.yaml, which holds every step). The
 # re-record job's own head, below, says what it guards and why it is here rather than in a file
@@ -153,7 +153,7 @@ jobs:
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # The step of this name in .github/workflows/dispatch-browser.yaml's shard job, for the reason
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       # gives: Playwright's Node runner reads `@legion/contracts` out of a build this
@@ -169,7 +169,7 @@ jobs:
       - name: Build dispatch dashboard
         run: bun run build:web
         working-directory: packages/dispatch
-      # Chromium alone: both stub projects launch it (`stub-phone` is an iPhone 13 on Chromium).
+      # Chromium alone: every stub project launches it (`stub-phone` is an iPhone 13 on Chromium).
       - name: Install Playwright Chromium
         timeout-minutes: 4
         run: bunx playwright install chromium
@@ -186,7 +186,7 @@ jobs:
           export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
           export DISPATCH_E2E_STUB_RECORDINGS="$RUNNER_TEMP/fresh"
           DISPATCH_E2E_STUB_RECORD=1 bunx playwright test \
-            --config e2e/playwright.config.ts --project=stub --project=stub-phone
+            --config e2e/playwright.config.ts --project=stub --project=stub-phone --project=stub-layout
         working-directory: packages/dispatch
       # Uploaded whether or not it matches, so whoever reads a red run applies the new set by
       # replacing the committed directory with it rather than standing a harness up themselves.

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `dispatch proxy` sends `GET /metrics`, with or without a query string, with the session's
+  broker token and a new DPoP proof. It returns Dispatch's status, headers and body unchanged.
+  Other paths outside `/api/`, including `/metrics/` and `/metrics/x`, remain refused.
+  The help and refusal text name the new route.
+time: 2026-12-08T09:26:13Z
+custom:
+  Issue: INFRA-8579

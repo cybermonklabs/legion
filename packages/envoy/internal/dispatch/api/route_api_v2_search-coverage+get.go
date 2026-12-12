@@ -22,7 +22,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"one snapshot, under a 10 s statement_timeout. A statement that runs past it counts nothing and answers " +
 			"503 SEARCH_COVERAGE_TIMEOUT; until the server's first fill of the counts since they were made has ended, " +
 			"the route answers 503 SEARCH_COVERAGE_NOT_FILLED; and with more than 100,000 rows of writes not yet " +
-			"folded into the counts it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each is to be asked again later.",
+			"folded into the counts it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each is to be asked again later. " +
+			"The report counts the items of every project, so it is answered only to a caller that may read every " +
+			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
 		Handler:  s.searchCoverage,
 		Resource: "search-coverage", Kind: kindReport,
 		Shape: routeShape{
@@ -32,6 +34,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"while any item waits.",
 		},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, searchCoverageTimedOutRefusal,
-			searchCoverageNotFilledRefusal, searchCoverageFoldBehindRefusal},
+			searchCoverageNotFilledRefusal, searchCoverageFoldBehindRefusal,
+			{Condition: apicode.SearchCoverageOutOfReach, Code: apicode.NotFound}},
 	}
 })

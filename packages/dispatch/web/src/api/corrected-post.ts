@@ -294,6 +294,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
     "one handoff's body, kept for the page's life: a handoff is no comment or message",
   handoffs: "an issue's phase handoffs, without their bodies",
   "issue-ancestors": "the parents of the issues a listing holds: keys and titles",
+  "issue-map": "one issue tree's map: cards, their arrows and the outside issues they wait on",
   "issue-summary": "an issue's title and status for a link's card (census C.15)",
   issues: "issue lists: keys, titles, statuses and labels",
   "issues advances": "the issues advancing a priority",
@@ -350,7 +351,6 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  * - a thread row of the reader's (`["me", "replies", …]`) whose root is the post (`subject`
  *   empty) or whose latest reply is (`reply.first_line` empty), and a reply of the reader's
  *   answers (`["me", "answers"]`, `body` empty);
- * - a row of a person's page (`["people", login, "nodes"]`) that is the post: an empty `title`;
  * - a search hit of the post (`["search", …]`): an empty `snippet` and no `snippet_tree`;
  * - a graph read (`["references", "to", …]`) whose node is the post or a block of it, and each of
  *   its edges whose other end is: the node with no text, no tree and no pinned text, and an edge
@@ -872,7 +872,7 @@ function renamedVersionRead(
 
 /** Whether `answer` is an infinite read's (`useInfiniteQuery`): its pages, each one request's
  *  answer. */
-function isPages<P>(answer: unknown): answer is InfiniteData<P> {
+export function isPages<P>(answer: unknown): answer is InfiniteData<P> {
   return (
     typeof answer === "object" &&
     answer !== null &&
@@ -1239,14 +1239,15 @@ function markedPersonPage(page: PersonNodes, post: CorrectedPost): PersonNodes |
 }
 
 /** A row of a person's page that is the post, once `mark` is written: the edit's time, or the
- *  delete's mark with no title, as the server answers the row of a deleted comment, whose cleared
- *  body leaves no first line (`listPersonNodes` in `api/person_nodes.go`). An edit keeps the title,
- *  as every other copy keeps its words, until a read gives the new ones. */
+ *  delete's mark with no title and no tree of it, as the server answers the row of a deleted
+ *  comment, whose cleared body leaves no first line (`listPersonNodes` in
+ *  `api/person_nodes.go`). An edit keeps the title and its tree, as every other copy keeps its
+ *  words, until a read gives the new ones. */
 function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
   if (mark.kind === "edited") {
     return { ...row, edited_at: editedAfter(row.edited_at, mark.at) };
   }
-  const { deleted_by: _by, ...kept } = row;
+  const { deleted_by: _by, title_tree: _tree, ...kept } = row;
   return { ...kept, ...deletionMarks(mark.deletion), title: "" };
 }
 

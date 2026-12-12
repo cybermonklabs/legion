@@ -1,0 +1,161 @@
+kind: Added
+body: |-
+    `legion-sim` runs a recorded window of a Legion project's work again under one admission rule, one
+    merge rule and one priority rule, each picked by name, so that a rule change is measured on the
+    record before it runs live. It is a development tool of its own under `cmd/legion-sim`, not a
+    command of the `legion` CLI. All of its state is in memory: a run starts no agent, runs no daemon,
+    opens no database and changes nothing live. `legion-sim collect` reads a window from Dispatch,
+    GitHub, the gathered logs and local clones, and sends GET requests alone; with
+    `--dispatch-proxy-socket` it reads Dispatch through `dispatch proxy`, so a pod whose Dispatch
+    credential comes from the secrets broker runs it with no token file; with `--resume` it
+    carries on a collection that stopped and sends no request again for a file it already wrote, and
+    with `--refresh-logs` beside it reads the gathered logs again for the pod starts and teardowns
+    they lacked, the earlier gate history and outstanding pre-reach slot grants, keeping every other
+    line of `log.jsonl` and every answer and git verdict it holds. Slot carry preserves each grant's
+    payload bytes and source digest, and the kind an admission pass gave it; it seeds only issues
+    that ordinary inputs identify, and changes no caps, parts, boots or git wants. `build` writes
+    the window file, and `score` reads each measure from the record with no simulation. `run`
+    runs the window under rules named as
+    `main+cap=150+p0bound=20`, and `rules` lists every rule with the parameters it takes. `fit` and
+    `forecast` hold one window out and forecast it from models fitted on the other windows. Each run
+    names the assumptions its measures rest on, and the new page "The simulator" says how to collect a
+    window, how to run, fit and forecast it, what each measure means, and what each assumption is,
+    with the evidence for it, the direction it moves each measure in if it is wrong, and the reading
+    of a window that would test it.
+    Release parts begin at the trace's process-start marker, before boot-time admission
+    reconciliation, with readiness as the fallback where no marker was logged. Children waits
+    recognize a parked child's daemon leave without an admission entry, follow explicit tree
+    ownership in wait notices, and end at the root's authoritative exit even if its admitted
+    visit remains open. A waiting parent's own exit uses the same authoritative lifecycle records:
+    a Dispatch-only park reversed by active work in the same generation does not split its wait.
+    Runs carry pre-window link waits through accepting, keep historical arrivals when an issue is
+    reparented, and ignore a Dispatch-only park reversed by active work in the same generation.
+    Under a built-in rule whose link wait keeps the slot, an unfinished link holds no later
+    phase start once worker phases have begun, including a send-back from accepting to
+    implementing. Links still hold an issue at admitted before its first worker phase, even
+    after its architect has run. Opaque caller rules, recorded due offsets and measured link
+    waits keep their existing behavior.
+    A holder with no active work still reads `issue`, not `idle`, while an unfinished link
+    stands, even when it holds no later start; work, hold and person-wait precedence are unchanged.
+    Under built-in rules, an ancestor's own worker hold holds neither a descendant's first start
+    nor a later phase start; the issue's own hold still holds it. An admitted descendant waits
+    for an accepted ancestor in its recorded tree, including an ancestor held from retro or
+    merging, but later starts do not. The walk stops at the recorded tree root. Under `main`, a
+    parent held before retro for its children is not accepted and cannot deadlock their starts.
+    Ancestor state follows simulated work where available and recorded phases otherwise.
+    An admitted descendant's wait for an accepted ancestor holds its start alone: a slot holder
+    that waits on it reads `idle`, or `working` while a turn of it runs, as the daemon reads it,
+    not `stopped`, so the idle signal counts it; the issue's own hold still reads `stopped`.
+    Under every built-in rule, `main` included, both read retro and merging as the accepted
+    phases from the simulator's own list, and so does `main`'s hold of a parent before its retro.
+    Under `main`, an ancestor's recorded hold for the reason `children` is not accepted, by a word
+    the simulator also keeps itself, and an open child holds a started parent in planning,
+    implementing, testing, reviewing or accepting, not `step`, from a list the simulator keeps
+    too. A change of the daemon's own list or word changes none of them. A test compares the
+    simulator with the daemon's waiting line under every stand of an ancestor, and fails where
+    the accepted phases or the `children` reason differ from the daemon's. Another compares a
+    started parent in each of those worker phases and in `step` with the daemon's judgement of the
+    started parents an open child holds, and fails where the simulator's list differs from it.
+    Every other phase but `awaiting_children` must also name no native started parent.
+    The past-review binding phases are also the simulator's own list, and a third test compares
+    its release of an unbound holder in every phase the daemon's rule can keep a slot in, so
+    adding a binding phase outside the working line also fails it.
+    The recorded criteria step `criteria` and document-approval kind `approval` are the simulator's
+    own words too. Two native parity tests compare whether a registered row holds a member's
+    first start and whether a document's ask supplies a person wait's sampled answer.
+    A native word change leaves the simulator's reading of identical saved inputs unchanged.
+    The native behavior comparison fails instead.
+    Saved input has no next-change identity, so assumption 7 discloses the unavailable
+    `OnNextChange` exemption instead of claiming full native parity. Opaque caller rules keep
+    their existing ancestor-hold behavior. The ancestor-hold fixture corrects only native
+    `main`'s first-start median and 90th percentile to zero; all recorded facts and record
+    expectations remain unchanged.
+    Stages read exits from their generation's entry, not their first recorded work segment.
+    Late admitted housekeeping after an unreversed exit starts no stage and cannot readmit
+    the tree; a genuine new entry can return it, including a generation with no recorded work.
+    Recorded admission-line waits include a slot's known wait release through its reacquisition
+    during continuing work, without counting a worker start twice. Samples keep their recorded
+    start or reacquisition moment for whole-window and first-day selection, and stale housekeeping
+    after an unreversed generation exit supplies no start or return.
+    Instantaneous worker starts remain samples even when they contribute no time in flight.
+    Recorded occupancy resets its phase at reopened work. A conflict send-back's read decides its
+    own move even without a worker segment in the phase it leaves, at the move's recorded offset.
+    Removing a conflict loop moves a later no-worker send-back's read with its move and never
+    reuses the earlier read, even at equal offsets. The read keeps its original moment, head and base.
+    A built `red_checks_or_conflict` endpoint can be proved clean by its original native git
+    verdict. Such an endpoint remains ordinary rework under its recorded cause, in runtime and in
+    fitting. It is not a removable conflict loop. It supplies one ordinary send-back outcome with
+    the existing segment denominator. It is not a conflict label or a conflict-loop donor.
+    Ordinary draws keep that identity. Earlier merge-forward conflicts remain fitting evidence.
+    Observed mergeability stays authoritative at an unchanged base. Unanswered original git
+    questions keep the disclosed fallback.
+    A run hands an issue whose work went on after it gave its slot back for a wait that slot again
+    when the wait ends, whatever its tree's design gate shows. A tree that stops stops its
+    members' work under the simulator's own rules, and what is left comes back through the line
+    with the tree. No pass runs from a daemon process's start to its first decision, which the
+    boot's reconcile line marks, or failing it the readiness line. A child created early by its
+    parent's work keeps its creation-time status, priority, rank, parent and blocked_by links until its
+    recorded creation. Initial links hold applicable work from its simulated arrival, without
+    moving later links, link removals or blocker completions.
+    Slot-demand measurements exclude work only where its actual rule and known phase, binding,
+    ready mark or stopped tree prove an exemption, while released link waiters still count.
+    Recorded binding and owed-start state remain unknown and conservatively counted; score,
+    run and forecast expose the affected issue-hours as R3 metadata, apart from R4 measures.
+    Recorded demand follows each member's tree history and its root's authoritative stops and
+    real re-entries, without treating Dispatch-only active writes or linger expiry as readmission.
+    Ownership changes through fallback ancestors and changes of root rank keep their recorded
+    moments. Stopped work remains in flight and in the separate slotless and past-review counts.
+    A started parent stopped for its actual children wait is slot-exempt in `awaiting_children`,
+    without changing its flight or started-without-slot counts. Admitted parents and released
+    link waiters gain no exemption from their wait kind alone.
+    Closing the tree's gate does not end a stopped parent's children wait. A held start that has
+    run no work keeps its wait-course identity when its hold is released.
+    A gate-ended course also reopens when a held start stops for children, even while the gate
+    stays closed.
+    A root's own admitted and person-wait housekeeping runs before its design gate opens;
+    members' first worker starts still wait for that gate. Standing asks alone hold no work.
+    Forecasts sample each ask once at its recorded opening plus the fitted response duration.
+    An original person wait binds by exact ask ID, or by one eligible approval of its exact
+    artifact opened by the wait start; the format holds no ask version, so none is inferred.
+    Ambiguous or missing identity keeps the existing Segment model. A bound wait ends at the
+    absolute sampled answer, immediately if it starts later, and draws no separate segment,
+    turns or send-back. External person waits have no in-flight slowdown or modeled worker
+    turns. Replay keeps recorded person-piece lengths and offsets. Approvals share the sampled
+    answer moment, including unanswered and signal-only asks, and wake admission at that close
+    even without periodic ticks.
+    Modeled runs and forecasts drive provider tokens and seeded Poisson memory-guard kills from
+    fitted rates on causal simulated flight. Replay retains recorded signals. Coverage and
+    project limits remain recorded settings, and only pre-window outcomes seed initial state.
+    The straddling provider minute combines fitted tokens on recorded prefix flight and simulated
+    suffix flight. Exact-limit equality binds after integer token rounding, and signal deadlines
+    release held starts without periodic ticks. The numbered assumptions disclose the merge-forward
+    bias: same-phase conflict rework opens no backward round, although the record can show explicit
+    backward conflict returns. This disclosure changes neither runtime conflict behavior nor the
+    definition of a conflict round. Only a run whose own rule keeps a conflicting head in its
+    phase, or a caller's rule whose conflict path is unknown, names that assumption, and a
+    forecast's miss names only assumptions that the forecast's own run rests on.
+    Assumption 36 discloses how the recorded merge rule ends the project's own queue stays. Each
+    stay leaves at the later of its recorded exit and its entry in the run. An entry moved earlier
+    waits longer than the record shows. An entry moved later waits less, and not at all once it
+    enters at or after its recorded exit. Only a run under that rule names the assumption, whatever
+    name a caller's registry gives the rule. The run must also keep the record's own outcomes, and
+    its window must hold such a stay that the record ends after the window's start or never ends:
+    a stay that stood in the queue at the start counts, since it keeps its recorded exit, and one
+    that ended at or before the start does not. A run that draws its stays gives each a drawn
+    length from its entry instead. This disclosure changes no run's outcome.
+    The collector writes `collect.json` and `raw.json` under a `.part` name in the same directory
+    and renames each over the record the directory held once the write is closed whole, so a
+    failed or stopped write leaves the earlier record whole; a failed write tries to remove its
+    part, and the next `--resume` removes a part of either record that a stop left. The bytes of
+    each record, mode 0644, the `collect: write <name>:` errors and the ordered `collectors` list
+    are unchanged, and neither record is among the manifest's files. The collector syncs no file
+    to disk, so a power loss can still cut a record, and a copy of a directory that a collection
+    still writes is not a whole collection.
+    A plain resume follows newly available missing ancestors and their newly discovered links
+    without reading held issue histories again, within the original ancestor-depth bound.
+    For a finished legacy directory, both a plain resume and a log refresh remain offline for
+    Dispatch and report unavailable issue and missing-issue totals on standard output, with known
+    missing ancestors listed separately.
+time: 2026-12-02T12:18:18.246887294Z
+custom:
+    Issue: pr6735

@@ -335,6 +335,34 @@ func TestRenderKeepsWhitespaceAtATextblocksEdges(t *testing.T) {
 	}
 }
 
+// A carriage return is written as a reference, whose & a literal backslash before it must not
+// escape. Both the document reader and the shared inline reader must keep the two characters.
+func TestRenderKeepsABackslashBeforeACarriageReturn(t *testing.T) {
+	t.Parallel()
+	tree := &Node{Type: "doc", Children: []*Node{paragraph("a\\\rb")}}
+	markdown := mustRender(t, tree)
+	if want := "a\\\\&#13;b\n"; markdown != want {
+		t.Fatalf("Render() = %q, want %q", markdown, want)
+	}
+	back, err := Parse(markdown)
+	if err != nil {
+		t.Fatalf("Parse(%q) = %v", markdown, err)
+	}
+	if !back.Equal(tree) {
+		t.Fatalf("Parse(%q) has text %q, want %q", markdown, flatText(back), flatText(tree))
+	}
+	inline, err := ParseInline(markdown, NewWriteBudget())
+	if err != nil {
+		t.Fatalf("ParseInline(%q) = %v", markdown, err)
+	}
+	if got, want := inlineSignature(inline), inlineSignature(tree.Children[0].Children); !slices.Equal(got, want) {
+		t.Fatalf("ParseInline(%q) = %q, want %q", markdown, got, want)
+	}
+	if again := mustRender(t, back); again != markdown {
+		t.Fatalf("Render(Parse(%q)) = %q", markdown, again)
+	}
+}
+
 // A delimiter beside whitespace cannot open or close emphasis, so bold, italic or struck text
 // that began or ended with a space read back as literal asterisks or tildes. That whitespace is
 // written as a reference, which is not whitespace to the delimiter rule.
@@ -935,6 +963,9 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		":::callout{#c1 kind=\"note\" title=\"T\"}\n- :::\n:::\n",
 		":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- first\n- :::\n:::\n",
 		":::callout{#c1 kind=\"note\" title=\"T\"}\n1. :::\n:::\n",
+		// A no-break space before `:::` is no closing fence for either parser, which take only
+		// spaces and tabs as a fence's indentation.
+		":::callout{#c kind=\"note\" title=\"T\"}\n\u00a0:::\n:::\n",
 		// A task item's checkbox is already on the line, so its text opens no block.
 		"- [ ] ::1 answers on port 80\n",
 		"- [x] ---\n",

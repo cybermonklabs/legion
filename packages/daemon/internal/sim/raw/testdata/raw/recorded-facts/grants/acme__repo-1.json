@@ -1,0 +1,8 @@
+{
+  "readAt":"2001-03-05T13:00:00Z",
+  "collaborators":[{"login":"alice","role_name":"write","permissions":{"admin":false,"maintain":false,"push":true,"triage":true,"pull":true}}],
+  "teams":[{"slug":"reviewers","permission":"push","parent":null,"members":[]},{"slug":"child","permission":"","parent":{"slug":"reviewers"},"members":[{"login":"carol"}]}],
+  "organization":{"default_repository_permission":"read"},
+  "members":{"admin":[],"member":[{"login":"alice"},{"login":"carol"}]},
+  "installations":{"total_count":1,"installations":[{"id":70,"app_id":7,"app_slug":"legion-reviewer","repository_selection":"all","permissions":{"contents":"write"},"suspended_at":null}]}
+}

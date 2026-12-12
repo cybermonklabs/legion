@@ -20,12 +20,15 @@ import (
 
 const agentTokenPrefixLength = 8
 
+// PersonalAgentTokenPrefix identifies a personal agent token in its plaintext form.
+const PersonalAgentTokenPrefix = "dsp_"
+
 // A person's personal tokens are kept in two tables. agent_tokens holds every token that may
 // write. agent_read_tokens holds every read-only token: one that holds read (model.ScopeRead),
-// alone or beside person, which Dispatch answers on the reads of its read class alone
-// (refuseLimitedToken). A build before read-only tokens looks a bearer up in agent_tokens alone,
-// so it finds no read-only token and answers it 401, rather than read its scopes and let it
-// write (migration 20261120023712_agent_read_tokens). Both tables carry the same columns, and
+// alone or beside person. Dispatch admits it on the read class and on caller-introspection
+// routes (refuseLimitedToken). A build before read-only tokens looks a bearer up in agent_tokens
+// alone, so it finds no read-only token and answers it 401, rather than read its scopes and let
+// it write (migration 20261120023712_agent_read_tokens). Both tables carry the same columns, and
 // agentTokenColumns is what every statement here answers of a row, as scanAgentToken reads it.
 const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used_at, revoked_at`
 
@@ -152,7 +155,7 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	prefix := plaintext[len("dsp_") : len("dsp_")+agentTokenPrefixLength]
+	prefix := plaintext[len(PersonalAgentTokenPrefix) : len(PersonalAgentTokenPrefix)+agentTokenPrefixLength]
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -462,7 +465,7 @@ func newAgentToken() (string, [sha256.Size]byte, error) {
 	if _, err := rand.Read(randomBytes[:]); err != nil {
 		return "", [sha256.Size]byte{}, fmt.Errorf("generate agent token: %w", err)
 	}
-	plaintext := "dsp_" + base64.RawURLEncoding.EncodeToString(randomBytes[:])
+	plaintext := PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(randomBytes[:])
 	return plaintext, sha256.Sum256([]byte(plaintext)), nil
 }
 

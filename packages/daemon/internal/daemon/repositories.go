@@ -1138,6 +1138,11 @@ func (w *workflowRuntime) republishHeard(ctx context.Context) error {
 			}
 		}
 		for _, repo := range slices.Concat(w.heardMissed, recorded) {
+			// A spelling with no capital says nothing GitHub's own spelling, held already, does not
+			// (a link's, lowercased), so it replaces none.
+			if _, held := named[strings.ToLower(repo.String())]; held && repo.String() == strings.ToLower(repo.String()) {
+				continue
+			}
 			named[strings.ToLower(repo.String())] = repo
 		}
 		heard = sortedRepositories(named)
@@ -2381,7 +2386,15 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 	if err != nil {
 		return nil, err
 	}
-	// One pass over the configured pairs, not over everything heard: a deployment configures no
+	linked, err := w.linkRepositories(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	for name, repo := range linked {
+		if _, held := heard[name]; !held {
+			heard[name] = repo
+		}
+	}
 	// pair at all nearly always, and this runs at every boot and consumer re-open. A partner is
 	// added only when nothing heard already names it, so the spelling GitHub itself gave — a
 	// record's — always wins over the pair's, which NATS would otherwise match against no
@@ -2422,12 +2435,14 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 // correction, as an issue no correction has reached carries none: neither has a repository the
 // issue left (record.Issue.RepoCorrection).
 //
-// A record that holds a correction has its pull request read too, in the same transaction: the
-// correction moved the issue's record alone, so a pull request opened before it keeps the
-// repository it was opened on (record.PullRequest.Repo), and one still open there is work on a
-// repository the issue no longer hears from (LeftPullRequest). The read is made for a corrected
-// record alone, which is a few issues of a project: every other launch makes the one read it
-// always made.
+// A record that holds a correction has the pull requests it left read too, in the same
+// transaction: the correction moved the issue's record alone, so a pull request opened before it
+// keeps the repository it was opened on (record.PullRequest.Repo), and one still open there is
+// work on a repository the issue no longer hears from (LeftPullRequest). It is in neither the
+// issue's tasks' pull requests nor its set, which are of the issue's own repository and its links
+// (record.Store.LeftPullRequests), so the state serves none of it and the next task is where a role
+// reads it. The read is made for a corrected record alone, which is a few issues of a project:
+// every other launch makes the one read it always made.
 //
 // The identity a launch commits as is not minted for this repository's own owner: identity maps
 // it through serving first, so a tree recorded before a transfer is authored by the App on the
@@ -2451,7 +2466,7 @@ func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghre
 
 // repositoryOf is issueRepository, and issueLaunchRepository with launch set.
 func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch bool) (launchRepository, error) {
-	issue, pull, err := w.recordWithPullRequest(ctx, key, launch)
+	issue, left, err := w.recordWithLeftPullRequests(ctx, key, launch)
 	if err != nil {
 		return launchRepository{}, err
 	}
@@ -2476,37 +2491,40 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 	}
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
-		if pull != nil && pull.State == record.PullRequestOpen && !w.repositories.same(pull.Repo, issue.Repo) {
-			read.Corrected.PullRequest = &LeftPullRequest{Repo: pull.Repo, Number: pull.Number}
+		for _, pull := range left {
+			if !w.repositories.same(pull.Repo, issue.Repo) {
+				read.Corrected.PullRequests = append(read.Corrected.PullRequests, LeftPullRequest{Repo: pull.Repo, Number: pull.Number})
+			}
 		}
 	}
 	return read, nil
 }
 
-// recordWithPullRequest is key's issue record and, where withPull is set and that record holds a
-// correction of its repository, the pull request the record holds for the issue, both nil when
-// the workflow does not record the issue and the pull request nil when no row holds one. The two
-// are read in one transaction, which is what the launch read asks for (issueLaunchRepository): a
-// correction committing between two reads would name a pull request of the repository the launch
-// works. A record no correction has reached reads no pull request at all: nothing of it is
-// rendered, and the launch costs the one read it always cost.
-func (w *workflowRuntime) recordWithPullRequest(ctx context.Context, key string, withPull bool) (*record.Issue, *record.PullRequest, error) {
+// recordWithLeftPullRequests is key's issue record and, where withLeft is set and that record holds
+// a correction of its repository, each open pull request the record holds for the issue on a
+// repository other than its own that it does not link (record.Store.LeftPullRequests), the record
+// nil when the workflow does not record the issue and the pull requests none when no row is such.
+// The two are read in one transaction, which is what the launch read asks for
+// (issueLaunchRepository): a correction committing between two reads would name a pull request of
+// the repository the launch works. A record no correction has reached reads no pull request at
+// all: nothing of it is rendered, and the launch costs the one read it always cost.
+func (w *workflowRuntime) recordWithLeftPullRequests(ctx context.Context, key string, withLeft bool) (*record.Issue, []record.PullRequest, error) {
 	var issue *record.Issue
-	var pull *record.PullRequest
+	var left []record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if issue, err = w.records.Issue(ctx, tx, key); err != nil || issue == nil {
 			return err
 		}
-		if !withPull || issue.RepoCorrection == nil {
+		if !withLeft || issue.RepoCorrection == nil {
 			return nil
 		}
-		pull, err = w.records.PullRequest(ctx, tx, key)
+		left, err = w.records.LeftPullRequests(ctx, tx, key)
 		return err
 	}); err != nil {
 		return nil, nil, fmt.Errorf("read the record of %s: %w", key, err)
 	}
-	return issue, pull, nil
+	return issue, left, nil
 }
 
 // unrecordedRepository is the repository an issue the workflow does not record works, and its
@@ -2726,11 +2744,13 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // ConsumerSpec.PrepareArtifact), and is the event to apply. The workflow performs no I/O, and
 // decides from Dispatch's view of the issue the review is on whether a person's approval of a
 // parked labelled root's primary document queues that root (intake.DispatchArtifact.Issue), so for
-// an approval a person made that is not Dispatch's carry of an earlier one (CarriedApproval) the
-// view is read from Dispatch, one read per such event, a read that fails leaving the event to be
-// retried. Every other review or version event — a session's or Dispatch's own review, a changes
-// request, a carried approval, a version — asks Dispatch nothing and is applied as decoded, with no
-// view, which queues nothing.
+// a person's own approval that is no carry of an earlier one (intake.DispatchArtifact.PersonApproval:
+// Dispatch records it as a person's and its carries_version is unset) the view is read from
+// Dispatch, one read per such event, a read that fails leaving the event to be retried. Every other
+// review or version event — an approval Dispatch does not record as a person's, a changes request,
+// Dispatch's carry of an approval, a version — asks Dispatch nothing and is applied as decoded,
+// with no view, which queues nothing. An approval that is no person's is logged once, by the
+// workflow that applies it, so the preparation writes no line of it.
 //
 // The view is the issue's row in the listing of its project's parked labelled issues
 // (dispatch.Client.ParkedLabelled), the issues among which such an approval can queue a root, and

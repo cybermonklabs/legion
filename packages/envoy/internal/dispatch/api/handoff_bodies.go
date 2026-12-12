@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // handoffBodies is what GET /api/v1/issues/{key}/handoffs/bodies answers: the bodies of the
@@ -30,9 +30,9 @@ type handoffBodies struct {
 // trees, FieldTrees is the tree of each text the body's card draws, as handoffRead carries them,
 // and nil where they would take the answer past its limit (getHandoffBodies).
 type handoffBody struct {
-	ID         string                       `json:"id"`
-	Body       *string                      `json:"body"`
-	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
+	ID         string                              `json:"id"`
+	Body       *string                             `json:"body"`
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 // getHandoffBodies is GET /api/v1/issues/{key}/handoffs/bodies?ids=<id>,<id>: the bodies of up to

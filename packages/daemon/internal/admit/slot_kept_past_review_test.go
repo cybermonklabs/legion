@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -88,9 +89,9 @@ func onItsSlot(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, wh
 	}
 }
 
-// heldWithNoSlot is the control each reading below is made beside: competitor is at work, holds
-// no slot and the cap has none to give, so its start must stay unclaimable in the same reading
-// that calls another start claimable.
+// heldWithNoSlot is the control each reading below is made beside: issue holds no slot and the
+// cap has none to give, so whatever start it has must stay unclaimable in the same reading that
+// calls another start claimable.
 func heldWithNoSlot(t *testing.T, pool *pgxpool.Pool, competitor string) {
 	t.Helper()
 	if holdsSlot(t, pool, competitor) {
@@ -102,24 +103,35 @@ func heldWithNoSlot(t *testing.T, pool *pgxpool.Pool, competitor string) {
 	}
 }
 
-// competing records competitor as an issue at work that holds no slot, with its implementer's start
-// owed: it stands in the waiting line and takes the first slot a pass frees.
-func competing(t *testing.T, pool *pgxpool.Pool, competitor string) {
+// unstartedAtCeiling is heldWithNoSlot for a competitor that has never started: the full ceiling
+// holds it as a new run (R3), so it also still stands at admitted with no run permit.
+func unstartedAtCeiling(t *testing.T, pool *pgxpool.Pool, competitor string) {
 	t.Helper()
-	slotlessRoot(t, pool, competitor, phase.Implementing, "in_progress", "C")
-	oweMemberStart(t, pool, competitor, competitor, phase.Implementing)
+	heldWithNoSlot(t, pool, competitor)
+	if got := issue(t, pool, competitor); got.Phase != phase.Admitted || record.Continues(got) {
+		t.Fatalf("%s = phase %s with permit %+v, want a new run still waiting at admitted with no permit: the ceiling is full",
+			competitor, got.Phase, got.RunPermit)
+	}
 }
 
-// An issue keeps its admission slot from the reviewer's approval through its acceptance and its
-// merge: accepting, retro and merging keep the slot the issue held in reviewing when the
-// effective review approval of its head binds it (record.SlotRule.KeepsSlotAt). Each worker's
+// competing records competitor as a root handed to Legion that has never started: no owed start
+// and no permit. It stands in the waiting line as a new run and takes the first row a pass frees
+// below the ceiling.
+func competing(t *testing.T, pool *pgxpool.Pool, competitor string) {
+	t.Helper()
+	seedWaiting(t, pool, competitor, "C")
+}
+
+// An issue keeps its admission row from reviewing through runnable acceptance, retro and
+// merging, independently of the review binding (record.SlotRule.KeepsSlotAt). Each worker's
 // start waits on that slot, which the issue already holds, so it is claimable as soon as it is written.
 //
-// Every case runs under a full cap with an issue at work that holds no slot (heldWithNoSlot), so a
-// slot released by any pass goes to that issue, and a slot granted again carries the pass's clock
-// rather than keptAdmittedAt: a kept slot is the same issue, index and grant time. The readings of
-// claimability are the outbox's own (record.Store.DueRows, through startsOf); nothing here launches
-// an agent.
+// Every case runs under a full cap with a competitor that has never started (competing): a new run
+// with no owed start and no permit, which the full ceiling holds (unstartedAtCeiling), so a slot
+// released by any pass goes to it, and a slot granted again carries the pass's clock rather than
+// keptAdmittedAt: a kept slot is the same issue, index and grant time. The readings of
+// claimability are the outbox's own (record.Store.DueRows, through startsOf); nothing here
+// launches an agent.
 func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 	t.Parallel()
 	const competitor = "LEGION-300"
@@ -134,7 +146,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 
 		tick(t, pool, admission, "pass-in-accepting")
 		assertSlots(t, pool, kept)
-		heldWithNoSlot(t, pool, competitor)
+		unstartedAtCeiling(t, pool, competitor)
 
 		by, generation, entry := rootArchitectsRead(t, pool, approved)
 		accepted(t, pool, "sign-off", intake.SignOff{Issue: approved, By: by, Generation: generation, Entry: entry},
@@ -142,7 +154,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		standsIn(t, pool, approved, phase.Retro, "it walks the default steps, and the sign-off moves it from accepting to its retro")
 		assertSlots(t, pool, kept)
 		onItsSlot(t, pool, approved, claim.RoleImplementer, "the retro runs on the slot the issue kept")
-		heldWithNoSlot(t, pool, competitor)
+		unstartedAtCeiling(t, pool, competitor)
 
 		runStart(t, pool, approved)
 		accepted(t, pool, "retro-complete", intake.HandoffComplete{Issue: approved, Role: claim.RoleImplementer,
@@ -150,17 +162,22 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		standsIn(t, pool, approved, phase.Merging, "the retro's completion moves it to its merge")
 		assertSlots(t, pool, kept)
 		onItsSlot(t, pool, approved, claim.RoleMerger, "the merger runs on the slot the issue kept")
-		heldWithNoSlot(t, pool, competitor)
+		unstartedAtCeiling(t, pool, competitor)
 
-		// The issue leaves the workflow, which is where the slot ends: the competitor takes it, and
-		// the control's start, held until now, is claimable on it.
+		// The issue leaves the workflow, which is where the slot ends: the competitor's first
+		// admission takes it, and its architect's start is claimable once the branch row its
+		// promotion queued ahead of that start has run.
 		closeTree(t, pool, admission, "closed", approved, "B")
 		if holdsSlot(t, pool, approved) {
 			t.Fatalf("slots = %#v, want %s holding none once it left the workflow", slots(t, pool), approved)
 		}
-		if !holdsSlot(t, pool, competitor) || !claimableStart(t, pool, competitor) {
-			t.Fatalf("the starts of %s = %+v on slots %#v, want its implementer's start claimable on the slot the close freed",
-				competitor, startsOf(t, pool, competitor), slots(t, pool))
+		if !holdsSlot(t, pool, competitor) || !record.Continues(issue(t, pool, competitor)) {
+			t.Fatalf("slots = %#v, want %s admitted on the slot the close freed, with its permit", slots(t, pool), competitor)
+		}
+		runBranchRows(t, pool, competitor)
+		if !claimableStart(t, pool, competitor) {
+			t.Fatalf("the starts of %s = %+v, want its architect's start claimable on the slot the close freed",
+				competitor, startsOf(t, pool, competitor))
 		}
 	})
 
@@ -173,7 +190,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 
 		tick(t, pool, admission, "pass-in-accepting")
 		assertSlots(t, pool, kept)
-		heldWithNoSlot(t, pool, competitor)
+		unstartedAtCeiling(t, pool, competitor)
 
 		// The engine alone applies the move back, so the reading after it is of the start the
 		// transition wrote, before any admission pass could grant the issue a slot.
@@ -184,12 +201,12 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		standsIn(t, pool, sentBack, phase.Implementing, "the architect sent the work back to implementing")
 		assertSlots(t, pool, kept)
 		onItsSlot(t, pool, sentBack, claim.RoleImplementer, "the implementer's start waits for no new grant")
-		heldWithNoSlot(t, pool, competitor)
+		unstartedAtCeiling(t, pool, competitor)
 
 		tick(t, pool, admission, "pass-after-the-send-back")
 		assertSlots(t, pool, kept)
 		onItsSlot(t, pool, sentBack, claim.RoleImplementer, "the pass after the send-back leaves the implementer on the same slot")
-		heldWithNoSlot(t, pool, competitor)
+		unstartedAtCeiling(t, pool, competitor)
 	})
 
 	t.Run("an unfinished prerequisite takes no slot from work past its review", func(t *testing.T) {
@@ -205,12 +222,14 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		tick(t, pool, admission, "pass-in-merging")
 		assertSlots(t, pool, kept)
 		onItsSlot(t, pool, merging, claim.RoleMerger, "a Dispatch prerequisite still open holds no merge on the slot")
-		heldWithNoSlot(t, pool, competitor)
+		unstartedAtCeiling(t, pool, competitor)
 	})
 
-	// An issue that stood past its review on a release that kept no slot there holds none. Its
-	// next worker is started as it was before that release: the start is claimable in the same
-	// reading, under the full cap, beside the control that is not.
+	// An issue that stood past its review on a release that kept no slot there held none. This
+	// release's first pass permits each such run (R5) and counts its runnable work as a row (R2),
+	// beside the holder's own, so the count stands above the ceiling (R1) while the new run waits.
+	// Its next worker is not stopped: the start is claimable in the same reading, under the full
+	// cap, beside the control that is not.
 	t.Run("work past its review that holds no slot is not stopped", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -222,29 +241,39 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		competing(t, pool, competitor)
 
 		tick(t, pool, admission, "pass-past-review")
-		assertSlots(t, pool, kept)
-		heldWithNoSlot(t, pool, competitor)
+		assertRowHolders(t, pool, holder, approved, merging)
+		if !slices.ContainsFunc(slots(t, pool), func(slot record.Slot) bool {
+			return slot.Issue == kept[0].Issue && slot.Index == kept[0].Index && slot.AdmittedAt.Equal(kept[0].AdmittedAt)
+		}) {
+			t.Fatalf("slots = %#v, want %s keeping its slot %#v", slots(t, pool), holder, kept[0])
+		}
+		for _, key := range []string{approved, merging} {
+			if !record.Continues(issue(t, pool, key)) {
+				t.Fatalf("%s after the first pass has permit %+v, want the run the release before started permitted", key, issue(t, pool, key).RunPermit)
+			}
+		}
+		unstartedAtCeiling(t, pool, competitor)
 
 		by, generation, entry := rootArchitectsRead(t, pool, approved)
 		accepted(t, pool, "sign-off", intake.SignOff{Issue: approved, By: by, Generation: generation, Entry: entry},
 			admission.engine, admission)
 		standsIn(t, pool, approved, phase.Retro, "the sign-off moves it to its retro")
 		claimableFor(t, pool, approved, claim.RoleImplementer, "the retro of work accepted before it held a slot is not stopped")
-		heldWithNoSlot(t, pool, competitor)
+		unstartedAtCeiling(t, pool, competitor)
 
 		runStart(t, pool, approved)
 		accepted(t, pool, "retro-complete", intake.HandoffComplete{Issue: approved, Role: claim.RoleImplementer,
 			Generation: 1, Claim: "claim-" + approved, Commit: "retro-head"}, admission.engine, admission)
 		standsIn(t, pool, approved, phase.Merging, "the retro's completion moves it to its merge")
 		claimableFor(t, pool, approved, claim.RoleMerger, "the merge of work accepted before it held a slot is not stopped")
-		heldWithNoSlot(t, pool, competitor)
+		unstartedAtCeiling(t, pool, competitor)
 
 		// A merger's start written in merging, as a retry or the repair of a worker with no task
 		// writes one (workflow.StartOrOwe).
-		startSlotless(t, pool, merging, phase.Merging, claim.RoleMerger, "Merge the change.")
+		startSlotless(t, pool, admission.engine, merging, claim.RoleMerger, "Merge the change.")
 		tick(t, pool, admission, "pass-in-merging")
-		claimableFor(t, pool, merging, claim.RoleMerger, "the merge of work merging before it held a slot is not stopped")
-		heldWithNoSlot(t, pool, competitor)
+		onItsSlot(t, pool, merging, claim.RoleMerger, "the merger retry uses the restored counted row")
+		unstartedAtCeiling(t, pool, competitor)
 		if !holdsSlot(t, pool, holder) {
 			t.Fatalf("slots = %#v, want %s keeping its slot", slots(t, pool), holder)
 		}
@@ -280,21 +309,18 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		putIssue(t, pool, approvedRecord)
 		competing(t, pool, control)
 		tick(t, pool, admission, "pass-in-accepting")
-		heldWithNoSlot(t, pool, control)
+		unstartedAtCeiling(t, pool, control)
 
 		by, generation, entry := rootArchitectsRead(t, pool, released)
 		accepted(t, pool, "sign-off", intake.SignOff{Issue: released, By: by, Generation: generation, Entry: entry},
 			admission.engine, admission)
 		standsIn(t, pool, released, phase.Retro, "the sign-off moves it to its retro")
 		claimableFor(t, pool, released, claim.RoleImplementer, "the retro of work accepted while it held no slot is not stopped")
-		heldWithNoSlot(t, pool, control)
+		unstartedAtCeiling(t, pool, control)
 	})
 
-	// A plan whose task has no acceptance step moves from its review's approval straight to its
-	// retro, so the transition that writes the approval's binding also writes the retro's start,
-	// which reads the binding from the task's scope. The start is marked for the slot only where the
-	// approval writes the binding on the scope itself (workflow's transition, oweSlot on s.issue),
-	// not on a copy of the scope's issue.
+	// A plan without an acceptance step moves from review approval straight to retro.
+	// That transition writes the legacy approval metadata and the next counted start together.
 	t.Run("an approval straight to the retro starts the retro on the slot the approval kept", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 1)
@@ -310,7 +336,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		}
 		assertSlots(t, pool, kept)
 		onItsSlot(t, pool, work, claim.RoleImplementer, "the retro the approval started runs on the slot the approval kept")
-		heldWithNoSlot(t, pool, competitor)
+		unstartedAtCeiling(t, pool, competitor)
 	})
 }
 
@@ -339,18 +365,18 @@ func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
 			tick(t, pool, admission, "pass-before-send-back")
 			assertSlots(t, pool, kept)
 			onItsSlot(t, pool, approved, phase.RoleFor(from), "the start before the send-back uses the kept slot")
-			heldWithNoSlot(t, pool, competitor)
+			unstartedAtCeiling(t, pool, competitor)
 			runStart(t, pool, approved)
 
 			sendBackKeptWork(t, pool, admission, approved, from)
 			assertSlots(t, pool, kept)
 			onItsSlot(t, pool, approved, claim.RoleImplementer, "the send-back starts before any new grant")
-			heldWithNoSlot(t, pool, competitor)
+			unstartedAtCeiling(t, pool, competitor)
 
 			tick(t, pool, admission, "pass-after-send-back")
 			assertSlots(t, pool, kept)
 			onItsSlot(t, pool, approved, claim.RoleImplementer, "the pass leaves the implementation start claimable")
-			heldWithNoSlot(t, pool, competitor)
+			unstartedAtCeiling(t, pool, competitor)
 			id, _ := keptWorkerStart(t, pool, approved, claim.RoleImplementer)
 			keptClaimsStartOf(t, pool, id, claim.RoleImplementer, phase.Implementing)
 		})

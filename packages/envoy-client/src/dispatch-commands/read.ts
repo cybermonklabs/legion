@@ -28,7 +28,13 @@ import {
   stringArg,
 } from "./context";
 import { resolveMessageArgument } from "./conversation";
-import { approvalLine, documentListLines, liveBlocks, readRefOwner } from "./document-targets";
+import {
+  approvalLine,
+  documentListLines,
+  liveBlocks,
+  readRefOwner,
+  retiredLine,
+} from "./document-targets";
 import {
   DocumentNotFoundError,
   dispatchAnswered,
@@ -53,7 +59,9 @@ import {
   liveAgents,
   logSummary,
   olderServerWarnings,
+  referencedByReadsEveryEdgeIn,
   routeHeldBySession,
+  STRUCTURAL_EDGES_IN,
 } from "./render-issue";
 import {
   askSummary,
@@ -396,7 +404,11 @@ export async function readCommand(
     const { artifact } = resolved;
     const ownerKey = resolved.issue?.key ?? artifact.project;
     const documentRef = dispatchDocumentRef(ownerKey, artifact.slug);
-    const approval = approvalLine(artifact, typeof resolved.issue?.closed_at === "string");
+    const approval = approvalLine(
+      artifact,
+      typeof resolved.issue?.closed_at === "string",
+      resolved.retired === true
+    );
     return {
       text: [
         `Document: ${ownerKey} / ${artifact.name}`,
@@ -405,6 +417,7 @@ export async function readCommand(
           : [`Issue: ${resolved.issue.key} [${resolved.issue.status}] ${resolved.issue.title}`]),
         `Reference: ${documentRef}`,
         `Versions: ${(artifact.versions ?? []).length}`,
+        ...(resolved.retired === true ? [retiredLine(resolved)] : []),
         ...(approval === undefined ? [] : [approval]),
         ...(await graphSections(client, documentRef, cut)),
       ].join("\n"),
@@ -465,9 +478,13 @@ export async function readCommand(
   // graph is read in both directions here rather than through `graphSections`: the summary
   // prints `Referenced by:` from the references read's `linked_from` and the structural edges
   // in, and leaves a node under `Links:` or at a structural edge's source out of `References:`.
-  const [references, incoming, outgoing, agents, pictures, coverage] = await Promise.all([
+  // So the read into the issue node asks for the structural kinds alone: every edge in would
+  // have Dispatch read and name each block, comment and document that mentions the issue, which
+  // `linked_from` already names. Where `Referenced by:` prints every edge in instead
+  // (referencedByReadsEveryEdgeIn), they are read once the references read has answered.
+  const [references, structuralIn, outgoing, agents, pictures, coverage] = await Promise.all([
     referencesPromise,
-    graphReferences(client, { to: issueRef }, cut),
+    graphReferences(client, { to: issueRef, kind: STRUCTURAL_EDGES_IN }, cut),
     graphReferences(client, { from: issueRef }, cut),
     liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
     picturesOf([
@@ -479,6 +496,9 @@ export async function readCommand(
     ]),
     issueCoverageOrReason(client, read.issue.key, cut),
   ]);
+  const incoming = referencedByReadsEveryEdgeIn(references)
+    ? await graphReferences(client, { to: issueRef }, cut)
+    : structuralIn;
   return {
     text: issueSummary(
       read.issue,

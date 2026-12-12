@@ -49,7 +49,7 @@ func TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened(t *tes
 		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
 	assertOpeningsOwed(t, pool, "LEGION-208")
 	applyMirrored(t, pool, engine, "approved-4", intake.DispatchArtifact{
-		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4})
+		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: askPerson})
 
 	closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
 	assertRoleMessages(t, pool, "LEGION-208", []record.RoleMessage{
@@ -147,7 +147,7 @@ func TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt(
 			applyMirrored(t, pool, engine, "version-4", intake.DispatchArtifact{
 				Key: root, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
 			applyMirrored(t, pool, engine, "approved-4", intake.DispatchArtifact{
-				Key: root, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4})
+				Key: root, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: askPerson})
 
 			closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
 			assertRoleMessages(t, pool, root, []record.RoleMessage{
@@ -182,8 +182,11 @@ func TestADecisionOnlyCarryFromOpenToOpenSendsNothing(t *testing.T) {
 	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took4)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
+	// Dispatch's carry onto version 5 of the person's approval of version 4, told by its
+	// carries_version and keeping the person's actor and kind.
 	applyMirrored(t, pool, engine, "carried-5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: "artifact-208",
-		Kind: intake.DispatchArtifactApproved, Version: 5, Reason: intake.CarriedApprovalReasonPrefix + " 4.", Mark: record.EventMark{Seq: 11}})
+		Kind: intake.DispatchArtifactApproved, Version: 5, Reason: "Carried forward from the approval of version 4.", Mark: record.EventMark{Seq: 11},
+		Actor: askPerson, ReviewKind: new("person"), CarriesVersion: new(4), CarryKnown: true})
 	applyMirrored(t, pool, engine, "version-5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: "artifact-208",
 		Kind: intake.DispatchArtifactVersion, Version: 5})
 
@@ -246,7 +249,7 @@ func TestAGateEventThatMovesNothingTellsNobody(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 
 	applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "approved-again", intake.DispatchArtifact{
-		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 3})
+		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: askPerson})
 
 	assertOutboxCount(t, pool, "role_message", 0)
 }

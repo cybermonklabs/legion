@@ -5,7 +5,11 @@
 // readiness rule.
 package mergewindow
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+)
 
 // CheckRunName is the name of the check run the window posts, and its one home: delivery never
 // names it.
@@ -20,7 +24,12 @@ const GitHubCaller = "merge_window"
 
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
-// change whether the evaluator takes the pull request's rank as read.
+// change whether the evaluator takes the pull request's rank as read. Run's other wake is the
+// commit of any event (api.EventsChannel, which migration 0107's trigger notifies; cmd/dispatch
+// passes both): every write that can move an issue's delivery rank, a move of its board rank, a
+// status change to or from done, or a blocked_by link added or removed, appends its event in its
+// own transaction, and each pass reads every rank anew, a moved one changing the snapshot's
+// fingerprint (fingerprintOf).
 const MergeWindowChannel = "dispatch_merge_window"
 
 // The facts a pull request's Unread can name: each one whose last read failed, until a read or
@@ -36,40 +45,38 @@ const (
 	UnreadApprovalCheck = "approval_check" // the approval check at the head
 )
 
-// DeliveryRank is a pull request's place in the delivery order: its issue's resolved priority,
-// then the issue's board rank. Known is false while the issue could not be read, and Unread then
-// says what was not read; HasIssue is false for a pull request with no Dispatch issue, which
-// ranks lowest.
+// DeliveryRank is a pull request's place in the delivery order: its issue's rank in the one order
+// across every project (Ranked, deliveryrank's), its own board place and the effective rank it
+// inherits from each unfinished issue that waits on it. Known is false while the issue or its rank
+// could not be read, and Unread then says what was not read; HasIssue is false for a pull request
+// with no Dispatch issue, which ranks lowest.
 type DeliveryRank struct {
 	Known             bool
 	Unread            string
 	HasIssue          bool
 	IssueKey, Project string
-	Priority          *int
-	BoardRank         string
+	Ranked            deliveryrank.Ranked
+	// Priority is the priority the issue resolves to (its own, else its nearest ancestor's; nil
+	// for none) and BoardRank its own board rank, as the snapshot read them for a known rank. No
+	// rule of the window reads either: CompareRank, the verdicts, the cap's order and the check
+	// run's text read Ranked alone. They are carried for readers that show or compare the issue's
+	// facts.
+	Priority  *int
+	BoardRank string
 }
 
 // Approval is one reviewer's standing approval, at the commit it was given on, and when it was
 // given (At, GitHub's submission time; zero where no record holds it). ReviewID changes when the
 // reviewer approves the same commit again, making that a new input to the evaluator.
 // Proof is derived, never a loader fact or part of a completed-input fingerprint. Its Ready
-// means this approval stands at Head or carries through clean base merges, and every required
-// conflict resolution has an independent read. Unread and Reason distinguish missing evidence
-// from a settled refusal. Basis and Since are unused.
+// means this approval stands at Head, or carries to Head because every commit since it merges the
+// base, a merge that resolved a conflict included (carry). Unread and Reason distinguish missing
+// evidence from a settled refusal. Basis and Since are unused.
 type Approval struct {
 	Reviewer, Commit string
 	ReviewID         int64
 	At               time.Time
 	Proof            Readiness `json:"-"`
-}
-
-// conflictMerge is a merge the base lacks with at least one parent the base holds, at any position.
-// It has more than two parents, or its clean re-merge conflicts or writes another tree.
-// Commit names the merge. Author and Committer are its linked GitHub logins as GitHub gives them,
-// "" where GitHub links that actor to no account, which refuses an approval rather than leaving
-// readiness unread; approvalRefusal compares them through normalizedLogin.
-type conflictMerge struct {
-	Commit, Author, Committer string
 }
 
 // StackPlace is a pull request's GitHub stack and that stack's trunk branch.
@@ -79,17 +86,12 @@ type StackPlace struct {
 }
 
 // PullRequest is one pull request as the window judges it. Head is its head row's head and
-// FactsHead the head its recorded facts were read at. FirstApproved is the pull request's first
-// approved commit, preserved independently of its latest opinions. ApprovalReads holds
-// the historical writer approvals that still record independent reads, including reviews made
-// stale by later commits. Nil means that history was not read. Those reads do not establish
-// readiness: an approval in Approvals must stand at Head or carry through clean base merges.
-// Approvals, FirstApproved and ApprovalReads are the approval evidence of a repository in review
-// mode; ApprovalCheck is that of one in check mode (Ready): GitHub's newest run of the configured
-// approval check by the trusted App at Head, the head row's head, as the loader's last read there
-// found it. It is nil where that read found none, and also where the check is unread (Unread holds
-// UnreadApprovalCheck) and in review mode, where the loader reads none. Each mode reads only its
-// own evidence.
+// FactsHead the head its recorded facts were read at. Approvals are the approval evidence of a
+// repository in review mode; ApprovalCheck is that of one in check mode (Ready): GitHub's newest
+// run of the configured approval check by the trusted App at Head, the head row's head, as the
+// loader's last read there found it. It is nil where that read found none, and also where the
+// check is unread (Unread holds UnreadApprovalCheck) and in review mode, where the loader reads
+// none. Each mode reads only its own evidence.
 // FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
 // check run and commit status there passed, and RunningChecks every name with a check run or a
 // status there still running and none failed: delivery derives the three from one view of the
@@ -114,8 +116,6 @@ type PullRequest struct {
 	Draft, Queued                     bool
 	QueueHead                         string
 	Approvals                         []Approval
-	FirstApproved                     string
-	ApprovalReads                     []Approval
 	ApprovalCheck                     *ApprovalCheckRun
 	FailedChecks                      []string
 	PassedChecks                      []string
@@ -133,10 +133,11 @@ type PullRequest struct {
 // review mode "approved at <sha7>", or "approved at <sha7>, carried across merges of <base>" for
 // an approval of an earlier head that Head carries; in check mode "approval check <name> passed
 // at <sha7>"), or, when a fact Ready needs was not read, which one. Reason explains a settled
-// refusal: a conflict with the base; in review mode a resolution with no independent read when
-// no approval makes the pull request ready; in check mode no run of the approval check by its
-// App at the head, or one still running or concluded otherwise than success; or a required check
-// that failed, still runs or has no run at the head. Basis is for ready only. Since is when a
+// refusal: a conflict with the base; in review mode an approval of an earlier head whose base
+// branch's head is not known when no approval makes the pull request ready; in check mode no run
+// of the approval check by its App at the head, or one still running or concluded otherwise than
+// success; or a required check that failed, still runs or has no run at the head. Basis is for
+// ready only. Since is when a
 // pull request ready on its approval became ready: in review mode the time of the earliest
 // standing approval whose proof makes it ready, in check mode the time the approval check's run
 // completed; zero on the queued basis or where no such time is recorded.

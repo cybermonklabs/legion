@@ -6,7 +6,7 @@ It writes one result for each check whose `test.job` is the job that the job's c
 Each Go test job of `ci.yaml` runs it near its end, except the two jobs below.
 `envoy-go-race-forced-order` runs harness targets that run Go tests themselves, rather than Go test targets, and has no results step.
 `step-models-chain` has no results step: its test runs with `-test.v`, under which a test can print a line that reads as its own pass.
-The `model-fixture`, `model-airlock` and `formal-models-deep` jobs in `.github/workflows/ci-job-models.yaml` run it too, with `outcomes` in place of `report`.
+The `model-fixture`, `model-airlock`, `model-merge-window` and `formal-models-deep` jobs in `.github/workflows/ci-job-models.yaml` run it too, with `outcomes` in place of `report`.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
@@ -22,12 +22,16 @@ Then it installs Bun and the workspace, tries to join the tailnet, and runs `pac
 If the Tailscale join fails, the action prints a notice naming that failure and still reports to the configured `url`, which the runner may already reach.
 It prints one JSON line for each check, and an error annotation for each write that Dispatch refused or that failed.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
+The standalone deep workflow can instead pass retained manager-API Job records through `job-results`.
+That path reports the Job's checked commit, which may precede the reporting run's head.
+The server permits it only on the repository's default branch and after GitHub proves ancestry.
 
 It writes nothing, and succeeds, in these cases:
 
-- **The event is not `pull_request`, `merge_group`, `schedule` or `pull_request_review`.**
-  Dispatch takes results of these runs alone.
-  The action prints a notice and stops before it reads `config`.
+- **The event is not `pull_request`, `merge_group`, `schedule` or `pull_request_review`, outside the narrow deep Job-record path.**
+  Ordinary CI still takes results of those runs alone.
+  A `workflow_dispatch` result requires retained Job records from the standalone deep workflow.
+  An ordinary unsupported event stops before the action reads `config`.
 
 - **The pull request is into another branch than the repository's default branch.**
   Its run tests the pull request's head merged into code the default branch does not hold, and Dispatch takes no result of such a run.
@@ -61,7 +65,8 @@ A missing or empty field of `config` fails the step with an error that names the
       "pull_request": {"client_id": "<id>", "audience": "<audience>"},
       "merge_group": {"client_id": "<id>", "audience": "<audience>"},
       "schedule": {"client_id": "<id>", "audience": "<audience>"},
-      "pull_request_review": {"client_id": "<id>", "audience": "<audience>"}
+      "pull_request_review": {"client_id": "<id>", "audience": "<audience>"},
+      "workflow_dispatch": {"client_id": "<deep-dispatch id>", "audience": "<deep-dispatch audience>"}
     }
   }
   ```
@@ -74,6 +79,9 @@ A missing or empty field of `config` fails the step with an error that names the
   `audience` is Dispatch's resolved canonical URL, exactly as it is configured, or one of its `DISPATCH_SERVED_ORIGINS`.
   The canonical URL is `DISPATCH_SERVER_URL`, or the `dispatch.serverUrl` setting of the server's envoy.json file.
   `DISPATCH_FORMER_ORIGINS` never admits a token.
+  The `workflow_dispatch` entry is required only for a manually dispatched deep report.
+  The action names a missing event-specific field and never substitutes another event's credentials.
+  Its configured federated identity must admit the standalone deep workflow on the default branch.
 
 - `report`: the job's `go test -json` files, one or more paths or glob patterns, one a line.
   The action expands each pattern with bash's `nullglob`, in sorted order, and passes each regular file that a pattern matches to `ci-report` as its own `--report`.
@@ -82,7 +90,40 @@ A missing or empty field of `config` fails the step with an error that names the
 - `outcomes`: one line for each check, `<check id>=<step outcome>`, in place of `report`.
   Success gives pass, failure gives fail, and any other outcome gives `could_not_run`.
 
-The action takes `report` or `outcomes`, exactly one.
+Ordinary CI passes `report` or `outcomes`, exactly one.
+
+### Deep Job results
+
+`job-results` names a JSON file produced by the native deep submitter.
+It is a source of its own, so `report` and `outcomes` stay empty.
+Each array entry contains `Job`, the retained non-private manager-API record, and `Outcome`, its durable row result.
+The action reads the checked SHA only from `Job.metadata.annotations["formal-model/commit"]`.
+The Job's actual name and UID remain in that record.
+Its commit, row and model identity must agree with `Outcome`, including the worker's actual `CheckedHead`.
+Neither a free commit input nor the reporting checkout's HEAD supplies the subject.
+
+The submitter retains the record through the repository's standard Actions artifact mechanism before retiring the Job.
+It verifies the selected artifact's repository, workflow path, event and owning run through GitHub's API.
+The run's `head_branch` is a short name, so its commit must also compare as behind or identical to the default branch.
+The download names that exact artifact ID and run, not an artifact-name glob.
+The newest authorized snapshot fails on corruption, expiry or an unreadable record.
+There is no older or empty fallback.
+Only the Job's minimal name/UID, creation time, commit/row/model association, typed outcomes and Dispatch acknowledgements enter the archive.
+Private Job configuration, bucket, account, namespace, environment and logs do not.
+
+In this path each line of `$RUNNER_TEMP/dispatch-results.jsonl` also names `commit`, its batch's checked commit.
+The deep workflow records a check as acknowledged only from such a line with exit 0 and a stored result ID.
+It reports only records and checks that are not yet acknowledged.
+
+The action reads each checked commit's spec files and uses the authenticated reporting job's workflow to bind its checks.
+Dispatch independently authorizes cross-commit writes only from `.github/workflows/formal-models-deep-jobs.yaml` on the default branch.
+The checked SHA must be an ancestor of that run's authenticated SHA.
+Ordinary CI retains its existing commit and workflow restrictions.
+Stored subjects name the checked commit, while the existing attestation run fields name the reporting run.
+The response shape and broker result-token route remain unchanged.
+
+This path requires the updated Dispatch server and the configured identity for its actual event.
+No live publication or deployment result is implied by the action's presence.
 
 ## How a job calls it
 

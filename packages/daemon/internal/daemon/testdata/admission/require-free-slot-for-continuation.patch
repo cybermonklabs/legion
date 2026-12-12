@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/admit/continuation.go b/packages/daemon/internal/admit/continuation.go
+--- a/packages/daemon/internal/admit/continuation.go
++++ b/packages/daemon/internal/admit/continuation.go
+@@ -68,6 +68,9 @@ func (a *Admission) restoreContinuations(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
+ 		if !facts.NeedsSlot(*issue, issues[root.index], running) {
+ 			continue
+ 		}
++		if a.cap > 0 && count >= a.cap {
++			continue
++		}
+ 		slot, err := a.grantSlot(ctx, tx, *issue, slots, a.now())
+ 		if err != nil {
+ 			return slots, err
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -3666,6 +3666,9 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) bool {
+ // count stands below the ceiling. It gives no slot back: a holder is never judged here.
+ func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
+ 	if record.Continues(entry.Issue) {
++		if !entry.Holds && (a.cap <= 0 || facts.Rule.CapCounted(held) >= a.cap) {
++			return record.PassedCap
++		}
+ 		return ""
+ 	}
+ 	if a.cap <= 0 {

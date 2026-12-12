@@ -28,6 +28,14 @@
 #       TLC's own command on the module Quint transpiles (below), for bounds the simulator cannot reach, keeping
 #       TLC's trace of a violation at <trace file>. `violation` names exactly one property. Each property is an
 #       invariant, or with --temporal a temporal property, which TLC then checks apart from every invariant.
+#   verify <hold|violation> <module.qnt> <property> --steps <n> --heap <size> --timeout <seconds>
+#       Bounded Apalache verification. Zero steps is meaningful. Each invocation owns its server.
+#   All kinds accept --main. The simulator, TLC and verify also accept --init and --step.
+#   --timeout bounds one checker command. --transpile-timeout separately bounds TLC's translation.
+#   --allow-violation <reason> accepts a clean observation or its own counterexample, and records which.
+#   MODEL_RESULT names an optional JSON result. MODEL_BASELINES is a JSON array of same-run result paths.
+#   MODEL_CHECKPOINT_DIR, MODEL_STEP_ID and MODEL_DEADLINE connect native commands to build Job continuation.
+#   Every call writes verdict=pass|fail|none and result_kind to GITHUB_OUTPUT. An undecided check fails.
 #
 # Quint exits 1 for a violation and for an error alike, so hold and violate read Quint's verdict from the `status`
 # of its --out JSON with jq. Any other status fails the check, and so does none, which is what a load or typecheck
@@ -61,13 +69,11 @@
 #     -dumpTrace json <trace file> <wrapper>
 # and prints TLC's own output, the count of distinct states and the time. TLC's exit statuses are those of
 # tlc2.output.EC.ExitStatus (https://github.com/tlaplus/tlaplus, tlatools/org.lamport.tlatools/src/tlc2/output/EC.java).
-# Each run passes on one status alone: `hold` on SUCCESS 0, the model checked to the end with no property broken;
-# `violation`, and the fallback, on VIOLATION_SAFETY 12, an invariant broken; and `violation --temporal` on
-# VIOLATION_LIVENESS 13, a temporal property broken. Any other status fails the run, and the script names it, 13
-# for an invariant's run and 12 for a temporal property's among them: 10, 11 and 14 are another kind of violation
-# (an assumption, a deadlock, which -deadlock turns off, an assertion), 75 to 77 a failed evaluation, 150 to 153
-# and 255 an error, and a run that a signal or a deadline ended has a status of its own too. So the script runs
-# TLC itself rather than through `quint verify --backend=tlc`, whose --out reads `violation` for each of 10 to 14.
+# A clean hold needs SUCCESS 0 and a completed, nonempty search. An invariant counterexample needs 12.
+# A single temporal PROPERTY can fail with 13, or with 12 when TLC checks its always-conjunct as an
+# implied invariant. The wrapper checks no unrelated invariant, so either is that property's counterexample.
+# Assumption, assertion, deadlock and tool errors decide nothing.
+# The script runs TLC itself rather than through `quint verify --backend=tlc`, whose --out conflates exits 10 to 14.
 # On a violation, TLC prints the trace in its output, which passes through to the log, and writes it as JSON to
 # the trace file (TLC's -dumpTrace json), which stays at that path; the script names that path. A run that breaks
 # nothing leaves no trace file. The trace file's path is made absolute, since TLC writes it relative to the
@@ -87,13 +93,32 @@
 # refusal naming its cause.
 set -euo pipefail
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+verdict=none result_kind=not_run observation=''
+finish() {
+  local code=$?
+  trap - EXIT
+  if [[ $verdict == none && $result_kind == completed ]]; then result_kind=infrastructure; fi
+  if [[ -n ${GITHUB_OUTPUT-} ]]; then
+    printf 'verdict=%s\nresult_kind=%s\nobservation=%s\n' "$verdict" "$result_kind" "$observation" >>"$GITHUB_OUTPUT"
+  fi
+  if [[ -n ${MODEL_RESULT-} ]]; then
+    python3 "$script_dir/model-results.py" record "$MODEL_RESULT" "$verdict" "$result_kind" "$observation" "${seed-}" || code=1
+  fi
+  if [[ -n ${work-} && -d $work ]]; then rm -rf -- "$work"; fi
+  [[ $verdict != none || $code != 0 ]] || code=1
+  exit "$code"
+}
+trap finish EXIT
+decide() { verdict=$1; result_kind=$2; }
+
 say() { printf 'quint-check.sh: %s\n' "$*"; }
 refuse() {
   printf 'quint-check.sh: %s\n' "$*" >&2
   exit 2
 }
 usage() {
-  refuse "usage: quint-check.sh <typecheck|test|hold|violate|tlc> <argument>... [<option>]... (the script's header" \
+  refuse "usage: quint-check.sh <typecheck|test|hold|violate|tlc|verify> <argument>... [<option>]... (the script's header" \
     "gives each kind's arguments and options)"
 }
 # A command as a shell would read it back, each word quoted where it needs to be.
@@ -107,20 +132,22 @@ shown() {
 kind=$1
 shift
 case $kind in
-  typecheck) takes=() ;;
-  test) takes=(--seed --samples) ;;
-  hold) takes=(--seed --samples --steps) ;;
-  violate) takes=(--seed --samples --steps --tlc-fallback --heap --workers) ;;
-  tlc) takes=(--heap --workers --temporal) ;;
-  *) refuse "the kind is typecheck, test, hold, violate or tlc, got '$kind'" ;;
+  typecheck) takes=(--main --timeout) ;;
+  test) takes=(--main --seed --samples --timeout) ;;
+  hold) takes=(--main --init --step --seed --samples --steps --timeout --allow-violation) ;;
+  violate) takes=(--main --init --step --seed --samples --steps --tlc-fallback --heap --workers --timeout --transpile-timeout) ;;
+  tlc) takes=(--main --init --step --heap --workers --temporal --timeout --transpile-timeout --allow-violation) ;;
+  verify) takes=(--main --init --step --steps --heap --timeout --allow-violation) ;;
+  *) refuse "the kind is typecheck, test, hold, violate, tlc or verify, got '$kind'" ;;
 esac
 
 seed='' samples='' steps='' heap='' workers='' fallback='' temporal=''
+main='' init=init step=step timeout=0 transpile_timeout=1800 allow=''
 args=()
 while [[ $# -gt 0 ]]; do
   option=$1
   case $option in
-    --seed | --samples | --steps | --heap | --workers)
+    --seed | --samples | --steps | --heap | --workers | --main | --init | --step | --timeout | --transpile-timeout | --allow-violation)
       [[ $# -ge 2 ]] || refuse "$option takes a value"
       value=$2
       shift 2
@@ -145,7 +172,8 @@ while [[ $# -gt 0 ]]; do
       samples=$value
       ;;
     --steps)
-      [[ $value =~ ^[1-9][0-9]*$ ]] || refuse "--steps takes a count of at least 1, got '$value'"
+      [[ $value =~ ^[1-9][0-9]*$ || ($value == 0 && $kind == verify) ]] ||
+        refuse "--steps takes a positive count, or zero for verify, got '$value'"
       steps=$value
       ;;
     --heap)
@@ -155,6 +183,18 @@ while [[ $# -gt 0 ]]; do
     --workers)
       [[ $value =~ ^[1-9][0-9]*$ ]] || refuse "--workers takes a count of at least 1, got '$value'"
       workers=$value
+      ;;
+    --main | --init | --step)
+      [[ $value =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || refuse "$option takes a Quint identifier"
+      case $option in --main) main=$value ;; --init) init=$value ;; --step) step=$value ;; esac
+      ;;
+    --timeout | --transpile-timeout)
+      [[ $value =~ ^[1-9][0-9]*$ ]] || refuse "$option takes positive seconds"
+      if [[ $option == --timeout ]]; then timeout=$value; else transpile_timeout=$value; fi
+      ;;
+    --allow-violation)
+      [[ -n ${value//[[:space:]]/} ]] || refuse "--allow-violation needs its declared reason"
+      allow=$value
       ;;
     --tlc-fallback) fallback=1 ;;
     --temporal) temporal=1 ;;
@@ -184,6 +224,13 @@ case $kind in
     [[ -n $fallback || -z $heap$workers ]] ||
       refuse "--heap and --workers bound TLC, which violate runs only with --tlc-fallback"
     ;;
+  verify)
+    [[ ${#args[@]} == 3 ]] || refuse "verify takes hold or violation, the module and one property"
+    expected=${args[0]} file=${args[1]} property=${args[2]}
+    [[ $expected == hold || $expected == violation ]] || refuse "verify expects hold or violation"
+    [[ $property =~ ^$name$ ]] || refuse "verify needs one property's name"
+    [[ -n $steps && -n $heap && $timeout != 0 ]] || refuse "verify needs --steps, --heap and --timeout"
+    ;;
   tlc)
     [[ ${#args[@]} -ge 4 ]] ||
       refuse "tlc takes hold or violation, the module, the trace file and at least one property"
@@ -196,7 +243,8 @@ case $kind in
       *) refuse "the expected result is hold or violation, got '$expected'" ;;
     esac
     for property in "${properties[@]}"; do
-      [[ $property =~ ^$name$ ]] || refuse "'$property' is no property's name"
+      [[ $property =~ ^$name$ || ($expected == violation && $property =~ ^not\($name\)$) ]] ||
+        refuse "'$property' is no property's name or negated witness"
     done
     # A violate property runs alone, so that its break is its own.
     [[ $expected == hold || ${#properties[@]} == 1 ]] || refuse "a run that must break names one property"
@@ -212,14 +260,16 @@ esac
 
 [[ $file == *.qnt && -f $file ]] || refuse "no Quint module at '$file'"
 model=$(basename -- "$file" .qnt)
+selected_main=$main
+main=${main:-$model}
 [[ ($kind != tlc && -z $fallback) || $model =~ ^$name$ ]] ||
   refuse "'$file' names no Quint module, which TLC's transpile needs: its name is the module's"
 quint=${QUINT:-quint}
 command -v -- "$quint" >/dev/null 2>&1 ||
   refuse "no Quint at '$quint': set QUINT, or put quint on PATH, as tests/models/README.md (\"Run a model\") says"
-if [[ $kind == hold || $kind == violate ]]; then
-  command -v jq >/dev/null 2>&1 || refuse "no jq on PATH, which reads Quint's verdict"
-fi
+for dependency in jq python3; do
+  command -v "$dependency" >/dev/null 2>&1 || refuse "no $dependency on PATH, which reads native checker results"
+done
 
 # The settings TLC needs, checked where a run of TLC starts; sets java and jar, and TLC's bounds.
 need_tlc() {
@@ -247,20 +297,19 @@ if [[ -n $commit ]] && ! git diff --quiet HEAD -- "$(dirname -- "$file")/*.qnt" 
   say "the Quint files of the model's directory differ from that commit (git diff HEAD), as a planted fault makes them"
 fi
 
-case $kind in
-  typecheck | test) ;;
-  *)
-    temp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
-    work=$(mktemp -d "$temp/quint-check.XXXXXX")
-    # TLC's states can be large; the log and the kept trace hold what a reader needs.
-    trap 'rm -rf -- "$work"' EXIT
-    ;;
-esac
+temp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
+work=$(mktemp -d "$temp/quint-check.XXXXXX")
+MODEL_SOURCE_KEY=$(python3 "$script_dir/model-results.py" compile-key "$file" "$main" "$init" "$step" \
+  "${properties[*]-${property-}}" "$kind" "$samples" "$steps" "$seed" "$temporal" "${expected-}")
+export MODEL_SOURCE_KEY
+if [[ -n ${MODEL_BASELINES-} ]]; then
+  python3 "$script_dir/model-results.py" require-env || { result_kind=baseline; exit 1; }
+fi
 
 # The seed of a simulator run or of the tests, drawn where --seed gives none, printed and handed on.
 choose_seed() {
   if [[ -z $seed ]]; then
-    seed=0x$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    seed=$(python3 "$script_dir/model-results.py" seed)
     say "seed $seed, drawn for this run: pass --seed $seed to replay it"
   else
     say "seed $seed"
@@ -277,12 +326,18 @@ label_of() {
   label=${label:-property}
 }
 
-# Runs a command, printed first, and sets code to its exit status.
+# Runs one owned process group through the shared deadline and continuation accounting.
+capture() {
+  code=0
+  python3 "$script_dir/model-process.py" --timeout "${command_timeout:-$timeout}" --result "$work/process.json" \
+    "${saved[@]}" -- "$@" || code=$?
+  result_kind=$(jq -r '.reason // "infrastructure"' "$work/process.json")
+}
+saved=()
 run() {
   say "run: $(shown "$@")"
   local started=$SECONDS
-  code=0
-  "$@" || code=$?
+  capture "$@"
   say "$(basename -- "$1") ${2-} ended in $((SECONDS - started)) s with exit status $code"
 }
 
@@ -290,6 +345,7 @@ run() {
 read_status() {
   say "read: jq -r '.status // empty' $(shown "$1")"
   status=$(jq -r '.status // empty' "$1" 2>/dev/null) || status=
+  [[ -n $status ]] || result_kind=missing_result
 }
 
 # Prints Quint's message and errors from an --out file.
@@ -318,8 +374,12 @@ simulate() {
   mkdir -p -- "$temp/traces"
   rm -f -- "$itf" # A trace there is from an earlier run.
   if [[ -n ${GITHUB_OUTPUT-} ]]; then printf 'itf=%s\n' "$itf" >>"$GITHUB_OUTPUT"; fi
-  run "$quint" run --seed="$seed" --max-samples="$samples" --max-steps="$steps" --n-threads=1 "$@" \
+  saved=(--save "$work/run.json" --save "$work/run.itf.json")
+  MODEL_PHASE=simulate run "$quint" run --backend=rust --main="$main" --init="$init" --step="$step" --seed="$seed" \
+    --max-samples="$samples" --max-steps="$steps" --n-threads=1 "$@" \
     --out "$work/run.json" --out-itf "$work/run.itf.json" "$file"
+  saved=()
+  [[ $result_kind == completed ]] || { status=; return; }
   read_status "$work/run.json"
 }
 
@@ -341,17 +401,21 @@ check_tlc() {
 
   # The TLA+ is Quint's standard output, which begins with its `---- MODULE` line; anything else there is
   # Quint's notice of a failure or of a tool it tried to fetch.
-  local compile=("$quint" compile --target=tlaplus --main "$model" --invariant "$invariant"
+  local compile=("$quint" compile --target=tlaplus --main "$main" --init "$init" --step "$step" --invariant "$invariant"
     --apalache-version "$APALACHE_VERSION" --verbosity=0 "$file")
+  local cache
+  cache=$(python3 "$script_dir/model-results.py" compile-key "$file" "$main" "$init" "$step" "$invariant")
   say "transpile: $(shown "${compile[@]}")"
   local started=$SECONDS
-  if ! "${compile[@]}" >"$work/$model.tla"; then
-    cat -- "$work/$model.tla"
+  MODEL_APALACHE_WORK=$work/backend MODEL_CACHE_KEY=$cache MODEL_PHASE=transpile command_timeout=$transpile_timeout capture \
+    python3 "$script_dir/model-results.py" server "$heap" "${compile[@]}" >"$work/$main.tla"
+  if [[ $code != 0 ]]; then
+    cat -- "$work/$main.tla"
     say "quint compile failed after $((SECONDS - started)) s; expected $expected: fail"
     exit 1
   fi
-  if [[ $(head -c 4 -- "$work/$model.tla") != ---- ]]; then
-    cat -- "$work/$model.tla"
+  if [[ $(head -c 4 -- "$work/$main.tla") != ---- ]]; then
+    cat -- "$work/$main.tla"
     say "quint compile wrote no TLA+ module after $((SECONDS - started)) s; expected $expected: fail"
     exit 1
   fi
@@ -360,22 +424,43 @@ check_tlc() {
   # A TLA+ module name may begin with a digit and a Quint module name may not, so the wrapper's name is no
   # module's.
   local wrapper=1_run
-  printf -- '---- MODULE %s ----\nEXTENDS %s\n====\n' "$wrapper" "$model" >"$work/$wrapper.tla"
+  printf -- '---- MODULE %s ----\nEXTENDS %s\n====\n' "$wrapper" "$main" >"$work/$wrapper.tla"
   {
     printf 'INIT q_init\nNEXT q_step\n'
-    for entry in "$@"; do printf '%s %s\n' "$keyword" "$entry"; done
+    for entry in "$@"; do
+      if [[ $entry == not\(*\) ]]; then
+        printf 'INVARIANT q_inv\n'
+      else
+        printf '%s %s\n' "$keyword" "$entry"
+      fi
+    done
   } >"$work/$wrapper.cfg"
   mkdir -- "$work/meta"
 
-  local tlc=("$java" "-Xmx$heap" -Xss515m -cp "$jar" tlc2.TLC -deadlock -workers "$workers" -metadir "$work/meta"
-    -dumpTrace json "$trace" "$work/$wrapper.tla")
+  local tlc=("$java" "-Xmx$heap" -Xss515m -cp "$jar" tlc2.TLC -deadlock -workers "$workers" -dumpTrace json "$trace")
   say "run: $(shown "${tlc[@]}")"
   started=$SECONDS
   local status
-  set +e
-  "${tlc[@]}" 2>&1 | tee -- "$work/tlc.out"
-  status=${PIPESTATUS[0]}
-  set -e
+  code=0
+  MODEL_PHASE=tlc python3 "$script_dir/model-process.py" --timeout "$timeout" --result "$work/process.json" \
+    --save "$trace" --tlc-meta "$work/meta" --tlc-main "$work/$wrapper.tla" -- "${tlc[@]}" \
+    >"$work/tlc.out" 2>&1 || code=$?
+  cat -- "$work/tlc.out"
+  status=$code
+  result_kind=$(jq -r '.reason // "infrastructure"' "$work/process.json")
+  [[ $result_kind == completed ]] || { say "TLC decided nothing: $result_kind"; exit 1; }
+  if [[ $status == 0 ]] && { ! grep -Eq '^Model checking completed\. No error has been found\.' "$work/tlc.out" ||
+    ! grep -Eq '[1-9][0-9,]* distinct states found, 0 states left on queue' "$work/tlc.out"; }; then
+    result_kind=incomplete_output
+    exit 1
+  fi
+  if [[ $status == 12 && $keyword == PROPERTY && $# == 1 ]]; then pass=12; fi
+  if [[ ($status == 12 && $keyword == INVARIANT) || ($status == 13 && $keyword == PROPERTY) || ($status == 12 && $keyword == PROPERTY && $# == 1) ]]; then
+    : # The wrapper checks only the named invariant or temporal property.
+  elif [[ $status != 0 ]]; then
+    result_kind=infrastructure
+    exit 1
+  fi
   local seconds=$((SECONDS - started)) states broken result
 
   states=$(grep -oE '[0-9,]+ distinct states found' -- "$work/tlc.out" | tail -n 1 | cut -d ' ' -f 1) || states=
@@ -399,24 +484,45 @@ check_tlc() {
       say "TLC wrote no trace file at $trace (its error trace is in its output above)"
     fi
   fi
+  if [[ $status == 0 || $status == 12 || $status == 13 ]]; then
+    decide fail property
+    if [[ -n $allow ]]; then
+      observation=not_observed
+      [[ $status == 0 ]] || observation=observed
+      decide pass property
+      say "co-violation $observation: $allow"
+      return
+    fi
+  fi
   if [[ $status != "$pass" ]]; then
     say "expected $expected, and TLC's exit status $status is not $pass: fail"
     exit 1
   fi
   say "expected $expected, TLC's exit status $pass: pass"
+  decide pass property
 }
 
 case $kind in
   typecheck)
-    run "$quint" typecheck "$file"
-    [[ $code == 0 ]] || { say "quint typecheck: fail"; exit 1; }
+    selector=()
+    [[ -z $selected_main ]] || selector=(--main "$selected_main")
+    MODEL_PHASE=typecheck run "$quint" typecheck "${selector[@]}" "$file"
+    [[ $code == 0 && $result_kind == completed ]] || { say "quint typecheck: fail"; exit 1; }
+    decide pass typecheck
     say "quint typecheck: pass"
     ;;
 
   test)
     choose_seed
-    run "$quint" test --seed="$seed" --max-samples="$samples" "$file"
-    [[ $code == 0 ]] || { say "quint test: fail"; exit 1; }
+    MODEL_PHASE=test run "$quint" test --backend=rust --main="$main" --seed="$seed" --max-samples="$samples" "$file"
+    if [[ $result_kind == completed && $code == 0 ]]; then
+      decide pass property
+    elif [[ $result_kind == completed ]] && grep -q 'QNT508' "$work/process.stdout" "$work/process.stderr"; then
+      decide fail property
+    elif [[ $result_kind == completed ]]; then
+      result_kind=infrastructure
+    fi
+    [[ $verdict == pass ]] || { say "quint test: fail"; exit 1; }
     say "quint test: pass"
     ;;
 
@@ -432,13 +538,25 @@ case $kind in
     fi
     simulate --invariants "${properties[@]}"
     case $status in
-      ok) say "status ok, expected ok: pass" ;;
+      ok)
+        [[ $code == 0 ]] || { result_kind=infrastructure; exit 1; }
+        decide pass sample
+        [[ -z $allow ]] || { observation=not_observed; say "co-violation not observed: $allow"; }
+        say "status ok, expected ok: pass"
+        ;;
       violation)
+        [[ $code != 0 && -s $work/run.itf.json ]] || { result_kind=incomplete_output; exit 1; }
         keep_trace
+        decide fail property
+        if [[ -n $allow ]]; then
+          observation=observed
+          decide pass sample
+          say "co-violation observed: $allow"
+        fi
         broken=${properties[*]}
         [[ ${#properties[@]} == 1 ]] || broken="at least one of $broken"
         say "status violation: the trace's last state breaks $broken; expected ok: fail"
-        exit 1
+        [[ $verdict == pass ]] || exit 1
         ;;
       *)
         explain "$work/run.json"
@@ -457,7 +575,9 @@ case $kind in
     simulate --invariant="$property"
     case $status in
       violation)
+        [[ $code != 0 && -s $work/run.itf.json ]] || { result_kind=incomplete_output; exit 1; }
         keep_trace
+        decide pass property
         say "status violation, expected violation: pass"
         exit 0
         ;;
@@ -472,11 +592,27 @@ case $kind in
       "$property, and a search that finds no trace shows nothing about whether one exists"
     if [[ -z $fallback ]]; then
       say "expected violation, and with no --tlc-fallback nothing else decides: fail"
+      result_kind=no_counterexample
       exit 1
     fi
     say "so TLC decides (--tlc-fallback): the transpile writes $property as q_inv, the one INVARIANT TLC checks"
     need_tlc
     check_tlc violation "$temp/traces/$model-violate-$label-tlc.json" "$property" INVARIANT q_inv
+    ;;
+
+  verify)
+    need_tlc
+    code=0
+    MODEL_PHASE=verify MODEL_VERIFY_RESULT="$work/verify.json" python3 "$script_dir/model-results.py" verify \
+      "$file" "$main" "$init" "$step" "$property" "$steps" "$heap" "$timeout" "$expected" "$allow" || code=$?
+    if [[ -f $work/verify.json ]]; then
+      verdict=$(jq -r '.verdict' "$work/verify.json")
+      result_kind=$(jq -r '.result_kind' "$work/verify.json")
+      observation=$(jq -r '.observation // ""' "$work/verify.json")
+    else
+      result_kind=infrastructure
+    fi
+    exit "$code"
     ;;
 
   tlc)
@@ -485,7 +621,11 @@ case $kind in
     if [[ -n $temporal ]]; then
       check_tlc "$expected" "$trace" true PROPERTY "${properties[@]}"
     else
-      check_tlc "$expected" "$trace" true INVARIANT "${properties[@]}"
+      if [[ ${#properties[@]} == 1 && ${properties[0]} == not\(*\) ]]; then
+        check_tlc "$expected" "$trace" "${properties[0]}" INVARIANT "${properties[@]}"
+      else
+        check_tlc "$expected" "$trace" true INVARIANT "${properties[@]}"
+      fi
     fi
     ;;
 esac

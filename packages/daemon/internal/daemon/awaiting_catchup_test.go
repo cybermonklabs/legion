@@ -31,7 +31,8 @@ import (
 
 // awaitingDispatch is the Dispatch a boot catch-up reads: the issue, the design document's
 // approval, and the root's event log, which it serves past the sequence asked for, as Dispatch's
-// events route does, recording each sequence it was asked to read after.
+// events route does, recording each sequence it was asked to read after, and by an event's id
+// (IssueEvent), as the read-back reads it.
 type awaitingDispatch struct {
 	outboxDispatch
 	issue    dispatch.Issue
@@ -61,6 +62,30 @@ func (d *awaitingDispatch) EventsAfter(_ context.Context, _ string, after int64)
 		}
 	}
 	return events, nil
+}
+
+// IssueEvent reads the event of id on key out of the root's event log (storedEvent).
+func (d *awaitingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return storedEvent(d.events, key, id)
+}
+
+// storedEvent is the event of id on issue key among events, each as Dispatch's events route serves
+// it, as Dispatch reads one back (GET /api/v1/issues/{key}/events?ids={id}): the event and true,
+// and false where events hold no event of that id on that issue.
+func storedEvent(events []json.RawMessage, key string, id int64) (json.RawMessage, bool, error) {
+	for _, raw := range events {
+		var event struct {
+			ID       int64  `json:"id"`
+			IssueKey string `json:"issue_key"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return nil, false, err
+		}
+		if event.ID == id && event.IssueKey == key {
+			return raw, true, nil
+		}
+	}
+	return nil, false, nil
 }
 
 // askEvent is one event of CAPTURE-100's Dispatch event log, as Dispatch's events route serves
@@ -202,11 +227,23 @@ func readIssue(t *testing.T, pool *store.Pool, key string) *record.Issue {
 	return got
 }
 
+// pauseCatchUpAdmission isolates replay's recorded answer from its subsequent promotion.
+// A zero ceiling cannot hold a permitted continuation; a real project pause can.
+func pauseCatchUpAdmission(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+		_, err := tx.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
+			values ('CAPTURE', $1, 'operator', 'inspect catch-up answers before resuming work')`, catchUpClock())
+		return err
+	})
+}
+
 // catchUpAwaitingRoot seeds CAPTURE-100 waiting on waiting, its handout taken, with gate when one is given,
 // runs the boot catch-up against client, and returns the root as it stands after.
 func catchUpAwaitingRoot(t *testing.T, waiting record.Awaiting, gate *record.DesignGate, client *awaitingDispatch) *record.Issue {
 	t.Helper()
 	pool, w := catchUpRig(t, client, 0)
+	pauseCatchUpAdmission(t, pool)
 	root := captureRoot(phase.AwaitingPerson, &waiting)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := records.PutIssue(ctx, tx, root); err != nil {
@@ -307,8 +344,8 @@ func (d *catchUpRefuser) IssueRow(ctx context.Context, key string) (dispatch.Iss
 	return dispatch.Issue{Key: key, LastSeq: 9}, nil
 }
 
-// waitingRoots seeds an unanswered root of project CAPTURE waiting on its question ask-<key> for
-// each of keys.
+// waitingRoots seeds an unanswered root of project CAPTURE waiting on its question ask-<key>, in
+// a tree its admission opened, for each of keys.
 func waitingRoots(t *testing.T, pool *store.Pool, keys ...string) {
 	t.Helper()
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -316,6 +353,11 @@ func waitingRoots(t *testing.T, pool *store.Pool, keys ...string) {
 			if err := records.PutIssue(ctx, tx, record.Issue{Key: key, Tree: key, Project: "CAPTURE", Title: key, Phase: phase.AwaitingPerson,
 				Generation: 1, Status: "in_progress", Rank: string(rune('A' + i)), HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Awaiting: &record.Awaiting{Ask: "ask-" + key}}); err != nil {
+				return err
+			}
+			// A root waiting on a person belongs to a tree its admission opened; an answered
+			// permitted run resumes there rather than being taken out as a root of no live tree.
+			if err := openTreeTx(ctx, tx, "CAPTURE", key); err != nil {
 				return err
 			}
 		}
@@ -355,8 +397,9 @@ func TestCatchUpSkipsARootDispatchKeepsRefusing(t *testing.T) {
 			if client.reads != tc.reads {
 				t.Fatalf("reads of the refused root = %d, want %d", client.reads, tc.reads)
 			}
-			if got := readIssue(t, pool, "CAPTURE-2"); got == nil || !got.Answered() {
-				t.Fatalf("the root after the refused one = %#v, want its answer caught up", got)
+			// The answer is caught up and the permitted run resumes at once, whatever the ceiling.
+			if got := readIssue(t, pool, "CAPTURE-2"); got == nil || got.Phase != phase.Admitted || got.Awaiting != nil || !record.Continues(*got) {
+				t.Fatalf("the root after the refused one = %#v, want its caught-up answer to resume its permitted run", got)
 			}
 			if held := w.admission.CatchUpHeld(); len(held) != 0 {
 				t.Fatalf("roots still held = %v, want the skipped one released too", held)
@@ -512,6 +555,10 @@ func (*unreachableEvents) EventsAfter(context.Context, string, int64) ([]json.Ra
 	return nil, &dispatch.TransientError{Err: context.DeadlineExceeded}
 }
 
+func (*unreachableEvents) IssueEvent(context.Context, string, int64) (json.RawMessage, bool, error) {
+	return nil, false, &dispatch.TransientError{Err: context.DeadlineExceeded}
+}
+
 // Dispatch being unreachable is an error the boot's catch-up returns for its readiness retry to
 // wait out, and the root it could not read stays held meanwhile.
 func TestCatchUpAwaitingFailsWhileDispatchIsDown(t *testing.T) {
@@ -538,6 +585,10 @@ type refusingEvents struct {
 
 func (d *refusingEvents) EventsAfter(_ context.Context, key string, _ int64) ([]json.RawMessage, error) {
 	return nil, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, d.refusal)
+}
+
+func (d *refusingEvents) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return nil, false, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events?ids=%d: %w", key, id, d.refusal)
 }
 
 func (d *refusingEvents) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
@@ -631,6 +682,14 @@ func (d *slowFirstRoot) EventsAfter(ctx context.Context, key string, after int64
 	return d.awaitingDispatch.EventsAfter(ctx, key, after)
 }
 
+// IssueEvent reads back an event of CAPTURE-2's own log alone, the only log the fake serves.
+func (d *slowFirstRoot) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	if key != "CAPTURE-2" {
+		return nil, false, nil
+	}
+	return d.awaitingDispatch.IssueEvent(ctx, key, id)
+}
+
 // The boot's catch-up gives each root a deadline of its own. A root whose deadline passes makes the
 // attempt transient, so the boot's readiness retry runs it again, and the retry resumes at that root
 // without reading again the roots it finished. A root whose gate request read fails for good still
@@ -639,6 +698,7 @@ func TestCatchUpAwaitingBoundsEachRootAndResumesAfterTheRootsItFinished(t *testi
 	t.Parallel()
 	client := &slowFirstRoot{awaitingDispatch: awaitingDispatch{events: []json.RawMessage{answeredIn("CAPTURE-2", 9)}}}
 	pool, w := catchUpRig(t, client, 0)
+	pauseCatchUpAdmission(t, pool)
 	// The bound is the stalled root's only wait; the others apply their facts well inside it, each
 	// of which runs admission's whole pass, also under a loaded suite.
 	w.catchUpRootTimeout = 3 * time.Second
@@ -688,18 +748,21 @@ func TestCatchUpAwaitingRecoversSuccessiveReviewsAtOneVersion(t *testing.T) {
 				if err := records.PutIssue(ctx, tx, root); err != nil {
 					return err
 				}
+				if err := openTreeTx(ctx, tx, "CAPTURE", root.Key); err != nil {
+					return err
+				}
 				if err := records.SetCaughtUp(ctx, tx, root.Key, seq); err != nil {
 					return err
 				}
 				return records.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-root", LatestVersion: 4})
 			})
-			// waitAgain stands for the root's resume and its architect's hand-back, an event after
-			// the review that answered the previous wait: a fresh, unanswered wait on the same
-			// version that begins there.
+			// waitAgain stands for the root's architect handing the request back after its resume:
+			// a fresh, unanswered wait on the same version that begins after the review that
+			// answered the previous wait.
 			waitAgain := func() {
 				t.Helper()
 				again := *readIssue(t, pool, root.Key)
-				again.Awaiting = &record.Awaiting{GateVersion: 4, Artifact: "artifact-root", Since: record.EventMark{Seq: next()}}
+				again.Phase, again.Awaiting = phase.AwaitingPerson, &record.Awaiting{GateVersion: 4, Artifact: "artifact-root", Since: record.EventMark{Seq: next()}}
 				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 					return records.PutIssue(ctx, tx, again)
 				})
@@ -717,14 +780,19 @@ func TestCatchUpAwaitingRecoversSuccessiveReviewsAtOneVersion(t *testing.T) {
 			for i, reason := range tc.reasons {
 				client.events = append(client.events, specChanges(next(), 4, reason))
 				catchUp()
-				if got := readIssue(t, pool, root.Key); !got.Answered() {
-					t.Fatalf("wait %d, answered only by %q, = %#v after the catch-up, want it answered", i+1, reason, got)
+				got := readIssue(t, pool, root.Key)
+				if got.Phase != phase.Admitted || got.Awaiting != nil || !record.Continues(*got) {
+					t.Fatalf("wait %d, answered only by %q, = %#v after the catch-up, want its permitted run resumed", i+1, reason, got)
+				}
+				tasks := captureArchitectTasks(t, pool)
+				if len(tasks) == 0 || !strings.Contains(tasks[len(tasks)-1], reason) || !strings.Contains(tasks[len(tasks)-1], "version 4") {
+					t.Fatalf("wait %d's resume tasks = %q, want the latest to name review %q of version 4", i+1, tasks, reason)
 				}
 				waitAgain()
 			}
 			catchUp()
-			if got := readIssue(t, pool, root.Key); got.Answered() {
-				t.Fatalf("a wait no new review answered = %#v after the catch-up, want it still unanswered", got)
+			if got := readIssue(t, pool, root.Key); !got.AwaitingPerson() || got.Answered() {
+				t.Fatalf("a wait no new review answered = %#v after the catch-up, want it still waiting unanswered", got)
 			}
 			if last := client.afters[len(client.afters)-1]; last != seq-1 {
 				t.Fatalf("the last boot read after %d, want after the cursor the boot before it left (%d)", last, seq-1)
@@ -1082,13 +1150,10 @@ func TestAnOutageWindowIsDecidedOnceAfterItsCatchUp(t *testing.T) {
 	})
 }
 
-// A root already waiting on its gate's approval at the deploy keeps its row at the first boot:
-// its gate was registered by a daemon of the earlier release, so the asks' mirror holds no request
-// of its document; the boot mirrors the request Dispatch shows open and, with that request on the
-// person's turn, declares the hand-back as a registration would. A request Dispatch shows on the
-// agent's turn hands nothing back. Either way the root keeps its row, and the root waiting in
-// line behind it takes none.
-func TestARootWaitingOnItsGateAtDeployKeepsItsRow(t *testing.T) {
+// The boot mirrors an earlier release's outstanding gate request. A request on the person's
+// turn creates an actual wait and frees the root's capacity for the next new run. A request on
+// the agent's turn leaves the architect working on its existing row.
+func TestARootWaitingOnItsGateAtDeployReleasesItsRowOnlyOnThePersonsTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -1126,8 +1191,8 @@ func TestARootWaitingOnItsGateAtDeployKeepsItsRow(t *testing.T) {
 			if ops := captureArchitectOps(t, pool); len(ops) != 0 {
 				t.Fatalf("architect operations = %v, want none while the root waits", ops)
 			}
-			if !slotHeld(t, pool, "CAPTURE-100") || slotHeld(t, pool, "CAPTURE-200") {
-				t.Fatalf("row held by CAPTURE-100 %t, by CAPTURE-200 %t, want the waiting root to keep the one row",
+			if slotHeld(t, pool, "CAPTURE-100") || !slotHeld(t, pool, "CAPTURE-200") {
+				t.Fatalf("row held by CAPTURE-100 %t, by CAPTURE-200 %t, want the person wait to release capacity for the next root",
 					slotHeld(t, pool, "CAPTURE-100"), slotHeld(t, pool, "CAPTURE-200"))
 			}
 		})
@@ -1207,6 +1272,7 @@ func TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent(t *testing.T)
 	t.Parallel()
 	client := &awaitingDispatch{approval: dispatch.Approval{State: "awaiting", LatestVersion: 5, AskID: "ask-approval", WaitingOn: "human"}}
 	pool, w := catchUpRig(t, client, 0)
+	pauseCatchUpAdmission(t, pool)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := records.PutIssue(ctx, tx, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 4, Artifact: "artifact-root", Since: record.EventMark{Seq: 10}})); err != nil {
 			return err

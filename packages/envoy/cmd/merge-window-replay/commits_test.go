@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestCommitsModeGzipped(t *testing.T) {
@@ -46,7 +47,8 @@ func TestCommitsModeGzipped(t *testing.T) {
 	questionsPath := writeQuestionsGzip(t, needed)
 	outPath := filepath.Join(t.TempDir(), "nested", "mwr-commits")
 
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr byteLog
 	log := slog.New(logging.NewCloudHandler(&stderr))
 	err := run(t.Context(), []string{
 		"commits",
@@ -113,7 +115,8 @@ func TestCommitsModePlain(t *testing.T) {
 	})
 	outPath := filepath.Join(t.TempDir(), "mwr-commits")
 
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr logtest.Buffer
 	log := slog.New(logging.NewCloudHandler(&stderr))
 	if err := run(t.Context(), []string{
 		"commits",
@@ -137,13 +140,118 @@ func TestCommitsModePlain(t *testing.T) {
 	assertNoSensitiveLeaks(t, "commits stderr", stderr.String())
 }
 
+// commits names the commits of the merge lister's family (Listing) beside the entry-base family's,
+// each once: a base and a head only the listing names, and a commit both families name.
+func TestCommitsNamesBothFamilies(t *testing.T) {
+	t.Parallel()
+
+	shaBase := strings.Repeat("b", 40)
+	shaHead := strings.Repeat("2", 40)
+	shaProt := strings.Repeat("3", 40)
+	shaParent := strings.Repeat("4", 40)
+	shaSquash := strings.Repeat("5", 40)
+	shaListed := strings.Repeat("6", 40)
+	listed := conflicts.Question{Head: shaListed, Protected: shaListed}
+	questionsPath := writeQuestionsPlain(t, neededSet{
+		Repo:  "o/r",
+		Bases: []neededBase{{Base: shaBase, Questions: []conflicts.Question{{Head: shaHead, Protected: shaProt}}}},
+		Listing: []neededBase{
+			{Base: shaParent, Questions: []conflicts.Question{listed, {Head: shaHead, Protected: shaHead}}},
+			{Base: shaSquash, Questions: []conflicts.Question{listed}},
+		},
+	})
+	outPath := filepath.Join(t.TempDir(), "mwr-commits")
+
+	var stdout, stderr bytes.Buffer
+	log := slog.New(logging.NewCloudHandler(&stderr))
+	if err := run(t.Context(), []string{"commits", "--questions", questionsPath, "--out", outPath}, log, &stdout); err != nil {
+		t.Fatalf("commits with a listing failed: %v", err)
+	}
+	gotBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read commits output: %v", err)
+	}
+	want := strings.Join([]string{shaHead, shaProt, shaParent, shaSquash, shaListed, shaBase}, "\n") + "\n"
+	if string(gotBytes) != want {
+		t.Fatalf("commits output = %q, want %q", string(gotBytes), want)
+	}
+	var logEntry map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(stderr.Bytes()), &logEntry); err != nil {
+		t.Fatalf("unmarshal commits log entry %q: %v", stderr.String(), err)
+	}
+	for key, want := range map[string]float64{"questions": 1, "listing_bases": 2, "listing_questions": 3, "commits": 6} {
+		if got := logEntry[key]; got != want {
+			t.Errorf("log %s = %v, want %v", key, got, want)
+		}
+	}
+	assertNoSensitiveLeaks(t, "commits stderr", stderr.String())
+
+	badPath := writeQuestionsPlain(t, neededSet{
+		Repo:    "o/r",
+		Bases:   []neededBase{{Base: shaBase, Questions: []conflicts.Question{{Head: shaHead, Protected: shaProt}}}},
+		Listing: []neededBase{{Base: "abc", Questions: []conflicts.Question{listed}}},
+	})
+	err = run(t.Context(), []string{"commits", "--questions", badPath, "--out", filepath.Join(t.TempDir(), "out")}, log, &stdout)
+	if err == nil || !strings.Contains(err.Error(), "listing[0].base is not a 40-char lowercase hex commit SHA") {
+		t.Fatalf("a listing with a short base was not refused: %v", err)
+	}
+}
+
+// A questions file that holds only the merge lister's family (Listing) is one commits takes, and
+// one sample and bound, which read the last of its Bases, refuse before they open any clone. A file
+// of neither family is refused by all three.
+func TestAListingOnlyFileIsTakenByCommitsAndRefusedBySampleAndBound(t *testing.T) {
+	t.Parallel()
+
+	shaParent, shaSquash, shaHead := strings.Repeat("4", 40), strings.Repeat("5", 40), strings.Repeat("6", 40)
+	listed := conflicts.Question{Head: shaHead, Protected: shaHead}
+	listingOnly := writeQuestionsPlain(t, neededSet{
+		Repo:    "o/r",
+		Listing: []neededBase{{Base: shaParent, Questions: []conflicts.Question{listed}}, {Base: shaSquash, Questions: []conflicts.Question{listed}}},
+	})
+	outPath := filepath.Join(t.TempDir(), "mwr-commits")
+	var stdout, stderr bytes.Buffer
+	log := slog.New(logging.NewCloudHandler(&stderr))
+	if err := run(t.Context(), []string{"commits", "--questions", listingOnly, "--out", outPath}, log, &stdout); err != nil {
+		t.Fatalf("commits refused a file that holds only listing questions: %v", err)
+	}
+	gotBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read commits output: %v", err)
+	}
+	if want := shaParent + "\n" + shaSquash + "\n" + shaHead + "\n"; string(gotBytes) != want {
+		t.Fatalf("commits output = %q, want %q", string(gotBytes), want)
+	}
+
+	empty := writeQuestionsPlain(t, neededSet{Repo: "o/r"})
+	dir := t.TempDir()
+	for _, row := range []struct {
+		questions, says string
+	}{
+		{listingOnly, "holds no Bases"},
+		{empty, "contains no bases"},
+	} {
+		for _, mode := range []string{"sample", "bound"} {
+			args := []string{mode, "--git", dir, "--questions", row.questions, "--out", filepath.Join(dir, mode+".json")}
+			if err := run(t.Context(), args, log, &stdout); err == nil || !strings.Contains(err.Error(), row.says) {
+				t.Errorf("%s over %s: %v; want a refusal saying %q", mode, row.questions, err, row.says)
+			}
+		}
+	}
+	err = run(t.Context(), []string{"commits", "--questions", empty, "--out", filepath.Join(dir, "commits")}, log, &stdout)
+	if err == nil || !strings.Contains(err.Error(), "contains no bases") {
+		t.Errorf("commits over a file of no question: %v; want a refusal", err)
+	}
+}
+
 func TestCommitsHelp(t *testing.T) {
 	t.Parallel()
 
 	for _, flagArg := range []string{"-h", "--help"} {
 		t.Run(flagArg, func(t *testing.T) {
 			t.Parallel()
-			var stdout, stderr bytes.Buffer
+			var stdout bytes.Buffer
+			var stderr logtest.Buffer
 			log := slog.New(logging.NewCloudHandler(&stderr))
 			if err := run(t.Context(), []string{"commits", flagArg}, log, &stdout); err != nil {
 				t.Fatalf("commits %s returned error: %v", flagArg, err)
@@ -180,7 +288,8 @@ func TestCommitsErrors(t *testing.T) {
 
 	t.Run("missing out", func(t *testing.T) {
 		t.Parallel()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr logtest.Buffer
 		log := slog.New(logging.NewCloudHandler(&stderr))
 		err := run(t.Context(), []string{"commits", "--questions", questionsPath}, log, &stdout)
 		if err == nil {
@@ -241,7 +350,8 @@ func TestCommitsErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			outPath := filepath.Join(t.TempDir(), "should-not-exist")
-			var stdout, stderr bytes.Buffer
+			var stdout bytes.Buffer
+			var stderr logtest.Buffer
 			log := slog.New(logging.NewCloudHandler(&stderr))
 			err := run(t.Context(), tc.args(outPath), log, &stdout)
 			if err == nil {

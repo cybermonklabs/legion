@@ -350,12 +350,14 @@ func addOpenChildren(children []string, open []record.OpenChild) []string {
 // record does not show, and its write lands only while Dispatch still shows the record's status
 // (record.StatusWrite.ObservedStatus), here retro (record.AcceptedStatus). The authority is what the
 // store shows now under the fact lock (record.BasisAcceptance), never that status alone, and the
-// end names it as the pending-basis seed's read would (ancestorLeft): a seed the same event queued
-// (readBasisOnCue) can run after this write lands and read issue in_progress, the same status
-// it read before the acceptance, so without this the wait would outlive the
-// acceptance (dispatch://INFRA-3320 R1). The move still enters awaiting_children and writes
-// in_progress (R11); a write from any other status ends nothing here, and its waits are left to
-// the seed's read.
+// end names it as the pending-basis seed's read would (ancestorLeft). An event no session made, of
+// issue, while the copy of Dispatch shows it in retro ends these waits in its own transaction,
+// before any move that event makes reaches here (readBasisOnCue's endPendingOnLeave); this ends
+// every wait still standing at this write, whichever door the move came by (the boot's release of
+// a held parent among them), since a seed left to end it can run after this write lands and read
+// issue in_progress, the same status it read before the acceptance, and the wait would then
+// outlive the acceptance. The move still enters awaiting_children and writes in_progress (R11); a
+// write from any other status ends nothing here, and its waits are left to the seed's read.
 func (e *Engine) endsAcceptedBases(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	if status == issue.Status || !record.AcceptedStatus(issue.Status) {
 		return nil
@@ -469,7 +471,11 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	// The wait is written on the copy as the move found it, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: to, Task: task(moved.issue, at, handoff, pr, reason),
+	work, err := task(moved.issue, at, handoff, pr, reason)
+	if err != nil {
+		return err
+	}
+	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: to, Task: work,
 		Cause: heldCause(trigger, issue.Phase, replaced, reason), Open: open,
 		Summary: replaced.Summary, Verdict: replaced.Verdict, Readmission: readmissionIn(ctx, issue.Key)})
 }
@@ -639,7 +645,10 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		hold.Task, hold.Cause = task(issue, at, report, pr, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
+		if hold.Task, err = task(issue, at, report, pr, ""); err != nil {
+			return false, err
+		}
+		hold.Cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
 	} else {
 		hold.Task = entryWork(issue, entry, at)
 		if hold.Readmission, err = e.queuedReadmission(ctx, tx, issue, s, role); err != nil {
@@ -1112,7 +1121,7 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 	if merged != "" {
 		reason += ". " + merged
 	}
-	return task(back, at, implementer, pr, reason), nil
+	return task(back, at, implementer, pr, reason)
 }
 
 // mergedChildren names each of children, the children a wait of parent was on
@@ -1146,7 +1155,7 @@ func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, c
 	var named []string
 	for _, key := range children {
 		if pr, ok := prs[key]; ok && record.IssueMerged(&pr) {
-			named = append(named, fmt.Sprintf("%s (pull request #%d)", key, pr.Number))
+			named = append(named, fmt.Sprintf("%s (pull request %s)", key, prName(pr.Repo, pr.Number)))
 		}
 	}
 	if len(named) == 0 {

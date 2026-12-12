@@ -1119,7 +1119,7 @@ def native_step_tests(checkout, step, *, list_live=True):
                     if at is None or len(lister) < at + 3:
                         raise Failed(f"native go_legs.py command names no module and job: {line}")
                     skips = tuple(pattern for flag in ("--skip", "-skip")
-                                  if (pattern := bazel_patterns.flag_value(command, flag)))
+                                  if (pattern := bazel_patterns.flag_value(command, flag)) is not None)
                     held.add(("go-lister", (lister[at + 1], lister[at + 2], skips)))
                     continue
                 packages = shlex.split(native_command(checkout, lister, base))
@@ -1225,28 +1225,28 @@ def head_jobs(checkout, units, listing):
                 listing.add(kind, test, job, detail)
 
 
-def job_steps(checkout, document, job, source, seen, native_only=False):
-    """Steps through local calls, excluding modelled execution units from a native inventory."""
+def job_steps(checkout, document, job, source, seen, native_only=False, inputs=None):
+    """Steps through local calls with known typed inputs and defaults; unknown gates remain
+    possible. Modelled execution units stay out of a native inventory."""
     definition = document.get("jobs", {}).get(job) or {}
     uses = definition.get("uses")
     if isinstance(uses, str) and uses.startswith("./"):
         import yaml
-        from ci_router_outputs import Evaluator, Refused, runs
+        from ci_router_outputs import Evaluator, Refused, runs, workflow_inputs
 
         called = uses[2:]
         if called in seen:
             return
         seen = seen | {called}
         inner = yaml.safe_load((checkout.root / called).read_text())
-        given = {key: str(value) for key, value in (definition.get("with") or {}).items()
-                 if "${{" not in str(value)}
+        given = workflow_inputs(inner, definition.get("with") or {}, {"inputs": inputs or {}})
         for name, entry in inner.get("jobs", {}).items():
             try:
                 if not runs(entry, Evaluator({"inputs": given}), f"{called} job {name}"):
                     continue
             except Refused:
                 pass
-            yield from job_steps(checkout, inner, name, called, seen, native_only)
+            yield from job_steps(checkout, inner, name, called, seen, native_only, given)
         return
     env = {**(document.get("env") or {}), **(definition.get("env") or {})}
     if native_only and any(re.fullmatch(r"BAZEL_UNIT(?:_\d+)?", key) for key in env):

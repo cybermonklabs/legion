@@ -7,9 +7,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The four rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
@@ -69,7 +71,7 @@ func CheckAttributesOf(node *pmdoc.Node) CheckAttributes {
 // `ci_check`, `ci_repo`, run, negative control and marks trimmed, and a blank `when` given the
 // default. It is the one place the rules' reading is made, so they hold for any check block,
 // whoever built it.
-func CheckAttributesOfBlock(check model.CheckBlock) CheckAttributes {
+func CheckAttributesOfBlock(check displaymodel.CheckBlock) CheckAttributes {
 	when := check.When
 	if when == "" {
 		when = CheckWhenBeforeMerge
@@ -141,7 +143,7 @@ func ciRepoRule(check CheckAttributes) string {
 // and the refusal of a result against a check CI proves come here; a document write's refusal
 // makes the three rules apart, before any check that reads the database (refuseCICheckText), and
 // reads the fourth afterwards (refuseCICheckBlocks).
-func CICheckRuleIn(ctx context.Context, q Queryer, artifactID, blockID string, check CheckAttributes) (string, error) {
+func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes) (string, error) {
 	if rule := CICheckRule(check); rule != "" {
 		return rule, nil
 	}
@@ -155,7 +157,7 @@ func CICheckRuleIn(ctx context.Context, q Queryer, artifactID, blockID string, c
 // ciCheckRecorded reports whether a result is recorded against the check block blockID of the
 // document artifactID, read through q: the fourth rule of a check CI proves, the one the database
 // holds.
-func ciCheckRecorded(ctx context.Context, q Queryer, artifactID, blockID string) (bool, error) {
+func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
 	var recorded bool
 	if err := q.QueryRow(ctx, `
 		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2)
@@ -210,8 +212,8 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // rules through CheckAttributesOf, settlement and the results routes, which serve the block, and
 // the carry of an approval, which reads its id and whether it holds a mark (checkBlockMarked). The
 // rules read it through CheckAttributesOfBlock.
-func CheckBlockOf(node *pmdoc.Node) model.CheckBlock {
-	var check model.CheckBlock
+func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
+	var check displaymodel.CheckBlock
 	check.BlockID = node.ID()
 	view := pmdoc.CheckOf(node)
 	check.CICheck, _ = view.CICheck()

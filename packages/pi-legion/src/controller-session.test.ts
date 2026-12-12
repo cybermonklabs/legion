@@ -497,10 +497,6 @@ function registeredWith(watched: readonly WatchedWorkflow[]): () => Response {
 const WITHHELD = "the project's repositories could not be read (reason: repositories_unknown)";
 const withheld = (): Error => new ListenerAskedToClaimAgain(WITHHELD);
 
-/** The real time a fake-clock row's `turnsUntil` waits before it names a hang: inside a plain
- * `bun test` row's 5000 ms guard, so the wait fails by what it waited for, not at the guard. */
-const ROW_TURNS = { boundMs: 3_000 } as const;
-
 /** What the watched rows read of a controller `daemonLaunchedController` started. */
 interface WatchedRun {
   readonly subscriptions: readonly string[];
@@ -784,7 +780,7 @@ test("watched workflows: a watched topic Envoy answers 503 is asked again after 
   });
   try {
     await run.controller.handleSessionStart(run.context);
-    await turnsUntil(() => run.lines.length > 0, "the 503's log line", ROW_TURNS);
+    await turnsUntil("the 503's log line", () => run.lines.length > 0);
     for (let spare = 0; spare < 20; spare++) await settled();
 
     expect(run.lines).toEqual([
@@ -808,11 +804,7 @@ test("watched workflows: a watched topic Envoy answers 503 is asked again after 
     for (let spare = 0; spare < 20; spare++) await settled();
     expect(asked(run, NIGHTLY_SCHEDULE)).toBe(1);
     jest.advanceTimersByTime(1);
-    await turnsUntil(
-      () => asked(run, NIGHTLY_SCHEDULE) === 2,
-      "the topic asked again at 1 s",
-      ROW_TURNS
-    );
+    await turnsUntil("the topic asked again at 1 s", () => asked(run, NIGHTLY_SCHEDULE) === 2);
 
     expect(asked(run, NIGHTLY_DISPATCH)).toBe(0);
     expectTheClaimAsBefore(run);
@@ -833,11 +825,7 @@ test("watched workflows: each wait of a watched topic Envoy keeps answering 503 
     await run.controller.handleSessionStart(run.context);
     const waits = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000];
     for (const [index, wait] of waits.entries()) {
-      await turnsUntil(
-        () => run.lines.length > index,
-        `the log line of wait ${index + 1}`,
-        ROW_TURNS
-      );
+      await turnsUntil(`the log line of wait ${index + 1}`, () => run.lines.length > index);
       expect(run.lines[index]?.message).toContain(
         `was answered 503 at attempt ${index + 1}; subscribing it again in ${wait} ms`
       );
@@ -846,9 +834,8 @@ test("watched workflows: each wait of a watched topic Envoy keeps answering 503 
       expect(asked(run, NIGHTLY_SCHEDULE)).toBe(index + 1);
       jest.advanceTimersByTime(1);
       await turnsUntil(
-        () => asked(run, NIGHTLY_SCHEDULE) === index + 2,
         `the topic asked again at the end of wait ${index + 1}`,
-        ROW_TURNS
+        () => asked(run, NIGHTLY_SCHEDULE) === index + 2
       );
     }
 
@@ -871,18 +858,10 @@ test("watched workflows: a watched topic Envoy takes after its 503s is told once
   try {
     await run.controller.handleSessionStart(run.context);
     for (const [index, wait] of [1_000, 2_000].entries()) {
-      await turnsUntil(
-        () => run.lines.length > index,
-        `the log line of wait ${index + 1}`,
-        ROW_TURNS
-      );
+      await turnsUntil(`the log line of wait ${index + 1}`, () => run.lines.length > index);
       jest.advanceTimersByTime(wait);
     }
-    await turnsUntil(
-      () => asked(run, NIGHTLY_DISPATCH) === 1,
-      "the next watched topic asked for",
-      ROW_TURNS
-    );
+    await turnsUntil("the next watched topic asked for", () => asked(run, NIGHTLY_DISPATCH) === 1);
     for (let spare = 0; spare < 20; spare++) await settled();
 
     expect(asked(run, NIGHTLY_SCHEDULE)).toBe(3);
@@ -918,13 +897,12 @@ test("watched workflows: a topic told it waits after a 503 is told once that it 
   });
   try {
     await run.controller.handleSessionStart(run.context);
-    await turnsUntil(() => run.lines.length > 0, "the 503's log line", ROW_TURNS);
+    await turnsUntil("the 503's log line", () => run.lines.length > 0);
     withholding = false;
     await run.controller.claim(run.context);
     await turnsUntil(
-      () => asked(run, NIGHTLY_DISPATCH) === 1,
       "the typed claim's next watched topic asked for",
-      ROW_TURNS
+      () => asked(run, NIGHTLY_DISPATCH) === 1
     );
     jest.advanceTimersByTime(120_000);
     for (let spare = 0; spare < 50; spare++) await settled();
@@ -961,13 +939,12 @@ test("watched workflows: a later claim tells no landed notice of a topic that ne
   });
   try {
     await run.controller.handleSessionStart(run.context);
-    await turnsUntil(() => run.lines.length > 0, "the 503's log line", ROW_TURNS);
+    await turnsUntil("the 503's log line", () => run.lines.length > 0);
     withholding = false;
     await run.controller.claim(run.context);
     await turnsUntil(
-      () => asked(run, NIGHTLY_DISPATCH) === 2,
       "the typed claim's subscription of the topic that waited",
-      ROW_TURNS
+      () => asked(run, NIGHTLY_DISPATCH) === 2
     );
     for (let spare = 0; spare < 20; spare++) await settled();
 
@@ -1006,15 +983,14 @@ test("watched workflows: a topic told it waits is told it waits again in the ses
   } as unknown as SessionContext;
   try {
     await run.controller.handleSessionStart(run.context);
-    await turnsUntil(() => run.lines.length > 0, "the first session's 503 log line", ROW_TURNS);
+    await turnsUntil("the first session's 503 log line", () => run.lines.length > 0);
     await run.controller.reclaimAfterSessionChange(moved);
-    await turnsUntil(() => run.lines.length > 1, "the new session's 503 log line", ROW_TURNS);
+    await turnsUntil("the new session's 503 log line", () => run.lines.length > 1);
     withholding = false;
     jest.advanceTimersByTime(1_000);
     await turnsUntil(
-      () => asked(run, NIGHTLY_DISPATCH) === 1,
       "the new session's next watched topic asked for",
-      ROW_TURNS
+      () => asked(run, NIGHTLY_DISPATCH) === 1
     );
     for (let spare = 0; spare < 20; spare++) await settled();
 
@@ -1101,16 +1077,11 @@ for (const { answer, oldAnswer } of [
     try {
       await run.controller.handleSessionStart(run.context);
       await turnsUntil(
-        () => asked(run, NIGHTLY_SCHEDULE) === 1,
         "the old session's first watched topic asked for",
-        ROW_TURNS
+        () => asked(run, NIGHTLY_SCHEDULE) === 1
       );
       const reclaiming = run.controller.reclaimAfterSessionChange(moved);
-      await turnsUntil(
-        () => registrations === 2,
-        "the re-claim's registration asked for",
-        ROW_TURNS
-      );
+      await turnsUntil("the re-claim's registration asked for", () => registrations === 2);
       oldAttempt.reject(oldAnswer());
       for (let spare = 0; spare < 20; spare++) await settled();
 
@@ -1120,12 +1091,11 @@ for (const { answer, oldAnswer } of [
 
       registration.resolve();
       await reclaiming;
-      await turnsUntil(() => run.lines.length > 0, "the re-claim's 503 log line", ROW_TURNS);
+      await turnsUntil("the re-claim's 503 log line", () => run.lines.length > 0);
       jest.advanceTimersByTime(1_000);
       await turnsUntil(
-        () => asked(run, NIGHTLY_DISPATCH) === 1,
         "the re-claim's next watched topic asked for",
-        ROW_TURNS
+        () => asked(run, NIGHTLY_DISPATCH) === 1
       );
       for (let spare = 0; spare < 20; spare++) await settled();
 
@@ -1182,7 +1152,7 @@ test("watched workflows: an old-session retry after a 503, due once the host mov
   });
   try {
     await run.controller.handleSessionStart(paneOn(run, () => session));
-    await turnsUntil(() => run.lines.length > 0, "the old session's 503 log line", ROW_TURNS);
+    await turnsUntil("the old session's 503 log line", () => run.lines.length > 0);
     for (let spare = 0; spare < 20; spare++) await settled();
     expect(toldWatched(run)).toEqual([expect.stringContaining(WITHHELD)]);
     session = "ses_controller_after_new";
@@ -1223,13 +1193,9 @@ test("watched workflows: an old-session subscription that lands after the host m
   const after = "ses_controller_after_new";
   try {
     await run.controller.handleSessionStart(pane);
-    await turnsUntil(() => run.lines.length > 0, "the old session's 503 log line", ROW_TURNS);
+    await turnsUntil("the old session's 503 log line", () => run.lines.length > 0);
     jest.advanceTimersByTime(1_000);
-    await turnsUntil(
-      () => asked(run, NIGHTLY_SCHEDULE) === 2,
-      "the old session's retry asked for",
-      ROW_TURNS
-    );
+    await turnsUntil("the old session's retry asked for", () => asked(run, NIGHTLY_SCHEDULE) === 2);
     expect(toldWatched(run)).toEqual([expect.stringContaining(WITHHELD)]);
     session = after;
     oldAttempt.resolve();
@@ -1240,9 +1206,8 @@ test("watched workflows: an old-session subscription that lands after the host m
 
     await run.controller.reclaimAfterSessionChange(pane);
     await turnsUntil(
-      () => asked(run, NIGHTLY_DISPATCH) === 1,
       "the re-claim's next watched topic asked for",
-      ROW_TURNS
+      () => asked(run, NIGHTLY_DISPATCH) === 1
     );
     for (let spare = 0; spare < 20; spare++) await settled();
 
@@ -1324,9 +1289,8 @@ for (const { answer, oldAnswer } of [
     try {
       await run.controller.handleSessionStart(pane);
       await turnsUntil(
-        () => asked(run, NIGHTLY_SCHEDULE) === 1,
         "the old session's first watched topic asked for",
-        ROW_TURNS
+        () => asked(run, NIGHTLY_SCHEDULE) === 1
       );
       session = after;
       if (oldAnswer === undefined) oldAttempt.resolve();
@@ -1341,9 +1305,8 @@ for (const { answer, oldAnswer } of [
 
       await run.controller.reclaimAfterSessionChange(pane);
       await turnsUntil(
-        () => asked(run, NIGHTLY_DISPATCH) === 1,
         "the re-claim's last watched topic asked for",
-        ROW_TURNS
+        () => asked(run, NIGHTLY_DISPATCH) === 1
       );
       for (let spare = 0; spare < 20; spare++) await settled();
 
@@ -1381,20 +1344,18 @@ test("watched workflows: after a refusal that follows a 503, the next claim's 50
   });
   try {
     await run.controller.handleSessionStart(run.context);
-    await turnsUntil(() => run.lines.length > 0, "the first claim's 503 log line", ROW_TURNS);
+    await turnsUntil("the first claim's 503 log line", () => run.lines.length > 0);
     jest.advanceTimersByTime(1_000);
     await turnsUntil(
-      () => asked(run, NIGHTLY_DISPATCH) === 1,
       "the refused topic given up and the next one asked for",
-      ROW_TURNS
+      () => asked(run, NIGHTLY_DISPATCH) === 1
     );
     await run.controller.claim(run.context);
-    await turnsUntil(() => run.lines.length > 2, "the typed claim's 503 log line", ROW_TURNS);
+    await turnsUntil("the typed claim's 503 log line", () => run.lines.length > 2);
     jest.advanceTimersByTime(1_000);
     await turnsUntil(
-      () => asked(run, NIGHTLY_DISPATCH) === 2,
       "the typed claim's next watched topic asked for",
-      ROW_TURNS
+      () => asked(run, NIGHTLY_DISPATCH) === 2
     );
     for (let spare = 0; spare < 20; spare++) await settled();
 
@@ -1431,18 +1392,16 @@ test("watched workflows: after a refusal that follows a 503, a later claim whose
   });
   try {
     await run.controller.handleSessionStart(run.context);
-    await turnsUntil(() => run.lines.length > 0, "the first claim's 503 log line", ROW_TURNS);
+    await turnsUntil("the first claim's 503 log line", () => run.lines.length > 0);
     jest.advanceTimersByTime(1_000);
     await turnsUntil(
-      () => asked(run, NIGHTLY_DISPATCH) === 1,
       "the refused topic given up and the next one asked for",
-      ROW_TURNS
+      () => asked(run, NIGHTLY_DISPATCH) === 1
     );
     await run.controller.claim(run.context);
     await turnsUntil(
-      () => asked(run, NIGHTLY_DISPATCH) === 2,
       "the typed claim's next watched topic asked for",
-      ROW_TURNS
+      () => asked(run, NIGHTLY_DISPATCH) === 2
     );
     for (let spare = 0; spare < 20; spare++) await settled();
 
@@ -1478,17 +1437,9 @@ test("watched workflows: a notice the session refuses after a 503 is logged, and
   });
   try {
     await run.controller.handleSessionStart(run.context);
-    await turnsUntil(
-      () => run.lines.length > 1,
-      "the 503's log line and the refused notice's",
-      ROW_TURNS
-    );
+    await turnsUntil("the 503's log line and the refused notice's", () => run.lines.length > 1);
     jest.advanceTimersByTime(1_000);
-    await turnsUntil(
-      () => asked(run, NIGHTLY_DISPATCH) === 1,
-      "the next watched topic asked for",
-      ROW_TURNS
-    );
+    await turnsUntil("the next watched topic asked for", () => asked(run, NIGHTLY_DISPATCH) === 1);
     for (let spare = 0; spare < 20; spare++) await settled();
 
     expect(asked(run, NIGHTLY_SCHEDULE)).toBe(2);
@@ -1523,7 +1474,7 @@ test("watched workflows: the session's stop while a watched topic waits after a 
   });
   try {
     await run.controller.handleSessionStart(run.context);
-    await turnsUntil(() => run.lines.length > 0, "the 503's log line", ROW_TURNS);
+    await turnsUntil("the 503's log line", () => run.lines.length > 0);
     run.controller.stop();
     jest.advanceTimersByTime(120_000);
     for (let spare = 0; spare < 50; spare++) await settled();

@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -76,7 +75,7 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 		}
 		nodes[index], trees[index], docs[index] = doc, itemTreeOf(doc), string(encoded)
 	}
-	writings := proofEditorWritings(t, docs)
+	writings := liveProofWritings(t, docs)
 	readings := engineReadings(t, writings)
 	for index, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -110,21 +109,6 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 			}
 		})
 	}
-}
-
-// proofEditorWritings returns the markdown the live Proof editor writes for each document's JSON:
-// the engine's `serialize` answer.
-func proofEditorWritings(t *testing.T, docs []string) []string {
-	t.Helper()
-	const kind = "serialize"
-	answers := answerEngineQuestions(t, kind, docs...)
-	written := make([]string, len(docs))
-	for index, answer := range answers {
-		if err := json.Unmarshal(answer, &written[index]); err != nil {
-			t.Fatalf("engine %s answer for %.80q is no markdown: %s", kind, docs[index], answer)
-		}
-	}
-	return written
 }
 
 // itemTree is a node as the Proof writer's list test compares it: its type, which is a list's kind,

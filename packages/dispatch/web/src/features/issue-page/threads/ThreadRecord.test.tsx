@@ -533,10 +533,22 @@ describe("the boxes and the send (R9, R11)", () => {
       body: "Under the ask's reply.",
       id: "ask-sub-reply",
     } as never);
-    const edit = spyOn(api, "editComment").mockResolvedValue({
-      ...(readerReply ?? {}),
+    const edit = spyOn(api, "saveCommentBody").mockResolvedValue({
+      blocks: [],
       body: "Thank you very much.",
-    } as never);
+      id: readerReply?.id ?? "",
+      indexed: false,
+    });
+    // The edit reads the reply's body with its ETag as it opens, and its save is held to it.
+    const read = spyOn(api, "getCommentBody").mockResolvedValue({
+      answer: {
+        blocks: [],
+        body: readerReply?.body ?? "",
+        id: readerReply?.id ?? "",
+        indexed: false,
+      },
+      etag: '"0"',
+    });
     const drawn = drawThreads(threadsAt(SETTLED?.id));
     try {
       await waitFor(() => expect(entry(plannerReply?.id ?? "")).toBeDefined());
@@ -586,6 +598,7 @@ describe("the boxes and the send (R9, R11)", () => {
     } finally {
       create.mockRestore();
       edit.mockRestore();
+      read.mockRestore();
       drawn.done();
       window.restore();
     }

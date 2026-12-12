@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  An apply that gives a Deployment of `gcp:Dispatch` or `gcp:ClusteredNatsHub` a new pod template
+  whose pods never become Ready now fails in the Kubernetes provider's readiness wait. Before,
+  with pulumi-kubernetes v4.34.2, such an apply could succeed while the new pods were not Ready.
+  envoy-infra now uses pulumi-kubernetes v4.35.0 for both components, which add no rollout wait
+  of their own. All Deployments except `gcp:Dispatch`'s app keep the provider's 600-second limit.
+  The app's Deployment has Create and Update timeouts, set as Pulumi's `customTimeouts` resource
+  option: the app pod's `terminationGracePeriodSeconds`, 300 seconds for `cloud-sql-proxy` startup
+  (60 attempts with a 5-second timeout), 1,800 seconds for `envoy-dispatch` startup (180 attempts
+  with a 10-second period), and a 600-second margin: 2,735 seconds with the default grace period,
+  and longer with a longer one. The margin covers scheduling, image pulls, readiness and any
+  `minReadySeconds`, and in a roll above one replica the pods after the first, which run no
+  migration; it does not grow with the replica count. A delete of the app's Deployment keeps the
+  provider's default timeout. No Deployment and no pod template carries an annotation for these
+  timeouts, so they roll no pod.
+  A consumer's apply job deadline must budget for the app's wait plus the job's Preview, its other
+  work and the reserves it keeps after the apply. Nothing bounds the rest of an apply, so a job
+  with a finite deadline can still stop Pulumi in the middle of another operation and leave the
+  stack's lock held.
+  The Deployments that carry `pulumi.com/skipAwait: "true"` under the writer hold's update rule,
+  the app's among them, still skip the wait; the app's timeouts stay registered, but its readiness
+  wait is skipped.
+  Passing the wait does not prove that old `Terminating` pods or their processes have exited.
+time: 2026-12-08T04:24:27Z
+custom:
+  Issue: pr8034

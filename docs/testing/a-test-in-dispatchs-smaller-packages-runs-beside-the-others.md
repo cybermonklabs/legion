@@ -1,24 +1,24 @@
 # A test in Dispatch's smaller packages runs beside the others
 
-These 20 packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other):
+These 18 packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other):
 
 - `internal/dispatch/architecture`, `internal/dispatch/architecture/notes`,
   `internal/dispatch/duty`, `internal/dispatch/events`, `internal/dispatch/files`,
-  `internal/dispatch/horizontest`, `internal/dispatch/processes`, `internal/dispatch/redeliver`,
+  `internal/dispatch/processes`, `internal/dispatch/redeliver`,
   `internal/dispatch/routes`, `internal/dispatch/sessionanswers`, `internal/dispatch/startup`,
   `internal/dispatch/textversions`;
 
 - `internal/cmdtest`, `internal/contracts`, `internal/integration`, `internal/pglisten`,
-  `internal/testport`, `internal/textcheck`;
+  `internal/textcheck`;
 
 - `natsversion`, `natsversion/cmd/natsfloor`.
 
 The eleven of them whose tests open a database (architecture, duty, events, files, processes, redeliver, routes, sessionanswers, startup, textversions and pglisten) run 4 at once:
-each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager` or `storetest.Run`, and `storetest.DefaultParallel` says why it is 4.
+each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager`, `storetest.MainEagerBuilt`, `storetest.Run`, `storetest.RunEager` or `storetest.RunEagerBuilt`, and `storetest.DefaultParallel` says why it is 4.
 Each test has a database of its own (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
 In textversions the first test to open a database is `TestTheFillWritesNothingUntilTheServerListens` (`hold_test.go`), which stays serial for its span of real time:
 Go resumes no parallel top-level test until every serial one has run.
-`storetest.Main` has found or made the template the tests clone (`storetest.Open`) in `TestMain`, before any test runs, so no test waits in that build.
+Each of these `storetest` harnesses has found or made the template the tests clone (`storetest.Open`) in `TestMain`, before any test runs, so no test waits in that build.
 
 `internal/dispatch/refs` follows the same rule and runs 4 at once through the same `storetest.SetDefaultParallel`.
 Seven of its tests stay serial, each with its comment:
@@ -35,14 +35,23 @@ Every test of the package runs in parallel beside the others.
 
 `cmd/dispatch` follows the same rule for the tests of its untagged files, which envoy-go leg 3 runs, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
+`TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
 
-`TestAnOlderBuildServesOverANewerStoreSchema` and `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` each build a Dispatch binary of their own.
-`TestMain` decides which builds to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
+`TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary.
+`TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` and `TestNativeReceiptServerEmissionAndReaderSmoke` share a linker-stamped Dispatch binary; the receipt smoke also builds the real `github-native-cost` reader.
+`TestMergeGroupCancelInTwoDispatchProcesses` builds a linker-stamped Dispatch binary of its own.
+`TestMain` decides which builds and fixtures to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
 This check does not apply Go's subtest matching rules.
-Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts neither build early.
-The two builds run one after the other, the overlay build first, under `nice -n 19`, while the serial tests run.
+Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts no early build or App-key generation.
+The selected builds run one after the other under `nice -n 19`, alongside the serial tests: the newer-schema overlay first, then the stamped build of the NATS-down and native-receipt tests, then the merge-group-cancel stamped build, then the reader.
+The reader's build starts only when the receipt smoke is selected, so a run without that smoke builds and waits for no reader.
+The early reader build is `nativeReceiptReaderCommand` with the environment `TestMain` read before any test: the same `cmdtest` build that the smoke asks for after it has shut Dispatch down, once the serial tests have restored that environment.
 `cmdtest.StartBuild` logs each early build's start and end.
 Each test takes its binary from `cmdtest`'s memo, waits there for a build still in flight, or builds it itself where it asks first.
+
+`TestMain` also starts cached generation of the two GitHub Apps' signing keys (`groupCancelKeyPair`) when `TestMergeGroupCancelInTwoDispatchProcesses`, `TestMergeGroupCancelDisabledMakesNoCalls` or `TestMergeGroupCancelOffWithoutThePrimaryAppKey` is selected.
+Each test reads the same memo's keys and generation error, but keeps its own GitHub stand-in, clients and mutable state.
+`storetest.MainEager` makes `issueSessionsBootTemplate`, the filled template of `TestDispatchBootFillsIssueSessionsBeforeItStartsAReader`, before the tests run.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process shares:
 the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start` through it), the default logger or the log package's output (`logtest.SetDefault`), or a package variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`, `PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, contracts' `githubEventKinds`).

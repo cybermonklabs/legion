@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch next-issue --project <KEY>` lists todo issues without an open ask or an unfinished
+  blocker in Dispatch's delivery-rank order, with the next issue first. It reads the rank without
+  an AskGate write review and preserves the server's refusal instead of truncating candidates.
+time: 2026-12-08T12:28:25Z
+custom:
+    Issue: pr7693

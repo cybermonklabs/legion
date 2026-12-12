@@ -12,6 +12,7 @@ import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
+import { editorAttributes } from "./editor-attributes";
 import type { WatchPicture } from "./picture-view";
 import type { AskBlockHost } from "./typed-block-drawing";
 
@@ -27,6 +28,15 @@ export type {
 } from "@legion/proof-editor";
 
 export type EditorHandle = ProofEditorHandle;
+
+declare global {
+  interface Window {
+    /** A browser check sets this before the page loads to reach a loader the page offers no
+     *  control for. The page never sets it. */
+    __dispatchEditorHandles?: WeakMap<Element, EditorHandle>;
+  }
+}
+
 /** The editor as `createEditor` hands it to its host before the build (`onConstructed`); `bind`
  *  stays `createEditor`'s own. */
 export type EditorConstruction = Omit<ProofEditorConstruction, "bind">;
@@ -60,12 +70,6 @@ export type EditorOptions = CreateProofEditorOptions & {
   watchPicture: WatchPicture;
 };
 export type CreateEditor = (root: HTMLElement, options: EditorOptions) => Promise<EditorHandle>;
-
-export const editorAttributes = {
-  "aria-label": "Document editor",
-  "aria-multiline": "true",
-  role: "textbox",
-} as const;
 
 // The editor library sits behind `import()` so the issue route ships none of it until a
 // document mounts; `importWhenOnline` holds the retry policy for a chunk that fails offline.
@@ -103,11 +107,13 @@ export const createEditor: CreateEditor = async (root, options) => {
     drawMermaid: requestMermaidDrawing,
     highlightCode: requestCodeHighlighting,
   });
+  // Binding shows the editor from its first batch, before the full build resolves.
+  for (const [name, value] of Object.entries(editorAttributes)) {
+    construction.view.dom.setAttribute(name, value);
+  }
   options.onConstructed?.(construction);
   const handle = await construction.bind();
-  for (const [name, value] of Object.entries(editorAttributes)) {
-    handle.view.dom.setAttribute(name, value);
-  }
+  window.__dispatchEditorHandles?.set(construction.view.dom, handle);
   return handle;
 };
 

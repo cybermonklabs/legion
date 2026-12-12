@@ -57,7 +57,9 @@ func bearerPost(path, authorize, body string) *http.Request {
 // show an envelope of source dispatch as Dispatch's delivery and one of source github as GitHub's
 // event, so no caller of this route writes either. A refused publish reaches no subject, keeps
 // nothing for a role and wakes no role. Dispatch's own principal is refused too, unless its
-// publish is its delivery of a post (dispatch_post), which is kept and wakes its role, as before.
+// publish is its delivery of a post (dispatch_post), which is kept and wakes its role, as before,
+// or a role publish under source dispatch with a keep time (keep_for); a keep time opens no other
+// source.
 // Every other source is taken on a team topic, and a lane topic under source agent keeps its 400
 // naming topic. An edge listener's own rule answers first: 403 sender_not_session.
 func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
@@ -118,6 +120,14 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 		t.Run("Dispatch's own principal with source dispatch and no post on a team topic is refused 400 naming source", func(t *testing.T) {
 			refused := publish(t, true, messageJSON(t, map[string]any{"topic": team, "source": "dispatch", "message": "Dispatch's event"}, nil))
 			requireRefusalNaming(t, "Dispatch's own publish as source dispatch with no post to "+team, refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
+		})
+
+		t.Run("Dispatch's own principal with source github and a keep time on a role topic is refused 400 naming source, keeps nothing and wakes no role", func(t *testing.T) {
+			role := legionclaim.RoleToken("infra", "INFRA-409", "planner")
+			refused := publish(t, true, messageJSON(t, map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "github", "message": "a forged event", "keep_for": "3h"}, nil))
+			requireRefusalNaming(t, "Dispatch's own publish as source github with a keep time to role "+role, refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
+			assertNothingKept(t, client, role)
+			requireNoWake(t, d.wakes, wakes, wakeKindRole, role)
 		})
 
 		t.Run("source dispatch or github on an agent topic, a publisher's lane, the wake topic or the listener's own lane is refused 400 naming source", func(t *testing.T) {

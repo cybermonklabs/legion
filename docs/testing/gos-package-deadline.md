@@ -37,6 +37,9 @@ the hand-back it fires is redelivered while the move still runs, and a reading t
 That budget bounds the moves `runUntil` makes, not what wall time made due:
 a hand-back armed past the budget by less than the wall time since it was armed still comes back within it.
 So a test whose assertion is the length of a hand-back checks the delay the hand-back's line names (`heldLine`).
+`rig.waitFor` and `rig.runUntil` ask their condition through `testwait.HoldsOnChange` with the rig's source of changes (`rigChanges`), whose channel `HoldsOnChange` takes before each question, so a change that lands while the condition reads the rig wakes the next question at once.
+The rig signals each change of its own state that a condition reads: a line its intakes log, a call deferred on its clock or made, a hand-back parked, handed back, released or dropped at a stop, a wake sent or handled, and the stream sequence of a publish.
+The rig has no signal for the durable's counts in NATS, the rows in Postgres, the intake's own state or the fake daemons' reads, so a wait still polls for those: every 25 ms in `rig.waitFor` and every `testwait.Poll` in `rig.runUntil`.
 
 These waits pass a span of real time, and stay:
 

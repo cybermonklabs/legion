@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/deliveryrank/rank.go
++++ b/packages/envoy/internal/dispatch/deliveryrank/rank.go
+@@ -48,8 +48,8 @@
+ 	if order := strings.Compare(a.Board, b.Board); order != 0 {
+ 		return Order(order)
+ 	}
+-	if order := a.CreatedAt.Compare(b.CreatedAt); order != 0 {
++	if order := strings.Compare(a.Issue, b.Issue); order != 0 {
+ 		return Order(order)
+ 	}
+-	return Order(strings.Compare(a.Issue, b.Issue))
++	return Order(a.CreatedAt.Compare(b.CreatedAt))
+ }

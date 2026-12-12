@@ -291,7 +291,7 @@ type clonePack struct {
 // clonePacks reads each pack of packDir that has a .idx, by its name with no extension.
 func clonePacks(t *testing.T, packDir string) map[string]clonePack {
 	t.Helper()
-	idxs, err := filepath.Glob(filepath.Join(packDir, "pack-*.idx"))
+	idxs, err := fs.Glob(os.DirFS(packDir), "pack-*.idx")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func clonePacks(t *testing.T, packDir string) map[string]clonePack {
 		if err != nil {
 			t.Fatal(err)
 		}
-		packs[stem] = clonePack{info: info, objects: idxObjectNames(t, idx)}
+		packs[stem] = clonePack{info: info, objects: idxObjectNames(t, filepath.Join(packDir, idx))}
 	}
 	return packs
 }

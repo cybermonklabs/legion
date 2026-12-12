@@ -8,8 +8,12 @@
 // implement record; a finished tester that completes again, naming its own test record, is
 // refused the same in one request; and a reviewer whose own approval moved the issue to
 // accepting before it completed has its completion taken, naming its own review record.
-// scripts/e2e/late-completion.sh builds this driver with `-tags e2e` and owns the nats-server and
-// the PostgreSQL it runs against.
+// scripts/e2e/late-completion.sh builds this driver with `-tags e2e`, starts the nats-server it
+// runs against and takes the PostgreSQL its caller names (LEGION_TEST_PG_DSN); its `--claude`
+// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. CI's
+// step-models-chain job selects that Claude Code test through Bazel with no script: with
+// LEGION_E2E_NATS_URL unset it takes the package's own broker (workflowNATS), and the job's
+// PostgreSQL service is its store.
 //
 // The unit tests already hold each half: pi-shared's handoff-record.test.ts the record the tool's
 // findHandoffReport reads once the issue has moved on, and internal/api's handoff_test.go and
@@ -26,6 +30,14 @@
 // comes back to the stand-in as the next request's tool_result, which is what the step records,
 // and the stand-in answers that with a WAITING line, so the phase-stall reminder adds no turn of
 // its own (packages/pi-shared/src/phase-stall.ts).
+//
+// The opt-in Claude Code proof runs the same six steps with three real Claude panes. Their
+// local runtime uses the shipped Claude launcher, `legion claude-bridge` and this checkout's
+// built claude-envoy MCP plugin. Only their model endpoints are stood in for, as in
+// step_models_live_test.go; the plugin registers each pane with the daemon's boot credentials.
+// Claude Code may list its MCP tools as deferred, to be loaded through its ToolSearch tool; the
+// stand-in then searches for `mcp__legion__legion` and calls it once a request offers it, as a
+// model must.
 //
 // Dispatch is the real server this checkout builds, on a database of its own, as
 // handoff_records_live_test.go runs it (startHandoffDispatch), and the daemon and every pane are
@@ -85,14 +97,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -182,7 +200,19 @@ type lateAnswer struct {
 func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
-	r := newLateCompletionLive(t)
+	newLateCompletionLive(t, runtime.BackendOmp).proveLateCompletions()
+}
+
+// TestLateCompletionsThroughTheRealClaudeLegionToolLive runs the late-completion scenario with
+// a real Claude Code implementer, tester and reviewer, each loading this checkout's MCP plugin.
+func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
+	// Not parallel: fixtureenv.Live restores the process environment, including LEGION_OMP_PATH, with t.Setenv.
+	fixtureenv.Live(t)
+	newLateCompletionLive(t, runtime.BackendClaude).proveLateCompletions()
+}
+
+// proveLateCompletions drives and judges the same six steps on either real harness.
+func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step1-the-implementer-pane-completes-implementing-through-the-real-tool-at-its-pushed-head", r.implementerCompletes)
 	r.step("step2-the-finished-implementer-calls-handoff-complete-again-over-the-testers-commit-in-the-shared-workspace", r.finishedImplementerRepeats)
 	r.step("step3-the-tester-pane-completes-testing-through-the-real-tool-naming-its-own-test-record", r.testerCompletes)
@@ -193,25 +223,57 @@ func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
 
 // newLateCompletionLive readies everything the panes need before the daemon boots: the real
 // Dispatch with the project, its default repository and the issue; the `legion` binary and the
-// two plugins built from this checkout; an Oh My Pi profile routed to the stand-ins; the panes'
-// jj workspace at the implementer's pushed head; GitHub's stand-in at that head; the store
-// seeded; and the daemon booted over the local runtime.
-func newLateCompletionLive(t *testing.T) *lateCompletionLive {
+// plugins built from this checkout; the harnesses routed to the stand-ins; the panes' jj
+// workspace at the implementer's pushed head; GitHub's stand-in; the store seeded; and the
+// daemon booted over the local runtime. Only the driven roles use backend; spare roles use OMP.
+func newLateCompletionLive(t *testing.T, backend runtime.Backend) *lateCompletionLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
 	if omp == "" {
-		t.Skipf("%s is unset, so there is no Oh My Pi for a pane to run; scripts/e2e/late-completion.sh requires it", liveOmpPathEnv)
+		if backend != runtime.BackendClaude {
+			t.Skipf("%s is unset, so there is no Oh My Pi for a pane to run; scripts/e2e/late-completion.sh requires it", liveOmpPathEnv)
+		}
+		omp = testbin.OMP(t)
+	}
+	var claude tmux.ClaudeLaunch
+	if backend == runtime.BackendClaude {
+		claude.Binary = testbin.Claude(t)
 	}
 	for _, tool := range []string{"bun", "jj", "git"} {
-		if _, err := exec.LookPath(tool); err != nil {
+		path, err := exec.LookPath(tool)
+		if err != nil {
 			t.Fatalf("%s is not on PATH: %v", tool, err)
 		}
+		if tool == "bun" {
+			claude.Bun = path
+		}
 	}
-	proof := newLiveProof(t, "scripts/e2e/late-completion.sh")
+	var proof liveProof
+	if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
+		// CI's step-models-chain job runs this test through Bazel before TestStepModelsLive, with
+		// LEGION_E2E_DAEMON_LOG in that test's evidence directory, which only that test makes. This
+		// proof's daemon, Dispatch and pane logs, which go beside the daemon log, get a directory of
+		// their own inside it, made before any of them opens a file.
+		if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
+			evidence := filepath.Join(filepath.Dir(daemonLog), "late-completion")
+			if err := os.MkdirAll(evidence, 0o700); err != nil {
+				t.Fatalf("make the late-completion evidence directory: %v", err)
+			}
+			t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
+		}
+		proof = newLiveProofOn(t, workflowNATS(t))
+	} else {
+		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
+	}
 	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
 	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
 	proof.cfg.Project = "LC" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
+	if backend == runtime.BackendClaude {
+		proof.cfg.WorkerBackends = map[claim.Role]runtime.Backend{
+			claim.RoleImplementer: backend, claim.RoleTester: backend, claim.RoleReviewer: backend,
+		}
+	}
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
@@ -231,8 +293,17 @@ func newLateCompletionLive(t *testing.T) *lateCompletionLive {
 	if err != nil {
 		t.Fatalf("read the Oh My Pi version of %s: %v", omp, err)
 	}
-	r.note("Oh My Pi %s at %s (the pod's build, which is the fleet's pin and not this branch's fetch)",
-		strings.TrimSpace(string(version)), omp)
+	if backend == runtime.BackendClaude {
+		r.note("Oh My Pi %s at %s", strings.TrimSpace(string(version)), omp)
+		version, err := exec.Command(claude.Binary, "--version").Output()
+		if err != nil {
+			t.Fatalf("read the Claude Code version of %s: %v", claude.Binary, err)
+		}
+		r.note("Claude Code %s at %s", strings.TrimSpace(string(version)), claude.Binary)
+	} else {
+		r.note("Oh My Pi %s at %s (the pod's build, which is the fleet's pin and not this branch's fetch)",
+			strings.TrimSpace(string(version)), omp)
+	}
 
 	root := proofCheckoutRoot(t)
 	r.dispatch = startHandoffDispatch(t, root)
@@ -247,21 +318,47 @@ func newLateCompletionLive(t *testing.T) *lateCompletionLive {
 	r.home = filepath.Join(work, "omp-home")
 	r.profile = "legion-late-completion-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, root, work, r.home, r.profile, omp)
-	r.panes[r.token(claim.RoleImplementer)] = newCompletionStandin(t, lateImplementerProvider)
-	r.panes[r.token(claim.RoleTester)] = newCompletionStandin(t, lateTesterProvider)
-	r.panes[r.token(claim.RoleReviewer)] = newCompletionStandin(t, lateReviewerProvider)
+	if backend == runtime.BackendClaude {
+		claude.PluginDir = buildClaudeEnvoy(t, root, work, claude.Bun)
+		r.note("built the claude-envoy plugin this checkout ships into %s", claude.PluginDir)
+	}
+	r.panes[r.token(claim.RoleImplementer)] = newCompletionStandin(t, lateImplementerProvider, backend)
+	r.panes[r.token(claim.RoleTester)] = newCompletionStandin(t, lateTesterProvider, backend)
+	r.panes[r.token(claim.RoleReviewer)] = newCompletionStandin(t, lateReviewerProvider, backend)
 	r.spare = newPaneStandin(t, lateSpareProvider)
 	r.writeOmpProfile()
 	r.writeOverlays(work)
+
+	// Register these cleanups before the runtime's, so the panes stop before their socket
+	// directories are removed. Budget the bridge's full inbox suffix, even under a long TMPDIR.
+	var claudeEnvironments map[claim.Token][]string
+	if backend == runtime.BackendClaude {
+		claudeEnvironments = make(map[claim.Token][]string, len(r.panes))
+		for token, pane := range r.panes {
+			tmp := testtmp.Dir(t, claudebridge.InboxLongestPath)
+			claudeEnvironments[token] = append(claudeStandinEnvironment(pane.url), "TMPDIR="+tmp)
+		}
+	}
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.overlays = func(token claim.Token) []string {
+		if backend == runtime.BackendClaude {
+			if _, driven := r.panes[token]; driven {
+				return nil
+			}
+		}
 		if overlays, driven := r.overlays[token]; driven {
 			return overlays
 		}
 		return r.spareOverlays
+	}
+	if backend == runtime.BackendClaude {
+		r.rt.claude = claude
+		r.rt.claimEnvironment = func(token claim.Token) []string {
+			return claudeEnvironments[token]
+		}
 	}
 	r.initWorkspace(work)
 	r.serveGitHub()
@@ -365,10 +462,15 @@ func (r *lateCompletionLive) pushedHead() string {
 }
 
 // overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), the
-// workflow's App tokens stood in for, and GitHub's stand-in.
+// workflow's App tokens stood in for, and GitHub's stand-in. Claude Code's paths also reach the
+// daemon's own environment, so its boot resolves the same launch the local runtime uses.
 func (r *lateCompletionLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens, o.githubAPI = r.tokens, r.github.url
+	if launch := r.rt.claude; launch.Binary != "" {
+		o.environ = append(os.Environ(),
+			toolEnv("claude")+"="+launch.Binary, toolEnv("bun")+"="+launch.Bun, claudePluginDirEnv+"="+launch.PluginDir)
+	}
 	return o
 }
 
@@ -415,7 +517,7 @@ func (r *lateCompletionLive) seed() {
 	}); err != nil {
 		t.Fatalf("record the implementer's unfinished launch: %v", err)
 	}
-	task := fmt.Sprintf("Continue %s. Issue: %s. Phase: implementing. Pull request: #%d.", listed.Title, r.key, r.number)
+	task := fmt.Sprintf("Continue %s. Issue: %s. Phase: implementing. Pull request: %s#%d.", listed.Title, r.key, liveRepo, r.number)
 	if err := r.st.PutDelivery(ctx, implementer, supervise.Delivery{
 		ID: "seeded-start-" + randomSuffix(t), Task: task, Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now(),
 	}); err != nil {
@@ -581,6 +683,9 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 		wrong = append(wrong, fmt.Sprintf("the reviewer's late completion was answered %v %v naming record %q version %v, and its tool answered %q; want 200 naming its own review record %s version %d",
 			late["status"], late["code"], late["handoffId"], late["handoffVersion"], r.late.result.text, r.reviewRecord.ID, r.reviewRecord.Version))
 	}
+	if r.panes[r.token(claim.RoleReviewer)].harness == runtime.BackendClaude && late["commit"] != r.head {
+		wrong = append(wrong, fmt.Sprintf("the Claude reviewer's late completion named commit %q, want the review record's head %s", late["commit"], r.head))
+	}
 	held := r.issue(r.key).Workers[claim.RoleReviewer].HandoffRecord
 	if held == nil || held.ID != r.reviewRecord.ID || held.Version != r.reviewRecord.Version {
 		wrong = append(wrong, fmt.Sprintf("GET /legion/v1/state shows the reviewer's handoffRecord %+v, want %s version %d", held, r.reviewRecord.ID, r.reviewRecord.Version))
@@ -616,7 +721,7 @@ func refusedNotCurrent(what string, answer lateAnswer, want handoffRecord, head 
 // ---- what a step drives and reads ----------------------------------------------------------------
 
 // writeRecord writes the issue's handoff of word to Dispatch's own route as session, the pane's
-// own Oh My Pi session, with a body naming the pull request's head, reads it back as the newest
+// registered session, with a body naming the pull request's head, reads it back as the newest
 // record of word, and prints it.
 func (r *lateCompletionLive) writeRecord(session, word string) handoffRecord {
 	t := r.t
@@ -660,7 +765,7 @@ func (r *lateCompletionLive) publishApproval(login, session string) string {
 	if err != nil {
 		r.t.Fatalf("encode the review payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), r.number)
+	subject := fmt.Sprintf("%s.pr.%d.review", r.githubSubjectPrefix(), r.number)
 	return r.publish(subject, "github", fmt.Sprintf("review-%d-approved", r.number), string(payload))
 }
 
@@ -689,6 +794,25 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 	})
 	task := call.awaitReached(r.t, paneReady)
 	held := r.claim(token)
+	if r.panes[token].harness == runtime.BackendClaude {
+		session, isTranscript := claudelaunch.Transcript(held.SessionFile)
+		if !claudelaunch.IsSessionID(held.Session) || !isTranscript || session != held.Session {
+			r.t.Fatalf("%s registered session %q with file %q; want a real Claude Code session and its own transcript", token, held.Session, held.SessionFile)
+		}
+		if held.PluginContract != api.DaemonAPIVersion() {
+			r.t.Fatalf("%s registered plugin contract %d, want this checkout's %d", token, held.PluginContract, api.DaemonAPIVersion())
+		}
+		launches := r.rt.LaunchesOf(token)
+		if len(launches) == 0 {
+			r.t.Fatalf("%s registered with no launch recorded by the local runtime", token)
+		}
+		for _, launch := range launches {
+			if runtime.Of(launch.Backend) != runtime.BackendClaude {
+				r.t.Fatalf("a launch of %s ran on %s, want claude", token, launch.Backend)
+			}
+		}
+		r.note("%s registered the Claude Code session %s, transcript %s, over %d launches on claude", token, held.Session, held.SessionFile, len(launches))
+	}
 	r.note("%s is %s in session %s, plugin contract %d, process %s", token, held.State, held.Session, held.PluginContract, held.Locator.Label())
 	r.note("the %s's pane is in the turn its %s task began, held at the stand-in: %q", role, p, task)
 	return held
@@ -876,12 +1000,15 @@ func (r *lateCompletionLive) writeOverlays(work string) {
 // calling `legion` with that call's input, held first while the call is held; it answers the
 // next request, which carries the tool's result, with lateWaitingReply, handing that result to the
 // call; and it answers every other turn, and the plugin's own side question, with text alone, as
-// paneStandin does. A turn is matched on what starts it rather than on its count, because Oh My
-// Pi's own requests and the reminders a settle earns are turns too. What starts it is what the
-// request carries after its last assistant message (turnOf), since the host and the plugins may
-// put messages of their own beside the task or the tool's result.
+// paneStandin does. Where Claude Code offers the tool only as deferred, the armed turn's answer is
+// a ToolSearch call selecting it, and the `legion` call is the answer to the search's result once
+// that request offers the tool. A turn is matched on what starts it rather than on its count,
+// because Oh My Pi's own requests and the reminders a settle earns are turns too. What starts it
+// is what the request carries after its last assistant message (turnOf), since the host and the
+// plugins may put messages of their own beside the task or the tool's result.
 type completionStandin struct {
 	*modelStandin
+	harness runtime.Backend
 
 	mu sync.Mutex
 	// armed is the calls no turn has made yet, in the order they were armed; made the ones a turn
@@ -891,13 +1018,19 @@ type completionStandin struct {
 
 // paneCall is one call of the `legion` tool a stand-in makes: the marker of the task whose turn
 // makes it, the input it carries, its tool_use id, the name the turn's request offered the tool
-// under, the hold it waits on, and what the turn and the tool's result tell the step.
+// under, the ToolSearch call a Claude Code turn makes first where the tool is deferred, the hold
+// it waits on, and what the turn and the tool's result tell the step.
 type paneCall struct {
 	pane   *completionStandin
 	marker string
 	input  map[string]any
 	id     string
 	tool   string
+	// search is the id of the ToolSearch tool_use a Claude Code turn made to load the deferred
+	// tool before the call, "" where the request offered the tool at once; tool stays "" until a
+	// request offers it. refused receives once why the search left no tool to call.
+	search  string
+	refused chan string
 	// held, when not nil, holds the turn's answer until release closes it.
 	held    chan struct{}
 	release func()
@@ -916,9 +1049,9 @@ type toolResult struct {
 	isError bool
 }
 
-func newCompletionStandin(t *testing.T, name string) *completionStandin {
+func newCompletionStandin(t *testing.T, name string, harness runtime.Backend) *completionStandin {
 	t.Helper()
-	s := &completionStandin{modelStandin: &modelStandin{name: name}}
+	s := &completionStandin{modelStandin: &modelStandin{name: name}, harness: harness}
 	s.serve(t, s)
 	return s
 }
@@ -930,7 +1063,7 @@ func (s *completionStandin) arm(marker string, input map[string]any, held bool) 
 	defer s.mu.Unlock()
 	call := &paneCall{
 		pane: s, marker: marker, input: input, id: fmt.Sprintf("toolu_%s_%d", s.name, len(s.armed)+len(s.made)+1),
-		release: func() {}, reached: make(chan struct{}), result: make(chan toolResult, 1),
+		release: func() {}, reached: make(chan struct{}), result: make(chan toolResult, 1), refused: make(chan string, 1),
 	}
 	if held {
 		hold := make(chan struct{})
@@ -973,10 +1106,7 @@ func (s *completionStandin) lastRequest() string {
 	if err := json.Unmarshal([]byte(s.requests[len(s.requests)-1]), &request); err != nil {
 		return fmt.Sprintf("it answered %d requests, the last of them no Messages request (%v)", len(s.requests), err)
 	}
-	tools := make([]string, 0, len(request.Tools))
-	for _, tool := range request.Tools {
-		tools = append(tools, tool.Name)
-	}
+	tools := offeredNames(request.Tools)
 	turn := turnOf(request)
 	types := make([]string, 0, len(turn))
 	for _, block := range turn {
@@ -986,12 +1116,16 @@ func (s *completionStandin) lastRequest() string {
 		len(s.requests), tools, len(request.Messages), types, blocksText(turn))
 }
 
-// awaitResult waits for the tool's answer to the call.
+// awaitResult waits for the tool's answer to the call, and fails at once, naming why, where the
+// stand-in found that the call could not be made.
 func (c *paneCall) awaitResult(t *testing.T, within time.Duration) toolResult {
 	t.Helper()
 	select {
 	case result := <-c.result:
 		return result
+	case refused := <-c.refused:
+		t.Fatalf("the pane's turn could not make its legion call %s: %s", c.id, refused)
+		return toolResult{}
 	case <-time.After(within):
 		t.Fatalf("the pane sent no result of its legion call %s within %s", c.id, within)
 		return toolResult{}
@@ -1028,19 +1162,44 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		streamAnthropicText(w, s.name, lateWaitingReply)
 		return
 	}
-	if call := s.callFor(request, turn); call != nil {
-		close(call.reached)
-		if call.held != nil {
+	if call, search, searched := s.searchedIn(request, turn); searched {
+		if call.tool == "" {
 			select {
-			case <-call.held:
-			case <-req.Context().Done():
-				return
+			case call.refused <- fmt.Sprintf("its ToolSearch call %s was answered (error %t) %s, and the next request still offers only tools %v",
+				call.search, search.IsError, search.Content, offeredNames(request.Tools)):
+			default:
 			}
+			streamAnthropicText(w, s.name, lateWaitingReply)
+			return
 		}
-		streamAnthropicToolUse(w, s.name, call.id, call.tool, call.input)
+		s.makeCall(w, req, call)
+		return
+	}
+	if call, deferred := s.callFor(request, turn); call != nil {
+		close(call.reached)
+		if deferred != "" {
+			// Claude Code's turn text says a deferred tool called before ToolSearch loads its
+			// schema fails with InputValidationError.
+			streamAnthropicToolUse(w, s.name, call.search, claudeToolSearch, map[string]any{"query": "select:" + deferred})
+			return
+		}
+		s.makeCall(w, req, call)
 		return
 	}
 	streamAnthropicText(w, s.name, lateWaitingReply)
+}
+
+// makeCall answers with the call's tool_use of the `legion` tool under the name the request
+// offered, once the call's hold, if any, is released.
+func (s *completionStandin) makeCall(w http.ResponseWriter, req *http.Request, call *paneCall) {
+	if call.held != nil {
+		select {
+		case <-call.held:
+		case <-req.Context().Done():
+			return
+		}
+	}
+	streamAnthropicToolUse(w, s.name, call.id, call.tool, call.input)
 }
 
 // resultIn is the result of a call this stand-in made, when the turn's blocks carry one.
@@ -1060,30 +1219,118 @@ func (s *completionStandin) resultIn(turn []requestBlock) (*paneCall, toolResult
 	return nil, toolResult{}, false
 }
 
-// callFor takes the first armed call whose marker the turn's text carries, when the request offers
-// the `legion` tool and the turn carries no tool's result, and records that text as the call's
-// task and the name the tool is offered under as the one it calls. Oh My Pi offers each tool to
-// an Anthropic Messages endpoint under a name of its own spelling, `_legion` on the build this
-// proof was measured on, and maps the call back to the tool by that name, so the call names it as
-// offered.
-func (s *completionStandin) callFor(request messagesRequest, turn []requestBlock) *paneCall {
-	at := slices.IndexFunc(request.Tools, func(tool offeredTool) bool { return strings.TrimLeft(tool.Name, "_") == "legion" })
-	resumed := slices.ContainsFunc(turn, func(block requestBlock) bool { return block.Type == "tool_result" })
-	if at < 0 || resumed {
-		return nil
+// searchedIn is the call whose ToolSearch result the turn's blocks carry, and that result. It
+// records the name the request now offers the `legion` tool under as the call's tool, which stays
+// "" where the search loaded none.
+func (s *completionStandin) searchedIn(request messagesRequest, turn []requestBlock) (*paneCall, requestBlock, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, block := range turn {
+		if block.Type != "tool_result" {
+			continue
+		}
+		for _, call := range s.made {
+			if call.search != "" && call.search == block.ToolUseID {
+				if at := s.legionAt(request); at >= 0 {
+					call.tool = request.Tools[at].Name
+				}
+				return call, block, true
+			}
+		}
+	}
+	return nil, requestBlock{}, false
+}
+
+// claudeToolSearch is the tool Claude Code loads a deferred tool's schema through, and
+// claudeDeferredTools the sentence that opens its list of deferred tools in a turn's text, one
+// name per line after it.
+const (
+	claudeToolSearch    = "ToolSearch"
+	claudeDeferredTools = "The following deferred tools are now available via ToolSearch."
+)
+
+// callFor takes the first armed call whose marker the turn's text carries, when the turn carries no
+// tool's result and the request offers the harness's `legion` tool (legionAt), or, on Claude Code
+// alone, offers ToolSearch and lists that tool as deferred (deferredLegion), which it reads only
+// once a marker matched. It records that text as the call's task, and either the name the tool is
+// offered under or the id of the ToolSearch call the turn makes first; it also answers the deferred
+// name that search selects, "" for a direct call. The armed input carries only phase-operation
+// fields, so Claude Code is sent no Oh My Pi intent field.
+func (s *completionStandin) callFor(request messagesRequest, turn []requestBlock) (*paneCall, string) {
+	if slices.ContainsFunc(turn, func(block requestBlock) bool { return block.Type == "tool_result" }) {
+		return nil, ""
+	}
+	at := s.legionAt(request)
+	if at < 0 && s.harness != runtime.BackendClaude {
+		return nil, ""
 	}
 	text := blocksText(turn)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, call := range s.armed {
-		if strings.Contains(text, call.marker) {
-			s.armed = slices.Delete(s.armed, i, i+1)
-			s.made = append(s.made, call)
-			call.task, call.tool = text, request.Tools[at].Name
-			return call
+		if !strings.Contains(text, call.marker) {
+			continue
+		}
+		deferred := ""
+		if at < 0 {
+			if deferred = deferredLegion(request); deferred == "" {
+				return nil, ""
+			}
+		}
+		s.armed = slices.Delete(s.armed, i, i+1)
+		s.made = append(s.made, call)
+		call.task = text
+		if at >= 0 {
+			call.tool = request.Tools[at].Name
+		} else {
+			call.search = call.id + "_search"
+		}
+		return call, deferred
+	}
+	return nil, ""
+}
+
+// legionAt is the index among the request's tools of the harness's `legion` tool, -1 for none:
+// `_legion` or `legion` on Oh My Pi, which offers each tool under a spelling of its own and maps a
+// call back by it, and `mcp__legion__legion` on Claude Code.
+func (s *completionStandin) legionAt(request messagesRequest) int {
+	names := ompTools[2]
+	if s.harness == runtime.BackendClaude {
+		names = claudeTools[2]
+	}
+	return slices.IndexFunc(request.Tools, func(tool offeredTool) bool {
+		return slices.Contains(names, strings.TrimLeft(tool.Name, "_"))
+	})
+}
+
+// deferredLegion is the Claude Code name of the `legion` tool where the request offers ToolSearch
+// and its conversation lists that tool among the deferred tools ToolSearch loads, and "" otherwise.
+// The list is read from the whole conversation, as a model reads it, so a later turn whose request
+// does not offer the tool searches for it too.
+func deferredLegion(request messagesRequest) string {
+	if !slices.ContainsFunc(request.Tools, func(tool offeredTool) bool { return tool.Name == claudeToolSearch }) {
+		return ""
+	}
+	var blocks []requestBlock
+	for _, message := range request.Messages {
+		blocks = append(blocks, contentBlocks(message.Content)...)
+	}
+	_, listed, found := strings.Cut(blocksText(blocks), claudeDeferredTools)
+	if !found {
+		return ""
+	}
+	// The names start on the line after the announcement and end at the first blank line.
+	_, listed, _ = strings.Cut(listed, "\n")
+	for line := range strings.SplitSeq(listed, "\n") {
+		name := strings.TrimSpace(line)
+		if name == "" {
+			break
+		}
+		if slices.Contains(claudeTools[2], name) {
+			return name
 		}
 	}
-	return nil
+	return ""
 }
 
 // messagesRequest is the part of an Anthropic Messages request the stand-in reads: the tools it
@@ -1099,6 +1346,15 @@ type messagesRequest struct {
 // offeredTool is one tool a Messages request offers the model, by name.
 type offeredTool struct {
 	Name string `json:"name"`
+}
+
+// offeredNames is the name of each tool a request offers, in its order.
+func offeredNames(tools []offeredTool) []string {
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	return names
 }
 
 // turnOf is the blocks of every message after the request's last assistant message: the task, or

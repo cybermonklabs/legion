@@ -14,7 +14,8 @@ import (
 )
 
 // runCommits writes each commit a question set names (each base, and each question's below, head
-// and protected), once and sorted, one id to a line, so that a caller can fetch by id the ones its
+// and protected) of both families, the entry-base questions (Bases) and the merge lister's
+// (Listing), once and sorted, one id to a line, so that a caller can fetch by id the ones its
 // clone lacks. It logs counts only, and -h exits 0, since a caller probes the mode with it.
 func runCommits(_ context.Context, args []string, log *slog.Logger, stdout io.Writer) error {
 	fs := flag.NewFlagSet("commits", flag.ContinueOnError)
@@ -48,17 +49,24 @@ func runCommits(_ context.Context, args []string, log *slog.Logger, stdout io.Wr
 	}
 
 	seen := make(map[string]struct{})
-	questionCount := 0
-	for _, b := range needed.Bases {
-		seen[b.Base] = struct{}{}
-		questionCount += len(b.Questions)
-		for _, q := range b.Questions {
-			if q.Below != "" {
-				seen[q.Below] = struct{}{}
+	questionCount, listingCount := 0, 0
+	for _, family := range [][]neededBase{needed.Bases, needed.Listing} {
+		for _, b := range family {
+			seen[b.Base] = struct{}{}
+			for _, q := range b.Questions {
+				if q.Below != "" {
+					seen[q.Below] = struct{}{}
+				}
+				seen[q.Head] = struct{}{}
+				seen[q.Protected] = struct{}{}
 			}
-			seen[q.Head] = struct{}{}
-			seen[q.Protected] = struct{}{}
 		}
+	}
+	for _, b := range needed.Bases {
+		questionCount += len(b.Questions)
+	}
+	for _, b := range needed.Listing {
+		listingCount += len(b.Questions)
 	}
 
 	commits := make([]string, 0, len(seen))
@@ -86,6 +94,8 @@ func runCommits(_ context.Context, args []string, log *slog.Logger, stdout io.Wr
 	log.Info("commits complete",
 		"bases", len(needed.Bases),
 		"questions", questionCount,
+		"listing_bases", len(needed.Listing),
+		"listing_questions", listingCount,
 		"commits", len(commits),
 		"input_bytes", inputBytes,
 		"output_bytes", buf.Len(),

@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Actor } from "../../api/types";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageComposer } from "../../theme/classes";
 import {
   type ListedReplies,
@@ -16,7 +17,7 @@ import {
   type OutlineLook,
   type OutlineNames,
 } from "../conversation/MentionComposer";
-import { type StatementAnchor, sameStatement, saveCommentEdit } from "../conversation/send-request";
+import { type StatementAnchor, sameStatement } from "../conversation/send-request";
 import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -215,14 +216,9 @@ export function useComposerShown({ documentOpen, viewOn }: BoxPlace): boolean {
  * (`outline-writer.tsx`). An open question's Answer, one of its options and a Change answer set
  * nothing here: while the writer holds an answer the box is as it is with no target.
  *
- * Once a write lands, the outline takes the reader to it (`Landing`): the row of what they wrote,
- * its branch unfolded, on screen and focused (R4); a reply to a turn of a thread the panel's
- * history holds, which the outline draws no row of, is landed in that history instead
- * (`HeldLanding`). A comment on a statement is drawn as a row under the issue, at the outline's
- * end, and the reader is taken back to the statement's own row; no margin beside the statement
- * draws it yet. Under a view no outline is drawn to consume a landing, so the box asks for none
- * there and gives the focus back to where the reader came to it from. Either way the focus never
- * falls to the page's body as a line's controls unmount.
+ * A send asks the outline or the panel's history to land on what was written, or gives the
+ * focus back under a view, through the send's watch (`useLeavingWatch`); the module doc of
+ * `components/focus-place.ts` states the rule.
  *
  * Hidden rather than unmounted while it is not drawn (`useComposerShown`), and the line that
  * writes on the issue stays mounted, hidden, while the line edits a comment, so what the reader
@@ -246,13 +242,26 @@ export function IssueComposer({
   const shown = useComposerShown({ documentOpen, viewOn });
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
   const section = useRef<HTMLElement | null>(null);
+  const queryClient = useQueryClient();
+  const sentHere = useLeavingWatch<{ readonly line: HTMLElement }>();
+  const watchFromAct = () => {
+    const line = section.current;
+    if (writer === undefined || line === null) return;
+    if (writer.landing !== undefined && sentHere.held() !== undefined) return;
+    if (queryClient.isMutating({ mutationKey: writer.sendKey }) === 0) {
+      sentHere.start({ line }, (node) => line.contains(node));
+    }
+  };
+  const sendFocus = () => {
+    const watched = sentHere.held();
+    return () => watched !== undefined && sentHere.held() === watched;
+  };
   // The element that held the focus when the reader came to the box - a row, or a control of
   // Details - while it is still in the document; the view's tab-stop row once it is not.
   const cameFrom = useRef<HTMLElement | null>(null);
-  // Each ask to give the focus back, acted on once the commit that ended the line's target has
-  // drawn: a line's controls unmount in that commit, which would take the focus after an earlier
-  // move.
-  const [givenBack, setGivenBack] = useState(0);
+  // Each give-back waits until the line's closing commit, then reads the send's watch where
+  // given; the module doc of `components/focus-place.ts` states the rule.
+  const [givenBack, setGivenBack] = useState<{ mayFocus?: () => boolean }>();
   // How far up from the screen's foot the box reaches while it is drawn, on the document element,
   // so a row that takes the focus is brought clear of it as it is of the band at the top
   // (`identity-block.ts`'s `bringOnScreen`). Unset while the box is hidden. The reach is the
@@ -278,9 +287,10 @@ export function IssueComposer({
     };
   }, [shown]);
   useEffect(() => {
-    if (givenBack === 0) return;
+    if (givenBack === undefined) return;
     const from = cameFrom.current;
     cameFrom.current = null;
+    if (givenBack.mayFocus?.() === false) return;
     // The element the reader came from while it is still drawn; else the tab-stop row of the
     // stage's tree, the outline's and each view's alike, outside Details' drawer: the row the
     // reader last stood on, or the view's own.
@@ -295,7 +305,8 @@ export function IssueComposer({
   if (writer === undefined) return null;
   const place: LinePlace = {
     atRest: !viewOn && !documentOpen,
-    giveBack: () => setGivenBack((count) => count + 1),
+    giveBack: (check) => setGivenBack({ mayFocus: check }),
+    sendFocus,
     outlineDrawn: !viewOn,
     phone,
   };
@@ -307,6 +318,7 @@ export function IssueComposer({
       data-testid={FOOT_BOX_TEST_ID}
       {...{ [FOOT_BOX_ATTRIBUTE]: "" }}
       hidden={!shown}
+      onClickCapture={watchFromAct}
       onFocus={(event) => {
         // Where the reader came to the box from. A move inside the box is no arrival, and nor is
         // one from nowhere - the window taking the focus back - which keeps the element the
@@ -315,6 +327,7 @@ export function IssueComposer({
         if (!(from instanceof HTMLElement) || event.currentTarget.contains(from)) return;
         cameFrom.current = from;
       }}
+      onKeyDownCapture={watchFromAct}
       ref={section}
       {...authorText}
     >
@@ -348,9 +361,10 @@ interface LinePlace {
   /** No view is on and no document is open, so the box stays drawn when the line's target ends
    *  (`useComposerShown`). */
   readonly atRest: boolean;
-  /** Gives the focus back to where the reader came to the box from, once the commit that ends
-   *  the line's target has drawn. */
-  readonly giveBack: () => void;
+  /** Gives the focus back after the closing commit, checking a send's watch where given;
+   *  the module doc of `components/focus-place.ts` states the rule. */
+  readonly giveBack: (mayFocus?: () => boolean) => void;
+  readonly sendFocus: () => () => boolean;
   /** The stage draws the outline - no view is on, with or without a document open - whose tree
    *  takes the reader to a landing, or the panel's history for a turn of it (`HeldLanding.in`). */
   readonly outlineDrawn: boolean;
@@ -358,13 +372,8 @@ interface LinePlace {
   readonly phone: boolean;
 }
 
-/**
- * Ends the line's target and puts the reader back: on the outline, on the row `landing` names
- * once its read draws it (R4), or, where it names a turn of a thread the panel's history holds,
- * on the reader's new turn there (`HeldLanding.in`); under a view, where no outline is drawn to
- * consume a landing and one would act on the outline the next time it mounts, where the reader
- * came to the box from.
- */
+/** Clears the target and asks its outline, history or view give-back to land it, carrying a
+ *  send's watch where given; the module doc of `components/focus-place.ts` states the rule. */
 function finish(writer: OutlineWriter, place: LinePlace, landing: Landing): void {
   if (place.outlineDrawn) {
     writer.land(landing);
@@ -372,7 +381,7 @@ function finish(writer: OutlineWriter, place: LinePlace, landing: Landing): void
     return;
   }
   writer.clear();
-  place.giveBack();
+  place.giveBack(landing.mayFocus);
 }
 
 /** What the write line is aimed at: the entry a reply answers, or the statement a comment is on.
@@ -523,14 +532,14 @@ function WriteLine({
         if (next === "ask" || next === "comment") writer.setKind(next);
         return undefined;
       }}
-      // The reader is taken to what they wrote - their newest node under the row the line was
-      // aimed at, or under the issue - and the line writes on the issue again. A comment on a
-      // statement's text takes the reader back to the statement's own row, whichever row draws
-      // the comment itself. Neither is refused here: the write store drops the send before it
-      // calls this, so no send is out by then.
-      onSent={() => finish(writer, place, { to: aim?.landsOn ?? "newest", under })}
+      // The send's landing reads this line's watch; the module doc of
+      // `components/focus-place.ts` states the rule.
+      onSent={() =>
+        finish(writer, place, { mayFocus: place.sendFocus(), to: aim?.landsOn ?? "newest", under })
+      }
       outline={look}
       owner={owner}
+      replyKept={writer.replyKept}
       replyParent={replyParentOf(reply, comments.data ?? [], messages.data ?? [])}
       replyTo={reply}
     />
@@ -615,11 +624,17 @@ function EditLine({
       edit={editing}
       mutationKey={mutationKey}
       onClose={back}
-      onSent={back}
+      onSent={() =>
+        finish(writer, place, {
+          mayFocus: place.sendFocus(),
+          to: "self",
+          under: { id: editing.id, kind: "comment" },
+        })
+      }
       outline={look}
       owner={owner}
-      saveEdit={async (id, body, carried, bounds) => {
-        const saved = await saveCommentEdit(id, body, carried, bounds);
+      saveEdit={async (_id, save) => {
+        const saved = await save();
         await queryClient.invalidateQueries({ queryKey: issueCommentsQuery(issueKey).queryKey });
         return saved;
       }}

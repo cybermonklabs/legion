@@ -84,11 +84,11 @@ func refusedForDispatchPost(t *testing.T, what string, response *httptest.Respon
 // first handed the copy once. The same body from any other caller cannot name the post: the shared
 // token, a session's broker token, another service's identity token, and Dispatch's own token at a
 // listener that names no Dispatch principal are each answered 403 naming dispatch_post, and
-// nothing is kept for any of them. The same publish from Dispatch's principal with no post, under
-// source dispatch, is the 400 naming source that every publish under that source gets
-// (publisherSourceRefusal), and keeps nothing. The control is the rule for every publish that
-// names no post: a publish that names no post and no source session is answered 404, and nothing
-// is kept, here Dispatch's principal's under source agent.
+// nothing is kept for any of them. The same publish from Dispatch's principal with no post and no
+// keep time, under source dispatch, is the 400 naming source that every such publish under that
+// source gets (publisherSourceRefusal), and keeps nothing. The control is the rule for every
+// publish that names no post: a publish that names no post and no source session is answered 404,
+// and nothing is kept, here Dispatch's principal's under source agent.
 func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -670,7 +670,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 			if kind := bus.ClassifyKeptCopy(item); kind != bus.KeptCopyDispatchDelivery {
 				t.Fatalf("the copy is kind %d, want a copy of Dispatch's delivery of a post", kind)
 			}
-			kept, err := keepRoleMessage(harness.config, tc.role, item)
+			kept, err := keepRoleMessage(harness.config, tc.role, item, bus.Keep{})
 			if err != nil {
 				t.Fatalf("keep the copy of Dispatch's delivery: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
@@ -688,11 +688,12 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 			// for a walk with no live holder), by a clock at after now.
 			walk := func(cfg listenerDeliveryHandlerConfig, forHolder string, at time.Duration) error {
 				t.Helper()
-				head, err := readKeptLaneHead(ctx, harness.client, tc.role)
+				lane := keptLane{role: tc.role}
+				head, err := readKeptLaneHead(ctx, harness.client, lane)
 				if err != nil || !head.left {
 					t.Fatalf("read role %s's kept lane head: %+v, %v; want the copy left on it", tc.role, head, err)
 				}
-				_, err = walkKeptRole(ctx, cfg, tc.role, forHolder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(at) })
+				_, err = walkKeptRole(ctx, cfg, lane, forHolder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(at) })
 				return err
 			}
 

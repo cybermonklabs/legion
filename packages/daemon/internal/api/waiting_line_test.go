@@ -281,58 +281,12 @@ func TestMergeWaitContractIsTheContractThatAddedTheObject(t *testing.T) {
 	}
 }
 
-// Every shipped text that names a contract number beside the waiting line names the one the
-// daemon declares for it. A renumber moves the constants, which the test above holds, and leaves
-// the prose saying the boundary the old number drew: a reader then takes a daemon below the old
-// number to serve no place, where the daemon below the new one serves none. This change was
-// renumbered twice, and the second renumber left five such sentences behind, so the guard is
-// here rather than in a reviewer's eye.
-//
-// A text names this field's contract when `contract <N>`, or the bare `below <N>` a sentence
-// writes once the passage has already said "contract", on one line or wrapped onto the next
-// (contractNumbers), stands within 220 bytes of WaitingLineField, and that window names neither
-// the retired stranded state nor the stranded report, which is the other contract these same
-// files discuss; the window is where the
-// sentences that state the boundary fall. Both forms are read because a passage commonly writes
-// the number twice — a headline "Daemon API contract 58:" and then "a caller from a pod below
-// 58 is served the state without the field" — and a reader of the first form alone passes a
-// text whose headline was corrected and whose boundary sentence was not. A file that names no
-// such pair is passed over, so a later text in another file is covered the moment it names the
-// two together.
-//
-// Two contracts draw a boundary beside this field now, so the window says which one a sentence
-// states: a window that also names `partPlace` is held to whyAndLineFieldsContract, and every
-// other window to waitingLineContract as before. `partPlace` is the marker because it is a
-// member only the later contract adds — the earlier one serves `place` and `length` and nothing
-// else, and the strip between them takes `partPlace` away with the rest
-// (withoutWhyAndLineFields) — so a sentence naming it states the later boundary and no other.
-// Every sentence that states that boundary carries the marker, in this tree's prose as in
-// shaping.go's own comment on the constant, which writes "no `partPlace` and no other field of
-// this contract" into the window for exactly this reason: a sentence that forgets the marker is
-// read as one about the waiting line's first contract and refused for saying the wrong number,
-// which is the refusal wanted. A second marker is not the answer when that happens; the
-// sentence naming the member it is about is.
-//
-// The texts of packages/daemon are read here; every other text is read out of
-// waiting_line_contract_extract.txt, the copy of their windows committed beside this package.
-// The copy holds those windows in their own bytes, so the scan below reads a section as it read
-// the file. internal/textcheck's TestTheWaitingLineContractExtractIsEveryWindowOfTheShippedTexts
-// holds the copy to the texts.
-//
-// What it does not catch: a number more than 220 bytes from the field's name. A passage that
-// states the boundary a paragraph away from the word `waitingLine` is outside every window this
-// reads, and it is read by nothing else here: this scan names no declaration whose comment the
-// scanner would read whole (contractScan.declarations), as the quiet time's does. The window is
-// where the sentences that state the boundary fall today, and no count of bytes is right for
-// every layout a later text may take.
-//
-// What to do when it fires on a sentence that is true — a passage that names another contract
-// beside the field, as one about two boundaries at once does: correct that sentence, or widen
-// the window until it takes in the word that marks the other contract (`retired`, `stranded`),
-// which is what makes this pass such a passage over. Changing the number is never the answer:
-// the number is the daemon's own, and the test above is what holds it. This is honest machinery
-// for the renumber that already left five sentences behind, not a reader of every text that
-// names a contract.
+// Shipped descriptions must name the boundary the daemon actually serves: waitingLineContract
+// for place and length, or whyAndLineFieldsContract for a window naming partPlace. The daemon's
+// sources are read directly; textcheck holds the external windows in the extract to their sources.
+// Windows naming retired or stranded describe another contract and are not waiting-line windows.
+// This scan cannot cover numbers more than 220 bytes from the field; declaration comments that
+// need whole-comment coverage use contractScan.declarations, as the quiet-time scan does.
 func TestTheShippedTextsNameTheWaitingLinesOwnContract(t *testing.T) {
 	checked := scanContractTexts(t, contractScan{
 		fields:         []string{WaitingLineField},
@@ -359,89 +313,41 @@ func TestTheShippedTextsNameTheWaitingLinesOwnContract(t *testing.T) {
 	}
 }
 
-// contractScan is one field's reading of the shipped texts: which windows are that field's, which
-// of its declarations have their comments read whole, and the number each of them must name.
+// contractScan selects a field's windows and declaration comments, and the contract they state.
 type contractScan struct {
-	// fields are the field names that mark a window as this field's. A window naming any one of
-	// them is read, which is what a measure carried by two keys needs.
-	fields []string
-	// without are the words that give a window away as a neighbouring field's, whose own
-	// contract the same files discuss beside this one. A window naming any one of them is passed
-	// over.
+	// A window must name at least one field and none of the neighbouring field's exclusion words.
+	fields  []string
 	without []string
-	// files are the shipped texts read, each one a path from the repository root.
+	// files are repository-relative shipped texts whose 220-byte windows are read.
 	files []string
-	// declarations are the places this field is declared under a comment of its own that states
-	// the contract it shipped at. Such a comment may state it farther from the field's name than
-	// any window reaches, or name the field in a form no window looks for, so each is read whole:
-	// every contract number in it is held to the contract below, and a comment that names none
-	// fails the test, since it is where the field's own contract is stated.
+	// declarations have their whole comments read, including numbers beyond the windows.
+	// Each declaration must be found under a comment naming at least one contract.
 	declarations []contractDeclaration
-	// contract is the number every window of this field, and every number in its declarations'
-	// comments, must name, unless the window or the comment names the marker below.
-	contract int
-	// marked is the word that gives a window away as stating a later boundary than this field's
-	// own, and markedContract the number such a window must name instead. One field draws two
-	// boundaries once a later contract adds members to it, and the marker is a member only that
-	// later contract serves, so a window naming it states the later number and every other
-	// window the field's own. A declaration's comment is read by the same rule, with the whole
-	// comment as the text the marker is looked for in. An empty marker leaves every window and
-	// every comment held to contract.
+	contract     int
+	// A window or whole declaration comment naming marked states markedContract instead.
+	// An empty marker leaves all numbers held to contract.
 	marked         string
 	markedContract int
 }
 
-// contractDeclaration is one place a field is declared under a comment of its own: file, a path
-// from the repository root, and declares, the text the declaring line begins with, indent aside.
-// That line is the one line of the file beginning with declares, which is how the comment read
-// is the one above it (declarationComment).
+// contractDeclaration identifies the one declaring line by its prefix, ignoring indentation.
+// file is repository-relative; declarationComment reads the comment immediately above that line.
 type contractDeclaration struct{ file, declares string }
 
-// contractNumbers finds a contract number in the two forms the scanner reads one in: `contract
-// <N>`, and the bare `below <N>` a sentence writes once the passage has already said "contract".
-// Either may be wrapped: the word and its number stand apart by spaces, or by the one line break
-// a wrap puts between them, with the indent and the one `//`, `*` or `#` comment marker the next
-// line opens with, since the repository's semantic line breaks let a sentence break there, in a
-// comment as in prose (INFRA-4004); a blank line between the two is a paragraph break, and no
-// mention. It is the scanner's one regex, for its windows and its declarations' comments alike,
-// and a test that renumbers a comment in memory finds the numbers to change by it, so that the
-// numbers it changes are the ones the scanner reads. internal/textcheck's waitingLineNamed is this
-// same pattern, written again there for the windows it recomputes the copy from.
+// contractNumbers reads both contract <N> and below <N>, with spaces or one wrapped line between
+// word and number. The wrapped line may open with one Go, TypeScript or YAML comment marker.
+// A blank paragraph is not a wrap. textcheck independently uses this pattern for its windows.
 var contractNumbers = regexp.MustCompile(`(?:contract|below)(?:[ \t]+|[ \t]*\n[ \t]*(?:(?://|\*|#)[ \t]*)?)(\d+)`)
 
-// scanContractTexts reads each file the scan names and holds two readings of it to the scan's
-// contract: every window of this field, and the whole comment above each of its declarations. It
-// calls wrong for each number that names another contract than the one its window or comment
-// states, with the file, the phrase that names it and the window or the comment around it. It
-// answers how many numbers it held, one per window of the field and one per number in a
-// declaration's comment, so that a caller can refuse a scan that proved nothing. A file it cannot
-// read fails the test at once, as does a declaration it cannot find under a comment, and a
-// declaration whose comment names no contract fails it too.
-//
-// It is the one scanner, and both contract tests call it with their own values: a copy of it
-// per field is how one of them would come to read a text the other passes over, and a second
-// reader of the declarations' comments beside it is how a comment would come to be read by
-// another rule than the windows. The window is 220 bytes either side of the number, which is
-// where the sentences that state a boundary fall, and both forms of the number are read —
-// `contract <N>`, and the bare `below <N>` a sentence writes once the passage has already said
-// "contract" — because a passage commonly writes its number twice and a reader of the first form
-// alone passes a text whose headline was corrected and whose boundary sentence was not. wrong is
-// told the number the window or the comment should have named, which is the field's own or the
-// marker's, so the caller's sentence names the boundary the text states rather than one of the
-// two always.
-//
-// The scanner is the reading of the files (readContractTexts) and the reading of their texts
-// (scanContractTextsIn) together; a test that changes a text in memory hands the second its
-// changed text, so that what refuses the change is this same reading.
+// scanContractTexts reads the scan's files and declarations, reports each wrong number and
+// returns the number of mentions held, so callers can reject a scan that covered nothing.
 func scanContractTexts(t *testing.T, scan contractScan, wrong func(name, said, near string, want int)) int {
 	t.Helper()
 	checked, _ := scanContractTextsIn(t, scan, readContractTexts(t, scan), wrong)
 	return checked
 }
 
-// readContractTexts is the text of each file the scan names, its files and its declarations'
-// alike, by the file's path from the repository root; a file both name is read once. A file it
-// cannot read fails the test at once.
+// readContractTexts reads each repository-relative file once, including declaration-only files.
 func readContractTexts(t *testing.T, scan contractScan) map[string]string {
 	t.Helper()
 	root := filepath.Join("..", "..", "..", "..")
@@ -465,14 +371,9 @@ func readContractTexts(t *testing.T, scan contractScan) map[string]string {
 	return texts
 }
 
-// scanContractTextsIn is the scanner's reading (scanContractTexts) of the texts it is handed,
-// by file, rather than of the files on disk: every file the scan names, of its files and its
-// declarations', must have a text there, and one that has none fails the test at once. Beside
-// the count it answers where it found each declaration's comment — comments[i] is the byte span
-// [start, end) of the comment above scan.declarations[i] in that file's text — so that a caller
-// renumbering a comment changes the comment this read, found once, rather than finding it again
-// by a reading of its own. A declaration it cannot find under a comment fails the test at once,
-// and one whose comment names no contract fails it too.
+// scanContractTextsIn applies the same scanner to disk texts and in-memory mutations. Every
+// requested file must be supplied. comments[i] is the byte span [start, end) above declaration i,
+// so a mutation changes the comment this scanner found, not one a separate parser selects.
 func scanContractTextsIn(t *testing.T, scan contractScan, texts map[string]string,
 	wrong func(name, said, near string, want int)) (checked int, comments [][2]int) {
 	t.Helper()
@@ -487,10 +388,7 @@ func scanContractTextsIn(t *testing.T, scan contractScan, texts map[string]strin
 		}
 		return text
 	}
-	// hold holds the number found at `at` in text to the contract near states, near being the
-	// window around the number or the comment it stands in. It is the one rule that tells the
-	// two boundaries apart, for windows and comments alike: a near naming the marker states the
-	// contract that added it, and every other near the field's own.
+	// Windows and declaration comments use the same rule for choosing between two boundaries.
 	hold := func(name, text string, at []int, near string) {
 		checked++
 		holds := scan.contract
@@ -532,12 +430,9 @@ func scanContractTextsIn(t *testing.T, scan contractScan, texts map[string]strin
 	return checked, comments
 }
 
-// declarationComment is the comment that documents a field where text declares it, as the byte
-// span [start, end) of text: the run of comment lines — a `//` line, or a `/**`, `*` or `*/`
-// line of a block — right above the one line that, indent aside, begins with declares. A text
-// declaring it on no line or on two, or under no comment, is an error rather than nothing to
-// read: the comment is what the scanner holds to the field's number, and one it cannot find is
-// one it would pass.
+// declarationComment returns the byte span [start, end) of the comment lines immediately above
+// the one line beginning with declares, ignoring indentation. Missing or ambiguous declarations
+// and declarations without a comment are errors, rather than uncovered text silently passed over.
 func declarationComment(text, declares string) (start, end int, err error) {
 	lines := strings.SplitAfter(text, "\n")
 	offsets := make([]int, len(lines)+1)
@@ -571,20 +466,9 @@ func declarationComment(text, declares string) (start, end int, err error) {
 	return offsets[first], offsets[declaration], nil
 }
 
-// A number wrapped onto the line after its word is held as one on the same line is. The scanner
-// reads the windows the copy carries in the shipped texts' own bytes, and the comments of
-// packages/daemon in theirs, and the repository's semantic line breaks let a sentence break
-// between "contract" and its number; a scanner that read only a space between the two passed
-// every such mention over without a word, whatever number it said (INFRA-4004). Each case is a
-// shape the scanned texts are written in, names the field beside a number wrapped onto the line
-// after its word, and says a contract that is not the field's, so the scanner must refuse that
-// phrase; a blank line between the word and a number is a paragraph break, and is read as no
-// number at all.
-//
-// What it proves: that contractNumbers reads a wrapped number in Markdown, in a Go or
-// TypeScript comment and in a YAML scalar, and that the scanner holds it. What it does not: that
-// the copy carries every wrapped window of the shipped texts, which internal/textcheck's
-// TestAContractNumberWrappedOntoTheNextLineYieldsItsWindow and its check of the copy hold.
+// Every supported wrap must reach the scanner's number check, not merely match its regex.
+// A paragraph break must yield neither a held number nor a rejected phrase. textcheck separately
+// proves that the external extract includes windows around wrapped numbers.
 func TestTheContractScanHoldsANumberWrappedOntoTheNextLine(t *testing.T) {
 	stale := waitingLineContract - 1
 	for _, wrapped := range []struct {

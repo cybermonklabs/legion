@@ -31,8 +31,9 @@ export const BROKER_URL_SETTING = "the broker URL";
 const MAX_RETRY_AFTER_MS = 60_000;
 
 /** The code the broker names beside OAuth's `temporarily_unavailable`, with a 503 and
- *  `Retry-After`, for a trade whose subject or actor token it could not check because the key set
- *  of that token's issuer could not be read: the Go client's `issuerUnavailable`. */
+ *  `Retry-After`, for a trade whose subject or actor token it could not check because the
+ *  discovery document or the key set of that token's issuer could not be read: the Go client's
+ *  `issuerUnavailable`. */
 const ISSUER_UNAVAILABLE = "ISSUER_UNAVAILABLE";
 
 /**
@@ -80,8 +81,9 @@ export function statusOf(error: unknown): number {
  * {@link MAX_RETRY_AFTER_MS}, so the token client sends no trade before it has passed. A 5xx
  * whose `body`, the answer's own body where the caller kept it (the library reads none of a
  * 5xx), names the code {@link ISSUER_UNAVAILABLE} is that outage, and its text says so: the
- * broker could not check `refused`, because its issuer's key set could not be read, with the
- * status and the OAuth code where it is one the clients know. It is never a refusal.
+ * broker could not check `refused`, because its issuer's discovery document or key set could not
+ * be read, with the status and the OAuth code where it is one the clients know. It is never a
+ * refusal.
  */
 export function brokerRefusal(
   doing: string,
@@ -115,7 +117,7 @@ export function brokerRefusal(
   if (status >= 500 && answered["code"] === ISSUER_UNAVAILABLE) {
     const code = typeof answered["error"] === "string" ? shownOAuthCode(answered["error"]) : "";
     return new BrokerTradeFailedError(
-      `the secrets broker at ${broker} could not check ${refused}, because its issuer's key set could not be read: HTTP ${status}${code === "" ? "" : ` ${code}`}`,
+      `the secrets broker at ${broker} could not check ${refused}, because its issuer's discovery document or key set could not be read: HTTP ${status}${code === "" ? "" : ` ${code}`}`,
       waitMs
     );
   }

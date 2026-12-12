@@ -265,7 +265,7 @@ func start(ctx context.Context) (*Bridge, error) {
 			Kind:    "no-bun",
 			Subject: "bun",
 			Reason:  "the specifier pass reads TypeScript and JavaScript files with TypeScript's parser, which runs in Bun, and no bun is on PATH",
-			Next:    "install Bun (https://bun.sh) and run legion-carry again",
+			Next:    "install Bun (https://bun.sh) and " + refuse.Retry(ctx),
 		}
 	}
 	modules, err := install(ctx, bun)

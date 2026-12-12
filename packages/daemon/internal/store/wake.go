@@ -75,7 +75,9 @@ func (p *PodRecords) ClaimByToken(ctx context.Context, tx pgx.Tx, token string) 
 // id, which is what lets a message addressed to that session find the pod that must come back
 // for it.
 func (p *PodRecords) ClaimBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, bool, error) {
-	return p.listenerClaim(ctx, tx, `and session = $2`, session, "session")
+	// The digest is claims_session's key and the literal `session <> ''` its predicate, so a
+	// generic plan of this statement can read the index; `session = $2` keeps the answer exact.
+	return p.listenerClaim(ctx, tx, `and md5(session) = md5($2) and session = $2 and session <> ''`, session, "session")
 }
 
 func (p *PodRecords) listenerClaim(ctx context.Context, tx pgx.Tx, where, value, what string) (supervise.Claim, bool, error) {
@@ -492,7 +494,7 @@ func duePodBackstops(ctx context.Context, tx pgx.Tx, project string, now time.Ti
 func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string) ([]string, error) {
 	return ReadOnly(ctx, s.pool, "read the released owners with no backstop of "+project, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select c.issue from claims c join issues i on i.key = c.issue
-			where c.project = $1 and c.role = $2 and c.state = $3 and c.suspended_by = $4 and i.phase = $5
+			where c.project = $1 and not c.retired and c.role = $2 and c.state = $3 and c.suspended_by = $4 and i.phase = $5
 			and not exists (select 1 from pod_wake_backstops b where b.project = $1 and b.issue = c.issue and b.role = $2 and not b.fired)
 			order by c.issue`, project, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByReleased),
 			string(phase.Accepting))
@@ -895,7 +897,7 @@ func (p *PodRecords) ReleasedClaimOfToken(ctx context.Context, tx pgx.Tx, issue 
 // comes in that gap finds this claim and no released one. Workflow's listenerWake reads this
 // first, and the claim of that session in any state (ClaimBySession) only when this finds none.
 func (p *PodRecords) ClaimInReleaseBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, time.Time, bool, error) {
-	return claimInRelease(ctx, tx, `c.session = $2`, p.project, session, "session")
+	return claimInRelease(ctx, tx, `md5(c.session) = md5($2) and c.session = $2 and c.session <> ''`, p.project, session, "session")
 }
 
 // ClaimInReleaseByToken is ClaimInReleaseBySession for the claim whose token is token: the role
@@ -988,28 +990,23 @@ func (p *PodRecords) OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue strin
 	return open, nil
 }
 
-// WaitsForItsSlot is whether issue owes a worker a start that waits for its admission slot while
-// no slot of the issue stands (slotWaitingStart): the issue gave its slot back to wait on another,
-// or had its work come back, and waits in the admission line. The outbox holds that start back
-// until the slot comes, and the start then wakes the worker an idle release suspended. So a
-// backstop of such an issue wakes no one (the workflow's podBackstopDue): a wake would put the
-// worker to its phase's work while the admission cap says the issue may not run.
+// WaitsForItsSlot reads the shared slotWaitingStart predicate for issue: a worker task waiting
+// for its counted row, or a taskless accepting-role resume waiting for its run's first
+// admission. Neither wait justifies waking a pod before admission can release its real start.
 //
-// Only a start of the issue's current phase and generation counts. An older one stays in the
-// outbox until admission finishes it without acting (admit's finishFencedStarts), which a pause
-// defers and a dead lane's lease delays, so it brings no worker back; a backstop it silenced
-// would leave the released worker with nothing to wake it once that row goes. Phase and
-// generation are the whole fence here although finishFencedStarts also finishes a row whose
-// issue left the workflow or whose tree lingers, and one a retired claim's stop outlived: the
-// backstop's wake refuses the first two itself (the workflow's wakeReleased reads
-// InWorkflowNotLingering), and a retired claim is never the released claim the backstop wakes.
-func (p *PodRecords) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+// Only the issue's current phase and generation count. An older marked worker task is left
+// for admission's existing fence repair; an invalidated taskless resume remains claimable so
+// the ordinary executor fences can drain it. Neither silences a backstop for current work.
+// The taskless predicate also requires the current tree re-admission, in-workflow records and a
+// lifecycle open under the workflow.
+// A retired claim is never the released claim the backstop wakes.
+func (p *PodRecords) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow []string) (bool, error) {
 	var waits bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+slotWaitingStart+`
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+slotWaitingStart("$2")+`
 		and exists (select 1 from issues i where i.key = outbox.issue
 			and i.phase = outbox.payload->>'phase'
 			and i.generation = coalesce((outbox.payload->>'generation')::bigint, 0)))`,
-		issue).Scan(&waits); err != nil {
+		issue, outOfWorkflow).Scan(&waits); err != nil {
 		return false, fmt.Errorf("read whether %s waits for its admission slot: %w", issue, err)
 	}
 	return waits, nil

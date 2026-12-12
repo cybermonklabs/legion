@@ -26,17 +26,13 @@
 // appends a tuple signals its issue on RunsChannel at its commit, and IssueRunsRevision counts the
 // tuples of an issue's runs, which each such commit raises.
 //
-// The vocabulary is the graph's node and tuple store's, which this tree does not hold yet, as
-// internal/dispatch/prioritystore's is: the rows copy into that store's tables column for column
-// the day it lands.
+// This package and prioritystore use graphstore's vocabulary. Their table columns match
+// the corresponding columns in graph_nodes and graph_tuples.
 package workflowstore
 
 import (
-	"context"
 	"errors"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -345,10 +341,4 @@ type PlansFilter struct {
 type PlansRead struct {
 	Issues               []IssuePlan
 	Total, FinishedTotal int
-}
-
-// Queryer is the query surface shared by a pool and a transaction. A write takes a pgx.Tx instead,
-// because it moves the node row and appends its tuples together.
-type Queryer interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
 }

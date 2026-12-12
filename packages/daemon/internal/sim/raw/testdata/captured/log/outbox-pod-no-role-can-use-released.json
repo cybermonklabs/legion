@@ -1,0 +1,14 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2001-03-05T11:00:00Z",
+      "level": "INFO",
+      "msg": "outbox: released the pod of an issue no role can use; the release suspended no role, so no session is waiting for a wake",
+      "issue": "ACME-5",
+      "tree": "ACME-3",
+      "generation": 2,
+      "sandbox": "legion-acme-acme-5",
+      "claims": "architect=retired implementer=failed"
+    }
+  }
+]

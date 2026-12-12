@@ -1,0 +1,15 @@
+package collect
+
+import (
+	"os"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+)
+
+// TestMain takes out of the process every variable that could lead the collector's real git, or a
+// fixture's, to a repository, remote or credential not the test's own (fixtureenv.MustGuard).
+func TestMain(m *testing.M) {
+	fixtureenv.MustGuard()
+	os.Exit(m.Run())
+}

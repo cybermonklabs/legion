@@ -1,0 +1,7 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -1011,3 +1011,3 @@
+-  action reconcile = reconcileWith(SOUND)
++  action reconcile = reconcileWith({ ...SOUND, reconcileDequeue: true })
+   action reconcileWith(faults: Faults): bool = all {
+     state.recorded != state.facts or readGitHub(state.facts) != state.facts,

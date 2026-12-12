@@ -47,7 +47,7 @@ func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 	record := []byte(`{"topics":["` + strings.Repeat("x", 3*kvchunktest.MaxPayload) + `"]}`)
 	written, err := kvchunk.Write(t.Context(), kv, "live", record, nil, kvchunk.Layout{}, func(head []byte) (uint64, error) {
 		return kv.Put("live", head)
-	}, time.Now, slog.Default(), "record")
+	}, time.Now, slog.Default(), "record", nil)
 	if err != nil || !written.Layout.Chunked() {
 		t.Fatalf("store a chunked record: %+v (%v)", written, err)
 	}

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Read daemon states that omit the retired P0-bound admission fields, while retaining values sent by older daemons.
+  Update the board header's admission description: every active holder counts against the ceiling, regardless of priority.
+time: 2026-12-08T12:11:27Z
+custom:
+    Issue: pr8005

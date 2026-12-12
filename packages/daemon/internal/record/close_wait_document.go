@@ -38,19 +38,20 @@ const (
 // close-wait.md names the defect before the merge: there the wait holds the reported defects, and
 // whatever an earlier entry into verifying left.
 type StoredWait struct {
-	Entered          time.Time        `json:"entered"`
-	Checks           []WaitCheck      `json:"checks,omitempty"`
-	Production       *WaitProduction  `json:"production,omitempty"`
-	ProductionChecks []WaitProduction `json:"productionChecks,omitempty"`
-	Beneath          []WaitIssue      `json:"beneath,omitempty"`
-	OpenChildren     []WaitIssue      `json:"openChildren,omitempty"`
-	Defects          []WaitReason     `json:"defects,omitempty"`
-	NextChange       *WaitChange      `json:"nextChange,omitempty"`
-	Unread           *WaitUnread      `json:"unread,omitempty"`
-	Unapproved       *WaitUnapproved  `json:"unapproved,omitempty"`
-	Ended            *WaitChangeEnd   `json:"ended,omitempty"`
-	Withdrawn        []WaitWithdrawal `json:"withdrawn,omitempty"`
-	Closed           *time.Time       `json:"closed,omitempty"`
+	Entered          time.Time         `json:"entered"`
+	Checks           []WaitCheck       `json:"checks,omitempty"`
+	Production       *WaitProduction   `json:"production,omitempty"`
+	ProductionChecks []WaitProduction  `json:"productionChecks,omitempty"`
+	Beneath          []WaitIssue       `json:"beneath,omitempty"`
+	OpenChildren     []WaitIssue       `json:"openChildren,omitempty"`
+	PullRequests     []WaitPullRequest `json:"pullRequests,omitempty"`
+	Defects          []WaitReason      `json:"defects,omitempty"`
+	NextChange       *WaitChange       `json:"nextChange,omitempty"`
+	Unread           *WaitUnread       `json:"unread,omitempty"`
+	Unapproved       *WaitUnapproved   `json:"unapproved,omitempty"`
+	Ended            *WaitChangeEnd    `json:"ended,omitempty"`
+	Withdrawn        []WaitWithdrawal  `json:"withdrawn,omitempty"`
+	Closed           *time.Time        `json:"closed,omitempty"`
 }
 
 // ProductionHolds lists the displayed production terms. The singular term carries OpenedAt
@@ -91,6 +92,15 @@ type WaitIssue struct {
 	Key    string    `json:"key"`
 	Status string    `json:"status"`
 	Since  time.Time `json:"since"`
+}
+
+// WaitPullRequest is a pull request of the issue's set that holds its close (HeldPullRequest): its
+// repository and number, as the issue's link names it, and why it holds the close.
+type WaitPullRequest struct {
+	Repo   string          `json:"repo"`
+	Number int             `json:"number"`
+	Hold   PullRequestHold `json:"hold"`
+	Since  time.Time       `json:"since"`
 }
 
 // WaitReason is one reason of a next change, or a reported defect that holds the close: its id,
@@ -247,6 +257,12 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	}
 	waitIssues("Issues beneath", wait.Beneath)
 	waitIssues("Open children", wait.OpenChildren)
+	if len(wait.PullRequests) > 0 {
+		section("Pull requests")
+		for _, held := range wait.PullRequests {
+			fmt.Fprintf(&doc, "- %s#%d (%s), since %s\n", held.Repo, held.Number, held.Hold, waitTime(held.Since))
+		}
+	}
 	if len(wait.Defects) > 0 {
 		section("Reported defects")
 		for _, defect := range wait.Defects {

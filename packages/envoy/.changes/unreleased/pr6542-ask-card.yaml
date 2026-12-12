@@ -11,8 +11,8 @@ body: |-
   but a decision block draws an urgency label; the Dashboard's waiting list, its thread items and
   the outline page's thread record keep their urgency word. The card says whose turn it is only
   where the turn is not yours, and who handed the question on, and when. The **Reaches** list moved
-  behind the chevron beside the asking agent's name, and the Rewrite badge stands under the end of
-  the card's first line.
+  behind the chevron beside the asking agent's name, and the Rewrite badge stands after the time in
+  the card header.
   The card's keys work while the card, or its Inbox row, is in hand. `?` lists them first, under
   **Ask card**, and the command bar lists them too.
 time: 2026-11-30T23:14:24Z

@@ -143,7 +143,8 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 }
 
 // takeSlotAt gives key one of the cap's slots, admitted at at, which is the moment the gate arm
-// weighs its bound from. takeSlot is the same slot admitted at fixedNow.
+// weighs its bound from. Like grantSlot it selects a free index: earlier releases may leave gaps,
+// so the number of rows is not necessarily a free index. takeSlot uses fixedNow.
 func takeSlotAt(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -152,7 +153,7 @@ func takeSlotAt(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: key, Index: len(held), AdmittedAt: at}); err != nil {
+		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: key, Index: nextSlotIndex(held), AdmittedAt: at}); err != nil {
 			t.Fatalf("put the slot of %s: %v", key, err)
 		}
 	})

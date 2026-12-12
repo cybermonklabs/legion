@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/evaluator.go
++++ b/packages/envoy/internal/dispatch/mergewindow/evaluator.go
+@@ -301,7 +301,7 @@
+ 	if err != nil {
+ 		return Snapshot{}, err
+ 	}
+-	return e.QueueCaps.Apply(s), nil
++	return s, nil
+ }
+ 
+ // classification is what classify found of a repository before the pass judges it.

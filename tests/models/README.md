@@ -1,99 +1,275 @@
 # Formal models
 
-Each formal model of this repository lives in a directory of its own, with a README that holds its commands and bounds.
-A model of a protocol across products lives under `tests/models/<protocol>/`, and a model of one package lives beside that package.
+Each model has one directory, a README, native checker steps and matching spec checks.
+The shared workflow is `.github/workflows/ci-job-models.yaml`.
+Large schedules use ordinary native steps in `.github/ci/model-checks.yaml`.
+Hosted matrix legs and build Jobs execute those same definitions through the shared step executor.
+No model keeps a private checker script or a second runner.
 
-| Model | Kind | Directory | CI job | Deep parts |
+| Model | Kind | Directory | Fast caller | Deep execution |
 | --- | --- | --- | --- | --- |
-| fixture | Quint | [`tests/models/fixture`](fixture/) | `model-fixture` | `fixture-simulate`, `fixture-tlc` |
-| airlock | Lean | [`packages/envoy/internal/cipher/proxyrules/lean`](../../packages/envoy/internal/cipher/proxyrules/lean/) | `model-airlock` | `airlock-fuzz` |
+| fixture | Quint | `tests/models/fixture` | `model-fixture` | `fixture-simulate`, `fixture-tlc` |
+| airlock | Lean | `packages/envoy/internal/cipher/proxyrules/lean` | `model-airlock` | `airlock-fuzz` |
+| merge-window | Quint | `tests/models/merge-window` | `model-merge-window`, 44 independent five-minute matrix legs | GitHub legs and scheduled per-row build Jobs |
 
 ## Run a model
 
-A person, an agent in a pod and CI run a model with the checker's own commands, at the pinned versions and with the same arguments, so each gets the same verdicts for the same commit.
-Run the install from the repository root, and each model's commands from the directory its README's "Run it" names: a Quint model's from the model's own directory, the working directory of its steps.
+Install the pinned tools from the repository root.
+Keep installs and caches under your own `$TMPDIR` on a shared machine.
 
-1. Install the pinned tools.
-   For a Quint model, [`.github/actions/install-model-tools/install.sh`](../../.github/actions/install-model-tools/install.sh) installs Quint and its Rust evaluator, each from its row of [`.github/ci-tools.yaml`](../../.github/ci-tools.yaml) with its digest checked, and puts the evaluator where Quint looks for it, since Quint downloads it with no checksum when it finds none.
-   It prints `NAME=value` lines: export them, and put Quint's directory on `PATH`:
+```bash
+tool_settings=$(bash .github/actions/install-model-tools/install.sh "$TMPDIR/model-tools") && {
+  while IFS= read -r setting; do export "$setting"; done <<< "$tool_settings"
+  export PATH="${QUINT%/*}:$PATH"
+}
+```
 
-   ```bash
-   tool_settings=$(bash .github/actions/install-model-tools/install.sh "$TMPDIR/model-tools") && {
-     while IFS= read -r setting; do export "$setting"; done <<< "$tool_settings"
-     export PATH="${QUINT%/*}:$PATH"
-   }
-   ```
+The installer checks each archive against `.github/ci-tools.yaml`.
+It installs Quint and its pinned Rust evaluator without allowing an unchecked evaluator download.
+For TLC or Apalache, add `--java` before the tools directory.
+Run Java only in CI or a build Job, never in the issue pod.
+Export `PATH="$JAVA_HOME/bin:$PATH"` after the Java install.
 
-   With `--java` before the directory, it also installs the pinned Java runtime and Apalache's distribution, whose jar holds the TLC that the `tlc` kind of [`.github/scripts/quint-check.sh`](../../.github/scripts/quint-check.sh) runs, and prints `JAVA_HOME` and `APALACHE_VERSION`; then also `export PATH="$JAVA_HOME/bin:$PATH"`, since Apalache's server runs as the `java` that `PATH` finds, while the script runs TLC itself as `$JAVA_HOME/bin/java`.
-   Use `--java` only in CI or in a build Job: no pod holds a JDK, so the TLC commands of a model run only there.
-   The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
+A Lean model uses the pinned elan installer and its committed `lean-toolchain`:
 
-   For a Lean model, [`.github/actions/install-elan/install.sh`](../../.github/actions/install-elan/install.sh) installs elan from its pinned row, and `lake` installs the toolchain the model's `lean-toolchain` names on its first build:
+```bash
+bash .github/actions/install-elan/install.sh "$TMPDIR/elan"
+export ELAN_HOME="$TMPDIR/elan" PATH="$TMPDIR/elan/bin:$PATH"
+```
 
-   ```bash
-   bash .github/actions/install-elan/install.sh "$TMPDIR/elan"
-   export ELAN_HOME="$TMPDIR/elan" PATH="$TMPDIR/elan/bin:$PATH"
-   ```
+A matching installed-row marker counts only when elan answers that row's version.
+An install preserves toolchains already in the elan home.
 
-   The script writes the row it installed to `install-elan-row` in that directory, and a later run that finds the same row there, and the elan's version is the row's, installs nothing.
-   Over a directory with no such marker, the marker of another row or an elan of another version, an elan home of your own among them, it installs the row's elan and keeps the toolchains already there.
+Set `RUNNER_TEMP` to a scratch directory before a native check.
+The model's README gives the commands and their working directory.
+Run a multi-line step with `bash -e -o pipefail`, as CI does.
+The merge-window model's complete commands and old-row mapping are in [native-checks.md](merge-window/native-checks.md).
 
-2. Set `RUNNER_TEMP` to a scratch directory and `GITHUB_OUTPUT` to a file in it, as CI does: `export RUNNER_TEMP=$(mktemp -d) && export GITHUB_OUTPUT=$RUNNER_TEMP/output`.
-   [`quint-check.sh`](../../.github/scripts/quint-check.sh) writes there `seed=<seed>` from its `test`, `hold` and `violate` kinds, and `itf=<path>`, the path at which it keeps a violation's trace, from `hold` and `violate`; CI's upload of a deep part's trace reads both.
-3. Run the commands the model's README gives, one block per step of its CI job.
-   Run a multi-line block as a script (`bash -e`), as CI does.
+## Shared Quint commands
 
-## What a model's job and its README hold
+`.github/scripts/quint-check.sh` is the one Quint checker wrapper.
+Its header defines every argument and result.
 
-CI runs each model's fast check in a job of its own: a job of [`ci.yaml`](../../.github/workflows/ci.yaml) named `model-<id>`, which calls [`.github/workflows/ci-job-models.yaml`](../../.github/workflows/ci-job-models.yaml) with `job: model-<id>`, where a job of the same id, with no `name:` and carrying `if: inputs.job == 'model-<id>'`, holds its steps.
-Its check run is `model-<id> / model-<id>`.
-The router's `changes` job runs it where Bazel reaches a target of its unit: the Go comparison targets hold the closure of the code its README names, and `//.github/ci/jobs:model-<id>_steps` holds the model's directory, its scripts, actions, tool pins and the files its reporting steps read.
-The job ends with the outcomes step and the results step below, and then the `ci-ok-report` step, as every job of `ci.yaml` does, and its `timeout-minutes` is its limit: the model's checks end within 5 minutes on the CI runner, and a model whose checks do not fit runs them as legs of a matrix, each a job within that limit.
+- `typecheck FILE [--main MODULE]` runs Quint's typechecker.
+- `test FILE --samples N [--seed SEED] [--main MODULE]` runs the model's own tests with the Rust backend.
+- `hold FILE --samples N --steps N PROPERTY...` completes a bounded sample of the named invariants.
+- `violate FILE --samples N --steps N PROPERTY` must find the property's actual counterexample.
+  A witness uses `not(witness)`.
+  A completed sample without a trace decides no existence claim.
+- `tlc hold|violation FILE TRACE PROPERTY...` runs TLC directly on Quint's TLA+ translation.
+  `--temporal` places the property alone in `PROPERTY`, without an `INVARIANT` line.
+  A witness can use `not(witness)` as the one violation expression.
+- `verify hold|violation FILE PROPERTY --steps N --heap SIZE --timeout SECONDS` runs bounded Apalache verification.
+  Zero steps is a real bound, not an absent value.
+  Only a complete verifying-stage result for that invariant can decide the check.
+  Deadlocks, empty or truncated output and tool errors decide nothing.
 
-Each step of the job is one checker command and one check, with the `id:` `check-<check id>`, where the check id is `<id>-<what it shows>`, and the model's README gives the same command line; no other step's id begins `check-`:
+Execution commands accept `--main`, `--init` and `--step` where those selectors apply.
+Defaults remain the filename's module, `init` and `step`.
+Quint compiles those actions into `q_init` and `q_step`, which the TLC wrapper actually uses.
+The translation cache includes model text, module, initializer, step, invariant and pinned backend.
+Each translation or bounded verification owns its Apalache server and stops its process group before returning.
+A later TLC command cannot inherit a large verification JVM.
 
-- a Quint model: the typecheck; the model's own tests; the hold properties in one simulator run with a fixed seed; each violate property, and each witness as the run of its negation, in one simulator run that must find a violation; each temporal property in TLC, one run for each, apart from the model's invariants; each planted fault applied alone with `git apply`, which must give a violation of the property it names, and reverted; the hold properties in TLC; and each Go test that holds code to the model.
-  Each of these Quint checks is one call of [`.github/scripts/quint-check.sh`](../../.github/scripts/quint-check.sh), the same for every Quint model, from the model's directory; no model keeps a copy of it or a script of its own.
-  Its kinds are `typecheck`, which runs `quint typecheck`; `test`, `quint test` at a seed and a count of samples; `hold`, one `quint run --invariants …` of a list of properties, which passes only where the `status` of Quint's `--out` JSON is `ok`; `violate`, one `quint run --invariant …` of one property or expression, which passes only on `violation`, and with `--tlc-fallback`, where the simulator gives `ok`, which is no verdict, runs TLC's own command on the module transpiled with the same invariant, which passes only on TLC's exit 12; and `tlc`, TLC's own command on the module Quint transpiles, which keeps TLC's trace and passes only on TLC's exit 0 for `hold`, and for `violation` only on 12, an invariant broken, or with `--temporal` only on 13, a temporal property broken; every other exit fails the step and the script names it.
-  The script runs TLC itself rather than through `quint verify --backend=tlc`, whose `--out` reads `violation` for TLC's exits 10 to 14, an assumption, a deadlock, a liveness or an assertion break as well as an invariant's.
-  A model with a temporal property gives it a step of its own, the `tlc` kind with `--temporal`, whose config holds one `PROPERTY` line for the property and no `INVARIANT` line, so that a broken invariant cannot stand for it: `quint-check.sh tlc hold --temporal <model>.qnt "$RUNNER_TEMP/traces/<id>-<property>-tlc.json" <property>`, the script's path spelled from the model's directory as its other steps spell it, at the job's TLC bounds (`--heap`, `--workers`), and for a planted fault that must break it, `tlc violation --temporal` with the same arguments after the patch is applied.
-  Such a step runs only in CI or in a build Job, after the step that starts the Apalache server, as every TLC step does.
-  The script reads the `--out` of Quint's simulator because Quint exits 1 for a violation and for an error alike, prints the trace of a violation, and its header gives each kind's arguments, options and exit statuses.
-  A step before the first TLC step starts the pinned `apalache-mc server` on `localhost:8822`, where Quint looks for one before it starts its own.
-- a Lean model: `lake build`; its axioms check; each Go test that compares code with the model; each Go fuzz test for its fast fuzz time; and each mutant applied alone with `git apply` and reverted, whose patch's `# caught-by:` line names what must catch it.
+`--timeout` bounds the checker command.
+`--transpile-timeout` separately bounds TLC's translation.
+An Apalache duration includes server start, verification and server stop.
+The script prints each simulator seed and retains violation traces under `$RUNNER_TEMP/traces`.
+Deep seeds are new per command and survive continuation of that command.
+A clean simulation is sample evidence, never exhaustive proof.
 
-Each check step is one check of [`.dispatch/spec/models.yaml`](../../.dispatch/spec/models.yaml): a `type: check` node of that id that serves the model's `type: requirement` node there, with `procedure: program` and `test: {runner: models, selector: "<id> <check id>", job: model-<id> / model-<id>}`, whose `job` names the job as GitHub names its check run.
-The outcomes step, `id: outcomes` with `if: ${{ !cancelled() }}` and `env: STEPS: ${{ toJSON(steps) }}`, runs [`.github/scripts/model-outcomes.sh`](../../.github/scripts/model-outcomes.sh) `<id> 'model-<id> / model-<id>'`, whose header gives its rules: it writes one line, `<check id>=<outcome>`, for each check step, its outcome as GitHub gives it, and fails the job, after it writes them, where a check step that ran has no check there or a check there has no step.
-The results step, `Report the results of this job's spec checks`, runs [`.github/actions/dispatch-results`](../../.github/actions/dispatch-results/README.md) with `if: ${{ !cancelled() }}`, `continue-on-error: true` and `outcomes: ${{ steps.outcomes.outputs.outcomes }}`, so that Dispatch holds each check's result at the commit the job tested: a step's success is a pass, its failure a fail, and any other outcome, `skipped` and `cancelled` among them, a check that could not run.
+## Native check declarations and results
 
-CI runs every model's deep parts in one job, `formal-models-deep` of `ci.yaml`, whose steps are the job `formal-models-deep` of `ci-job-models.yaml`, each part a leg of its matrix named `<id>-<part>`, with a `timeout-minutes` of its own of 360 or less.
-Each leg's check run is `formal-models-deep / formal-models-deep (<id>-<part>)`.
-It runs on the daily schedule on `main`, and on a dispatch of a branch: `gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true`, with `-f formal-models-models='<id> ...'` to run the parts of those models alone.
-No pull request or merge group runs it, and no merge waits for it.
-The target `//.github/ci/jobs:formal-models-deep_steps` holds what its legs read; its own job condition, not a changed path, selects the deep run.
-Each part's check step prints the model, the commit and its bounds, and is one checker command, or one call of `quint-check.sh`, at the model's deep bounds:
+A check step has the literal ID `check-<check id>`.
+Its matching `.dispatch/spec/models.yaml` node has runner `models` and selector `<model> <check id>`.
+Each native job ends with `.github/scripts/model-outcomes.sh` and `.github/actions/dispatch-results`.
+The outcomes census fails an executed undeclared step or a declared check without a step.
+A missing step is also reported as `could_not_run`.
+A hosted native leg's outcomes step reads the declarations that the step executor wrote from the same checkout before its first step.
+A fixture or airlock job has no such file, and its outcomes step builds `spec-check` to read them.
 
-- a Quint model's simulator part: the `hold` kind with no `--seed`. Quint 0.35.0 prints a run's seed only where the run finds a violation, so the script draws a new seed, prints it and hands it to `--seed`, and writes it to `GITHUB_OUTPUT` with the path of the trace it keeps on a violation: `$RUNNER_TEMP/traces/<id>-hold-<property>-<seed>.itf.json` for a part of one property, and `$RUNNER_TEMP/traces/<id>-hold-<seed>.itf.json` for a part of several, since one run of several does not say which broke.
-- a Quint model's TLC part: the `tlc` kind, TLC's own command, `java … tlc2.TLC`, on the module `quint compile --target=tlaplus` writes against the pinned `apalache-mc server` a step before it starts, with `-dumpTrace json` at the path the call names, such as `$RUNNER_TEMP/traces/<id>-hold-tlc.json`, since Quint's TLC path keeps no trace.
-- a Go fuzz test: `go test -fuzz` for its deep fuzz time, from the committed seeds and the corpus the part restores and, on `main`, saves with `actions/cache`.
+`python3 .github/scripts/model-jobs.py placement --model <model>` is a model's placement control, and merge-window runs it as a fast leg of its own.
+It reads the native step file, the caller workflow and `.dispatch/spec`, and writes a typed pass or fail.
+It fails, and names each missing registration, where the model lacks any of these:
 
-A part that fails keeps its trace, or the input a fuzz test failed on, as an artifact of the run named by the model, the property or fuzz test, and the seed, and fails the run, which is the alert.
+- its directory under `tests/models`, or a model file that a step names;
+- its README;
+- a Bazel unit of its fast job that names the job's steps target and a code target outside `.github` and `tests/models`;
+- the five-minute fast-job bound, a deep row's bound, or an explicit bound of a checker command;
+- a property step;
+- a fast step for each patch under `faults/`, after an unpatched baseline of the same row;
+- one check of `.dispatch/spec` for each step, and one step for each check.
 
-Each part's one check step has the id `check-<id>-<part>`, and is the check `<id>-<part>` of `.dispatch/spec/models.yaml`, in the same form, whose `job` is `formal-models-deep / formal-models-deep`, the check run's name with no leg.
-The job ends with the outcomes step, which runs the script with the leg's model and `--leg <id>-<part>`, so that it takes the leg's check step alone and none of the other legs' steps, which the leg skips, and with the results step.
+Native checkers write `verdict=pass`, `fail` or `none`, with a typed `result_kind`.
+An undecided check writes `none` and exits nonzero.
+The outcomes script maps `none` to `could_not_run`, never to a property failure or a pass.
+Skipped and cancelled steps remain non-passing.
+A property counterexample, tool/build failure, timeout, missing result and missing baseline retain distinct result kinds.
 
-The model's README names its kind (Quint or Lean), its protocol, its owner issue, the code paths it models, its properties with the kind of each (hold, violate, witness or temporal), its planted faults or mutants with the one property or theorem each must break, the Go tests that hold code to it, its deep parts, its bounds at each depth, and the exact commands of each step of its job.
-A model's commands and bounds are held in several places, and a change of a command or a bound changes each place that holds it: the steps of its job and its deep parts in `ci-job-models.yaml`; its README, which gives each check step line for line; each check's `procedure_text` in `.dispatch/spec/models.yaml`, which gives its bounds; the `BAZEL_TARGETS` of its units and the steps targets in `.github/ci/jobs/BUILD.bazel`, which hold what the steps read; and the sections of `.github/ci-notes/ci.md` on its jobs, which give its bounds.
-The README's "Deep parts" gives each part's check step as a block, line for line, as it gives the fast job's steps.
+A fault requires passing unpatched results from its own row and run before its patch is applied.
+The patch is reversed when the command returns.
+Each declared observation keeps its stage and exact selectors.
+A permitted co-violation records `observed` or `not_observed` and its reason.
+The complete-matrix aggregate requires the primary detection and every observation.
+An absent, failed or unfinished component supplies no passing baseline.
 
-A new model adds its job to `ci-job-models.yaml` under a `ci.yaml` job of its own in this form, with `BAZEL_UNIT` and `BAZEL_TARGETS`, its steps target, an output of the `changes` job and a line in `ci-ok`'s `needs:` ([joining a job to the router](../../docs/solutions/github/join-a-job-to-the-ci-router.md)), its deep parts as legs of `formal-models-deep`, whose steps gate on `matrix.part`, with what they read in that job's steps target and its model in the map of that job's outcomes step, its checks in `.dispatch/spec/models.yaml` in the same form, under a requirement node of its own, its README, and a line in the table above.
-A Quint model's steps target reads `.github/scripts/quint-check.sh`, so a change to the script runs every Quint model's job, and `formal-models-deep`'s steps target names it among what its legs read.
+Go comparisons run `bazel test --config=ci` on their real `go_test_part` target.
+An in-bound `.github/actions/bazel-test` step with `command: build` uses the same target and compilation configuration.
+The existing cache filler therefore saves compiled actions, not only repository downloads.
+A fault's changed source can require new compilation.
+No test result is reused and no compilation happens outside the five-minute fast leg.
+The native command appends the exact `-test.run` selector, rather than relying on `--test_filter` alone.
+It reads `test.xml` and `test.log` from the `testResult` event of its own invocation's Build Event Protocol file.
+`.bazelrc` sets `--symlink_prefix=/`, so no `bazel-testlogs` link exists in the workspace to guess.
+A fault detection needs the named test's complete failure frame and package end, not a build failure, panic or unavailable comparison.
+Another target's result, a retried or cached attempt and an event file without its last message give no result.
+The step executor gives each row's Go steps one absolute trace directory of that run of that row, through `LEGION_TEST_MODEL_TRACE_CACHE`.
+The test inherits it and may write it inside Bazel's sandbox, so the row's baseline and faults reuse one fully decoded trace set.
+It holds traces, never a comparison result.
 
-For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.
-It fails, and does not skip, when the pinned Quint is off `PATH` or the exported `QUINT_HOME` lacks its pinned evaluator.
-Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
-Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
-The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
-Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
-The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
-The [lock test's target](../../packages/envoy/modelreplay/fixturelock/BUILD.bazel) names `//tests/models:fixture/fixture.qnt`, which [`tests/models/BUILD.bazel`](BUILD.bazel) exports to `//packages/envoy/modelreplay/fixturelock`.
+## Deep parts
+
+The GitHub deep parts run in `formal-models-deep` on the daily schedule and on an explicit deep dispatch.
+They never hold a merge.
+A GitHub-compatible part has a timeout of at most 360 minutes.
+A dispatch's `formal-models-models` names the models whose parts run, and an empty value runs every model's parts.
+The merge-window parts enter the matrix only when the model is selected.
+
+```bash
+gh workflow run ci.yaml --ref '<branch>' -f formal-models-deep=true -f formal-models-models='merge-window'
+```
+
+Build rows carry `route: build` in `.github/ci/model-checks.yaml`.
+The standalone scheduled workflow submits them as build Jobs rather than placing them in the hosted matrix.
+The step file contains literal commands and normal step environments, not the deleted properties/faults manifest language.
+Each merge-window exhaustive row retains its old selector group, fault baselines and observations.
+The 24 induction-derived holds each require their initial-state proof, all seven step proofs and their own implication.
+Shared components execute once within that row.
+No aggregate reads a sibling row's pass.
+
+## Scheduled deep Jobs
+
+`.github/workflows/formal-models-deep-jobs.yaml` enrolls daily at 05:17 UTC and reconciles hourly at minute 47.
+Its submitting job stays in that file and grants `id-token: write`.
+It calls no reusable workflow and selects no GitHub Environment.
+The deployment's Google identity continues to require that workflow at `refs/heads/main` with matching workflow and job-workflow identities.
+An off-main token must still be refused by Google.
+No live identity exchange, submission, continuation or off-main refusal is claimed by this migration.
+
+The nine required repository variables remain:
+
+- `FORMAL_MODELS_DEEP_WIF_PROVIDER`
+- `FORMAL_MODELS_DEEP_SERVICE_ACCOUNT`
+- `FORMAL_MODELS_DEEP_MANAGER_PROJECT`
+- `FORMAL_MODELS_DEEP_MANAGER_LOCATION`
+- `FORMAL_MODELS_DEEP_MANAGER_CLUSTER`
+- `FORMAL_MODELS_DEEP_NAMESPACE`
+- `FORMAL_MODELS_DEEP_COMPUTE_CLASS`
+- `FORMAL_MODELS_DEEP_JOB_SERVICE_ACCOUNT`
+- `FORMAL_MODELS_DEEP_CHECKPOINT_BUCKET`
+
+All private values remain required runtime inputs.
+The shared submitter is `.github/scripts/model-jobs.py reconcile`.
+Missing inputs fail before authentication.
+It exchanges the job's OIDC token through STS and IAM Credentials with cloud-platform and userinfo.email scopes.
+It trusts the discovered GKE CA and uses only Jobs and read-only object APIs.
+It follows both APIs' continuation tokens.
+No GitHub token or stored credential enters a proof Job or its Secret.
+
+The measured storage input moved unchanged to `.github/scripts/model-deep-storage.json`.
+Its quantity is `32Gi`, its sampled scratch peak is 16,363,884,544 bytes, and its margin is 17,995,853,824 bytes.
+The file retains the query, completed Job names and sampling limitations.
+This measurement is not a bound on every row and proves no model property.
+A missing quantity prevents submission.
+
+Each Job requests the row's eight CPUs and largest declared JVM heap plus 2,049 MiB.
+The Job and pod have the original cumulative row deadline plus 1,800 seconds of setup, capped at 86,400 seconds per invocation.
+The native map gives every row's bound and heap.
+The manager's server dry run must return `kueue.x-k8s.io/multikueue` before creation.
+A queued or suspended Job remains active and is never duplicated.
+A refusal stops that row's route and is reported without a fallback.
+
+## Continuation
+
+Each row mounts its own checkpoint directory under `<prefix>/<model>/<commit>/<row slug>`.
+`row.json` checks the model, depth, row and commit identity.
+Before installation or fetch, the Job atomically writes `started.json` with that identity and a UTC `Written` timestamp.
+A failed start write stops bootstrap.
+
+Every TLC command uses `-checkpoint` and recovers the last complete generation with `-recover`.
+After TLC reports a completed checkpoint, the supervisor stops the checker process group while copying it.
+It publishes the new `checkpoint.json` only after the copy and then removes the previous generation.
+The recovery key includes the actual TLA+, wrapper config, source selectors and check identity.
+A Job's own time reserves a minute plus twice the longest checkpoint copy measured in that invocation.
+
+Every attempt records prepaid runtime credit before the checker starts.
+The first credit covers at most ten minutes of the unused bound.
+Renewals occur every minute.
+An independent guard stops the process group before its last acknowledged credit expires, even if a store write stalls.
+A late write cannot revive that process.
+A closed attempt records measured time and replaces only its own credit.
+An interrupted attempt without a closed record spends its recorded credit instead.
+A fresh Job cannot reset the bound.
+Time between Jobs does not count.
+An Apalache check or simulation starts only when the invocation has time for its entire remaining bound.
+
+A completed command writes `done.json` before checkpoint cleanup.
+The store retains `done.json`, `checkpoint.json` and the ledger.
+Cleanup failure is diagnostic and does not change a completed result.
+Only complete checker outputs are replayed within continuations of that row and source.
+This is continuation accounting, not a cross-run test-result cache.
+
+Each invocation writes a durable `outcome.json` with identity, `Status`, `ExitCode`, ordered `Rows` and `Written`.
+`pass` alone establishes success.
+`fail`, `noresult` and `notrun` are terminal non-passing outcomes.
+`continues` requests another invocation.
+A checker stop that leaves unused row credit, after a Job deadline, a stalled credit store or an interruption, is `continues`.
+Only an exhausted row bound gives a terminal timeout.
+That includes an initial credit write that loses the whole remaining bound, and a remaining bound within the 0.1-second acknowledgement guard.
+A checker that never starts closes its credit epoch with the measured time.
+A stop during a long checkpoint copy keeps its cause, and recovery uses the last complete generation.
+A done receipt is written before cleanup, which skips generations while a copy is in flight; a replay of the receipt removes them.
+A missing outcome, unknown status, unreadable record, identity mismatch or start newer than the outcome requires operator action.
+An ended Job newer than its outcome cannot inherit that outcome.
+The submitter deletes only matching ended Jobs after reading coherent durable evidence and retaining their actual manager-API Job records.
+Each delete uses `propagationPolicy: Background`.
+It retains the 86,400-second Job TTL.
+It never deletes active Jobs or uses Job completion alone as proof.
+
+## Reporting checked commits
+
+The shared results action accepts `job-results` for the standalone deep workflow.
+The tested commit comes only from the retained manager Job's full commit annotation.
+Its actual name and UID remain bound to the row outcome.
+The worker records its checked HEAD, which must agree with that Job annotation.
+Neither the submitter's newer HEAD nor a workflow-dispatch commit input supplies the reported subject.
+
+Before retiring a Job, the workflow publishes its minimal non-private API record through the standard Actions artifact mechanism.
+It restores the newest snapshot only after verifying its repository, workflow path, allowed event and run identity.
+GitHub's `head_branch` is a short name that a tag can share.
+So the snapshot's run commit must also compare as behind or identical to the fully qualified default-branch ref.
+It downloads that exact artifact ID from that run.
+A corrupt, expired or unreadable newest authorized snapshot fails, without an older or empty fallback.
+Two exact workflow-specific snapshot names preserve the selected archive while a replacement is uploaded.
+A failed publication leaves unarchived Jobs untouched.
+The archive excludes Job configuration, namespace, bucket, account, environment and logs.
+
+Each tick reports only the newest record of each row and commit, and only its checks that Dispatch has not stored.
+It reports before the archive.
+A check becomes acknowledged only when its result line names the record's commit, exit 0 and a stored result ID.
+Those acknowledgements are separate snapshot files beside the immutable Job records.
+A failed, unknown or partial write stays pending for a later tick, also after its Job retires.
+A commit whose catalog rows all have terminal, fully acknowledged records and no Job is marked settled and not read again.
+
+Dispatch authorizes the older subject only for `.github/workflows/formal-models-deep-jobs.yaml` on the repository's default branch.
+GitHub must prove that the checked commit is an ancestor of the authenticated reporting run's commit.
+Ordinary CI retains its current commit binding and workflow restrictions.
+The stored subject is the checked commit, while the existing attestation run fields retain the reporting run.
+The response shape is unchanged.
+
+Production reporting requires the updated Dispatch server and the existing `DISPATCH_RESULTS` configuration.
+A manual deep run needs `tailnet.workflow_dispatch.client_id` and `tailnet.workflow_dispatch.audience`.
+The action does not substitute a schedule identity for that event.
+The configured federated identity must admit this standalone workflow on the default branch.
+Missing settings fail by name.
+No live publication, identity exchange, submission, continuation, off-main refusal or passing proof is claimed here.

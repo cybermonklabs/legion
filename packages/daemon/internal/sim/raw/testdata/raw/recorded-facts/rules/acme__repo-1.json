@@ -1,0 +1,7 @@
+{
+  "readAt":"2001-03-05T13:00:00Z",
+  "repositoryId":1,
+  "defaultBranch":"main",
+  "rulesets":[{"id":1,"name":"branch checks","target":"branch","source_type":"Repository","source":"acme/repo-1","enforcement":"active","conditions":{"ref_name":{"include":["refs/heads/**"],"exclude":[]}},"rules":[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci/new","integration_id":7}]}}],"bypass_actors":[],"current_user_can_bypass":"never"},{"id":2,"name":"tag checks","target":"tag","source_type":"Repository","source":"acme/repo-1","enforcement":"active","conditions":{"ref_name":{"include":["refs/tags/**"],"exclude":[]}},"rules":[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"tag/only","integration_id":7}]}}]}],
+  "classic":{"main":{"protection":{"required_status_checks":{"contexts":["classic"],"checks":[{"context":"classic","app_id":7}]}}},"release":{"none":true},"queue-only":{"none":true}}
+}

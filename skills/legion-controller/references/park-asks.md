@@ -31,13 +31,20 @@ Set a root parked with that mark back to `todo` once its cause is gone or its ev
 
 ## A tree that waits on an event outside Legion
 
-A wait that a `blocked_by` link names gives its slot back by itself: there is nothing to ask. For any other event outside Legion (a deploy, another project's release, a vendor, a person outside the company) the tree keeps its slot: ask as above, with an event's key. Its reference is one fixed reference: a `dispatch://` reference, or a pull request, release or run URL, or the message that names what the tree waits on. Choose it at the first ask, and after that copy it from that ask's comment, whichever form of the key the comment holds.
+A prerequisite wait, open-child wait or recorded person wait gives its slot back by itself and keeps its run permission: there is nothing to ask merely to free capacity.
+For another event outside Legion that the workflow has not recorded as a wait, ask as above, with an event's key.
+Its reference is one fixed reference: a `dispatch://` reference, or a pull request, release or run URL, or the message that names what the tree waits on.
+Choose it at the first ask, and after that copy it from that ask's comment, whichever form of the key the comment holds.
 
 ## A root the plan defers
 
 A labelled root the daemon queued or runs, which the weekly plan says to defer, is parked at your next pass only when the plan's line names a person's request: `set_status` to `backlog` (`icebox` for longer) at its `sequence` (`skill://legion-controller/references/session.md#sequence`), citing that request in a comment. A plan row with no such request moves nothing. Ask instead:
 
 1. Find your earlier ask: step 1 of [Ask](#ask), with `Asked whether to defer: ` for `Asked whether to park: `, its second line the plan row. Open or resolved with no answer, or your reply starts `Deferred` or `Let run`: do nothing. Answered with no reply of yours: step 4. Your reply starts `Not deferred`: step 2.
-2. Check that Legion runs the root: it carries the label, stands in `admission.active` or `admission.waiting`, and its `phase` is not `done`. If not, do nothing. Else open a `dispatch ask` naming the root and the plan row, options `Defer it` and `Let it run`, follow it, and comment on the root: first line `Asked whether to defer: the person answers in this ask, which quotes the plan row below (dispatch://<ASK KEY>/ask/<id>)`, second line the plan row exactly.
+2. Check that the labelled root stands in `admission.trees` and its `phase` is not `done`.
+   If not, do nothing.
+   Otherwise, open a `dispatch ask` naming the root and plan row, with options `Defer it` and `Let it run`.
+   Follow the ask.
+   Comment on the root: first line `Asked whether to defer: the person answers in this ask, which quotes the plan row below (dispatch://<ASK KEY>/ask/<id>)`, then the exact plan row.
 3. Name the row and the ask in the day's report while it is open.
 4. On `Defer it` while step 2's check holds, park the root as above, citing the answer. On `Let it run`, move nothing and take the deferral off that plan row with `dispatch doc-edit`. Reply under the ask, first line exactly `Deferred the tree that <what its root delivers> (dispatch://<root>)`, `Not deferred: the tree that <what its root delivers> (dispatch://<root>) is not one Legion runs now` or `Let run the tree that <what its root delivers> (dispatch://<root>)` (`dispatch comment --issue <the ask's issue> --reply-to-ask '<ask id>' --body-file -`).

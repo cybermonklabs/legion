@@ -104,11 +104,11 @@ with `dispatch request-approval --include-verification`. A view on an approved a
 holds no `requirement` block and registers on its approval instead
 (register_gate's `basis`, `skill://legion-architect/references/design-gate.md`).
 A question you ask a person with `dispatch ask` goes on the root issue, and once you have handed it
-to them, end your turn: that hand-back moves the root to `awaiting_person`, which keeps its
-admission slot, while you stay live to
+to them, end your turn: that hand-back moves the root to `awaiting_person`, while you stay live to
 read the person's comments and replies — when nothing else of the tree is at work: no other issue
-of the tree in a phase, the `legion` label still on, and no person or outside session holding the
-root's Dispatch claim. The root stays at `admitted` otherwise, and you run on. An approval request is the same:
+of the tree in a phase, and no person or outside session holding the root's Dispatch claim.
+The root stays at `admitted` otherwise, and you run on.
+An approval request is the same:
 `dispatch request-approval`, then `register_gate` of that version, hands the spec to the human, so
 end your turn after the registration; so is a reply in the request's thread that leaves the turn
 with the human. The person's answer, resolution or reply on any ask of the root, their review of
@@ -118,20 +118,22 @@ still with them; so does a question or the request you wait on being retracted b
 settlement, closed by anyone who is not a person, or handed back to your turn, once nothing else is
 with the person. A root waiting on a person gets no `design-approved` notice: when the task says
 "this resume is your design-approved wake", act on it as on `design-approved`.
-Your root holds its admission slot throughout that wait, since a root in `awaiting_person` keeps the one the
-daemon gave it ([Admission and the `legion` label](https://cybermonklabs.github.io/legion/legion/concepts/#admission-and-the-legion-label)), so that resume takes no slot
-and comes however full the cap is. An answered root stands in the admission line until the pass
-that resumes it, and nothing is sent to you about that wait: your
+Your root releases its admission row while it waits on a person and keeps its run permission
+([Admission and the `legion` label](https://cybermonklabs.github.io/legion/legion/concepts/#admission-and-the-legion-label)).
+Its resume takes that row back without waiting for capacity, however full the ceiling is.
+An answered root remains in the admission line until the same pass resumes it.
+Nothing is sent to you about that wait: your
 record's `waitingLine` gives the live place in the line and the line's length, and the daemon
 starts you again by itself on that pass. Beside the place, `waitingLine` gives the line's own
-fields: `priority` for a priority-first band, `part` and `kind`, `partPlace` of `partLength`
+fields: `priority` for a priority band, which only a Dispatch release before the one board order
+across projects decides, `part` and `kind`, `partPlace` of `partLength`
 within its band and part, `holdsSlot`, `since` for returned work or `ownRank` and `rootKey` for
 a new start, and `reason`. `why` on any issue of your tree that is not working now says the
 same in one word and one sentence: `claim_stopped`, a claim nothing will wake; `waiting`, this
-line, or a next change whose roles' start waits for the head its last pull request merged;
-`blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
-holds in the workflow that no admission list places. Your resume task says what answered the
-wait.
+line, or a next change whose roles' start waits for the head of the merge that change starts
+from, the newest merge of the run in the issue's own repository; `blocked`, a Dispatch link or
+an open child below it; `unlisted`, an issue the record holds in the workflow that no admission
+list places. Your resume task says what answered the wait.
 Act on neither the place nor the wait.
 A person's request after the approval becomes a requirement only in the spec, at a version they
 approve; its work goes in this tree's pull request.
@@ -196,7 +198,7 @@ line names `spec` and not `criteria`, register a root's Verification document as
 Register each on this issue's own document for that step. The tree's work waits for
 those gates, and when a gate's `design-approved` arrives, start nothing. In `merging` the work is
 already through every gate and may have merged, so register no document and ask no human to approve
-one. The merge puts the issue in `verifying`. Its first fresh read opens the production check in
+one. The last merge puts the issue in `verifying`. Its first fresh read opens the production check in
 the tester's session, where the project opens one. The issue waits in `verifying` and closes only
 after its Verification checks pass, and after that production check passes where there is one.
 
@@ -228,6 +230,8 @@ controller when Dispatch maps it to none, to file. A defect that needs a person'
 decision, a deploy window or work much larger than this tree's own, and any other problem that
 needs a decision, is a `dispatch ask`
 (`skill://legion-worker/references/findings.md`).
+An issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, linked on the issue (`dispatch issue-update --issue <KEY> --external-link <url>`).
+The issue's work ends when none of its pull requests is open.
 An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
 A product, scope, or design decision the human
 must make, yours, one a worker escalated or one a child's architect sent you, is an ask block you
@@ -243,11 +247,13 @@ A decision you send a role about a task is such a reply too: write it in that ta
 first, then send its link. A role acts on no decision that has no Dispatch record, so a decision
 you send by message alone comes back to you as a request to write it there.
 
-The merge does not close the issue: once a pull request merges while its issue awaits the merge,
+The merge does not close the issue: once a pull request merges while its issue awaits the merge and
+no other pull request of the issue is open,
 the daemon puts the issue in `verifying`. It closes only after its Verification checks pass and
 every issue beneath it has left the workflow. Where the project opens a production check, the issue
 also waits for that check to pass. That check runs in the tester's own session, on the pull request,
-and asks nothing of you. Your acceptance comes before the merge where the issue's task holds your
+and needs no acceptance from you. For a no-PR next change, coordinate independent results as `skill://legion-worker/references/next-change-with-no-pull-request.md` says.
+Your acceptance comes before the merge where the issue's task holds your
 step `acceptance:owner`: the pass of the step before it moves the issue to `accepting` (in the
 default steps, the reviewer's approval). That step's notice of it comes to you for the root, and
 for another issue when neither its own architect nor an architect between it and the root holds its
@@ -293,13 +299,12 @@ name that gap in your acceptance comment and decide there how each delivered ite
 this head; none may stay unmet. Checks you write close the `criteria` step where it is gated.
 A tester completion that rejects the implementer's results goes back to the implementer, or to
 the earlier step its completion names; a worker that reports no surface reaches the changed path gets the surface built
-in its own small pull request from the default branch, under the issue, and in a child only when the surface
-needs another repository, and waits, with its
+in its own small pull request from the default branch, under the issue, and waits, with its
 phase and its task kept, until you tell it to continue (`envoy_publish` to its role topic, which
 wakes it when its idle pod was released): once the surface's pull request
 merges.
 
-A merge is never a human to-do: open no `dispatch ask` for it. The merger merges the pull request
+A merge is never a human to-do: open no `dispatch ask` for it. The merger merges each pull request
 itself, at the head it read and under the repository's own rules. Only what no worker can do — a
 repository setting or an App permission a person must change — reaches you, from the merger.
 

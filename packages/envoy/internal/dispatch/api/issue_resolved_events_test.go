@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -473,7 +474,7 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 		"actor": claimActorBody(claimant, "Implementer"),
 	}), http.StatusOK)
 	head := eventHead(t, rig.database)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	subscribeEvents(t, client, "feed", &head)
 	requireTaken(t, "a person's write of R's priority to 0", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+seed.r, map[string]any{
 		"priority": 0,
@@ -829,7 +830,7 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 	// Both writes run on goroutines of their own. The cleanup lets the held one go and waits for
 	// both, before the server's cleanups close its database under them.
 	var running sync.WaitGroup
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		let()
 		running.Wait()
 	})

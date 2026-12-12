@@ -1,0 +1,7 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -553,3 +553,3 @@
+   pure def record(s: State, f: Facts, r: Facts, delivered: bool): State = {
+-    ...s, facts: f, recorded: if (delivered) r else s.recorded,
++    ...s, facts: f, recorded: r,
+     pending: if (delivered) PRS else s.pending,

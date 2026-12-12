@@ -68,13 +68,15 @@ const (
 	// waits for, where this word names it.
 	HeldChildrenBeforeRetro HeldReason = "children_before_retro"
 	// HeldTaskStopped is an issue whose task was stopped, by its owner or by a failed step with no
-	// step to return to (HoldTaskStopped), and that keeps no slot where it stands: for example,
-	// one held from accepting, retro or merging with no live binding (SlotRule.KeepsSlotAt).
+	// step to return to (HoldTaskStopped), and that keeps no slot where it stands under the facts'
+	// rule (LineFacts.KeepsSlot). The daemon's own rule keeps a slot in every phase a task can be
+	// stopped at, so under it no stopped task reads this word; under a rule that keeps none past
+	// the review, a task stopped in accepting, retro or merging does.
 	// No issue holds it, so heldBy is empty. A later plan version from its owner that changes the
 	// stopped task, or a person's todo on the root, ends the hold (workflow's startAtFirstStep and
-	// waitForFirstStep). A task stopped at a step keeps that step's slot and stands in the active
-	// set. A task that keeps its slot but holds none reads unclassified. The two hold reasons,
-	// task_stopped and children_before_retro, cannot apply to the same issue.
+	// waitForFirstStep). A task stopped at a step that keeps a slot keeps that slot and stands in
+	// the active set. A task that keeps its slot but holds none reads unclassified. The two hold
+	// reasons, task_stopped and children_before_retro, cannot apply to the same issue.
 	HeldTaskStopped HeldReason = "task_stopped"
 	// HeldCloseWaits is an issue whose pull request merged and whose close waits
 	// (record.Issue.CloseWait): for a check of its goal, its production check, a reported defect, an
@@ -91,16 +93,18 @@ const (
 	// HeldAtWork is the ladder's `!KeepsSlot(issue)` for an issue not standing in held: an issue
 	// that keeps none of the cap's slots where it stands, whose workers run as they did and which
 	// no other issue holds. KeepsSlot is asked of the rule the ladder's facts carry
-	// (LineFacts.KeepsSlot): under the daemon's own rule it requires InWorkflow and
-	// SlotRule.KeepsSlotAt at the phase StandsAt reads. HeldList keeps only InWorkflow candidates,
-	// so the issues that read this word are in accepting, retro or merging with no live binding.
-	// Their sign-off, retro and merge run on no slot. An issue held from one of those phases can
-	// also keep no slot, but its hold stops its work, so it does not read this word: a parent held
-	// for its children reads children_before_retro, a stopped task reads task_stopped, and any
-	// other hold falls to unclassified (HeldReasonOf states why at the clause). Of the issues
-	// that read at_work, one whose tree runs is served no `why` (projection's atWorkInSlotlessPhase),
-	// so `why` serves this word's sentence only to a member in accepting, retro or merging with
-	// no live binding whose tree runs nothing.
+	// (LineFacts.KeepsSlot): InWorkflow and SlotRule.KeepsSlotAt at the phase StandsAt reads.
+	// HeldList keeps only InWorkflow candidates. The daemon's own rule keeps a slot in every phase
+	// a role works, and the phases it keeps none in (a person's wait, a parent's wait on its
+	// children, verifying) each read a word above, so under it no issue reads this word. Under a
+	// rule that keeps no slot in a working phase, such as one that keeps none past the review, an
+	// issue working in that phase reads it, and its work runs on no slot. An issue held from such a
+	// phase also keeps no slot, but its hold stops its work, so it does not read this word: a
+	// parent held for its children reads children_before_retro, a stopped task reads task_stopped,
+	// and any other hold falls to unclassified (HeldReasonOf states why at the clause). Of the
+	// issues that read at_work, one whose tree runs is served no `why` (projection's
+	// atWorkInSlotlessPhase), so `why` serves this word's sentence only to a member working in a
+	// phase its rule keeps no slot in whose tree runs nothing.
 	// This is the one statement of that; every other reader points here.
 	HeldAtWork HeldReason = "at_work"
 	// HeldUnclassified is an issue none of the words above is true of (C2). The record holds
@@ -413,8 +417,8 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	if issue.Phase == phase.Verifying {
 		return HeldCloseWaits, nil
 	}
-	// The issue must not stand in held. A hold from accepting, retro or merging with no live
-	// binding can be slotless under SlotRule.KeepsSlotAt (KeepsSlot reads StandsAt). But at_work's
+	// The issue must not stand in held. A hold from a phase the facts' rule keeps no slot in is
+	// slotless too (KeepsSlot reads StandsAt). But at_work's
 	// sentence says that the issue's workers run, which is false for an issue whose hold stopped
 	// its work. Such an issue reads the word of its hold above where it has one, and falls to
 	// unclassified where it has none. None of these four words silences a stalled tree (admit's

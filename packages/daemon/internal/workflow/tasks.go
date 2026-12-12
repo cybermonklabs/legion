@@ -233,6 +233,10 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	// The wait is written on the copy as the task stood, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, nil, ""), Cause: cause, Open: open,
+	work, err := task(moved.issue, at, record.PhaseRow{}, nil, "")
+	if err != nil {
+		return err
+	}
+	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: work, Cause: cause, Open: open,
 		Readmission: readmission})
 }

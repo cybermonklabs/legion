@@ -34,6 +34,7 @@ func New() (p.Provider, error) {
 			infer.ComponentF(host.NewListener),
 			infer.ComponentF(aws.NewNatsService),
 			infer.ComponentF(aws.NewWebhookListener),
+			infer.ComponentF(aws.NewDispatch),
 			infer.ComponentF(gcp.NewNatsHub),
 			infer.ComponentF(gcp.NewClusteredNatsHub),
 			infer.ComponentF(gcp.NewDispatch),

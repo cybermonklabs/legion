@@ -22,6 +22,7 @@ import {
 } from "../../__tests__/commits";
 import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import {
@@ -42,7 +43,7 @@ import type {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
-import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
+import { AskThread, type AskThreadQuery } from "./AskThread";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
@@ -144,7 +145,8 @@ function InboxAnswerRead({ read }: { read: () => Promise<InboxRow[]> }) {
 }
 
 /** Draws `open`'s card in the Inbox's reading column, on the row the reader is on, picks or types
- *  an answer, and presses Answer with Enter. */
+ *  an answer, and presses Answer with Enter. `answerAsk` is what Dispatch answers the answer's
+ *  request with (`answerAskAnswers`). */
 async function answerWithEnter(
   answerAsk: (id: string, input: AnswerAskInput) => Promise<Ask>,
   user: UserEvent,
@@ -152,13 +154,9 @@ async function answerWithEnter(
   Recorded?: Commits<null>["Recorded"],
   open = answeredAsk({ answer: null, state: "open" })
 ) {
+  answerAskAnswers().mockImplementation((id, input) => answerAsk(id, input));
   const card = (
-    <AskCard
-      answerAsk={answerAsk}
-      ask={open}
-      getAskThread={async () => thread(open)}
-      initialThread={thread(open)}
-    />
+    <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
   );
   const content = Recorded === undefined ? card : <Recorded host={null}>{card}</Recorded>;
   const subject: InboxListRow = { ask: issueAsk({ id: open.id }), kind: "ask" };
@@ -484,16 +482,23 @@ const emptyReplies: MyRepliesResponse = {
   total: 0,
 };
 
+/** What Dispatch answers a reply to the ask with (`answerIssueComments`), called with the ask's
+ *  issue and the comment the reply posts. */
+type ReplyAnswer = (issueKey: string, input: CreateCommentInput) => Promise<Comment>;
+
 /** Draws the settled ask's thread in the Inbox's reading column, on the row of the ask's thread,
  *  with the Inbox's reads a Send reads again (`readInboxAfterSend`): its asks, its threads, and
  *  the replies reads beside them. The first read of each answers at once; the asks' second read
  *  waits on `askRead` and every later one on `followUp`, and the threads' second waits on
- *  `threadRead`. `outside`, where given, is drawn beside the Inbox, under none of its writes. */
+ *  `threadRead`. `outside`, where given, is drawn beside the Inbox, under none of its writes.
+ *  `createReply` answers every reply to the ask that a composer posts, the Inbox's and the one
+ *  `outside` draws alike. */
 function renderInboxReply(
-  createReply: CreateReply,
+  createReply: ReplyAnswer,
   Recorded?: Commits<null>["Recorded"],
   outside?: ReactNode
 ) {
+  answerIssueComments().mockImplementation((issueKey, input) => createReply(issueKey, input));
   const askRead = Promise.withResolvers<InboxRow[]>();
   const followUp = Promise.withResolvers<InboxRow[]>();
   const threadRead = Promise.withResolvers<MyRepliesResponse>();
@@ -535,9 +540,7 @@ function renderInboxReply(
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const askThread = { data: thread(settledAsk) } as unknown as AskThreadQuery;
-  const composer = (
-    <AskThread ask={settledAsk} createReply={createReply} order="oldest" thread={askThread} />
-  );
+  const composer = <AskThread ask={settledAsk} order="oldest" thread={askThread} />;
   const content = Recorded === undefined ? composer : <Recorded host={null}>{composer}</Recorded>;
   const subject: InboxListRow = {
     kind: "thread",
@@ -851,17 +854,19 @@ test("an Inbox Reply is held, saying Replying, while a composer outside the Inbo
     <div data-testid="page-thread">
       <AskThread
         ask={settledAsk}
-        createReply={() => {
-          sent.push("page");
-          return outsidePost.promise;
-        }}
         order="oldest"
         thread={{ data: thread(settledAsk) } as unknown as AskThreadQuery}
       />
     </div>
   );
+  // Both composers post the same request, so its answer tells them apart by order: the page's
+  // Reply is pressed first, and any post after it is the Inbox's.
   const { view } = renderInboxReply(
     async () => {
+      if (sent.length === 0) {
+        sent.push("page");
+        return outsidePost.promise;
+      }
       sent.push("inbox");
       return ownReply;
     },

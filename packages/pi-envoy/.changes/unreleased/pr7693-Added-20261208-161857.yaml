@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The bundled `dispatch next-issue --project <KEY>` command lists todo issues without open asks
+  or unfinished blockers in Dispatch's delivery-rank order. The `dispatch` skill selects the
+  first result.
+time: 2026-12-08T16:18:57Z
+custom:
+  Issue: pr7693

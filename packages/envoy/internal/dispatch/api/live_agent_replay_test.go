@@ -9,9 +9,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -129,8 +131,9 @@ func (s *countedSource) newest() *atomic.Int64 {
 }
 
 // replayRig is one row's relay: a server whose agent stream is Dispatch's own NATS connection,
-// dialled with cmd/dispatch's options through a proxy the row can cut, on a fake clock no one but
-// the row moves, and the session's stand-in on the same NATS server.
+// dialled as cmd/dispatch dials it but with no silent-cut detection (dialReplayAgentStream),
+// through a proxy the row can cut, on a fake clock no one but the row moves, and the session's
+// stand-in on the same NATS server.
 type replayRig struct {
 	fake    *clocktest.Fake
 	served  *server
@@ -144,11 +147,34 @@ func newReplayRig(t *testing.T) *replayRig {
 	t.Helper()
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
-	conn := dialShutdownAgentStream(t, proxy.URL())
+	conn := dialReplayAgentStream(t, proxy.URL())
 	source := &countedSource{Source: agentstream.NewNATS(conn)}
 	fake := clocktest.New(time.Now())
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake})
 	return &replayRig{fake: fake, served: served, proxy: proxy, conn: conn, source: source, session: startReplaySession(t, url)}
+}
+
+// dialReplayAgentStream dials Dispatch's agent-stream connection as cmd/dispatch does (serverBus)
+// but without bus.WithSilentCutDetection, so unlike dialShutdownAgentStream it is not production's
+// dial. That detector ends a connection that has had no PONG for two to three seconds, and the
+// server sends the PONG behind every frame it already holds for the connection: on a machine the
+// tests beside this one load, relaying and reading endByOverflow's burst, more than
+// agentStreamBufferBytes, can take that long, and the detector then ends the connection inside the
+// burst. Core NATS keeps no frame published while the connection redials, so the view would never
+// get every frame the row waits for. No row needs the detector: the one cut a row makes is the
+// proxy's Cut, which closes the connection's sockets, so the client sees it at once, and no row
+// freezes the proxy. nats.go's own pings, every two minutes, find a silent cut only after four to
+// six minutes, past any row's run.
+func dialReplayAgentStream(t *testing.T, url string) *natsgo.Conn {
+	t.Helper()
+	emptyEnv := func(string) (string, bool) { return "", false }
+	conn, err := bus.Dial("dispatch-agent-stream", []string{url}, emptyEnv, bus.WithConnectInBackground())
+	if err != nil {
+		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
+	}
+	testcleanup.Add(t, conn.Close)
+	testwait.Eventually(t, "Dispatch's agent-stream connection to connect", conn.IsConnected)
+	return conn
 }
 
 // start starts an agent view of the session on a stream of its own, gated, so the view sends
@@ -197,9 +223,21 @@ func (r *replayRig) endByDrop(t *testing.T) {
 }
 
 // endByOverflow opens a view whose replay the session answers and whose page reads nothing, and
-// ends it by publishing more than agentStreamBufferBytes before the page reads.
+// ends it by publishing more than agentStreamBufferBytes before the page reads. It takes the life
+// of Dispatch's agent-stream connection before it opens the view, and fails the row at once,
+// naming the connection, should that life end before the view's end: core NATS keeps no frame
+// published while the connection is down, so the frames the row waits for could never all come,
+// and a lost life ends the view behind as the overflow does.
 func (r *replayRig) endByOverflow(t *testing.T) {
 	t.Helper()
+	life := r.source.Disconnected()
+	requireLife := func() {
+		select {
+		case <-life:
+			t.Fatal("Dispatch's agent-stream connection (dispatch-agent-stream) lost a life while the row overflowed the view, so the session's frames could not all reach the view, and the view could end by that loss and not by its overflow")
+		default:
+		}
+	}
 	r.session.answer(`{"v":1,"kind":"replay","n":1}`)
 	first := r.open(t)
 	const size = 512 << 10
@@ -209,13 +247,17 @@ func (r *replayRig) endByOverflow(t *testing.T) {
 		r.session.publish(t, paddedFrame(int(index), size))
 	}
 	testwait.Eventually(t, "every frame of the session to reach the view whose page reads nothing",
-		func() bool { return count.Load() >= frames })
+		func() bool {
+			requireLife()
+			return count.Load() >= frames
+		})
 	close(first.gate)
 	for {
 		frame := first.next(t, "the end of the view that fell behind")
 		if _, ok := frame.(LiveAgentFrame); ok {
 			continue
 		}
+		requireLife()
 		if reason := endedReasonOf(t, frame, "agent"); reason != liveEndedBehind {
 			t.Fatalf("the view that fell past its budget ended %q, want behind", reason)
 		}
@@ -241,7 +283,9 @@ func (r *replayRig) endByOverflow(t *testing.T) {
 // a fake only the row moves, so the replay's wait ends and the view re-arms when the row says.
 // The row that drops the connection restores it before it opens the view it judges; should the
 // connection's life end again while the row runs (a report of a failed redial taken late), a view
-// could end by that and not by its replay, so the row fails rather than judge it.
+// could end by that and not by its replay, so the row fails rather than judge it. The row that
+// overflows a view fails at once in the same way should the connection's life end before that
+// view's end (endByOverflow).
 func TestAnAgentViewSendsNoFrameOfTheSessionBeforeItsReplay(t *testing.T) {
 	t.Parallel()
 	opens := []struct {

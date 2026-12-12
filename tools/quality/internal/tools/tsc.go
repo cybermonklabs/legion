@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -37,9 +36,11 @@ var tscExcluded = map[string]string{
 
 // tscFlags are on the command line, so a tsconfig cannot turn them off. --strict changes no count
 // while every program is strict, and keeps a head tsconfig that sets "strict": false from turning
-// the other three flags' findings into fixed ones.
+// the other three flags' findings into fixed ones. --noErrorTruncation keeps a printed type's
+// length from depending on the root of the tree that tsc checks. A side is checked again at a
+// twin root to distinguish compiler paths from source values (tscIdentity).
 var tscFlags = []string{
-	"--noEmit", "--pretty", "false", "--incremental", "false",
+	"--noEmit", "--pretty", "false", "--incremental", "false", "--noErrorTruncation",
 	"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",
 }
 
@@ -54,11 +55,11 @@ var tscCompositeFlags = func() []string {
 // tscParallel is how many tsc processes run at once.
 const tscParallel = 4
 
-// tscCleanTimeout bounds Run's last clean, which runs under a context the side's deadline does not
-// end, so that a side the deadline cut short still deletes what its build and checks wrote, and
-// which therefore needs a bound of its own. `tsc -b --clean` deletes files and compiles nothing,
-// which takes seconds, so one minute is ample.
-const tscCleanTimeout = time.Minute
+// tscCleanTimeout bounds both roots' final cleans and removal of the twin, which share it. Cleanup
+// runs under a context the side's deadline does not end, so a side cut short still attempts to
+// delete its outputs. `tsc -b --clean` deletes files and compiles nothing, which takes seconds, so
+// run.CleanupAfterContext's minute is ample.
+const tscCleanTimeout = run.CleanupAfterContext
 
 var (
 	// tscLockEntry is the root bun.lock's top-level typescript package: `"typescript":
@@ -161,9 +162,11 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 // last clean runs whatever the steps before it returned, under a context the side's deadline does
 // not end (tscCleanTimeout), so a side tsc could not read, or one its deadline ended, leaves none
 // of their output behind either. The first error of the first clean, the build and the checks is
-// Run's; the last clean's is Run's only where they returned none. A side that holds none of the
-// plan's programs, such as an empty base, reads nothing and installs nothing.
-func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+// Run's; the last clean's is Run's only where they returned none. The same steps run sequentially
+// in a filesystem twin, under the same side deadline and process limit, before same-input
+// diagnostics are paired (tscRelocation.pair). Both final cleans share tscCleanTimeout. A side that
+// holds none of the plan's programs, such as an empty base, reads nothing and installs nothing.
+func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (result run.Result, err error) {
 	var programs []string
 	for _, p := range plan.Units {
 		if _, err := os.Stat(filepath.Join(side.Root, filepath.FromSlash(p))); err == nil {
@@ -184,41 +187,67 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 	if err != nil {
 		return run.Result{}, err
 	}
+	version = strings.TrimPrefix(version, "Version ")
 	configs, err := tscConfigs(ctx, compiler, side.Root, programs)
 	if err != nil {
 		return run.Result{}, err
 	}
 	steps := tscStepsFor(programs, configs)
-	found := make([][]tscDiagnostic, len(steps.Check))
-	err = tscBuild(ctx, compiler, side.Root, true, steps.Clean)
-	if err == nil {
-		err = tscBuild(ctx, compiler, side.Root, false, steps.Build)
+	if len(steps.Check) == 0 {
+		return run.Result{Version: version}, nil
 	}
-	if err == nil {
-		err = tscEach(steps.Check, func(i int, check tscCheck) error {
-			out, err := command(ctx, side.Root, nil, "bun", append([]string{compiler, "-p", check.Program}, check.Flags...)...)
-			if err != nil {
-				return err
-			}
-			diagnostics, err := tscParse(out)
-			if err != nil {
-				// tscParse fails only with *run.Unreadable; the reason names the program.
-				return &run.Unreadable{Reason: check.Program + ": " + err.Error()}
-			}
-			found[i] = diagnostics
-			return nil
+	// Snapshot the prepared tree, not its commit: Run also accepts fixture directories, and the
+	// original may read dirty, untracked or generated files. No install runs in the twin.
+	twin, snapshotErr := tscSnapshot(ctx, side.Root)
+	roots := []string{side.Root}
+	if twin != "" {
+		roots = append(roots, twin)
+	}
+	defer func() {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tscCleanTimeout)
+		defer cancel()
+		cleanErr := tscEach(roots, func(_ int, root string) error {
+			return tscBuild(cleanCtx, compiler, root, true, steps.Clean)
 		})
+		if twin != "" {
+			out, removeErr := command(cleanCtx, filepath.Dir(twin), nil, "rm", "-rf", "--", twin)
+			if removeErr == nil && out.Exit != 0 {
+				removeErr = fmt.Errorf("remove tsc twin %s exited %d: %s", twin, out.Exit, lastLines(out.Stderr, 20))
+			}
+			if cleanErr == nil {
+				cleanErr = removeErr
+			}
+		}
+		if err == nil && cleanErr != nil {
+			result, err = run.Result{}, cleanErr
+		}
+	}()
+	// A snapshot the side's context ended holds cp's error and tails; the original could only
+	// fail to start under that context.
+	if snapshotErr != nil && ctx.Err() != nil {
+		return run.Result{}, snapshotErr
 	}
-	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tscCleanTimeout)
-	cleanErr := tscBuild(cleanCtx, compiler, side.Root, true, steps.Clean)
-	cancel()
-	if err == nil {
-		err = cleanErr
-	}
+	// Run the original even if the snapshot failed. Its own failure remains authoritative.
+	original, err := tscRunAt(ctx, compiler, side.Root, steps)
 	if err != nil {
 		return run.Result{}, err
 	}
-	return run.Result{Version: strings.TrimPrefix(version, "Version "), Inputs: len(steps.Check), Findings: tscUnique(found)}, nil
+	if snapshotErr != nil {
+		return run.Result{}, snapshotErr
+	}
+	counterfactual, err := tscRunAt(ctx, compiler, twin, steps)
+	if err != nil {
+		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("tsc twin of %s: %v", side.Root, err)}
+	}
+	identity, err := tscIdentity(ctx, compiler, side.Root, twin)
+	if err != nil {
+		return run.Result{}, err
+	}
+	paired, err := identity.pair(steps.Check, original, counterfactual)
+	if err != nil {
+		return run.Result{}, err
+	}
+	return run.Result{Version: version, Inputs: len(steps.Check), Findings: tscUnique(paired)}, nil
 }
 
 // tscDiagnostic is one diagnostic tsc printed, with the column its finding does not keep.
@@ -227,9 +256,8 @@ type tscDiagnostic struct {
 	Column int
 }
 
-// tscUnique is the findings of every program, each diagnostic once: two programs whose file lists
-// hold one file both print its errors, and the same file, line, column, code and message is one
-// error, not two.
+// tscUnique deduplicates only after each diagnostic has been paired with its same-side twin.
+// Programs whose file lists overlap can print the same file, line, column, code and message.
 func tscUnique(perProgram [][]tscDiagnostic) []diag.Finding {
 	seen := map[string]bool{}
 	var findings []diag.Finding

@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type {
   ModCallArguments,
@@ -23,7 +24,17 @@ import { userTurnState } from "../src/user-turn-state"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
-const scratch = temporaryDirectories("claude-stop")
+// Each bridge's inbox socket stands in for `legion claude-bridge`'s, which Go binds
+// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
+// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory made
+// under TMPDIR when its path fits there and under /tmp otherwise, which says so (`socketRoot`). The
+// maker names a directory <prefix>-XXXXXX.
+const prefix = "claude-stop"
+const scratch = temporaryDirectories(prefix, {
+  root: socketRoot("claude-stop.test.ts's inbox", (root) =>
+    socketPathRefusal(join(root, `${prefix}-XXXXXX`, "inbox.sock")),
+  ),
+})
 const SESSION = "ses_claude"
 const SUBJECT = legacyAgentSubject(SESSION)
 const TURN = "bridge-turn"

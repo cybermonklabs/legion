@@ -112,8 +112,8 @@
 # PRIVATE_NAME_SCAN_ROOT and passes it the two, so each path is read from that root as the
 # repository's own. docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
-# check-pr-text.sh a pull request's title, body, branch name, commits (each one's
-# message, author and committer), issue comments, reviews and review comments. The first two
+# check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
+# comments, reviews and review comments. The first two
 # rules and the fifth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
 # binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose

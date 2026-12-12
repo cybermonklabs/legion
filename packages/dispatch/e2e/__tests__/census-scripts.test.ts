@@ -1,12 +1,11 @@
 /** The `scripts` census group (`web/scripts/census/groups/scripts.ts`), run over repositories this
  *  file writes. It must credit a `bun run` invocation in a placed shell script that starts at the
- *  repository root and runs `cd` into its package before calling `bun run <name>`, as
- *  `e2e/tools/forced-bounded-diagnostic.sh` does for `test:harness`, and it must return on a
- *  command whose words hold a form feed, a vertical tab, a no-break space or a byte-order mark.
- *  It must take a test target of a package's BUILD.bazel as a CI step, a `manual` one as none,
- *  and refuse a target whose command it cannot read. Run by the census runner over this
- *  repository, it must give each file of the runner's `groups/` the runner as a place, which the
- *  runner's loader line gives.
+ *  repository root and runs `cd` into its package before calling `bun run <name>`, and it must
+ *  return on a command whose words hold a form feed, a vertical tab, a no-break space or a
+ *  byte-order mark. It must take a test target of a package's BUILD.bazel as a CI step, a
+ *  `manual` one as none, and refuse a target whose command it cannot read. Run by the census
+ *  runner over this repository, it must give each file of the runner's `groups/` the runner as a
+ *  place, which the runner's loader line gives.
  */
 
 import { expect, test } from "bun:test";

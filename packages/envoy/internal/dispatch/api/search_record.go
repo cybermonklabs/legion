@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -78,6 +78,9 @@ const (
 	searchOutcomeCanceled = "canceled"
 )
 
+// SearchRecordStatuses are the statuses the search writer records.
+var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, searchOutcomeTimedOut, searchOutcomeCanceled}
+
 // The reasons a full search's meaning half fell back to keywords, which its record holds whatever
 // the search's status: no embedder configured; the query's embedding ended by its own bound
 // (searchEmbedTimeout); the search's own context ending while it embedded (a person typing on, a
@@ -94,6 +97,11 @@ const (
 	searchFallbackEmbedFailed    = "embed_failed"
 	searchFallbackMeaningTimeout = contracts.SearchDegradedMeaningTimeout
 )
+
+// SearchRecordFallbackReasons are the reasons the search writer records for a keyword fallback.
+var SearchRecordFallbackReasons = []string{
+	searchFallbackNoEmbedder, searchFallbackEmbedTimeout, searchFallbackEmbedCancelled, searchFallbackEmbedFailed, searchFallbackMeaningTimeout,
+}
 
 // searchRecordProjectKeys is how many of the projects a search names its record keeps, beside the
 // number it names (searchRecordFilters): GET /api/v2/search-results takes any number of project
@@ -410,7 +418,7 @@ func (t *searchTrace) noteMeaningTimeout() {
 
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
 // kind and id, the total and whether it broadened.
-func (t *searchTrace) settle(ctx context.Context, response model.SearchResponse, err error) {
+func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
 	}
@@ -512,7 +520,7 @@ const searchRecordInsert = `
 // is counted (searchRecordFailuresMetric) and logged, and changes nothing the search answered.
 //
 // The store is never the search's own work: it is a goroutine of the server's background work
-// (backgroundWork.goDetached), which shutdown waits for, so the caller does not wait for it and a
+// (detached.Go), which shutdown waits for, so the caller does not wait for it and a
 // route's answer is not held for an insert. It runs on ctx detached from its cancellation and its
 // access-log line (detachedFrom), so a search whose client went away still stores its record, and
 // from its cut (asof.WithoutCut), so a search at a past time stores its record now: the store
@@ -535,7 +543,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	}
 	storing := store.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
-	s.detached.goDetached(func() {
+	s.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, searchRecordStoreTimeout)
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {

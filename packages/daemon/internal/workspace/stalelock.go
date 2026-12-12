@@ -564,9 +564,9 @@ func PackLeftoversOf(workspace Workspace) ([]string, error) {
 // shallow file, which blocks every later update of that file, and the packed-refs.new at gitDir's
 // top that a git killed while it wrote packed-refs leaves, which blocks every later write of
 // packed-refs, the fetch's prune of a packed ref among them (removeLocksUnder). It also removes the
-// `tmp_pack_*` and `tmp_idx_*` files a transfer killed mid-pack leaves under objects/pack: git
-// writes a received pack under such a name and renames it once whole, so one left there is a pack
-// that never arrived, which nothing reads. No other object is touched. Each removal is logged with
+// regular `tmp_*` files a transfer killed mid-pack leaves under objects/pack, including
+// `tmp_pack_*` and `tmp_idx_*`: git renames a received pack once whole, so one left there is a
+// pack that never arrived, which nothing reads. No other object is touched. Each removal is logged with
 // the file's path and age, and one it cannot remove is an error naming it. The cache's only writer
 // is Fetch, called by its process under the `maint` mutex, which also keeps its repack from running
 // beside a fetch (repocache's refresh), so no lock, transfer or repack there is live when Fetch
@@ -577,7 +577,7 @@ func RemoveStaleCacheLocks(gitDir string, now time.Time, log func(string)) error
 		return err
 	}
 	// The partial packs are looked for only where git writes them, and only when none of gitDir,
-	// objects and objects/pack is a link: a glob follows one, and would remove files outside the
+	// objects and objects/pack is a link: listing a linked directory would reach files outside the
 	// cache. Fetch removes a cache with a linked directory before this runs (OwnCacheRepository's
 	// foreignCache), and the check stands so that this sweep alone never follows one either.
 	pack := filepath.Join(gitDir, "objects", "pack")
@@ -586,11 +586,13 @@ func RemoveStaleCacheLocks(gitDir string, now time.Time, log func(string)) error
 			return nil
 		}
 	}
-	partial, err := filepath.Glob(filepath.Join(pack, "tmp_*"))
-	if err != nil {
-		return err
-	}
-	for _, path := range partial {
+	entries, _ := os.ReadDir(pack)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "tmp_") {
+			continue
+		}
+		path := filepath.Join(pack, name)
 		info, err := os.Lstat(path)
 		if err != nil {
 			return fmt.Errorf("read the partial pack %s: %w", path, err)

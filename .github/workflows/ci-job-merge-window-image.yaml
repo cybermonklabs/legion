@@ -50,6 +50,7 @@ jobs:
       - name: Build the merge window worker's image
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: merge-window-image
           changes: ${{ inputs.ci-ok-changes }}
           unit: merge-window-image

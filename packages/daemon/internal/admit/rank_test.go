@@ -129,6 +129,7 @@ func TestRankDiscardsAnAnswerReadForAnotherOrderOfTheReturnedIssues(t *testing.T
 	t.Parallel()
 	const older, newer = "LEGION-31", "LEGION-32"
 	pool, a := migratedPool(t), quiet(t, 1)
+	firstAdmissionProject(t, pool, testProject)
 	returnedAt := func(key string, at time.Time) {
 		t.Helper()
 		if _, err := pool.Exec(t.Context(), `update outbox set created_at = $2 where kind = $3 and issue = $1`,
@@ -225,6 +226,7 @@ func TestRankDiscardsAnswersUnderTheFactLock(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, a := migratedPool(t), quiet(t, 1)
+			firstAdmissionProject(t, pool, testProject)
 			seedWaiting(t, pool, rankFirst, "A")
 			if tc.name == "worker returns" {
 				spSeedParent(t, pool, returning, phase.Accepting, false, nil)
@@ -349,6 +351,7 @@ func TestRankDiscardsAnswersWithTheWrongHolders(t *testing.T) {
 func TestRankBoardAloneReturnsP3BeforeStartingP1(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
+	firstAdmissionProject(t, pool, testProject)
 	came := quietRootRecord(rankFirst, "Z", phase.Implementing)
 	came.Priority = record.P3
 	putIssue(t, pool, came)
@@ -362,7 +365,7 @@ func TestRankBoardAloneReturnsP3BeforeStartingP1(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
 }
 
-func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {
+func TestRankP0BandGrantsNoCapacityException(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-9", "A")
@@ -373,8 +376,13 @@ func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {
 	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
 	answer.Bands = []record.RankBand{{Band: "P0", Starting: []string{rankFirst, rankSecond}}}
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if holdsSlot(t, pool, rankFirst) || holdsSlot(t, pool, rankSecond) {
+		t.Fatalf("slots = %+v, want neither candidate outside the ceiling, whatever band the answer names", slots(t, pool))
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 0, AdmittedAt: fixedNow}})
+	closeTree(t, pool, a, "holder-finishes", "LEGION-9", "A")
 	if holdsSlot(t, pool, rankFirst) || !holdsSlot(t, pool, rankSecond) {
-		t.Fatalf("slots = %+v, want only %s outside the cap, not %s", slots(t, pool), rankSecond, rankFirst)
+		t.Fatalf("slots = %+v, want the P0 issue admitted only after capacity is free", slots(t, pool))
 	}
 }
 

@@ -1,0 +1,4 @@
+{"@timestamp":983787600000,"action":"protected_branch.update","repo":"acme/repo-1","branch":"release"}
+{"@timestamp":983788200000,"action":"repo.remove_member","repo":"acme/repo-1","user":"bob"}
+{"@timestamp":983790000000,"action":"repo.update_member","repo":"acme/repo-1","user":"alice","old_repo_permission":"read","new_repo_permission":"write","old_permissions":"{\"admin\":false,\"maintain\":false,\"push\":false,\"triage\":false,\"pull\":true}"}
+{"@timestamp":983790000000,"action":"repository_ruleset.update","repo":"acme/repo-1","ruleset_id":1,"ruleset_rules_updated":"[{\"id\":11,\"old_parameters\":{\"required_status_checks\":[{\"context\":\"ci/old\",\"integration_id\":7}]},\"parameters\":{\"required_status_checks\":[{\"context\":\"ci/new\",\"integration_id\":7}]}}]"}

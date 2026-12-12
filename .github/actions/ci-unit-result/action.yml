@@ -1,0 +1,92 @@
+name: Evaluate one stable CI proof
+description: Read the existing selector plan and the planned legs' Bazel artifacts for a selected unit, or for the component-input proof over its unit. This action posts no checks.
+inputs:
+  proof:
+    description: The named proof component-inputs, which judges its required cases after its unit's evaluation. Set this or unit, not both.
+    required: false
+    default: ''
+  unit:
+    description: Existing caller/unit without its leg count, for an ordinary selected-leg aggregate.
+    required: false
+    default: ''
+  changes:
+    description: The caller's toJSON(needs.changes), passed through ci-ok-changes.
+    required: false
+    default: '{}'
+  result:
+    description: The result of the unit's producing job, needs.<job>.result, one value for every leg of its matrix. Evaluate mode refuses any other value than success when a leg is planned.
+    required: false
+    default: ''
+  mode:
+    description: plan reports planned or absent without judging execution, or refused for an invalid plan. A refused plan fails the producer job. evaluate refuses every result except proven.
+    required: false
+    default: evaluate
+outputs:
+  state:
+    description: planned, absent or refused in plan mode, with refused failing the producer job. The evaluation state in evaluate mode, with proven only after successful evaluation.
+    value: ${{ inputs.mode == 'plan' && steps.plan.outputs.state || steps.evaluate.outputs.state }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      continue-on-error: true
+      with:
+        name: bazel-reached
+        path: ${{ runner.temp }}/ci-unit-result/reached
+    - id: plan
+      name: Read the existing selected-leg plan
+      shell: bash
+      env:
+        PROOF: ${{ inputs.proof }}
+        UNIT: ${{ inputs.unit }}
+        CHANGES: ${{ inputs.changes }}
+        MODE: ${{ inputs.mode }}
+      run: |
+        set -euo pipefail
+        case "$MODE" in plan | evaluate) ;; *) echo 'ci-unit-result: mode must be plan or evaluate' >&2; exit 2 ;; esac
+        root="$RUNNER_TEMP/ci-unit-result"
+        mkdir -p "$root"
+        printf '%s\n' "$CHANGES" > "$root/changes.json"
+        identity=()
+        [ -z "$PROOF" ] || identity+=(--proof "$PROOF")
+        [ -z "$UNIT" ] || identity+=(--unit "$UNIT")
+        python3 "$GITHUB_ACTION_PATH/../../scripts/ci_unit_results.py" plan "${identity[@]}" \
+          --changes "$root/changes.json" --reached "$root/reached" --github-output "$GITHUB_OUTPUT"
+    # The evaluator reads each planned leg's artifact from a directory named for it, and refuses a
+    # planned leg that has none. download-artifact extracts each of two or more matches into a
+    # directory named for it, but a lone match into its path itself. So one planned leg downloads
+    # by name into a directory of that name, and two or more download by pattern. A pattern that
+    # matches one artifact for two planned legs leaves no leg's directory, so one artifact never
+    # stands for two legs.
+    # why: .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in
+    - id: download-leg
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      if: inputs.mode == 'evaluate' && steps.plan.outputs.state == 'planned' && steps.plan.outputs.artifact-name != ''
+      continue-on-error: true
+      with:
+        name: ${{ steps.plan.outputs.artifact-name }}
+        path: ${{ runner.temp }}/ci-unit-result/evidence/${{ steps.plan.outputs.artifact-name }}
+    - id: download-legs
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      if: inputs.mode == 'evaluate' && steps.plan.outputs.state == 'planned' && steps.plan.outputs.artifact-pattern != ''
+      continue-on-error: true
+      with:
+        pattern: ${{ steps.plan.outputs.artifact-pattern }}
+        path: ${{ runner.temp }}/ci-unit-result/evidence
+    - id: evaluate
+      name: Judge the planned execution
+      if: inputs.mode == 'evaluate'
+      shell: bash
+      env:
+        PROOF: ${{ inputs.proof }}
+        UNIT: ${{ inputs.unit }}
+        RESULT: ${{ inputs.result }}
+      run: |
+        set -euo pipefail
+        root="$RUNNER_TEMP/ci-unit-result"
+        identity=()
+        [ -z "$PROOF" ] || identity+=(--proof "$PROOF")
+        [ -z "$UNIT" ] || identity+=(--unit "$UNIT")
+        python3 "$GITHUB_ACTION_PATH/../../scripts/ci_unit_results.py" evaluate "${identity[@]}" \
+          --changes "$root/changes.json" --reached "$root/reached" --evidence "$root/evidence" \
+          --result "$RESULT" --github-output "$GITHUB_OUTPUT"

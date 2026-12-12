@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,7 +53,7 @@ func newLiveSocketRig(t *testing.T, options testServerOptions, listen func(net.L
 		httpServer.Listener = listen(httpServer.Listener)
 	}
 	httpServer.Start()
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	host := strings.TrimPrefix(httpServer.URL, "http://")
 	return &liveSocketRig{handler: handler, database: database, served: served, host: host, url: "ws://" + host + "/ws/live", stop: stop}
 }
@@ -112,6 +113,13 @@ func (rig *liveSocketRig) open(t *testing.T, dialer *gws.Dialer, header http.Hea
 	return openLiveSocketAt(t, dialer, rig.url, header).servedBy(rig.database)
 }
 
+// openBuild dials the socket naming build in contracts.LiveSocketWebBuildParam, failing the test
+// unless the upgrade succeeds; it reads nothing until read.
+func (rig *liveSocketRig) openBuild(t *testing.T, dialer *gws.Dialer, build string, header http.Header) *socketClient {
+	t.Helper()
+	return openLiveSocketAt(t, dialer, liveSocketOfBuild(rig, build), header).servedBy(rig.database)
+}
+
 // openLiveSocketAt dials the live socket at url, failing the test unless the upgrade succeeds; it
 // reads nothing until read.
 func openLiveSocketAt(t *testing.T, dialer *gws.Dialer, url string, header http.Header) *socketClient {
@@ -124,7 +132,7 @@ func openLiveSocketAt(t *testing.T, dialer *gws.Dialer, url string, header http.
 		}
 		t.Fatalf("open %s: %v (%s)", url, err, status)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
+	testcleanup.Add(t, func() { _ = conn.Close() })
 	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
 }
 
@@ -192,7 +200,7 @@ func dialLive(t *testing.T, dialer *gws.Dialer, url string, header http.Header) 
 		}
 		answered <- dialed{conn: conn, response: response, err: err}
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		mu.Lock()
 		abandoned = true
@@ -219,10 +227,23 @@ func (rig *liveSocketRig) dial(t *testing.T, header http.Header) *socketClient {
 	return rig.open(t, gws.DefaultDialer, header).read()
 }
 
+// dialBuild opens the socket naming build in contracts.LiveSocketWebBuildParam and reads it.
+func (rig *liveSocketRig) dialBuild(t *testing.T, build string, header http.Header) *socketClient {
+	t.Helper()
+	return rig.openBuild(t, gws.DefaultDialer, build, header).read()
+}
+
 // refused dials the socket and answers the status Dispatch refused the upgrade with.
 func (rig *liveSocketRig) refused(t *testing.T, header http.Header) int {
 	t.Helper()
-	conn, response, err := dialLive(t, gws.DefaultDialer, rig.url, header)
+	return rig.refusedBuild(t, "", header)
+}
+
+// refusedBuild dials the socket naming build in contracts.LiveSocketWebBuildParam and answers the
+// status Dispatch refused the upgrade with.
+func (rig *liveSocketRig) refusedBuild(t *testing.T, build string, header http.Header) int {
+	t.Helper()
+	conn, response, err := dialLive(t, gws.DefaultDialer, liveSocketOfBuild(rig, build), header)
 	if err == nil {
 		_ = conn.Close()
 		t.Fatal("the upgrade succeeded; want it refused")
@@ -592,7 +613,7 @@ func (held *heldWrites) hold(t *testing.T) {
 	if held.gate == nil {
 		held.gate = make(chan struct{})
 	}
-	t.Cleanup(held.release)
+	testcleanup.Add(t, held.release)
 }
 
 // release lets every waiting write through and opens the gate.
@@ -762,7 +783,7 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	release := holdEventWrite(t, rig.database)
 	createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.send(t, deliverySubscribe("t", timelineRange(now.Add(-48*time.Hour), now, "")))
 	snapshot := client.snapshot(t, "t")
 	requireSameBody(t, "the socket's snapshot", snapshot.Body, getBody(t, rig.handler, windowTarget(t, deliveryLiveTimeline, snapshot.Body, "")))
@@ -809,14 +830,14 @@ func TestAForeignOriginIsRefused(t *testing.T) {
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	foreign := asUser("alice")
 	foreign.Set("Origin", "https://other.example")
-	if status := rig.refused(t, foreign); status != http.StatusForbidden {
+	if status := rig.refusedBuild(t, "dev", foreign); status != http.StatusForbidden {
 		t.Fatalf("another site's page opening the socket with alice's credential was answered %d, want 403", status)
 	}
 
 	// The page's own origin opens it.
 	own := asUser("alice")
 	own.Set("Origin", "http://"+rig.host)
-	client := rig.dial(t, own)
+	client := rig.dialBuild(t, "dev", own)
 	client.send(t, LiveUnsubscribe{Type: "unsubscribe"})
 	client.refusal(t, "", "INVALID_FRAME")
 }
@@ -876,7 +897,7 @@ func TestASubscribeWithAMemberNoFrameDeclaresIsAnswered(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	seedHubSettings(t, rig.database)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 
 	client.sendText(t, []byte(`{"type":"subscribe","sub":"p","since":1,"view":{"kind":"timeline","window":{"preset":7,"anchor":"end"},"query":"","density":"compact"}}`))
 	client.snapshot(t, "p")
@@ -890,7 +911,7 @@ func TestASubscribeWithAMemberNoFrameDeclaresIsAnswered(t *testing.T) {
 func TestAMalformedFrameIsAnErrorFrameNotAClose(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	for _, test := range []struct {
 		name   string
 		frame  string
@@ -959,7 +980,7 @@ func TestAFrameOverTheReadLimitClosesTheSocket(t *testing.T) {
 	// A write buffer larger than either message sends each as one frame, as Firefox sends a message.
 	dialer := *gws.DefaultDialer
 	dialer.WriteBufferSize = 10 << 20
-	client := rig.open(t, &dialer, asUser("alice")).read()
+	client := rig.openBuild(t, &dialer, "dev", asUser("alice")).read()
 
 	// A resume's revisions may run to megabytes: a frame under 8 MiB is read, and this one is answered
 	// for its view, which names no kind. The answer comes only once all 7 MiB have arrived and been
@@ -998,7 +1019,7 @@ func TestAMessageOverTheReadLimitInChromesFramesClosesTheSocket(t *testing.T) {
 	const frame = 131000
 	dialer := *gws.DefaultDialer
 	dialer.WriteBufferSize = frame
-	client := rig.open(t, &dialer, asUser("alice")).read()
+	client := rig.openBuild(t, &dialer, "dev", asUser("alice")).read()
 
 	// 65 frames and a byte: the writer sends a full frame once the next byte needs its buffer, so
 	// the byte sends the 65th frame, which takes the message past the limit. No last frame follows.
@@ -1019,7 +1040,7 @@ func TestAWindowWiderThanTheMaximumIsAnErrorFrame(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	seedHubSettings(t, rig.database)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	to := time.Now().UTC().Truncate(time.Second)
 
 	client.send(t, deliverySubscribe("wide", timelineRange(to.Add(-maxDeliveryWindow-time.Second), to, "")))
@@ -1051,7 +1072,7 @@ func TestASlowReaderIsClosedNotBuffered(t *testing.T) {
 	t.Parallel()
 	held := &heldWrites{}
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), liveSocketPingClock: clocktest.Held()}, held.listen)
-	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
+	client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice"))
 	socket := rig.sockets(t, 1)[0]
 	held.hold(t)
 
@@ -1083,7 +1104,7 @@ func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 	events := newFakeLiveKind(0, 0)
 	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, nil)
 	seedHubSettings(t, rig.database)
-	person := rig.dial(t, asUser("alice"))
+	person := rig.dialBuild(t, "dev", asUser("alice"))
 	agent := rig.dial(t, withBearer("agent-token"))
 	person.send(t, deliverySubscribe("t", presetView(deliveryLiveTimeline, 7, "")))
 	person.snapshot(t, "t")
@@ -1123,7 +1144,7 @@ func TestASocketPastItsAgeClosesWithMaxAge(t *testing.T) {
 	serverClock := clocktest.New(time.Now())
 	rig := newLiveSocketRig(t, testServerOptions{clock: serverClock, liveSocketAge: func() time.Duration { return age }}, nil)
 	expiry := serverClock.Now().Add(age)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	serverClock.AwaitArmedAt(t, "the socket's age, armed as it opened", expiry)
 	// With the clock short of the age the socket still serves: it answers a frame the page sent once
 	// the age was armed, and the server's set holds it.
@@ -1166,7 +1187,7 @@ func TestEachSocketsAgeFallsInItsWindow(t *testing.T) {
 func requireTheHookClosesEverySocket(t *testing.T, hook string, code int, reason string) {
 	t.Helper()
 	rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
-	person := rig.dial(t, asUser("alice"))
+	person := rig.dialBuild(t, "dev", asUser("alice"))
 	agent := rig.dial(t, withBearer("agent-token"))
 	rig.sockets(t, 2)
 
@@ -1179,7 +1200,7 @@ func requireTheHookClosesEverySocket(t *testing.T, hook string, code int, reason
 		}
 	}
 
-	again := rig.dial(t, asUser("alice"))
+	again := rig.dialBuild(t, "dev", asUser("alice"))
 	again.send(t, LiveUnsubscribe{Type: "unsubscribe"})
 	again.refusal(t, "", "INVALID_FRAME")
 }
@@ -1198,7 +1219,7 @@ func TestTheLiveTestHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 	t.Parallel()
 	t.Run("without test hooks", func(t *testing.T) {
 		rig := newLiveSocketRig(t, testServerOptions{}, nil)
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
 			if response := dispatchRequest(t, rig.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusNotFound {
 				t.Fatalf("POST %s without DISPATCH_TEST_HOOKS: status=%d, want 404", hook, response.Code)
@@ -1231,7 +1252,7 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 		liveKinds: map[string]liveKind{liveEventsView: busy.kind(true)},
 	}, held.listen)
 	recomputes := observeHubRecomputes(rig.served.deliveryHub)
-	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
+	client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice"))
 	held.hold(t)
 	client.send(t, liveSubscribe("busy", eventsView(), ""))
 	busy.next(t, "the busy events subscription")
@@ -1291,7 +1312,7 @@ func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 	heartbeats := clocktest.New(start)
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: heartbeats, liveSocketPingClock: heartbeats}, nil)
 	heartbeat := rig.served.deps.StreamHeartbeat
-	answering := rig.open(t, gws.DefaultDialer, asUser("alice"))
+	answering := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice"))
 	var pings atomic.Int32
 	answering.conn.SetPingHandler(func(data string) error {
 		pings.Add(1)
@@ -1350,7 +1371,7 @@ func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	silent := make([]*socketClient, silentPages)
 	pinged := make([]atomic.Int32, silentPages)
 	for i := range silent {
-		silent[i] = rig.open(t, gws.DefaultDialer, asUser("bob"))
+		silent[i] = rig.openBuild(t, gws.DefaultDialer, "dev", asUser("bob"))
 		silent[i].conn.SetPingHandler(func(string) error {
 			pinged[i].Add(1)
 			return nil
@@ -1410,7 +1431,7 @@ func TestAnIdleDeliverySocketIsSentAHeartbeat(t *testing.T) {
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 	pings := clocktest.New(start)
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), liveSocketPingClock: pings}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	first := start.Add(rig.served.deps.StreamHeartbeat)
 	pings.AwaitArmedAt(t, "the socket's first heartbeat", first)
 	pings.Set(first)
@@ -1425,7 +1446,7 @@ func TestLiveHeartbeatReportsOnlyMatchingPongs(t *testing.T) {
 	pings := clocktest.New(start)
 	deadlines := clocktest.New(start)
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: deadlines, liveSocketPingClock: pings}, nil)
-	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
+	client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice"))
 	tags := make(chan string, 1)
 	client.conn.SetPingHandler(func(tag string) error {
 		tags <- tag

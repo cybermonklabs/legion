@@ -2,7 +2,7 @@ import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { InboxRow } from "../../api/types";
+import type { CredentialPendingRow, InboxRow } from "../../api/types";
 
 /** The mocks every Inbox render needs: the signed-in login, and the credential requests waiting
  *  on it; an open ask card also reads its owner's subscribers and its backlinks. */
@@ -48,13 +48,27 @@ export function installInboxApiMocks(): InboxApiMocks {
   return mocks;
 }
 
+export function secretRequest(overrides: Partial<CredentialPendingRow> = {}): CredentialPendingRow {
+  return {
+    approve_url: "https://secrets.example.com/approve/record-1",
+    dispatch_scopes: null,
+    identifiers: ["DEMO_API_KEY"],
+    kind: "agent_secret",
+    reason: "",
+    record_id: "record-1",
+    requested_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+    session: { enrollment: null, request: null },
+    ...overrides,
+  };
+}
+
 /** The default assignee of the project every fixture row belongs to: the third and last step the
  *  server resolves a question's person through. Nobody's own login, so a row that falls to it is
  *  nobody else's. */
 export const FIXTURE_PROJECT_DEFAULT = "carol";
 
 /** Resolves a fixture row's `waiting_on_person` the way the server resolves it
- *  (`coalesce(a.asked_of, i.assignee, p.default_assignee)`): whoever the ask was handed to, else
+ *  (`coalesce(a.asked_of, i.assignee, p.default_assignee)`): the explicit recipient, else
  *  the assignee of its issue, else `projectDefault`, the default assignee of the project the ask
  *  belongs to - its issue's, or for a question on a project document that document's. A row that
  *  names the field itself is left alone, so a test can say who waits on it outright. Every Inbox
@@ -77,9 +91,9 @@ export function withWaitingOnPerson(
 
 /** A single open ask on an issue, overridable per test. The person the row waits on is resolved
  *  as the server resolves it (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), so an
- *  override that moves the issue's assignee, or hands the ask to somebody, moves that person
- *  with it, and an issue nobody holds falls to `projectDefault` as the server's third step does;
- *  an override naming `waiting_on_person` itself wins. */
+ *  override that names an explicit recipient moves that person. An assignee override moves it
+ *  only without an explicit recipient; an issue nobody holds falls to `projectDefault` then.
+ *  An override naming `waiting_on_person` itself wins. */
 export function issueAsk(
   overrides: Partial<InboxRow> = {},
   projectDefault: string | null = FIXTURE_PROJECT_DEFAULT
@@ -148,10 +162,16 @@ export function mockAskReads(rows: readonly InboxRow[]) {
 }
 
 /** Selects every word of the first element `selector` names under `root`, as a drag of the mouse
- *  across them would, leaving the focus where it is. */
+ *  across them would, leaving the focus where it is (`selectWordsOf`). */
 export function selectWords(root: HTMLElement, selector: string): void {
   const element = root.querySelector(selector);
   if (element === null) throw new Error(`nothing matches ${selector}`);
+  selectWordsOf(element);
+}
+
+/** Selects every word under `element`, as a drag of the mouse across them would, leaving the
+ *  focus where it is. */
+export function selectWordsOf(element: Element): void {
   const range = document.createRange();
   range.selectNodeContents(element);
   const selection = window.getSelection();

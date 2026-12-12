@@ -1,9 +1,10 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { scrollToNearest } from "../../components/focus-place";
+import { focusLost, scrollToNearest } from "../../components/focus-place";
 import type { LandingTarget } from "../../components/SelectionBar";
 import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
 import { placeInView } from "../doc/readers-place";
+import { takesText } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
@@ -83,6 +84,19 @@ function itemAfter(drawn: readonly PlacedRow[], acted: ReadonlySet<string>): str
     }
   }
   return undefined;
+}
+
+/** WebKit reveals a collapsed caret a removed reading view strands in the list. With the focus
+ *  lost, a collapsed caret outside an editable host draws nothing, so dropping it changes
+ *  nothing the reader sees. The withdrawal's layout effect runs after the view's DOM leaves. */
+function dropStrandedCaret(): void {
+  if (!focusLost()) return;
+  const selection = window.getSelection();
+  if (selection === null || selection.rangeCount === 0 || !selection.isCollapsed) return;
+  const node = selection.getRangeAt(0).startContainer;
+  const element = node instanceof Element ? node : node.parentElement;
+  if (element !== null && takesText(element)) return;
+  selection.removeAllRanges();
 }
 
 export interface PaneSelectionOptions {
@@ -165,15 +179,12 @@ export interface PaneSelection {
    *  own card holds the `onAnswered` of the render its write began in, and by the time the
    *  server records that answer the row has left the list and the selection has moved on. */
   selectedNow: RefObject<string | undefined>;
-  /** The row `step(delta)` would select, by its `rowId`, or undefined where it would select none:
-   *  what a phone's reading view enables its previous and next controls by. */
+  /** Returns the destination's `rowId` in display order: `1` moves down and `-1` moves up.
+   *  If the selected row is gone, step from its last place. If that place is unknown, choose
+   *  the first row when moving down or the last when moving up. No destination returns undefined. */
   neighbour: (delta: 1 | -1) => string | undefined;
   /** The selected row's own element, or null while the list holds none. */
   selectedRow: () => HTMLElement | null;
-  /** Selects the row `delta` from the selected one, in the order the reader sees: what `j`, `k`
-   *  and the arrows do while the reading column or view is on, in place of roving the focus.
-   *  Calls `beforeOpen` before changing the selection. */
-  step: (delta: 1 | -1, beforeOpen?: (id: string) => void) => void;
   /**
    * Every row the list holds this commit, a folded band's included, and, from the rows the
    * reader can see, the row the column shows. Called once per commit, after `presented`
@@ -303,9 +314,6 @@ export function usePaneSelection({
    *  names the row the reader closed: read as a new address, it would select that row again. */
   const leaving = useRef<string | undefined>(undefined);
   const listAnswered = useRef(false);
-  /** Below the column's width, the row that now stands where the row the reading view showed
-   *  stood, when that row left the list on its own: the list comes back with the focus there. */
-  const returnTo = useRef<string | undefined>(undefined);
 
   const select = (id: string | undefined, mode: SelectMode = "replace"): void => {
     revealNext.current = true;
@@ -377,13 +385,6 @@ export function usePaneSelection({
         ? visible[delta === 1 ? 0 : visible.length - 1]
         : visible[delta === 1 ? stood : stood - 1];
     return next === undefined ? undefined : rowId(next.row);
-  };
-
-  const step = (delta: 1 | -1, beforeOpen?: (id: string) => void): void => {
-    const next = neighbour(delta);
-    if (next === undefined) return;
-    beforeOpen?.(next);
-    select(next);
   };
 
   /** A listed row's own element, or null where the list does not draw it. */
@@ -798,7 +799,10 @@ export function usePaneSelection({
     // unless it is keeping a question for an unsent answer.
     if (listedRows.current.length === 0) {
       if (listAnswered.current && paneSubject.current?.kept !== true) {
-        if (selectedId !== undefined && !leftByReader(selectedId)) onOpenRowLeft(selectedId);
+        if (selectedId !== undefined && !leftByReader(selectedId)) {
+          dropStrandedCaret();
+          onOpenRowLeft(selectedId);
+        }
         leaveView();
       }
       return;
@@ -818,15 +822,15 @@ export function usePaneSelection({
         return;
       }
     }
-    const next = handedTo() ?? nextAfterSelected();
     // The list is hidden behind the view, so a row that left on its own is not swapped for one
     // the reader never opened: the list comes back at that place, and says the row left.
     if (selectedId !== undefined && !leftByReader(selectedId)) {
-      returnTo.current = shown(visible, next) ? next : undefined;
+      dropStrandedCaret();
       onOpenRowLeft(selectedId);
       leaveView();
       return;
     }
+    const next = handedTo() ?? nextAfterSelected();
     if (shown(visible, next)) {
       select(next);
       return;
@@ -904,7 +908,9 @@ export function usePaneSelection({
   // drawn for is remembered: the column's own row, dropped as the window narrows, never had
   // one, so the focus stays where the reader has it - in the search box, say. A row a press of
   // the bar took out of the view is that press's to hand on (`landHandOff`): the list comes
-  // back with the focus where the bar's landing sends it, not on the row that is leaving.
+  // back with the focus where the bar's landing sends it, not on the row that is leaving. A row
+  // that left the list on its own has no element to take the focus, so nothing moves it or
+  // scrolls (`components/focus-place.ts`'s doc has the rule).
   // Otherwise `placeInView` records the centering scroll as the page's own.
   const lastSelected = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
@@ -913,17 +919,14 @@ export function usePaneSelection({
     if (!pane || columns || left === undefined || selectedId !== undefined) {
       return;
     }
-    const back = returnTo.current;
-    returnTo.current = undefined;
     if (focusTo.current?.acted.has(left) === true) return;
-    const focusReturningRow = (id: string): boolean => {
-      const row = rowElement(id);
-      if (row === null) return focusUndrawnRow(id);
-      row.focus({ preventScroll: true });
-      placeInView(row, { block: "center" });
-      return true;
-    };
-    if (!focusReturningRow(left) && back !== undefined) focusReturningRow(back);
+    const row = rowElement(left);
+    if (row === null) {
+      focusUndrawnRow(left);
+      return;
+    }
+    row.focus({ preventScroll: true });
+    placeInView(row, { block: "center" });
   });
 
   // A landed hand-off's watch on the reader's next press goes with the list.
@@ -944,7 +947,6 @@ export function usePaneSelection({
     settleBarSnooze,
     showing,
     snoozeFromBar,
-    step,
     takeHandOff,
   };
 }

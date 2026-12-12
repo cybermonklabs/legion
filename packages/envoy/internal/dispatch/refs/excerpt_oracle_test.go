@@ -35,7 +35,7 @@ import (
 // mainRecordExcerpts is main's RecordExcerpts: it writes every mention of fromID whose excerpt is
 // owed (excerpt_version null) or older than version, the reconciliation's guard, and returns the
 // targets whose served answer it moved.
-func mainRecordExcerpts(ctx context.Context, q Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+func mainRecordExcerpts(ctx context.Context, q store.Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	kinds, ids, blockIDs, texts := mainExcerptColumns(excerpts)
 	// The target's excerpt is one row-valued subquery, so a mention whose target excerpts lacks
 	// (no block holds it) is still updated, with no excerpt, and leaves the drift index. Every
@@ -85,7 +85,7 @@ func mainQueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, ex
 // mainExcerptsMoved is main's ExcerptsMoved: what mainRecordExcerpts would return, worked out in
 // a writer's read phase from the rows q holds and held, the targets the document cites once its
 // reconciliation is written.
-func mainExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+func mainExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	type storedExcerpt struct {
 		version     *int
 		block, text *string
@@ -159,7 +159,7 @@ func mainExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blo
 
 // mainStoredExcerpts is main's StoredExcerpts: by citing document, the excerpt each mention of
 // (toKind, toID) serves who, a mention that is owed or holds no text being absent.
-func mainStoredExcerpts(ctx context.Context, q Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+func mainStoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
 	rows, err := q.Query(ctx, `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
 		join artifacts a on a.id = r.from_id::uuid
@@ -208,7 +208,7 @@ const mainDriftedExcerptsAtQuery = `
 	order by d.from_id`
 
 // mainDriftedExcerptsAt is main's DriftedExcerptsAt, which runs mainDriftedExcerptsAtQuery.
-func mainDriftedExcerptsAt(ctx context.Context, q Queryer, limit int, at *time.Time) ([]ExcerptDrift, error) {
+func mainDriftedExcerptsAt(ctx context.Context, q store.Queryer, limit int, at *time.Time) ([]ExcerptDrift, error) {
 	rows, err := q.Query(ctx, mainDriftedExcerptsAtQuery, limit, at)
 	if err != nil {
 		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
@@ -274,12 +274,12 @@ func mainMarkStaleExcerpts(ctx context.Context, q Execer) (int64, error) {
 // pool, with no owner lock and no read of the document's latest version.
 type excerptBuild struct {
 	previous    bool
-	record      func(context.Context, Queryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
+	record      func(context.Context, store.Queryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
 	queueRecord func(*store.WriteBatch, string, int, map[Target]model.GraphExcerpt)
-	moved       func(context.Context, Queryer, string, int, []Target, map[Target]model.GraphExcerpt) ([]Target, error)
+	moved       func(context.Context, store.Queryer, string, int, []Target, map[Target]model.GraphExcerpt) ([]Target, error)
 	clear       func(*store.WriteBatch, string)
-	stored      func(context.Context, Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error)
-	drifted     func(context.Context, Queryer, int, *time.Time) ([]ExcerptDrift, error)
+	stored      func(context.Context, store.Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error)
+	drifted     func(context.Context, store.Queryer, int, *time.Time) ([]ExcerptDrift, error)
 	mark        func(context.Context, Pool) (int64, error)
 }
 
@@ -859,7 +859,7 @@ func (o *excerptOracle) rebuild(document string, target Target) {
 }
 
 // stampedRows is every mention row of document, by target, as stampedExcerpt reads it.
-func stampedRows(t *testing.T, q Queryer, document string) map[Target]stampedExcerpt {
+func stampedRows(t *testing.T, q store.Queryer, document string) map[Target]stampedExcerpt {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select to_kind, to_id, coalesce(excerpt_version, 0), coalesce(excerpt_block_id, ''), coalesce(excerpt_text, '')

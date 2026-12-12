@@ -1,8 +1,10 @@
 """What a GitHub Actions workflow's path filters cover, read as GitHub reads them: a walk of the
 repository's files, a path glob as a regex, an ordered pattern list where `!` negates, and a
-workflow's events; the YAML those filters are written in, read as strictly as GitHub reads it: a
-mapping's repeated keys, a loader that refuses a file holding one, and the composed-node readers
-(mapping_get, scalar) that rules 5 and 6 of check-workflow-files.sh use. Rule 7
+workflow's events; the YAML helpers those checks use: a mapping's repeated scalar keys
+(repeated_keys), a loader that records where each key is written and the alias it is written as
+(KeyMarkLoader, whose record rule 4 of check-workflow-files.sh reads), a loader that refuses
+scalar keys with repeated raw text and aliased merge keys (UniqueKeyLoader), and the composed-node
+readers (mapping_get, scalar) that rules 5 and 6 of check-workflow-files.sh use. Rule 7
 (postgres_service_steps.py) and rule 10 (bun_test_steps.py) import those readers themselves. And
 what a Docker build's context holds: a `.dockerignore` read
 as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
@@ -278,36 +280,56 @@ def unread_patterns(patterns: list) -> list:
     return [p for p in patterns if any(char in str(p) for char in "?+\\{}")]
 
 
-# The tag a plain `<<` key resolves to: a YAML merge key, which hands its mapping's keys to the
-# mapping it is written in rather than being one of them.
+# The YAML tag of a plain `<<` merge key.
 MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 def repeated_keys(
     node: yaml.MappingNode, normal: Callable[[yaml.ScalarNode], str | None]
-) -> Iterator[tuple[yaml.ScalarNode, yaml.ScalarNode]]:
-    """Each key of one composed mapping that repeats an earlier key of that same mapping, as the
-    node of its first copy and the node of the repeat, in the order they are written. Two keys are
-    one key when `normal` gives them the same text; a key it gives None is compared with none,
-    and so is a key that is not a scalar. The mapping alone is read, not the nodes below it:
-    whoever walks a tree calls this on each mapping of it. check-workflow-files.sh folds keys to
-    upper case, as GitHub's workflow parser compares them; UniqueKeyLoader compares them exactly,
-    as js-yaml does."""
-    first_seen: dict[str, yaml.ScalarNode] = {}
-    for name, _ in node.value:
+) -> Iterator[tuple[int, int]]:
+    """Yield a (first, repeat) position pair for each repeated scalar key, in written order.
+    The positions index this mapping's node.value.
+    Keys repeat when `normal` returns the same text for them; None and non-scalar keys are not
+    compared. Only this mapping is read, not its children. check-workflow-files.sh compares
+    upper-cased ScalarNode.value strings; UniqueKeyLoader uses written_key's raw key text and
+    merge-tag exclusion."""
+    first_seen: dict[str, int] = {}
+    for position, (name, _) in enumerate(node.value):
         if not isinstance(name, yaml.ScalarNode):
             continue
         key = normal(name)
         if key is None:
             continue
-        first = first_seen.setdefault(key, name)
-        if first is not name:
-            yield first, name
+        if key in first_seen:
+            yield first_seen[key], position
+        else:
+            first_seen[key] = position
+
+
+class KeyMarkLoader(yaml.SafeLoader):
+    """yaml.SafeLoader recording, on each mapping node it composes, where each of its keys is
+    written and the alias it is written as, if any (`key_marks`, in the order of node.value).
+    PyYAML composes an alias as the node its anchor composed, which carries only the anchor's line,
+    so the node alone cannot say on which line a key written as an alias stands."""
+
+    def compose_node(self, parent, index):
+        # A mapping's key is composed with no index; its value with the key as the index.
+        if isinstance(parent, yaml.MappingNode) and index is None:
+            event = self.peek_event()
+            alias = event.anchor if isinstance(event, yaml.AliasEvent) else None
+            parent.__dict__.setdefault("key_marks", []).append((event.start_mark, alias))
+        return super().compose_node(parent, index)
+
+
+def key_mark(node: yaml.MappingNode, position: int) -> tuple[yaml.Mark, str | None]:
+    """Where the key at `position` of a mapping is written, and the alias it is written as or None:
+    the record KeyMarkLoader kept while it composed the node. The node must be one that
+    KeyMarkLoader, or a loader built on it, composed: no other node holds the record."""
+    return node.__dict__["key_marks"][position]
 
 
 def written_key(name: yaml.ScalarNode) -> str | None:
-    """A key as js-yaml compares it: its text exactly, and a merge key not at all, since js-yaml
-    lets a mapping hold any number of `<<` keys (lib/loader.js, storeMappingPair)."""
+    """The raw ScalarNode.value for comparison, or None for a merge-tagged key."""
     return None if name.tag == MERGE_TAG else name.value
 
 
@@ -328,27 +350,36 @@ def one_line(text: object) -> str:
     return " ".join(str(text).split())
 
 
-class UniqueKeyLoader(yaml.SafeLoader):
-    """yaml.SafeLoader, refusing a mapping that holds one key twice. yaml.safe_load keeps the last
-    copy and reports nothing, so a second `jobs:` would leave the mapping holding that copy
-    and nothing else; js-yaml and GitHub's workflow parser both refuse the file instead, and so
-    does this loader, in a mapping at any depth.
+class UniqueKeyLoader(KeyMarkLoader):
+    """Refuse repeated written scalar keys in each composed mapping at any depth.
 
-    Only the keys written in a mapping are compared: a key a merge key (`<<`) supplies may be
-    overridden by one written beside it, as js-yaml allows. So the test runs as each mapping node
-    is composed, when it holds exactly what was written, and not in the constructor, whose
-    flatten_mapping rewrites a mapping's node in place once another mapping merges it, which can
-    be before that mapping is itself constructed. Anchors and aliases read as yaml.safe_load reads
-    them: an alias is the node its anchor composed, tested once. The refusal names both lines
-    itself and carries no mark, whose snippet would only repeat the line, and whose stream name is
-    `<unicode string>` for the text every reader passes, where the reader names the file."""
+    Compare raw ScalarNode.value strings, excluding merge-tagged keys (written_key). Check during
+    composition, before PyYAML 6.0.2's flatten_mapping mutates mapping nodes during merge construction
+    (https://github.com/yaml/pyyaml/blob/6.0.2/lib/yaml/constructor.py).
+    This keeps keys supplied by a merge out of this written-key test. A written key may therefore
+    override a merged key. Refuse an alias targeting a merge-tagged scalar in key position before
+    composing that alias.
+
+    Repetition diagnostics use KeyMarkLoader's per-position marks and alias names. They carry no
+    stream mark or snippet; the caller chooses how to attribute the error to its input."""
+
+    def compose_node(self, parent, index):
+        if isinstance(parent, yaml.MappingNode) and index is None and self.check_event(yaml.AliasEvent):
+            event = self.peek_event()
+            merge = self.anchors.get(event.anchor)
+            if isinstance(merge, yaml.ScalarNode) and merge.tag == MERGE_TAG:
+                raise yaml.composer.ComposerError(
+                    problem=f"the mapping key '<<' of line {event.start_mark.line + 1} is the merge key of line "
+                            f"{merge.start_mark.line + 1} written as an alias (*{event.anchor}): "
+                            f"this loader does not support aliased merge keys")
+        return super().compose_node(parent, index)
 
     def compose_mapping_node(self, anchor):
         node = super().compose_mapping_node(anchor)
         for first, repeat in repeated_keys(node, written_key):
+            (mark, alias), (first_mark, _) = key_mark(node, repeat), key_mark(node, first)
+            written = f", written as the alias *{alias}," if alias is not None else ""
             raise yaml.composer.ComposerError(
-                problem=f"the mapping key '{repeat.value}' of line {repeat.start_mark.line + 1} is the key of "
-                        f"line {first.start_mark.line + 1} again: js-yaml and "
-                        f"GitHub's workflow parser refuse a repeated key, where yaml.safe_load keeps the last "
-                        f"copy and reports nothing")
+                problem=f"the mapping key '{node.value[repeat][0].value}' of line {mark.line + 1}{written} is the key "
+                        f"of line {first_mark.line + 1} again: this loader refuses repeated written scalar keys")
         return node

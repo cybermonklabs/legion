@@ -620,7 +620,10 @@
               }
             ],
             "custom": true,
-            "customTimeouts": {},
+            "customTimeouts": {
+              "create": "45m35s",
+              "update": "45m35s"
+            },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
@@ -1112,7 +1115,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch"
         },
@@ -1398,7 +1401,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-listener"
         },
@@ -2284,7 +2287,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-tailnet"
         },
@@ -2321,7 +2324,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ConfigMap",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ConfigMap::example-dispatch-serve"
         },
@@ -2371,7 +2374,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch"
         },
@@ -2417,7 +2420,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
         },
@@ -2463,7 +2466,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-tailnet-auth-key"
         },
@@ -2503,7 +2506,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-tailnet-tls"
         },
@@ -2547,7 +2550,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch"
         },
@@ -2591,7 +2594,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch-listener"
         },
@@ -2623,7 +2626,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
         },
@@ -2655,7 +2658,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
         },
@@ -2687,7 +2690,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-tailnet"
         },
@@ -2807,7 +2810,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch"
         },
@@ -2876,7 +2879,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-listener"
         },
@@ -2928,7 +2931,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-tailnet"
         },
@@ -2977,7 +2980,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch"
         },
@@ -3026,7 +3029,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-listener"
         },
@@ -3075,7 +3078,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-tailnet"
         },
@@ -3139,7 +3142,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:Role",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:Role::example-dispatch-tailnet-tls"
         },
@@ -3204,7 +3207,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:RoleBinding",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:RoleBinding::example-dispatch-tailnet-tls"
         },
@@ -3323,7 +3326,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes"
         },
@@ -4156,7 +4159,10 @@
               }
             ],
             "custom": true,
-            "customTimeouts": {},
+            "customTimeouts": {
+              "create": "45m35s",
+              "update": "45m35s"
+            },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
@@ -4657,7 +4663,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch"
         },
@@ -4943,7 +4949,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-listener"
         },
@@ -5829,7 +5835,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-tailnet"
         },
@@ -5866,7 +5872,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ConfigMap",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ConfigMap::example-dispatch-serve"
         },
@@ -5916,7 +5922,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch"
         },
@@ -5962,7 +5968,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
         },
@@ -6008,7 +6014,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-tailnet-auth-key"
         },
@@ -6048,7 +6054,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-tailnet-tls"
         },
@@ -6092,7 +6098,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch"
         },
@@ -6136,7 +6142,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch-listener"
         },
@@ -6168,7 +6174,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
         },
@@ -6200,7 +6206,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
         },
@@ -6232,7 +6238,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-tailnet"
         },
@@ -6352,7 +6358,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch"
         },
@@ -6421,7 +6427,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-listener"
         },
@@ -6473,7 +6479,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-tailnet"
         },
@@ -6522,7 +6528,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch"
         },
@@ -6571,7 +6577,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-listener"
         },
@@ -6620,7 +6626,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-tailnet"
         },
@@ -6684,7 +6690,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:Role",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:Role::example-dispatch-tailnet-tls"
         },
@@ -6749,7 +6755,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:RoleBinding",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:RoleBinding::example-dispatch-tailnet-tls"
         },
@@ -6868,7 +6874,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes"
         },
@@ -7140,7 +7146,7 @@
                           "    # example-daemon",
                           "    {\"nkey\": \"UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>\", \"$JS.ACK.ENVOY_NOTIFICATIONS.>\"]}, \"subscribe\": {\"allow\": [\"notifications.envoy.exceptions.notifications.role.>\", \"_INBOX.>\"]}}}",
                           "    # example-listener",
-                          "    {\"nkey\": \"UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-listener.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-listener.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$KV.envoy_listener.lease.listener-example-listener\", \"$KV.envoy_listener.handback.listener-example-listener.*\", \"$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-listener\", \"notifications.role.> envoy-roles\", \"notifications.>\"]}}}",
+                          "    {\"nkey\": \"UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-listener.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-listener.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$KV.envoy_listener.lease.listener-example-listener\", \"$KV.envoy_listener.handback.listener-example-listener.*\", \"$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers\", \"$KV.envoy_session_consumers.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-listener\", \"notifications.role.> envoy-roles\", \"notifications.>\"]}}}",
                           "    # example-measure",
                           "    {\"nkey\": \"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.INFO\", \"$JS.API.STREAM.NAMES\", \"$JS.API.STREAM.LIST\", \"$JS.API.STREAM.INFO.*\", \"$JS.API.CONSUMER.NAMES.*\", \"$JS.API.CONSUMER.LIST.*\", \"$JS.API.CONSUMER.INFO.*.*\", \"$JS.API.DIRECT.GET.KV_example_bucket.$KV.example_bucket.lease.>\", \"$JS.API.STREAM.CREATE.EXAMPLE_MEASURE\", \"$JS.API.STREAM.UPDATE.EXAMPLE_MEASURE\", \"$JS.API.STREAM.DELETE.EXAMPLE_MEASURE\", \"example-measure.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX_example_measure.>\"]}}}",
                           "    # example-move",
@@ -7301,7 +7307,7 @@
               }
             ],
             "type": "kubernetes:helm.sh/v4:Chart",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:helm.sh/v4:Chart::example-nats"
         },
@@ -7515,7 +7521,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats"
         },
@@ -7557,7 +7563,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes"
         },
@@ -7863,7 +7869,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:apps/v1:Deployment::example-nats-listener"
         },
@@ -8392,7 +8398,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:apps/v1:Deployment::example-nats-tailnet"
         },
@@ -8425,7 +8431,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ConfigMap",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ConfigMap::example-nats-tailnet"
         },
@@ -8470,7 +8476,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:Secret::example-nats-tailnet-authkey"
         },
@@ -8513,7 +8519,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:Service::example-nats-listener"
         },
@@ -8544,7 +8550,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-listener"
         },
@@ -8575,7 +8581,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-tailnet"
         },
@@ -8633,13 +8639,13 @@
                           "    # example-daemon",
                           "    {\"nkey\": \"UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>\", \"$JS.ACK.ENVOY_NOTIFICATIONS.>\"]}, \"subscribe\": {\"allow\": [\"notifications.envoy.exceptions.notifications.role.>\", \"_INBOX.>\"]}}}",
                           "    # example-listener",
-                          "    {\"nkey\": \"UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-listener.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-listener.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$KV.envoy_listener.lease.listener-example-listener\", \"$KV.envoy_listener.handback.listener-example-listener.*\", \"$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-listener\", \"notifications.role.> envoy-roles\", \"notifications.>\"]}}}",
+                          "    {\"nkey\": \"UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-listener.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-listener.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$KV.envoy_listener.lease.listener-example-listener\", \"$KV.envoy_listener.handback.listener-example-listener.*\", \"$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers\", \"$KV.envoy_session_consumers.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-listener\", \"notifications.role.> envoy-roles\", \"notifications.>\"]}}}",
                           "    # example-measure",
                           "    {\"nkey\": \"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.INFO\", \"$JS.API.STREAM.NAMES\", \"$JS.API.STREAM.LIST\", \"$JS.API.STREAM.INFO.*\", \"$JS.API.CONSUMER.NAMES.*\", \"$JS.API.CONSUMER.LIST.*\", \"$JS.API.CONSUMER.INFO.*.*\", \"$JS.API.DIRECT.GET.KV_example_bucket.$KV.example_bucket.lease.>\", \"$JS.API.STREAM.CREATE.EXAMPLE_MEASURE\", \"$JS.API.STREAM.UPDATE.EXAMPLE_MEASURE\", \"$JS.API.STREAM.DELETE.EXAMPLE_MEASURE\", \"example-measure.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX_example_measure.>\"]}}}",
                           "    # example-move",
                           "    {\"nkey\": \"UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.INFO\", \"$JS.API.STREAM.NAMES\", \"$JS.API.STREAM.LIST\", \"$JS.API.STREAM.INFO.*\", \"$JS.API.STREAM.UPDATE.*\", \"$JS.API.STREAM.RESTORE.*\", \"$JS.SNAPSHOT.RESTORE.>\", \"$JS.API.STREAM.DELETE.*\", \"$JS.API.CONSUMER.NAMES.*\", \"$JS.API.CONSUMER.LIST.*\", \"$JS.API.CONSUMER.INFO.*.*\"]}, \"subscribe\": {\"allow\": [\"_INBOX_example_move.>\"]}}}",
                           "    # example-hub",
-                          "    {\"nkey\": \"UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-hub.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-hub\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-hub.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$KV.envoy_listener.lease.listener-example-hub\", \"$KV.envoy_listener.handback.listener-example-hub.*\", \"$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-hub\", \"notifications.role.> envoy-roles\"]}}}",
+                          "    {\"nkey\": \"UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-hub.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-hub\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-hub.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$KV.envoy_listener.lease.listener-example-hub\", \"$KV.envoy_listener.handback.listener-example-hub.*\", \"$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers\", \"$KV.envoy_session_consumers.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-hub\", \"notifications.role.> envoy-roles\"]}}}",
                           "    # example-members",
                           "    {\"nkey\": \"UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA\", \"permissions\": {\"publish\": {\"allow\": [\"_INBOX.>\", \"agentstream.*.frames\"]}, \"subscribe\": {\"allow\": [\"notifications.envoy.deliver.*\", \"agentstream.*.control\"]}}}",
                           "  ]",
@@ -8796,7 +8802,7 @@
               }
             ],
             "type": "kubernetes:helm.sh/v4:Chart",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:helm.sh/v4:Chart::example-nats"
         },
@@ -9046,7 +9052,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats"
         },
@@ -9116,7 +9122,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats-listener"
         },
@@ -9164,7 +9170,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:policy/v1:PodDisruptionBudget::example-nats-listener"
         },
@@ -9212,7 +9218,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:policy/v1:PodDisruptionBudget::example-nats-tailnet"
         },
@@ -9254,7 +9260,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes"
         },
@@ -9523,13 +9529,13 @@
                     "          # example-daemon",
                     "          {\"nkey\": \"UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>\", \"$JS.ACK.ENVOY_NOTIFICATIONS.>\"]}, \"subscribe\": {\"allow\": [\"notifications.envoy.exceptions.notifications.role.>\", \"_INBOX.>\"]}}}",
                     "          # example-listener",
-                    "          {\"nkey\": \"UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-listener.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-listener.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$KV.envoy_listener.lease.listener-example-listener\", \"$KV.envoy_listener.handback.listener-example-listener.*\", \"$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-listener\", \"notifications.role.> envoy-roles\", \"notifications.>\"]}}}",
+                    "          {\"nkey\": \"UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-listener.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-listener.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$KV.envoy_listener.lease.listener-example-listener\", \"$KV.envoy_listener.handback.listener-example-listener.*\", \"$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers\", \"$KV.envoy_session_consumers.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-listener\", \"notifications.role.> envoy-roles\", \"notifications.>\"]}}}",
                     "          # example-measure",
                     "          {\"nkey\": \"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.INFO\", \"$JS.API.STREAM.NAMES\", \"$JS.API.STREAM.LIST\", \"$JS.API.STREAM.INFO.*\", \"$JS.API.CONSUMER.NAMES.*\", \"$JS.API.CONSUMER.LIST.*\", \"$JS.API.CONSUMER.INFO.*.*\", \"$JS.API.DIRECT.GET.KV_example_bucket.$KV.example_bucket.lease.>\", \"$JS.API.STREAM.CREATE.EXAMPLE_MEASURE\", \"$JS.API.STREAM.UPDATE.EXAMPLE_MEASURE\", \"$JS.API.STREAM.DELETE.EXAMPLE_MEASURE\", \"example-measure.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX_example_measure.>\"]}}}",
                     "          # example-move",
                     "          {\"nkey\": \"UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.INFO\", \"$JS.API.STREAM.NAMES\", \"$JS.API.STREAM.LIST\", \"$JS.API.STREAM.INFO.*\", \"$JS.API.STREAM.UPDATE.*\", \"$JS.API.STREAM.SNAPSHOT.*\", \"$JS.SNAPSHOT.ACK.>\", \"$JS.API.CONSUMER.NAMES.*\", \"$JS.API.CONSUMER.LIST.*\", \"$JS.API.CONSUMER.INFO.*.*\"]}, \"subscribe\": {\"allow\": [\"_INBOX_example_move.>\"]}}}",
                     "          # example-hub",
-                    "          {\"nkey\": \"UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-hub.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-hub\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-hub.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$KV.envoy_listener.lease.listener-example-hub\", \"$KV.envoy_listener.handback.listener-example-hub.*\", \"$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-hub\", \"notifications.role.> envoy-roles\"]}}}",
+                    "          {\"nkey\": \"UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-hub.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-hub\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-hub.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$KV.envoy_listener.lease.listener-example-hub\", \"$KV.envoy_listener.handback.listener-example-hub.*\", \"$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers\", \"$KV.envoy_session_consumers.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-hub\", \"notifications.role.> envoy-roles\"]}}}",
                     "          # example-members",
                     "          {\"nkey\": \"UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA\", \"permissions\": {\"publish\": {\"allow\": [\"_INBOX.>\", \"agentstream.*.frames\"]}, \"subscribe\": {\"allow\": [\"notifications.envoy.deliver.*\", \"agentstream.*.control\"]}}}",
                     "        ]",
@@ -10272,7 +10278,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:apps/v1:Deployment::example-nats-listener"
         },
@@ -10799,7 +10805,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:apps/v1:Deployment::example-nats-tailnet"
         },
@@ -10832,7 +10838,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ConfigMap",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ConfigMap::example-nats-tailnet"
         },
@@ -10875,7 +10881,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:Service::example-nats-listener"
         },
@@ -10906,7 +10912,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-listener"
         },
@@ -10940,7 +10946,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-tailnet"
         },
@@ -10998,13 +11004,13 @@
                           "    # example-daemon",
                           "    {\"nkey\": \"UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>\", \"$JS.ACK.ENVOY_NOTIFICATIONS.>\"]}, \"subscribe\": {\"allow\": [\"notifications.envoy.exceptions.notifications.role.>\", \"_INBOX.>\"]}}}",
                           "    # example-listener",
-                          "    {\"nkey\": \"UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-listener.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-listener.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$KV.envoy_listener.lease.listener-example-listener\", \"$KV.envoy_listener.handback.listener-example-listener.*\", \"$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-listener\", \"notifications.role.> envoy-roles\", \"notifications.>\"]}}}",
+                          "    {\"nkey\": \"UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-listener.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-listener.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$KV.envoy_listener.lease.listener-example-listener\", \"$KV.envoy_listener.handback.listener-example-listener.*\", \"$KV.envoy_listener.delivery.listener-example-listener.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers\", \"$KV.envoy_session_consumers.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-listener\", \"notifications.role.> envoy-roles\", \"notifications.>\"]}}}",
                           "    # example-measure",
                           "    {\"nkey\": \"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.INFO\", \"$JS.API.STREAM.NAMES\", \"$JS.API.STREAM.LIST\", \"$JS.API.STREAM.INFO.*\", \"$JS.API.CONSUMER.NAMES.*\", \"$JS.API.CONSUMER.LIST.*\", \"$JS.API.CONSUMER.INFO.*.*\", \"$JS.API.DIRECT.GET.KV_example_bucket.$KV.example_bucket.lease.>\", \"$JS.API.STREAM.CREATE.EXAMPLE_MEASURE\", \"$JS.API.STREAM.UPDATE.EXAMPLE_MEASURE\", \"$JS.API.STREAM.DELETE.EXAMPLE_MEASURE\", \"example-measure.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX_example_measure.>\"]}}}",
                           "    # example-move",
                           "    {\"nkey\": \"UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.INFO\", \"$JS.API.STREAM.NAMES\", \"$JS.API.STREAM.LIST\", \"$JS.API.STREAM.INFO.*\", \"$JS.API.STREAM.UPDATE.*\", \"$JS.API.STREAM.RESTORE.*\", \"$JS.SNAPSHOT.RESTORE.>\", \"$JS.API.STREAM.DELETE.*\", \"$JS.API.CONSUMER.NAMES.*\", \"$JS.API.CONSUMER.LIST.*\", \"$JS.API.CONSUMER.INFO.*.*\"]}, \"subscribe\": {\"allow\": [\"_INBOX_example_move.>\"]}}}",
                           "    # example-hub",
-                          "    {\"nkey\": \"UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-hub.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-hub\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-hub.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$KV.envoy_listener.lease.listener-example-hub\", \"$KV.envoy_listener.handback.listener-example-hub.*\", \"$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-hub\", \"notifications.role.> envoy-roles\"]}}}",
+                          "    {\"nkey\": \"UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-hub.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.INFO.KV_envoy_listener\", \"$JS.API.STREAM.CREATE.KV_envoy_listener\", \"$JS.API.STREAM.UPDATE.KV_envoy_listener\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-hub\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-hub.*\", \"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$KV.envoy_listener.lease.listener-example-hub\", \"$KV.envoy_listener.handback.listener-example-hub.*\", \"$KV.envoy_listener.delivery.listener-example-hub.*.*\", \"$JS.API.STREAM.INFO.KV_envoy_last_seen\", \"$JS.API.STREAM.CREATE.KV_envoy_last_seen\", \"$JS.API.STREAM.UPDATE.KV_envoy_last_seen\", \"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*\", \"$KV.envoy_last_seen.seen.*\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.STREAM.INFO.KV_legion_tasks\", \"$JS.API.DIRECT.GET.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_tasks\", \"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>\", \"$JS.FC.KV_legion_tasks.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers\", \"$KV.envoy_session_consumers.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-hub\", \"notifications.role.> envoy-roles\"]}}}",
                           "    # example-members",
                           "    {\"nkey\": \"UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA\", \"permissions\": {\"publish\": {\"allow\": [\"_INBOX.>\", \"agentstream.*.frames\"]}, \"subscribe\": {\"allow\": [\"notifications.envoy.deliver.*\", \"agentstream.*.control\"]}}}",
                           "  ]",
@@ -11161,7 +11167,7 @@
               }
             ],
             "type": "kubernetes:helm.sh/v4:Chart",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:helm.sh/v4:Chart::example-nats"
         },
@@ -11411,7 +11417,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats"
         },
@@ -11481,7 +11487,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats-listener"
         },
@@ -11529,7 +11535,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:policy/v1:PodDisruptionBudget::example-nats-listener"
         },
@@ -11577,7 +11583,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:policy/v1:PodDisruptionBudget::example-nats-tailnet"
         },
@@ -11619,7 +11625,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes"
         },
@@ -12274,7 +12280,10 @@
               }
             ],
             "custom": true,
-            "customTimeouts": {},
+            "customTimeouts": {
+              "create": "45m35s",
+              "update": "45m35s"
+            },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
@@ -12766,7 +12775,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch"
         },
@@ -13052,7 +13061,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-listener"
         },
@@ -13931,7 +13940,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:apps/v1:Deployment",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:apps/v1:Deployment::example-dispatch-tailnet"
         },
@@ -13968,7 +13977,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ConfigMap",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ConfigMap::example-dispatch-serve"
         },
@@ -14018,7 +14027,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch"
         },
@@ -14064,7 +14073,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
         },
@@ -14104,7 +14113,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Secret",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-tailnet-tls"
         },
@@ -14148,7 +14157,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch"
         },
@@ -14192,7 +14201,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:Service",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Service::example-dispatch-listener"
         },
@@ -14224,7 +14233,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
         },
@@ -14256,7 +14265,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
         },
@@ -14291,7 +14300,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:core/v1:ServiceAccount",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-tailnet"
         },
@@ -14411,7 +14420,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch"
         },
@@ -14480,7 +14489,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-listener"
         },
@@ -14532,7 +14541,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-dispatch-tailnet"
         },
@@ -14581,7 +14590,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch"
         },
@@ -14630,7 +14639,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-listener"
         },
@@ -14679,7 +14688,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:policy/v1:PodDisruptionBudget",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:policy/v1:PodDisruptionBudget::example-dispatch-tailnet"
         },
@@ -14743,7 +14752,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:Role",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:Role::example-dispatch-tailnet-tls"
         },
@@ -14808,7 +14817,7 @@
             "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
             "supportsResultReporting": true,
             "type": "kubernetes:rbac.authorization.k8s.io/v1:RoleBinding",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:rbac.authorization.k8s.io/v1:RoleBinding::example-dispatch-tailnet-tls"
         },
@@ -14927,7 +14936,7 @@
             },
             "supportsResultReporting": true,
             "type": "pulumi:providers:kubernetes",
-            "version": "4.34.2"
+            "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes"
         },

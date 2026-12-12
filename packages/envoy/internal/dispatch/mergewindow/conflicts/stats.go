@@ -88,6 +88,10 @@ func WaitMaintenance(h http.Handler) {
 	if !ok {
 		return
 	}
+	wh.waitMaintenance()
+}
+
+func (wh *handler) waitMaintenance() {
 	wh.reposMu.Lock()
 	repos := slices.Collect(maps.Values(wh.repos))
 	wh.reposMu.Unlock()

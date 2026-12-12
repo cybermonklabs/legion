@@ -171,10 +171,10 @@ func (c *cancelOnClose) Close() error {
 	return err
 }
 
-// Healthy asks the bucket for its own metadata, within healthTimeout: a wrong name, a wrong
+// Healthy asks the bucket for its own metadata, within HealthTimeout: a wrong name, a wrong
 // region or a missing grant each fail here rather than on the next upload alone.
 func (s *S3) Healthy(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	ctx, cancel := context.WithTimeout(ctx, HealthTimeout)
 	defer cancel()
 	if _, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.bucket)}); err != nil {
 		return fmt.Errorf("head bucket %s: %w", s.bucket, err)

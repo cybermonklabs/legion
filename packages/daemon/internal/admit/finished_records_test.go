@@ -131,7 +131,7 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 		registerController(t, pool)
 		counter := &statementCounter{}
 		counted := countedPool(t, pool, counter)
-		admission := newAdmission(t, runningTrees+10, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		admission := newAdmission(t, 2*runningTrees+10, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
 		costs := make([]cost, len(facts))
 		for i, tc := range facts {

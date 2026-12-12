@@ -13,12 +13,10 @@ questions, approve the spec, and review the pull request. Everything happens in
 
 - **The issue must be in a Dispatch project a Legion daemon runs.** Each daemon runs the projects its
   operator configured; ask your operator which ones.
-- **Assign the issue to the person who will answer for it.** The assignee's Inbox gets the
-  architect's questions and the spec approval for the whole tree. An issue an agent files without
-  one is not left unassigned: it takes its parent's assignee when the parent is in the same
-  project, else the project's default assignee, which every project names. An issue whose assignee
-  someone has cleared still runs, and its questions go to the project's default assignee until
-  someone takes the issue from its header.
+- **Assign the issue to the person who will answer for it.** Questions without an explicit
+  recipient reach the assignee, or the project's default while the issue has no assignee.
+  A create normally takes its creator, its same-project parent's assignee, or the project's
+  default. An API create with `unassigned: true` leaves the issue unassigned.
 - **Write the outcome, not the steps.** A title that says what someone can do afterwards, and a spec
   with the problem, the acceptance criteria and how you would check them, give the architect what it
   needs. It extends your spec rather than replacing it, and it asks about anything it cannot decide.
@@ -38,16 +36,15 @@ questions, approve the spec, and review the pull request. Everything happens in
 
 When a slot is free the daemon admits the issue and the status changes to `in_progress`; when
 every slot is taken, the issue waits in `todo` for a free slot, in the order the line gives it ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-A slot is one issue the daemon has started, a root or a child, so a tree of four issues at work
-holds four of them. An issue keeps its slot through a wait on you or on a review, and its
-agents stay live beside it. A started issue that waits on another issue gives its slot back, and
-nothing of its work stops, except a parent that an open child of its own holds: its phase stops,
-and it waits in `awaiting_children` until no child under it is open. In `accepting`, `retro` and
-`merging` an issue holds a slot only once the reviewer approved its current head, and it keeps
-that slot there until the merge moves it out of `merging` or until it leaves the workflow; without
-that approval it holds none there. In `verifying`, after its merge, it holds no slot at all. A step
-after `accepting` whose phase keeps a slot waits for one again
-([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
+A slot is one runnable issue, a root or a child, so four runnable issues hold four rows.
+The first admission grants the run permission for its generation.
+A person, prerequisite or open-child wait gives the row back and reserves no capacity, but keeps that permission.
+The run takes its row back in the pass the wait ends, even above the ceiling, without competing with new work.
+Accepting, retro and merging count once regardless of review bindings; a `blocked_by` link there does not stop that work or free its row.
+In `verifying`, after merge, the issue holds no slot.
+The ceiling and admission signals apply only to new runs, which Dispatch's delivery-rank decision orders.
+No priority level bypasses admission.
+See [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label).
 A label an agent session set on an issue in `triage` goes to the controller instead: the controller
 decides whether to admit it or leave it for you, and parks it only when a person asked for that or
 its work is done, folded into another issue or no longer needed.
@@ -134,6 +131,7 @@ template, and the later phases fill in their own lines:
   deploy carries the change. Its line reads `not yet run` until then. On the production check's
   last look, a requirement still unobserved is `pending`, which closes the production check as not
   run, and one observed as not met is a `fail`.
+  Legion keeps a separate production check for each eligible merge of the issue, including a linked pull request's merge.
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
@@ -154,7 +152,8 @@ onto the default branch.
 
 ## Merge
 
-When the task's steps have passed, the merger merges the pull request itself, while the
+When the task's steps have passed, the merger merges each pull request of the issue itself, a
+linked one only where an approval stands at its head, while the
 implementer's retro runs beside it: the pass of the last step starts the two together, and the retro
 moves no work back and holds neither the merge nor the close; on a task with no acceptance step it
 reports a requirement it finds unmet as a defect. An issue whose run started before the retro moved
@@ -171,10 +170,13 @@ your behalf and changes nobody's right to merge.
 
 The merge does not close the issue by itself.
 Once GitHub reports the pull request merged, the issue moves to `verifying`, with the status `testing`, and holds no slot.
-It closes when each check of its Verification document passes at a basis that counts for the recorded merge, its production check passes where your project runs one, no issue or open child beneath it is in the workflow, no defect waits and no next change is open.
+While another pull request of the issue holds its close, it waits in `merging` instead.
+It closes when each check of its Verification document passes at a basis that counts for the recorded merge, each eligible merge's production check passes where your project runs one, no issue or open child beneath it is in the workflow, no defect waits and no next change is open.
 So a root with work still running beneath it waits there until the rest of its tree is done, and no child's finished work is cut off.
 The issue's document `close-wait.md` says what its close waits for: Legion writes it again at each change of the wait, and its last version says when the issue closed.
-A check that fails after the merge, or a failed production check, starts the next change of the same issue by itself: a new pull request on the same branch, for which nobody asks you to approve the design again.
+A check that fails after the merge, or a failed production check, starts the next change of the same issue by itself, without another design approval.
+Repository work needs a new pull request on the same branch.
+A change with no own pull request and only an external record corrected can use [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 Only a new version of the Verification document that you approve removes or rewords a check.
 Where the issue's task has the architect's acceptance step, the architect accepted the change before the merge (on the default steps, once the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal and each requirement of its spec among it; the daemon refuses that acceptance while an issue beneath it is still being worked, so a parent is accepted after its children.
 After the merge the role your project's `production_check` names — the tester, unless the setting is `off` — checks the change in production and records what it saw as results of the issue's checks that run after the merge, with each result's line on the pull request, so look in both places.
@@ -195,8 +197,7 @@ ends, comes back for the next look, and goes for good when the check closes.
   dashboard. A person's move takes the tree out at once and the slots its issues held go to the next issues in line; its
   agents stop, each once the turn it is in ends, however long that takes, so a turn already under
   way finishes what it was doing. To keep Legion off it for good, also take the `legion` label off.
-  Taking the label off alone does not stop a tree at work, but a root that waits on a person then
-  leaves the workflow (`phase: done`).
+  Taking the label off alone does not end a started run, including a root waiting on a person.
 - **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's
   approval of a parked labelled issue's spec is queued by the daemon when the issue has no
   parent or a parent of another project, and the issue moves to `todo` itself; an approval that
@@ -237,4 +238,4 @@ of the phase the issue stands in, at each boot and then every `controller_wake_i
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
 | `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
 | `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through the merge and the retro beside it. |
-| `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: the pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. The tree lingers, then closes. |
+| `done` | the daemon when the checks pass, a person, or the architect that owns a child whose pull request has not merged | Finished: its last open pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it, or, for a child whose pull request has not merged, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. The tree lingers, then closes. |

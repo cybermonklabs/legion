@@ -7,7 +7,6 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNode } from "../../__tests__/graph-fixture";
 import {
   architectureTree,
   issueCollaborators,
@@ -334,6 +333,8 @@ export interface BoxPage {
   /** Draws the outline from another tree on the same mount, as the read a landed write makes
    *  does. */
   readonly redrawOutline: (drawn: TreeNode) => void;
+  /** Remounts the writer and its box under the same router entry, as a stored page choice does. */
+  readonly remountWriter: () => void;
   readonly view: RenderResult;
   readonly writer: () => OutlineWriter;
 }
@@ -353,13 +354,14 @@ export function drawBoxPage(
   client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["agents"], [plannerAgent()]);
   const held: { writer?: OutlineWriter } = {};
+  let writerMount = 0;
   const draw = (at: Place, drawn = root) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
             <NoTooltips>
-              <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+              <OutlineWriterProvider issueKey={KEY} key={writerMount} openAsks={[]}>
                 <IssueScope />
                 <Page held={held} place={at} root={drawn} />
               </OutlineWriterProvider>
@@ -378,6 +380,10 @@ export function drawBoxPage(
     },
     redraw: (at) => view.rerender(draw(at)),
     redrawOutline: (drawn) => view.rerender(draw(place, drawn)),
+    remountWriter: () => {
+      writerMount += 1;
+      view.rerender(draw(place));
+    },
     view,
     writer: () => {
       if (held.writer === undefined) throw new Error("the page drew no writer");
@@ -402,11 +408,13 @@ export function answerBoxReads(reads: BoxReads) {
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
     spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] }),
-    spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
-      blocks: [],
-      indexed: false,
-      item: graphNode({ id, kind: "comment" }),
-    })),
+    // The editor's read of a comment's body, which a save is held to: its body as `reads` holds
+    // it, not indexed, under ETag "0".
+    spyOn(api, "getCommentBody").mockImplementation(async (id) => {
+      const comment = reads.comments.find((row) => row.id === id);
+      if (comment === undefined) throw new Error(`no comment ${id} in the reads`);
+      return { answer: { blocks: [], body: comment.body, id, indexed: false }, etag: '"0"' };
+    }),
   ];
   return {
     commentsRead,

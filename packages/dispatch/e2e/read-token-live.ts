@@ -1,11 +1,11 @@
 /** `bun e2e/read-token-live.ts`: the live proof that the read-only tokens a running secrets broker
  *  mints read a running Dispatch and write nothing. Dispatch serves a read-only token on every GET
  *  route it classes as a read (each route's Read, in its file under
- *  packages/envoy/internal/dispatch/api)
- *  and answers it 403 READ_ONLY_TOKEN on every other route and on GET /ws/live. It answers one
- *  that carries a cut as of that cut on every read that answers `as_of`, and GET /api/v1/whoami
- *  and GET /api/v2/me name the cut; every other read, each other /api/v2 read among them, and GET
- *  /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Four tokens show it:
+ *  packages/envoy/internal/dispatch/api) and on caller-introspection routes, currently
+ *  GET /api/v2/openapi. Other routes and GET /ws/live answer 403 READ_ONLY_TOKEN. A token that
+ *  carries a cut reads at the cut on every read that answers `as_of`; GET /api/v1/whoami and
+ *  GET /api/v2/me name the cut, and caller-introspection routes answer with no cut. Other reads
+ *  and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Four tokens show it:
  *
  *  - The read entry's (BROKER_EXCHANGE_READ_ACCOUNTS). Its pod's trade asks for no scope and gets
  *    the scope `read` alone, with no person and no project. It reads the issue and is refused a

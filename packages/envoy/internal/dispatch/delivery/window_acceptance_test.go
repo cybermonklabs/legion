@@ -52,7 +52,7 @@ func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: "head-7", FactsHead: "head-7", ChecksHead: "head-7", Approvals: approvals}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
+	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: "head-7", FactsHead: "head-7", ChecksHead: "head-7", PassedChecks: []string{"ci-ok"}, Approvals: approvals}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
 	if len(got) != 1 || !strings.Contains(got[0], "CHANGES_REQUESTED") || ready.Ready {
 		t.Fatalf("#7's reviews = %q and Ready = %+v; want the bot's one row, CHANGES_REQUESTED, and #7 not ready", got, ready)
 	}

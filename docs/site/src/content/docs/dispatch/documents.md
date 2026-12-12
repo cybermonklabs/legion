@@ -23,6 +23,9 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+A list item in a priority description can start with a heading, also a heading that holds a line
+break. When Dispatch saves the description, the heading stays in its item.
+
 ## Tab and Shift+Tab
 
 If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
@@ -48,6 +51,10 @@ If no item can move, the text, caret and focus stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
+
+In the document editor, Redo of a list key restores the caret to where the key left it.
+This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
+An Undo after that Redo puts the caret where the first Undo put it.
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
 In a textarea, put the caret on a bullet, numbered or task item's marker line.

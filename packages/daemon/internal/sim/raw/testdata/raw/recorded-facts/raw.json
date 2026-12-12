@@ -1,0 +1,41 @@
+{
+  "format":1,
+  "project":"ACME",
+  "from":"2001-03-05T10:00:00Z",
+  "to":"2001-03-05T12:00:00Z",
+  "before":"1h0m0s",
+  "parts":[{"start":"2001-03-05T09:00:00Z","release":"fixture","commit":"0000000000000000000000000000000000000001","rule":"main"}],
+  "tickInterval":"5m0s",
+  "recorded":[
+    {"repo":"acme/repo-1","kind":"draft","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
+    {"repo":"acme/repo-1","kind":"head","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
+    {"repo":"acme/repo-1","kind":"base","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
+    {"repo":"acme/repo-1","kind":"stack","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
+    {"repo":"acme/repo-1","kind":"checks","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
+    {"repo":"acme/repo-1","kind":"statuses","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
+    {"repo":"acme/repo-1","kind":"required-checks","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
+    {"repo":"acme/repo-1","kind":"reviewer-permission","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"},
+    {"owner":"acme","kind":"audit","from":"2001-03-05T10:00:00Z","to":"2001-03-05T13:00:00Z","families":["repo","team","org","integration_installation","repository_ruleset","protected_branch"]}
+  ],
+  "unread":[{"repo":"acme/repo-1","kind":"checks","subject":"cccccccccccccccccccccccccccccccccccccccc","reason":"403 check runs refused"}],
+  "files":{
+    "audit/acme.jsonl":"16261ed156d5430aab2fdb4a48caf89dd73ba379724c53002ef475e7794aa4f3",
+    "checks/acme__repo-1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jsonl":"44aa47b215be89aa1b7052f814bd5f6ab4d5ee7c0520415587e8dee67c5df791",
+    "checks/acme__repo-1/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jsonl":"8e887f98899034d121656cdfb717409df746c08ab844e57a0ae29f487458b0ee",
+    "events/ACME-1.jsonl":"5688026fb21bc2a6b4fe206aa5b3ccec1c94f4e7aa2de2c7e3875162de0a458e",
+    "events/OTHERA-1.jsonl":"d2192fcf8bd1a905a716ce8ba18b40e01c167b3014b42e9b2b4a6b530ce55009",
+    "grants/acme__repo-1.json":"259aebfa10d84ff7c59706afc3cfbadbaf34454363c4010ac025322cc18436ab",
+    "log.jsonl":"269245815499dcd55cf5d85440fe079a50115e15297b60c8b2ffa170955f4eb3",
+    "prfacts/acme__repo-1/10.json":"79e90ed649abf2da7b2d8423097766ab9c32abd347b975bbc330b6f993457155",
+    "prfacts/acme__repo-1/20.json":"1ae4f40a0e729eda5bc97d8ddf8f4169a7a6314426b387450a497a4ba3a58736",
+    "pulls/acme__repo-1/10.json":"93c9a7d5550bb0a062cea119f9a7b69880a8715dcac2a6b1c985342ab66014ac",
+    "pulls/acme__repo-1/20.json":"d6e6f529f649d6bc1b91f5e345ab6ea37e7409ed03c97d27d1d60be72026330a",
+    "rules/acme__repo-1.json":"3f80ae52d34a91eab572907b5122da80899628737c78351a64efdc8c592ed9d4",
+    "runs/acme__repo-1/merge_group.jsonl":"153d6832493c23c8746d7ce17505b4eaccecde72afb54f030abb7a19c4da9adc",
+    "statuses/acme__repo-1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jsonl":"cea99d6a4bc477b5cdfa45faff0cb3fcbdea2d1a888a2be5a70d03f4c704d1d4",
+    "statuses/acme__repo-1/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jsonl":"74efc5a428c8e9d9a23e1b095c28903914a057eda504800235e6b69c29e263c0",
+    "statuses/acme__repo-1/cccccccccccccccccccccccccccccccccccccccc.jsonl":"37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "timelines/acme__repo-1/10.jsonl":"a43e6a38aac69b66d4231fc7d4dce4b7e674bf6cddcd132cc2e50c02f25038f9",
+    "timelines/acme__repo-1/20.jsonl":"288541aa2d1f750ee7ab6e38eb1cd1ee4135f41e551e2e88944bb02f8a2d5657"
+  }
+}

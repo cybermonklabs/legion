@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The standalone formal-models deep workflow can report the commit a proof Job checked after the default branch advances.
+  The shared results action derives that commit from a retained manager-API Job record, checks it against the row's checked HEAD, and retains the authenticated reporting run's identity.
+  Dispatch permits the older subject only for the standalone deep workflow on the repository's default branch, and only when GitHub proves it is an ancestor of the reporting run.
+  Ordinary CI keeps its current commit and workflow binding, including COMMIT_NOT_THE_CHECK_RUNS for direct Actions tokens and COMMIT_NOT_THE_RUNS for broker results tokens.
+  The feature requires the updated server and the event's configured results identity. It does not make an unfinished proof pass.
+time: 2026-12-08T08:36:33Z
+custom:
+    Issue: pr7359

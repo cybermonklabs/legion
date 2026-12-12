@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The generated copy of the `dispatch_result` tool, which the going catalogue serves, no longer requires `role`, and its `role` argument says not to use it. The results route is unchanged: it still takes a named role and stores the role that the session holds.'
+time: 2026-11-30T14:12:38.191514831Z
+custom:
+    Issue: pr6484

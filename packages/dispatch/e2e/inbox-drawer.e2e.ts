@@ -77,7 +77,7 @@ test("a half-typed message in a live conversation survives opening the drawer, a
 // has ended.
 
 /** A project, and an issue of it at P3 that `assignee` holds, with a question open on it that
- *  nobody has handed on (`seedAsk`), so it has a row in the Inbox of whoever holds the issue. */
+ *  has no explicit recipient (`seedAsk`), so it has a row in the Inbox of whoever holds the issue. */
 async function issueWithQuestion(assignee: string): Promise<{ askId: string; key: string }> {
   const { askId, issueKey } = await seedAsk("Ship it behind a flag?");
   await patchIssue(issueKey, { assignee, priority: 3 });
@@ -128,7 +128,7 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
 });
 
 // The assignee, picked on the issue page: the signed-in reader, alice, picked from another person,
-// bob, on an issue whose ask nobody handed on, so the issue's row enters her Inbox drawer at the
+// bob, on an issue whose ask has no explicit recipient, so the issue's row enters her Inbox drawer at the
 // pick and the person it waits on follows the assignee (`useIssueAssignee`). The row stays in the
 // drawer from its first paint until every save ends - an answer that took it out would be the
 // older value - while a rename of the issue, made with the drawer open and the save held, has the
@@ -140,7 +140,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
   const { askId, key } = await issueWithQuestion("bob");
   const renamed = "Picked under a held save, renamed while it is out";
   const inDrawer = '[role="dialog"][aria-label="Inbox"]';
-  // Nobody handed the ask on: it waits on bob, the issue's assignee.
+  // The ask has no explicit recipient: it waits on bob, the issue's assignee.
   expect((await getAsk(askId)).ask).toMatchObject({ asked_of: null, waiting_on_person: "bob" });
   const context = await asUser(browser, "alice");
   try {

@@ -364,6 +364,7 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 	}
 	t.Cleanup(client.Close)
 	rig := newKnownSessionRigOn(t, client, url)
+	rig.stillClock()
 	waitForRegistry(t, rig.harness.registry)
 	storeRawRow(t, rig.harness.registry, client, sessionID, topic)
 	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {

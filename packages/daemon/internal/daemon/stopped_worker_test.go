@@ -295,6 +295,11 @@ func seedWaitingMember(t *testing.T, dsn string, member record.Issue, worker sup
 	defer st.Close()
 	records := record.NewStore()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		// This project upgraded before the unpermitted member's owed work was created.
+		// The existing roots retain their grants; the new member still needs first admission.
+		if _, _, err := records.CutOverRunPermits(ctx, tx, member.Project, time.Now().UTC()); err != nil {
+			return err
+		}
 		if err := records.PutIssue(ctx, tx, member); err != nil {
 			return err
 		}

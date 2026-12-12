@@ -1,25 +1,33 @@
-"""The sandbox of the claim's judging, as a Kubernetes Job: one a request, in the driver's own
-namespace, under the ServiceAccount `--service-account` names, labelled so a NetworkPolicy can
-select it, and run on the image the driver's own pod runs.
+"""Run one judging sandbox per request as a Kubernetes Job in the driver's namespace.
 
-`job_spec` builds the Job from the driver's own pod: its security contexts, resources,
-tolerations, node selector, runtime class and priority class, and its gateway key's one Secret
-item, beside one `emptyDir` and point 2's `models.yml` and overlay from the ConfigMap
-`ROUTE_CONFIG_MAP`. No service account token is mounted, no variable comes from a Secret, and no
-service link is set. The program (`s10_sandbox.py`), the bundles and the calls travel in
-environment variables, so the program is no file of the sandbox; the result comes back on the
-pod's log (`result_of`), and `KubeRunner` deletes the Job once it has read it. Before each request
-starts, `KubeRunner.preflight` runs the same Job with no bundle: every check of the sandbox, no
-judge, and the calls of point 2's model it names to the gateway (`s10_sandbox.probe_gateway`).
+The Job uses the ServiceAccount that `--service-account` names and the image that the driver's pod runs.
+Its label lets a NetworkPolicy select it.
 
-A failed call of the Kubernetes API is tried again (`RETRY_PAUSES`); one that still fails is no
-fault of the request's, and stops the run (`KubeUnavailable`), which writes nothing more for it.
-A Job none of whose pods the driver has seen started once `PLACEMENT_LIMIT` has passed stops the
-run the same way, since every later request would wait on the same cluster. A run's deadline is its
-pod's (`activeDeadlineSeconds`, counted from the pod's start on its node), so the time a pod waits
-for a node is never taken from its judge; the Job's own deadline is `PLACEMENT_LIMIT` and `MARGIN`
-longer.
-A Job that ran and gave no readable result is that request's own (`SandboxRun.failure`).
+`job_spec` copies the driver's security contexts, resources, tolerations,
+node selector, runtime class and priority class.
+The Job mounts its own projected ServiceAccount token at `SANDBOX.KEY_MOUNT`,
+with the required `APPROVAL_EVAL_GATEWAY_AUDIENCE` from the driver's `environ` and path `key`.
+The audience accepts only ASCII letters, digits and `._~:/-`.
+An unset, empty or invalid value stops the driver.
+The token's requested lifetime puts its renewal, at 80% less up to 10 s of kubelet jitter, after both pod deadlines,
+so the sandbox can redact its one token at collection.
+It also mounts one `emptyDir` and point 2's `models.yml` and overlay from `ROUTE_CONFIG_MAP`.
+It mounts no stored gateway key and disables the automatic ServiceAccount token mount.
+No variable comes from a Secret, and no service link is set.
+
+Environment variables carry `s10_sandbox.py`, the bundles and the calls, so the program needs no file in the sandbox.
+`result_of` reads the result from the pod's log, and `KubeRunner` then deletes the Job.
+Before each request, `KubeRunner.preflight` runs the same Job without a bundle or a judge.
+It runs every sandbox check and calls point 2's model through `s10_sandbox.probe_gateway`.
+
+The driver retries failed Kubernetes API calls after `RETRY_PAUSES`.
+A call that still fails stops the run with `KubeUnavailable`, without writing more for the request.
+The same exception stops the run if the driver sees no started pod after `PLACEMENT_LIMIT`.
+Later requests would wait on the same cluster.
+
+The pod's `activeDeadlineSeconds` counts from its start on a node, so placement time takes nothing from the judge.
+The Job's deadline adds `PLACEMENT_LIMIT` and `MARGIN` to the pod's deadline.
+A Job that runs but returns no readable result sets that request's `SandboxRun.failure`.
 """
 
 import sys
@@ -31,6 +39,7 @@ import copy  # noqa: E402
 import json  # noqa: E402
 import lzma  # noqa: E402
 import os  # noqa: E402
+import re  # noqa: E402
 import socket  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
@@ -59,6 +68,9 @@ RETRY_PAUSES = (5, 15, 45, 90)
 # How long the preflight's Job may run, in seconds: its checks, no judge, and its calls of point 2's
 # model, whose own timeout bounds each blocking step of a call; this deadline bounds the whole probe.
 PREFLIGHT_DEADLINE = 900
+# The token's renewal, at 80% less up to 10 s of kubelet jitter, must follow both pod deadlines, so
+# collection redacts its only token.
+TOKEN_LIFETIME = 7200
 # How long, in seconds, a Job's pod may wait to be started on a node before the run stops: twenty
 # times the waits measured for this sandbox (about 3 minutes), so only an outage of the cluster's
 # capacity, or a pod it can never place, reaches it.
@@ -115,20 +127,43 @@ def program_variable():
     return base64.b64encode(lzma.compress(source)).decode("ascii")
 
 
+def running_images(pod):
+    """Each container's running imageID by name, from the first status that names it."""
+    running = {}
+    for status in (pod.get("status") or {}).get("containerStatuses") or []:
+        running.setdefault(status.get("name"), status.get("imageID"))
+    return running
+
+
+def driver_container(pod, image):
+    """Return a container whose spec image and running digest match `image`, or None."""
+    digest = image.partition("@")[2]
+    if not digest:
+        return None
+    image_ids = running_images(pod)
+    for container in pod["spec"]["containers"]:
+        if container.get("image") != image:
+            continue
+        if str(image_ids.get(container["name"]) or "").endswith("@" + digest):
+            return container
+    return None
+
+
+def gateway_audience(environ):
+    """The required projected token audience, from the driver's supplied environment."""
+    audience = environ.get("APPROVAL_EVAL_GATEWAY_AUDIENCE", "")
+    if not re.fullmatch(r"[A-Za-z0-9._~:/-]+", audience):
+        raise CannotRun("APPROVAL_EVAL_GATEWAY_AUDIENCE is required and takes only ASCII letters, digits or ._~:/-")
+    return audience
+
+
 def job_spec(name, pod, image, account, variables, environ, deadline=SANDBOX.OMP_TIMEOUT + 900):
-    """The sandbox Job of one request, from this pod's own spec (see the module's docstring)."""
+    """Build one request's sandbox Job from the driver container with the requested image and running digest."""
+    audience = gateway_audience(environ)
     spec = pod["spec"]
-    container = next((one for one in spec["containers"]
-                      if any(mount.get("mountPath") == SANDBOX.KEY_MOUNT for mount in one.get("volumeMounts", []))), None)
+    container = driver_container(pod, image)
     if container is None:
-        raise CannotRun(f"this pod mounts no gateway key at {SANDBOX.KEY_MOUNT} for the sandbox to copy")
-    volumes = {volume["name"]: volume for volume in spec.get("volumes", [])}
-    mounts = {mount["mountPath"]: mount for mount in container.get("volumeMounts", [])}
-    key_volume = volumes.get(mounts[SANDBOX.KEY_MOUNT]["name"], {})
-    secret = key_volume.get("secret") or {}
-    items = secret.get("items") or []
-    if len(items) != 1 or items[0].get("path") != "key" or mounts[SANDBOX.KEY_MOUNT].get("subPath"):
-        raise CannotRun(f"this pod's {SANDBOX.KEY_MOUNT} is not one item of one Secret, named key")
+        raise CannotRun(image_refusal(pod, image))
     route_items = [dict(one) for one in ROUTE_ITEMS]
     own_env = {one["name"]: one.get("value") for one in container.get("env", []) if "valueFrom" not in one}
     env = [{"name": one, "value": own_env.get(one) or environ.get(one, "")} for one in PROFILE_VARIABLES]
@@ -162,8 +197,8 @@ def job_spec(name, pod, image, account, variables, environ, deadline=SANDBOX.OMP
             ],
         }],
         "volumes": [
-            {"name": "gateway-key", "secret": {"secretName": secret["secretName"], "items": [dict(items[0])],
-                                               **({"defaultMode": secret["defaultMode"]} if "defaultMode" in secret else {})}},
+            {"name": "gateway-key", "projected": {"sources": [
+                {"serviceAccountToken": {"audience": audience, "path": "key", "expirationSeconds": TOKEN_LIFETIME}}]}},
             {"name": "route", "configMap": {"name": ROUTE_CONFIG_MAP, "items": route_items}},
             {"name": "work", "emptyDir": {}},
         ],
@@ -214,21 +249,15 @@ def result_of(log):
 
 
 def image_refusal(pod, image):
-    """Why `image` is not the image this driver's own pod runs, or None: the container that holds
-    the gateway key names it in its spec, by the same name and digest, and its status reports that
-    digest. So the sandbox's image is the session image the claim's run digest names by its digest
-    (`--image`), never one an operator built for the run."""
-    for container in pod["spec"]["containers"]:
-        if not any(mount.get("mountPath") == SANDBOX.KEY_MOUNT for mount in container.get("volumeMounts", [])):
-            continue
-        status = next((one for one in (pod.get("status") or {}).get("containerStatuses") or []
-                       if one.get("name") == container["name"]), {})
-        digest = image.split("@", 1)[-1]
-        if container.get("image") == image and str(status.get("imageID") or "").endswith("@" + digest):
-            return None
-        return (f"--image is {image}, and this driver's own pod runs {container.get('image')} "
-                f"({status.get('imageID')}): the sandbox runs only the image its driver runs")
-    return f"this pod mounts no gateway key at {SANDBOX.KEY_MOUNT}, so no image of its own can be the sandbox's"
+    """Why no driver container matches `image` and its running digest, or None: a refusal names
+    every container's spec image and running imageID, matched by name, with None where no status names it."""
+    if driver_container(pod, image) is not None:
+        return None
+    image_ids = running_images(pod)
+    running = ", ".join(f"{container.get('image')} ({image_ids.get(container['name'])})"
+                        for container in pod["spec"]["containers"])
+    return (f"--image is {image}, and this driver's own pod runs {running}: "
+            "the sandbox runs only the image its driver runs")
 
 
 def account_refusal(pod, account):
@@ -242,14 +271,21 @@ def account_refusal(pod, account):
 
 
 class KubeRunner:
-    """Runs one request's sandbox as a Job in this pod's namespace, reads its log, deletes it; and,
-    before each request, the same Job with no bundle (`preflight`). It refuses an image its own pod does not
-    run and its own pod's account, and holds the gateway key's bytes, which the driver keeps out of
-    every file it keeps. Each Kubernetes API call is tried again after each of `pauses`; one that
-    still fails raises `KubeUnavailable`, as does a Job none of whose pods the driver has seen
-    started once `PLACEMENT_LIMIT` has passed. `clock` measures the driver's own waits."""
+    """Run each request and preflight as a sandbox Job in this pod's namespace.
+
+    The runner reads each Job's log and then deletes the Job.
+    It refuses images that no driver container runs with the same digest.
+    It also refuses the driver's ServiceAccount.
+
+    The sandbox redacts its own token and records any files that contained it in `keyFound`.
+
+    The runner retries each failed Kubernetes API call after each of `pauses`.
+    It raises `KubeUnavailable` if the call still fails or no pod has started after `PLACEMENT_LIMIT`.
+    `clock` measures the driver's own waits.
+    """
 
     def __init__(self, image, account, environ, poll=15, pauses=RETRY_PAUSES):
+        gateway_audience(environ)
         self.image = image
         self.account = account
         self.environ = environ
@@ -261,7 +297,6 @@ class KubeRunner:
         refusal = image_refusal(self.own_pod(), image) or account_refusal(self.own_pod(), account)
         if refusal is not None:
             raise CannotRun(refusal)
-        self.key = SANDBOX.gateway_key()
 
     def invoke(self, arguments, stdin):
         """One `kubectl` call in this pod's namespace, as it completed."""

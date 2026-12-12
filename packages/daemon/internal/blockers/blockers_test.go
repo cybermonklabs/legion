@@ -154,8 +154,9 @@ func TestBlockedIsEmptyWhenNothingWaitsOnALink(t *testing.T) {
 // What a started issue waits on, for the release of its row, is asked only of an issue whose
 // phase keeps a row (record.KeepsSlot). The same unfinished link holds an issue in implementing
 // or held from reviewing, and holds nothing of one in accepting or held from it, in retro or in
-// merging, which keep no row, so the rule that names the wait names the phase as well and no
-// order of the admission pass's releases decides it.
+// merging: those phases keep their row and give none back, and their work goes on whatever the
+// link says. So no wait is kept through that row either (KeptWaits), and the rule that names the
+// wait names the phase as well, whatever order the admission pass runs its releases in.
 func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 	rows := Rows([]record.DispatchIssueRow{{Key: "LEGION-9", Status: "in_progress"}})
 	for _, tc := range []struct {
@@ -177,6 +178,9 @@ func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 		rows["LEGION-1"] = Row{Status: "in_progress", Blockers: []string{"LEGION-9"}}
 		if got := waitsOf(rows, issue, record.LineFacts{}); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("an issue in %s (held from %q) waits on %v, want %v", tc.at, tc.from, got, tc.want)
+		}
+		if kept := KeptWaits(rows, issue, record.LineFacts{}); len(kept) != 0 {
+			t.Errorf("an issue in %s (held from %q) keeps a wait on %v through its row, want none", tc.at, tc.from, kept)
 		}
 	}
 }

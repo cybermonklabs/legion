@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // createDeliveryInput is the body of POST /api/v1/messages/{id}/deliveries and of POST
@@ -86,6 +86,9 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 
 // acceptedAsUserTurn is what an accepted attempt records it became: the session's own user turn.
 const acceptedAsUserTurn = "user_turn"
+
+// MessageDeliveryAcceptances are the marks a session can leave on an accepted delivery.
+var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
 // acceptFresh is one of the accept's checks, judged by Postgres against the created_at Postgres
 // wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute.
@@ -1065,7 +1068,7 @@ func (s *server) holdMessageDeliveryClaim(
 
 // roleHolderWait bounds retries after a refused send to a role with no live holder. It uses
 // the same hour as a kept role copy, from the attempt's creation rather than a stream write.
-const roleHolderWait = bus.KeptRoleWindow
+const roleHolderWait = roleholder.KeptRoleWindow
 
 // awaitRoleHolder keeps an attempt pending whose last try the listener refused because the role
 // the message is for has no live holder and no Legion daemon took it, and the send named no source

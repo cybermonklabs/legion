@@ -186,23 +186,16 @@ type Registry struct {
 	// renewalFailures is this registry's record of the role claim renewals that failed, by role
 	// and holder session (RenewalFailedWithin), under a mutex of its own (role_renewal.go).
 	renewalFailures renewalFailures
-	// changedRoles is every role whose holder the work under holdersMu stored or removed, which
-	// unlockHoldersAndNotify reports once that lock is released. Guarded by holdersMu.
-	changedRoles []string
-	// roleChangeMu guards onRoleChange, the functions OnRoleHolderChange registered, by
-	// registration number.
-	roleChangeMu   sync.Mutex
-	onRoleChange   map[uint64]func(role string)
-	nextRoleChange uint64
 	// legacySubjects counts the old-form names callers give the registry (LegacySubjectCounter);
 	// nil counts nothing.
 	legacySubjects LegacySubjectCounter
 	// timers is the clock the registry's own timers run on (WithTimerClock); nil, as in a Registry
 	// this package's tests build as a literal, is clock.Real() (timerClock).
 	timers clock.Clock
-	// chunkBarrierWait bounds how long collectInterestChunks waits for the copy to catch up with
-	// the bucket's stream; zero uses kvchunk.WriteBound, and only tests set it.
-	chunkBarrierWait time.Duration
+	// reaperCounters count the bucket writes the interest reaper's three paths send
+	// (WithReaperCounters); a nil field, as in a Registry this package's tests build as a literal,
+	// counts nothing.
+	reaperCounters ReaperCounters
 }
 
 // OpenOption configures the registry.
@@ -215,6 +208,11 @@ type openOpts struct {
 	log            *slog.Logger
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
+	// reaperCounters are WithReaperCounters', none unless the listener passes them.
+	reaperCounters ReaperCounters
+	// bucketWrap wraps the interest bucket's legacy handle (WithBucketWrap), nil unless a test sets
+	// it.
+	bucketWrap func(nats.KeyValue) nats.KeyValue
 	// roleScan is the role claim scan's test seams (roleScanSeams), all off unless this package's
 	// tests set them.
 	roleScan roleScanSeams
@@ -225,11 +223,11 @@ type openOpts struct {
 
 // WithLogger sets the logger the registry and its cache watcher write through. The listener passes
 // its own, so the registry's lines and the watcher's (internal/kvwatch) are the JSON records with
-// machine_id that the rest of its output is; the default is slog.Default(), which is what every
-// other caller and the tests use. The listener must not set that default instead: it also routes
-// the stdlib log package's output into the same handler, and the deployed CloudWatch metric filters
-// for publish failures, webhook refusals and dropped stream subjects are space-delimited text
-// patterns anchored on that package's date and time prefix
+// machine_id that the rest of its output is; the default is slog.Default(), which every other
+// caller uses, and a test that reads the lines passes a logger of its own. The listener must not
+// set that default instead: it also routes the stdlib log package's output into the same handler,
+// and the deployed CloudWatch metric filters for publish failures, webhook refusals and dropped
+// stream subjects are space-delimited text patterns anchored on that package's date and time prefix
 // (defined in the deployment repository's listener infrastructure), so JSON there silently stops three
 // alarms. No deployed pattern matches a line from this package or from internal/kvwatch.
 func WithLogger(log *slog.Logger) OpenOption {
@@ -257,10 +255,46 @@ func WithClock(now func() time.Time) OpenOption {
 // listener passes none, and the default is clock.Real(), the clock the listener's routes arm their
 // budgets on. A test whose routes run on a clocktest fake (cmd/listener's listenerDeps.clock) hands
 // the registry the same fake, so a claim those routes make ends its tries only where the test moves
-// that fake. WithClock is the
-// time the registry records and judges windows by.
+// that fake.
+//
+// It also runs the tick of each pass of StartReaper, StartRoleClaimReaper and
+// StartInterestMarkerCollector, the idle bound (kvwatch.ScanIdleTimeout) of the collector's scan
+// of the interest bucket and of the role claim listing's scan of the role bucket (roleClaimsUntil,
+// which the deregistration's fallback, ReleaseRefusedRoleClaims' fallback and the role claim
+// reaper's pass run), and the window a claim's rollback or topic merge runs in when its caller's
+// context has no deadline (claimCleanupWindow). A delete's history reconciliation (reconcileDeleted)
+// also runs its bus.RequestTimeout bound on it. A test moves its fake past a loop's tick once the
+// loop has armed it, so it waits out no interval, and a bound it does not move past never ends under
+// the test's load. WithClock is the time the registry records and judges windows by; a test that
+// wants both on one fake passes that fake's Now to WithClock too.
 func WithTimerClock(c clock.Clock) OpenOption {
 	return func(o *openOpts) { o.timers = c }
+}
+
+// ReaperCounters count the bucket writes the interest reaper's three paths send, each as it is
+// sent (kvchunk.Sent): Stopped the writes of a row's stop (stopInterest), Deleted the delete of a
+// row and of its chunks (reapInterest), and ChunksCollected the deletes of the collection of the
+// chunks no row names (collectInterestChunks). A nil field counts nothing.
+type ReaperCounters struct {
+	Stopped, Deleted, ChunksCollected kvchunk.Sent
+}
+
+// WithReaperCounters sets the counters of the interest reaper's bucket writes (ReaperCounters). No
+// other write of the registry - a registration, an unsubscribe, a role claim's - moves them, and a
+// registry opened without it counts nothing. The listener passes its production-check counters
+// (cmd/listener's productionCheckCounters).
+func WithReaperCounters(counters ReaperCounters) OpenOption {
+	return func(o *openOpts) { o.reaperCounters = counters }
+}
+
+// WithBucketWrap wraps the legacy handle of the interest bucket Open opens, so a test sees or holds
+// each call the registry makes through it: wrap is given the handle bus.EnsureKeyValue opened, and
+// what it answers is paired with that handle's own connection (bus.NewKeyValue), so every call
+// through it is bounded and watched as one through the handle itself. A watcher's move to another
+// connection (Rewatch) opens a handle of its own, which the wrap does not reach. The listener
+// passes none.
+func WithBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) OpenOption {
+	return func(o *openOpts) { o.bucketWrap = wrap }
 }
 
 // WithRoleClaimWatch adds options to the role claim watcher's own, after them, so a test sets the
@@ -336,6 +370,9 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
+	if opts.bucketWrap != nil {
+		kv = bus.NewKeyValue(opts.bucketWrap(kv.Legacy()), kv.WatchHandle(), kv.Streams())
+	}
 	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
 	if err != nil {
 		return nil, err
@@ -354,6 +391,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		openedAt:              opts.now(),
 		restoredRoleRevisions: restoredRoleRevisions,
 		legacySubjects:        opts.legacySubjects,
+		reaperCounters:        opts.reaperCounters,
 	}
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)

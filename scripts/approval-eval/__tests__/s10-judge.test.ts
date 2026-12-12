@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/temporary-directories";
 import {
   CLAIM_RUN_VARIABLE,
   REGISTRATION,
@@ -199,7 +199,9 @@ async function registration(): Promise<Registration> {
 }
 
 beforeAll(async () => {
-  scratch = await mkdtemp(join(tmpdir(), "s10-judge-"));
+  // Full run scratch was measured at 35,778,560 allocated bytes; 64 MiB keeps removal on /dev/shm
+  // under Bun's 5 s hook default without growing the afterAll bound.
+  scratch = await mkdtemp(join(memoryRoot({ need: 64 * 2 ** 20 }), "s10-judge-"));
   root = join(scratch, "bundle");
   claim = join(scratch, "claim");
   inputs = join(claim, "s10-inputs");

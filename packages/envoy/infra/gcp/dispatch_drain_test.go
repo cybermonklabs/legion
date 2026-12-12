@@ -27,7 +27,8 @@ func appDrain(t *testing.T, m *pulumitest.Mocks) (grace, wait float64) {
 // terminationGracePeriodSeconds; a wait under 1 second is refused, and so is one that overflows
 // once those 30 seconds are added, which would wrap below every grace period. Each refusal comes
 // before anything registers. The listener's and the front door's pods keep their own drain
-// whatever the two inputs hold.
+// whatever the two inputs hold, and the apply's wait for the app's Deployment follows the grace
+// period it renders (requireAppAwaitCoversItsStart).
 func TestDispatchDrainInputsRenderAndRefuse(t *testing.T) {
 	t.Parallel()
 	drain := func(preStop, grace *int) func() *gcp.DispatchArgs {
@@ -54,6 +55,7 @@ func TestDispatchDrainInputsRenderAndRefuse(t *testing.T) {
 			require.Equal(t, row.wait, wait, "the preStop sleep")
 			requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
 			requirePodGolden(t, m, "example-dispatch-tailnet", "dispatch-tailnet-pod.golden")
+			requireAppAwaitCoversItsStart(t, m)
 		})
 	}
 

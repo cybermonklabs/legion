@@ -11,10 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -193,7 +193,7 @@ func (s *DecisionStep) OwedTotal() *int64 {
 //   - a list of gated steps that holds `decisions` is a projects row whose gated_steps does.
 //
 // kept for one release: decisions-step
-func countDecisionStepOwed(ctx context.Context, q graphstore.Queryer) (DecisionStepOwed, error) {
+func countDecisionStepOwed(ctx context.Context, q store.Queryer) (DecisionStepOwed, error) {
 	var owed DecisionStepOwed
 	if err := q.QueryRow(ctx, `
 		select (select count(*) from decisions_documents()), -- kept for one release: decisions-documents-fn
@@ -456,10 +456,8 @@ func (s *DecisionStep) Run(ctx context.Context) {
 		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
 			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
 		}
-		select {
-		case <-ctx.Done():
+		if clock.Real().Sleep(ctx, s.interval) != nil {
 			return
-		case <-time.After(s.interval):
 		}
 	}
 }
@@ -655,7 +653,7 @@ func (s *DecisionStep) backfill(ctx context.Context) error {
 // commit other than this process's own. An empty commit is one build with every other empty
 // commit.
 // kept for one release: decisions-step
-func (s *DecisionStep) anotherBuildLive(ctx context.Context, q processes.Querier) (bool, error) {
+func (s *DecisionStep) anotherBuildLive(ctx context.Context, q store.Queryer) (bool, error) {
 	live, err := processes.Live(ctx, q)
 	if err != nil {
 		return false, err

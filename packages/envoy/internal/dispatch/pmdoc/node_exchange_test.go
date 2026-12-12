@@ -1700,3 +1700,168 @@ func TestExchangeCarriesTheSpansTheEditorStores(t *testing.T) {
 		})
 	}
 }
+
+// A character reference can put a carriage return in text. An exchange keeps that character
+// and the literal delimiters beside it.
+func TestExchangeKeepsCarriageReturnText(t *testing.T) {
+	t.Parallel()
+	for name, markdown := range map[string]string{
+		"after a hard break":      "a\\\n&#13;b\n",
+		"beside a delimiter pair": "a&#13; \\*!\\*\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			doc, err := Parse(markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc.Children[0].Attrs.BlockID = Some("p")
+			roundTripExchange(t, name, doc)
+		})
+	}
+}
+
+// A character reference can put a carriage return in a link or image title, in an image alt and
+// in a destination, where a backslash can stand right before it. Each of those places has a writer
+// of its own (titleSuffix, imageAlt, escapeDestination), and imageAlt writes an alt in one of three
+// forms (its fast path, its written form and its fallback), each with a case of its own. Each case
+// is one writer's: the document's rendering reads back through ParseForWrite, which reads a raw
+// carriage return as a line feed (LineFeeds), and through an exchange with the carriage return in
+// its place. The fallback reads the written form's alt back as well, so that case also holds the
+// rendering to its bytes (rendered).
+func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
+	t.Parallel()
+	linked := func(href string, title Attr[string]) *Node {
+		return &Node{Type: "text", Text: "x", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: title}}}}}
+	}
+	for _, test := range []struct {
+		name   string
+		inline *Node
+		// place is the value of an inline node of inline's type that the carriage return stands in.
+		place func(inline *Node) string
+		// rendered, where it is set, is the rendering the document must have: a round trip alone
+		// cannot tell two forms of a writer apart where both read back as the value.
+		rendered string
+	}{
+		{
+			name:   "a link title (titleSuffix)",
+			inline: linked("u", Some("a\rb")),
+			place:  func(inline *Node) string { return linkOf(inline.Marks).title },
+		},
+		{
+			name:   "an image alt (imageAlt)",
+			inline: &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a\rb"), Title: Null[string]()}}},
+			place:  func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
+		},
+		{
+			name:   "an image alt with a bracket (imageAlt's written form)",
+			inline: &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a].\rb"), Title: Null[string]()}}},
+			place:  func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
+			// The written form escapes the bracket alone, where the fallback, `a\]\.&#13;b`, escapes
+			// the full stop too.
+			rendered: "![a\\].&#13;b](u)\n",
+		},
+		{
+			name:   "an image alt with a backslash before the carriage return (imageAlt's fallback)",
+			inline: &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a\\\rb"), Title: Null[string]()}}},
+			place:  func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
+		},
+		{
+			name:   "a link destination after a backslash (escapeDestination)",
+			inline: linked("a\\\rb", Null[string]()),
+			place:  func(inline *Node) string { return linkOf(inline.Marks).href },
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			want := test.place(test.inline)
+			// placed is the place in read, a document read back, and false where read does not hold
+			// one paragraph of one inline node of the case's type.
+			placed := func(read *Node) (string, bool) {
+				if len(read.Children) != 1 || len(read.Children[0].Children) != 1 || read.Children[0].Children[0].Type != test.inline.Type {
+					return "", false
+				}
+				return test.place(read.Children[0].Children[0]), true
+			}
+			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: []*Node{test.inline}}}}
+			markdown := mustRender(t, doc)
+			if test.rendered != "" && markdown != test.rendered {
+				t.Errorf("Render() = %q, want %q", markdown, test.rendered)
+			}
+			written, err := ParseForWrite(markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseForWrite(%q) = %v", markdown, err)
+			}
+			if got, ok := placed(written); !ok || got != want {
+				t.Errorf("ParseForWrite(%q) reads back %q (as one %s: %v), want %q", markdown, got, test.inline.Type, ok, want)
+			}
+			exchange, read := roundTripExchange(t, test.name, doc)
+			if got, ok := placed(read.Doc); !ok || got != want {
+				t.Errorf("the exchange %q reads back %q (as one %s: %v), want %q", exchange, got, test.inline.Type, ok, want)
+			}
+		})
+	}
+}
+
+// A footnote label holding a backslash right before white space, which the label writes as a
+// reference, reads back as written wherever the label is written (escapeFootnoteLabel): in the
+// reference, in a definition opening on its marker's line, in one opening on the line after it,
+// as the only block a spread list item writes does (definitionOpensOnALaterLine), and in an
+// exchange, in the reference's body and in the stand-in definition that body is read beside
+// (writeStandInDefinition). Each case writes a reference and its definition and reads both labels
+// back through ParseForWrite and through an exchange.
+func TestWriteBackKeepsABackslashBeforeWhiteSpaceInAFootnoteLabel(t *testing.T) {
+	t.Parallel()
+	paragraph := func(id string, children ...*Node) *Node {
+		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: children}
+	}
+	alone := func(definition *Node) *Node { return definition }
+	// inItem holds definition in a spread list item that writes nothing else: the item opens with
+	// the empty paragraph its schema asks for, which writes nothing.
+	inItem := func(definition *Node) *Node {
+		item := &Node{
+			Type:     "list_item",
+			Attrs:    Attrs{BlockID: Some("i"), Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(true)}},
+			Children: []*Node{paragraph("i-p"), definition},
+		}
+		return &Node{Type: "bullet_list", Attrs: Attrs{BlockID: Some("l"), Core: BulletListAttrs{Spread: Some(true)}}, Children: []*Node{item}}
+	}
+	for _, test := range []struct {
+		name, label string
+		// place is the block the definition is written in.
+		place func(definition *Node) *Node
+		// laterLine is whether the rendering opens the definition on the line after its marker.
+		laterLine bool
+	}{
+		{"a backslash before a space (escapeFootnoteLabel)", "a\\ b", alone, false},
+		{"a backslash before a carriage return (escapeFootnoteLabel)", "a\\\rb", alone, false},
+		{"a backslash before a space, defined on a later line (escapeFootnoteLabel)", "a\\ b", inItem, true},
+		{"a backslash before a carriage return, defined on a later line (escapeFootnoteLabel)", "a\\\rb", inItem, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			label := FootnoteAttrs{Label: Some(test.label)}
+			reference := &Node{Type: "footnote_reference", Attrs: Attrs{Core: label}}
+			definition := &Node{Type: "footnote_definition", Attrs: Attrs{BlockID: Some("d"), Core: label}, Children: []*Node{
+				paragraph("d-p", &Node{Type: "text", Text: "d"}),
+			}}
+			doc := &Node{Type: "doc", Children: []*Node{paragraph("p", &Node{Type: "text", Text: "x"}, reference), test.place(definition)}}
+			want := []string{test.label, test.label}
+			markdown := mustRender(t, doc)
+			if later := strings.Contains(markdown, "]:\n"); later != test.laterLine {
+				t.Fatalf("Render() = %q opens the definition on the line after its marker: %v, want %v", markdown, later, test.laterLine)
+			}
+			written, err := ParseForWrite(markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseForWrite(%q) = %v", markdown, err)
+			}
+			if got := footnoteLabelsInDocument(written); !slices.Equal(got, want) {
+				t.Errorf("ParseForWrite(%q) reads back the labels %q, want %q", markdown, got, want)
+			}
+			exchange, read := roundTripExchange(t, test.name, doc)
+			if got := footnoteLabelsInDocument(read.Doc); !slices.Equal(got, want) {
+				t.Errorf("the exchange %q reads back the labels %q, want %q", exchange, got, want)
+			}
+		})
+	}
+}

@@ -2,26 +2,26 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"compress/gzip"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// neededSet matches replay.Needed's serialized JSON shape. Unknown fields such
-// as Pairs are tolerated and ignored.
+// neededSet matches replay.Needed's serialized JSON shape, and the questions file's Listing, the
+// merge lister's second family of conflict questions in the same shape. Unknown fields such as
+// Pairs and Carries are tolerated and ignored. sample and bound read Bases alone and ignore
+// Listing; commits names the commits of both families.
 type neededSet struct {
-	Repo  string       `json:"Repo"`
-	Bases []neededBase `json:"Bases"`
+	Repo    string       `json:"Repo"`
+	Bases   []neededBase `json:"Bases"`
+	Listing []neededBase `json:"Listing,omitempty"`
 }
 
 type neededBase struct {
@@ -29,22 +29,11 @@ type neededBase struct {
 	Questions []conflicts.Question `json:"Questions"`
 }
 
-func isFullSHA(s string) bool {
-	if len(s) != 40 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
-
 // loadQuestions reads a plain or gzipped JSON file in replay.Needed shape and
-// validates its repository name and every commit SHA without echoing any SHA in
-// returned errors.
+// validates its repository name and every commit SHA of Bases and Listing without
+// echoing any SHA in returned errors. It refuses a file that holds neither Bases nor
+// Listing, and takes one that holds only Listing, which commits names; sample and
+// bound read the last of its Bases and refuse a file with none themselves.
 func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	if repoFlag != "" {
 		if err := conflicts.CheckRepo(repoFlag); err != nil {
@@ -90,161 +79,33 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	if repoFlag != "" && repoFlag != needed.Repo {
 		return neededSet{}, 0, fmt.Errorf("--repo %q does not match questions repo %q", repoFlag, needed.Repo)
 	}
-	if len(needed.Bases) == 0 {
+	if len(needed.Bases) == 0 && len(needed.Listing) == 0 {
 		return neededSet{}, 0, errors.New("questions file contains no bases")
 	}
 
-	for i, b := range needed.Bases {
-		if !isFullSHA(b.Base) {
-			return neededSet{}, 0, fmt.Errorf("bases[%d].base is not a 40-char lowercase hex commit SHA", i)
-		}
-		for j, q := range b.Questions {
-			if !isFullSHA(q.Head) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].head is not a 40-char lowercase hex commit SHA", i, j)
+	for _, family := range []struct {
+		name  string
+		bases []neededBase
+	}{{"bases", needed.Bases}, {"listing", needed.Listing}} {
+		for i, b := range family.bases {
+			if !conflicts.IsFullSHA(b.Base) {
+				return neededSet{}, 0, fmt.Errorf("%s[%d].base is not a 40-char lowercase hex commit SHA", family.name, i)
 			}
-			if !isFullSHA(q.Protected) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].protected is not a 40-char lowercase hex commit SHA", i, j)
-			}
-			if q.Below != "" && !isFullSHA(q.Below) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].below is not a 40-char lowercase hex commit SHA", i, j)
+			for j, q := range b.Questions {
+				if !conflicts.IsFullSHA(q.Head) {
+					return neededSet{}, 0, fmt.Errorf("%s[%d].questions[%d].head is not a 40-char lowercase hex commit SHA", family.name, i, j)
+				}
+				if !conflicts.IsFullSHA(q.Protected) {
+					return neededSet{}, 0, fmt.Errorf("%s[%d].questions[%d].protected is not a 40-char lowercase hex commit SHA", family.name, i, j)
+				}
+				if q.Below != "" && !conflicts.IsFullSHA(q.Below) {
+					return neededSet{}, 0, fmt.Errorf("%s[%d].questions[%d].below is not a 40-char lowercase hex commit SHA", family.name, i, j)
+				}
 			}
 		}
 	}
 
 	return needed, fileBytes, nil
-}
-
-// readOnlyOrigin serves an existing local git clone (bare, regular, or worktree)
-// through a temporary bare repository whose objects/info/alternates points to
-// the clone's resolved common objects directory. The source clone is never
-// modified.
-type readOnlyOrigin struct {
-	root string
-	url  string
-}
-
-func (o *readOnlyOrigin) close() {
-	if o != nil && o.root != "" {
-		_ = os.RemoveAll(o.root)
-	}
-}
-
-func setupReadOnlyOrigin(ctx context.Context, gitPath, repo string) (*readOnlyOrigin, error) {
-	if err := conflicts.CheckRepo(repo); err != nil {
-		return nil, fmt.Errorf("invalid repo for origin: %w", err)
-	}
-	absGit, err := filepath.Abs(gitPath)
-	if err != nil {
-		return nil, fmt.Errorf("resolve --git path: %w", err)
-	}
-	info, err := os.Stat(absGit)
-	if err != nil {
-		return nil, errors.New("--git path does not exist or is unreadable")
-	}
-	if !info.IsDir() {
-		return nil, errors.New("--git path must be a directory")
-	}
-
-	root, err := os.MkdirTemp("", "mwr-origin-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temporary origin dir: %w", err)
-	}
-	cleanupOnErr := true
-	defer func() {
-		if cleanupOnErr {
-			_ = os.RemoveAll(root)
-		}
-	}()
-
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return nil, fmt.Errorf("resolve temporary origin dir: %w", err)
-	}
-	homeDir := filepath.Join(absRoot, "home")
-	serverDir := filepath.Join(absRoot, "server")
-	if err := os.MkdirAll(homeDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create temporary git home: %w", err)
-	}
-
-	commonOut, err := runIsolatedGit(ctx, absGit, homeDir, "rev-parse", "--git-common-dir")
-	if err != nil {
-		return nil, errors.New("resolve --git common directory: git rev-parse failed")
-	}
-	commonDir := strings.TrimSpace(string(commonOut))
-	if commonDir == "" {
-		return nil, errors.New("resolve --git common directory: empty result")
-	}
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(absGit, commonDir)
-	}
-	commonDir = filepath.Clean(commonDir)
-
-	objectsDir := filepath.Join(commonDir, "objects")
-	if resolved, err := filepath.EvalSymlinks(objectsDir); err == nil {
-		objectsDir = resolved
-	}
-	objInfo, err := os.Stat(objectsDir)
-	if err != nil || !objInfo.IsDir() {
-		return nil, errors.New("resolved --git objects directory does not exist")
-	}
-
-	owner, name, ok := strings.Cut(repo, "/")
-	if !ok {
-		return nil, errors.New("invalid repo format")
-	}
-	bareDir := filepath.Join(serverDir, owner, name+".git")
-	if err := os.MkdirAll(filepath.Dir(bareDir), 0o700); err != nil {
-		return nil, fmt.Errorf("create temporary origin repo dir: %w", err)
-	}
-	if _, err := runIsolatedGit(ctx, serverDir, homeDir, "init", "--quiet", "--bare", bareDir); err != nil {
-		return nil, errors.New("initialize temporary bare origin: git init failed")
-	}
-	if _, err := runIsolatedGit(ctx, bareDir, homeDir, "config", "uploadpack.allowFilter", "true"); err != nil {
-		return nil, errors.New("configure temporary bare origin allowFilter: git config failed")
-	}
-	if _, err := runIsolatedGit(ctx, bareDir, homeDir, "config", "uploadpack.allowAnySHA1InWant", "true"); err != nil {
-		return nil, errors.New("configure temporary bare origin allowAnySHA1InWant: git config failed")
-	}
-
-	infoDir := filepath.Join(bareDir, "objects", "info")
-	if err := os.MkdirAll(infoDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create temporary origin alternates dir: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(infoDir, "alternates"), []byte(objectsDir+"\n"), 0o600); err != nil {
-		return nil, fmt.Errorf("write temporary origin alternates: %w", err)
-	}
-
-	cleanupOnErr = false
-	return &readOnlyOrigin{
-		root: absRoot,
-		url:  "file://" + serverDir,
-	}, nil
-}
-
-func runIsolatedGit(ctx context.Context, dir, homeDir string, args ...string) ([]byte, error) {
-	fullArgs := append([]string{
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-		"-c", "core.attributesFile=/dev/null",
-		"-c", "safe.directory=*",
-	}, args...)
-	cmd := exec.CommandContext(ctx, "git", fullArgs...)
-	cmd.Dir = dir
-	cmd.Env = []string{
-		"HOME=" + homeDir,
-		"XDG_CONFIG_HOME=" + homeDir,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ATTR_NOSYSTEM=1",
-		"LC_ALL=C",
-	}
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
-		return nil, err
-	}
-	return stdout.Bytes(), nil
 }
 
 // writeJSONFile marshals v with indentation and writes it to path, creating

@@ -8,6 +8,7 @@ go_library(
         "procgroup.go",
         "procgroup_other.go",
         "procgroup_unix.go",
+        "supervisor_linux.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/procgroup",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -15,6 +16,18 @@ go_library(
 
 go_test(
     name = "procgroup_test",
-    srcs = ["procgroup_unix_test.go"],
+    srcs = [
+        "procgroup_unix_test.go",
+        "supervisor_linux_test.go",
+    ],
     embed = [":procgroup"],
+    deps = select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "//conditions:default": [],
+    }),
 )

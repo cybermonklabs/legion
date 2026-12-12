@@ -1,17 +1,14 @@
-// Package docnumbers holds a number a constant owns to the prose that states it. A count the code
-// decides - a pool's size, a bound, a margin - is usually written again in a guide or an
-// architecture document, and nothing holds the two together: the constant is raised, every test
-// stays green because no test reads a sentence, and the number a person reads is left behind.
-// dispatch://INFRA-558 met that four times in one night, in three shapes (digits in two files and
-// a word in a third), each found by a person reading rather than by a row.
+// Package docnumbers checks numbers stated by test infrastructure.
+// Read an operating limit a server constant owns on the generated Operating limits page.
+// No test holds that number to prose.
 //
-// A caller registers its own constants and documents and gets one row that fails when a sentence
-// disagrees with the constant it states:
+// A caller gives Check the file and the number it must state:
 //
-//	func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
-//		docnumbers.Check(t, filepath.Join("..", "..", ".."), []docnumbers.Stated{
-//			{File: "docs/site/.../running-dispatch.md", Pattern: `up to ` + docnumbers.Number + ` for the work`,
-//				Number: LeasePoolSize, Says: "the connections one server opens for the work it runs once"},
+//	func TestTheDocumentsStateTheTestServersListenQueue(t *testing.T) {
+//		docnumbers.Check(t, filepath.Join("..", "..", "..", "..", ".."), []docnumbers.Stated{
+//			{File: "packages/daemon/docker/legion-testpg", Pattern: `2 x max_connections = ` + docnumbers.Number,
+//				Number: 2 * (ServerConnections + postgresSuperuserReserve),
+//				Says:   "the listen queue Postgres asks for, twice legion-testpg's max_connections"},
 //		})
 //	}
 //
@@ -22,8 +19,7 @@
 // reworded or deleted would otherwise leave the row passing over nothing, which is the same fault
 // in a quieter place.
 //
-// Keep a caller's list to the documents that state its own constants. A number of something else -
-// a migration version, a count of review rounds - belongs to no entry here.
+// Keep a caller's list to numbers its test infrastructure must state.
 package docnumbers
 
 import (

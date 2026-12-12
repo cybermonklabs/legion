@@ -14,10 +14,22 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
+
+// passRetry is the schedule of a repository's wait after a pass that did not complete, or after a
+// failed check-token mint or installation lookup that GitHub named no wait for, read by the
+// failures before it (passRetryAfter): 5 s after the first, doubling to a minute.
+var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
+
+// passRetryAfter is passRetry's wait with failures failures before it.
+func passRetryAfter(failures int) time.Duration {
+	return passRetry.Ceiling(failures + 1)
+}
 
 // passState is a repository's row of merge_window_passes as a pass reads it. watched is its
 // watched_at, or the pass's now where the repository has no row yet: whichever pass write first
@@ -84,18 +96,28 @@ func (e *Evaluator) beginGiveWayMint(lease *pgxpool.Conn, m *member) error {
 	return nil
 }
 
-func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int) time.Time {
+func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int, lending []deliveryrank.StackLending) time.Time {
 	ctx, cancel := duty.LeaseCall()
 	defer cancel()
 	if complete {
-		_, err := lease.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=null, failures=0 where repo=$1`, repo, fingerprint)
-		if err != nil {
-			e.log().Error("dispatch: merge window: record the completed input", "repository", repo, "error", err)
+		tx, err := lease.Begin(ctx)
+		if err == nil {
+			err = storeStackLending(ctx, tx, repo, lending, e.clock().Now().UTC())
+			if err == nil {
+				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=null, failures=0 where repo=$1`, repo, fingerprint)
+			}
+			if err == nil {
+				err = tx.Commit(ctx)
+			}
+			tx.Rollback(ctx)
 		}
-		return time.Time{}
+		if err == nil {
+			return time.Time{}
+		}
+		e.log().Error("dispatch: merge window: record the completed input", "repository", repo, "error", err)
 	}
 	if due.IsZero() {
-		due = e.clock().Now().Add(passBackoff(failures))
+		due = e.clock().Now().Add(passRetryAfter(failures))
 	}
 	_, err := lease.Exec(ctx, `update merge_window_passes set retry_at=$2, failures=least(failures+1,8) where repo=$1`, repo, due)
 	if err != nil {
@@ -104,10 +126,19 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 	return due
 }
 
-// passBackoff is how long a repository waits after an incomplete pass, failures being the failed
-// passes before it: five seconds, doubled at each, up to a minute.
-func passBackoff(failures int) time.Duration {
-	return min(5*time.Second*time.Duration(1<<min(failures, 4)), time.Minute)
+// storeStackLending replaces repo's lending inside the transaction that completes its pass.
+// A completed pass that lends nothing clears the rows; a failed or incomplete pass keeps the
+// last completed pass's rows. passAt is the completion time, supplied only by finishPass.
+func storeStackLending(ctx context.Context, tx pgx.Tx, repo string, lending []deliveryrank.StackLending, passAt time.Time) error {
+	batch := &pgx.Batch{}
+	batch.Queue(`delete from merge_window_stack_lending where repo = $1`, repo)
+	for _, l := range lending {
+		batch.Queue(`insert into merge_window_stack_lending
+			(repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
+			values ($1,$2,$3,$4,$5,$6,$7,$8)`,
+			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
+	}
+	return tx.SendBatch(ctx, batch).Close()
 }
 
 // reservePost serializes a rolling budget on the installation, not on a token, repository or

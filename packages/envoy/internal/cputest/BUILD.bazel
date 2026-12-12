@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "cputest",
@@ -48,13 +48,4 @@ go_library(
         ],
         "//conditions:default": [],
     }),
-)
-
-go_test(
-    name = "cputest_test",
-    srcs = [
-        "cputest_test.go",
-        "growth_test.go",
-    ],
-    embed = [":cputest"],
 )

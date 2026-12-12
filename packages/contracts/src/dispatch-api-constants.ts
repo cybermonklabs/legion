@@ -51,8 +51,9 @@ import { outage } from "./http-status";
  *  may hold it alone: no mint gives `p0` by default. A credential holding `approve` holds `person`
  *  too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its person ticked
  *  it (`DISPATCH_SIGN_IN_SCOPES`). A confirmed box sign-in's token holds `approve` but creates and
- *  approves no credential. The approve-only token calls only the approve list's routes, spent by
- *  the broker's proxy and never given to the box. No shared or service-account token holds `p0`. */
+ *  approves no credential. The approve-only token calls the approve list's routes and
+ *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
+ *  No shared or service-account token holds `p0`. */
 export const DISPATCH_SCOPES = ["person", "approve", "p0"] as const;
 
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
@@ -413,8 +414,10 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. Keys belong to the signed-in login that sent
- * them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for, or the first attempt was a `POST
+ * /api/v1/definitions` that had called its model, whose 5xx is stored, so a repeat is answered it,
+ * or the definition it committed, and the model is not called again. Keys belong to the signed-in
+ * login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
@@ -480,11 +483,12 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
- * 5xx, a 408 or a 429, none of which Dispatch stores, `IDEMPOTENCY_KEY_HEADER`), or
+ * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. Any other answer is Dispatch's verdict, and
  * the same key would be answered with it again. The page and the `dispatch` command both retry by
- * this one rule.
+ * this one rule, but for the one 5xx Dispatch stores, a Define's after its model call, which the
+ * page reads as Dispatch's refusal before it asks this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);
@@ -700,34 +704,37 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
 
 /**
  * The code of the `403` for a request by a read-only token to a route outside Dispatch's read
- * class. Every token that holds `read` is read-only: one the secrets broker minted from a read
- * entry or narrowed when its trade asked for `read`, and a personal token minted with `read`.
- * Dispatch serves such a token on the GET routes it classes as reads and refuses it on every
- * other route and on `GET /ws/live`, before the route's handler runs and before its idempotency
- * key is read. So the refused request claims no key, and writes nothing but the record of the
- * token's use: a broker token's spent DPoP proof, or a personal token's last use. No sign-in and
- * no other scope makes the request possible for that token.
+ * class and its caller-introspection routes. Every token that holds `read` is read-only: one
+ * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
+ * and a personal token minted with `read`.
+ * Dispatch admits such a token on the GET routes it classes as reads and on caller-introspection
+ * routes. It refuses the token on every other route and on `GET /ws/live`, before the handler
+ * runs and before the idempotency key is read. The refused request claims no key and writes
+ * only the record of the token's use: a broker token's spent DPoP proof or a personal token's
+ * last use. No sign-in or other scope makes the refused request possible for that token.
  */
 export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 
 /**
  * The code of the `403` for a request by an approve-only token - the token the secrets broker
  * mints for a person's approve grant and spends through Cipher's proxy, of the OAuth scope
- * `approve` alone - to a route whose declaration does not state `ApproveOnly`, and
- * for its answer of an ask that is not an approval request. The route ran nothing and nothing was
- * recorded. No sign-in and no other scope makes the request possible for that token.
+ * `approve` alone - to a route outside both the approve list (the routes whose declaration
+ * states `ApproveOnly` and their `/api/v2` successors) and the caller-introspection routes,
+ * and for its answer of an ask that is not an approval request. The route ran nothing
+ * and nothing was recorded. No sign-in or other scope makes the request possible for that token.
  */
 export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
 
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
- * `as_of`: the past time the token reads at) to a read that holds no past answer: `GET /ws/live`,
- * and each read route that does not answer `as_of` except `GET /api/v1/whoami` and `GET
- * /api/v2/me`. A route that answers `as_of` answers such a token as of its cut, whatever `as_of`
- * the request sends, and `GET /api/v1/whoami` and `GET /api/v2/me` name the cut. No `/api/v2`
- * route answers `as_of`. Dispatch refuses the request before the route's handler runs, and names
- * the cut, rather than answer it with the present. On a route outside the read class the same
- * token is refused `DISPATCH_READ_ONLY_TOKEN`.
+ * `as_of`: the past time the token reads at) to `GET /ws/live` or to a read that holds no past
+ * answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the caller-introspection routes.
+ * A route that answers `as_of` answers such a token as of its cut, whatever `as_of` the request
+ * sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut; caller-introspection routes,
+ * currently `GET /api/v2/openapi`, answer with no cut. No `/api/v2` route answers `as_of`.
+ * Dispatch refuses the request before the handler runs and names the cut rather than answering
+ * with the present. Outside the read class and the caller-introspection routes, it refuses
+ * the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` as above.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 

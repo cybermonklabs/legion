@@ -10,6 +10,8 @@ import {
   useState,
 } from "react";
 import { isAnchorMissing } from "../../api/client";
+import { causedByReader, firstFocusableIn, focusLost } from "../../components/focus-place";
+import { useFocusGrant } from "../../components/reader-acts";
 import type { AnchorRefusal, ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import type { HeldSend, HeldSends } from "../conversation/held-sends";
@@ -23,6 +25,7 @@ import type {
   RetypeOutcome,
   RetypeRefusal,
 } from "../doc/editor";
+import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { MarkPlacement } from "./useMarginItems";
 
@@ -181,10 +184,12 @@ export interface DocumentCompose {
 
 /** A compose the margin shows the reader: a new one, or one whose document a newer selection-bar
  *  action had to wait on (`turnedAway`), or one held for the document the reader came back to.
- *  `seq` tells two showings of one document apart. */
+ * `seq` tells two showings of one document apart; `source` distinguishes a new reader request
+ * from the return of a compose already held for the document. */
 export interface ShownCompose {
   artifact: string;
   seq: number;
+  source: "reader" | "stored";
   turnedAway: boolean;
 }
 
@@ -254,6 +259,9 @@ interface MarginContextValue {
   focusBlock(blockId: string): void;
   focusItemForMark(markId: string): void;
   focusRequest: { markId: string; seq: number } | undefined;
+  /** Grants the kept composer's first autofocus for an explicit reader opening, without revealing
+   *  the compose or renewing an automatic arrival. */
+  grantComposeFocus(artifact: string): void;
   hoverItemForMark(markId: string | null): void;
   hoveredItemId: string | undefined;
   hoveredMarkId: string | undefined;
@@ -277,6 +285,8 @@ interface MarginContextValue {
   setMarkItemIds(markItemIds: ReadonlyMap<string, string>): void;
   setMarkPlacements(placements: ReadonlyMap<string, MarkPlacement>): void;
   shownCompose: ShownCompose | undefined;
+  /** The last compose opening's one focus landing, kept apart from its stored draft. */
+  composeFocus: { readonly artifact: string; readonly take: () => boolean } | undefined;
   /** Takes back the registered document's layout while it is hidden and has no layout to report. */
   withdrawPlacements(): void;
 }
@@ -298,6 +308,7 @@ const MarginContext = createContext<MarginContextValue>({
   focusBlock: unavailableMargin,
   focusItemForMark: unavailableMargin,
   focusRequest: undefined,
+  grantComposeFocus: unavailableMargin,
   hoverItemForMark: unavailableMargin,
   hoveredItemId: undefined,
   hoveredMarkId: undefined,
@@ -313,6 +324,7 @@ const MarginContext = createContext<MarginContextValue>({
   setMarkItemIds: unavailableMargin,
   setMarkPlacements: unavailableMargin,
   shownCompose: undefined,
+  composeFocus: undefined,
   withdrawPlacements: unavailableMargin,
 });
 
@@ -393,10 +405,48 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   const bridgeWaiters = useRef(new Set<(bridge: DocumentBridge) => void>());
   // The composers on screen that hold a draft, by the name of the send that draft belongs to.
   const composers = useRef(new Map<string, ComposerBridge>());
-  const show = useCallback((artifact: string, turnedAway: boolean) => {
-    sequence.current += 1;
-    setShownCompose({ artifact, seq: sequence.current, turnedAway });
-  }, []);
+  const focusGrant = useFocusGrant();
+  const [composeFocus, setComposeFocus] = useState<MarginContextValue["composeFocus"]>();
+  const grantComposeFocus = useCallback(
+    (artifact: string) => {
+      let source = document.activeElement;
+      focusGrant.grant((into) => {
+        // Accept only the opening dialog and its initial stop, not later moves within it.
+        // See the module doc of components/focus-place.ts.
+        if (source !== null && !source.isConnected && !causedByReader(source)) return false;
+        if (!(into instanceof HTMLElement)) return false;
+        if (detailsDialogOpeningFocus(into)) {
+          source = into;
+          return true;
+        }
+        const sheet = into.closest<HTMLElement>('[data-margin-sheet][role="dialog"]');
+        const openingStop =
+          into.matches('[data-testid="details-close"]') ||
+          (sheet !== null && (into === sheet || into === firstFocusableIn(sheet, () => true)));
+        if (openingStop) source = into;
+        return openingStop;
+      });
+      setComposeFocus({
+        artifact,
+        take: () => {
+          // A loss can send no focus event. The reader's own removal still belongs to this open.
+          // See the module doc of components/focus-place.ts.
+          const lost =
+            source !== null && source !== document.body && focusLost() && !causedByReader(source);
+          return focusGrant.take() && !lost;
+        },
+      });
+    },
+    [focusGrant]
+  );
+  const show = useCallback(
+    (artifact: string, turnedAway: boolean, source: ShownCompose["source"]) => {
+      sequence.current += 1;
+      grantComposeFocus(artifact);
+      setShownCompose({ artifact, seq: sequence.current, source, turnedAway });
+    },
+    [grantComposeFocus]
+  );
   // Every change to a document's compose goes through here: the ref the callbacks read, and the
   // same map for the sheet to render. The number a compose opened under is kept past its Send,
   // which hands it to its held send: the composer the reader wrote in stays theirs through it,
@@ -599,7 +649,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         const held = store.get(sendKey);
         if (held !== undefined && held.status !== "refused") {
           if (markId !== undefined) removeMarkOf(artifact, markId);
-          show(artifact, true);
+          show(artifact, true, "reader");
           reject(new Error("the open composer's send is out"));
           return;
         }
@@ -623,7 +673,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         }
         sequence.current += 1;
         publishCompose(artifact, { open: { ...request, reject, resolve }, seq: sequence.current });
-        show(artifact, false);
+        show(artifact, false, "reader");
       }),
     [publishCompose, removeMarkOf, show, store, unsent]
   );
@@ -639,7 +689,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
     },
     [publishCompose, removeMarkOf]
   );
-  const revealCompose = useCallback((artifact: string) => show(artifact, false), [show]);
+  const revealCompose = useCallback((artifact: string) => show(artifact, false, "stored"), [show]);
   const retypeCompose = useCallback(
     (artifact: string, kind: ComposerKind): string | undefined => {
       const compose = heldComposes.current.get(artifact);
@@ -751,12 +801,14 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       cancelCompose,
       clearBlockFilter,
       composeForMark,
+      composeFocus,
       composes,
       documentBridge,
       filterToBlock,
       focusBlock,
       focusItemForMark,
       focusRequest,
+      grantComposeFocus,
       hoverItemForMark,
       hoveredItemId,
       hoveredMarkId,
@@ -780,6 +832,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       blockPlacements,
       cancelCompose,
       clearBlockFilter,
+      composeFocus,
       composeForMark,
       composes,
       documentBridge,
@@ -787,6 +840,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       focusBlock,
       focusItemForMark,
       focusRequest,
+      grantComposeFocus,
       hoverItemForMark,
       hoveredItemId,
       hoveredMarkId,

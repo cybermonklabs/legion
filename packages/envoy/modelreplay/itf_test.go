@@ -1,6 +1,7 @@
 package modelreplay
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -60,15 +61,23 @@ func TestReadITFRefusesUnreadableTraces(t *testing.T) {
 	}
 }
 
-// Embed TB for its unexported method. Only Helper and Fatalf are used in this test.
+// Embed TB for its unexported method. Record the reporting methods Replay uses.
 type recordingTB struct {
 	testing.TB
+	name    string
+	logs    []string
 	message string
 }
 
 type replayFatal struct{}
 
 func (*recordingTB) Helper() {}
+
+func (t *recordingTB) Name() string { return t.name }
+
+func (t *recordingTB) Logf(format string, args ...any) {
+	t.logs = append(t.logs, fmt.Sprintf(format, args...))
+}
 func (t *recordingTB) Fatalf(format string, args ...any) {
 	t.message = fmt.Sprintf(format, args...)
 	panic(replayFatal{}) // Stop the adapter as testing.TB.Fatalf would.
@@ -101,5 +110,79 @@ func TestReplayStopsAtFirstDifference(t *testing.T) {
 	}
 	if want := "state 1 (acquire): different holders"; fake.message != want {
 		t.Fatalf("Fatalf reported %q, want %q", fake.message, want)
+	}
+	if len(fake.logs) != 0 {
+		t.Fatalf("an ordinary assertion became a model disagreement: %v", fake.logs)
+	}
+}
+
+func TestReplayReportsOnlyComparedDisagreements(t *testing.T) {
+	t.Parallel()
+	trace, err := readTraceFile("testdata/trace.itf.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := Disagree(errors.New("the model refuses but the code approves"), "readiness",
+		"pr", "2", "model", "barred", "code", "ready",
+		"test", "another test", "state", "99", "action", "another action", "kind", "another kind")
+	records := Disagree(errors.New("the recorded head differs"), "records", "pr", "2")
+	for _, tc := range []struct {
+		name  string
+		err   error
+		facts []map[string]string
+	}{
+		{"plain-assertion", errors.New("a coverage assertion failed"), nil},
+		{"wrapped-comparison", fmt.Errorf("readiness: %w", refusal), []map[string]string{
+			{"kind": "readiness", "pr": "2", "model": "barred", "code": "ready"},
+		}},
+		{"joined-comparisons", errors.Join(errors.New("an ordinary assertion"), refusal, fmt.Errorf("records: %w", records)), []map[string]string{
+			{"kind": "readiness", "pr": "2", "model": "barred", "code": "ready"},
+			{"kind": "records", "pr": "2"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &recordingTB{name: t.Name()}
+			var seen []int
+			func() {
+				defer func() {
+					if result := recover(); result != (replayFatal{}) {
+						t.Fatalf("Replay did not stop with Fatalf: %v", result)
+					}
+				}()
+				Replay(fake, trace, func(state State) error {
+					seen = append(seen, state.Index)
+					if state.Index == 0 {
+						return nil
+					}
+					return tc.err
+				})
+			}()
+			if !reflect.DeepEqual(seen, []int{0, 1}) {
+				t.Fatalf("visited states %v, want [0 1]", seen)
+			}
+			if want := "state 1 (acquire): " + tc.err.Error(); fake.message != want {
+				t.Fatalf("failure changed: got %q, want %q", fake.message, want)
+			}
+			if len(fake.logs) != len(tc.facts) {
+				t.Fatalf("disagreement records %v, want %v", fake.logs, tc.facts)
+			}
+			for index, line := range fake.logs {
+				encoded, ok := strings.CutPrefix(line, DisagreementPrefix)
+				if !ok {
+					t.Fatalf("unreadable disagreement record: %q", line)
+				}
+				var got map[string]string
+				if err := json.Unmarshal([]byte(encoded), &got); err != nil {
+					t.Fatal(err)
+				}
+				want := map[string]string{"test": t.Name(), "state": "1", "action": "acquire"}
+				for name, value := range tc.facts[index] {
+					want[name] = value
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("disagreement record: got %v, want %v", got, want)
+				}
+			}
+		})
 	}
 }

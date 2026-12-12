@@ -6,4 +6,6 @@
 -- rows strictly and the field is gone, so the row would fail on every attempt, and read without the
 -- field it would be an unconditional stop of a role its issue still needs. A suspend that names no
 -- phase ended (an issue's close, a child's leave, a re-entered child's interrupted run) is kept.
+--
+-- It carries no way back.
 delete from outbox where kind = 'supervise' and payload->>'op' = 'suspend' and coalesce(payload->>'leaves', '') <> '';

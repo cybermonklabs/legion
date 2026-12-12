@@ -126,22 +126,27 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 }
 
 // htmlOnBreakLines is each html node of written, which asWritten wrote from doc, that stands in
-// doc on the line a hard break node opens in a paragraph outside a table cell: after a hard break
-// that is no soft break, with no other line ending between the two - no soft break, no line feed
-// in text, code included, and no HTML value holding a line feed. It reads doc's own nodes, since
-// asWritten writes a soft break as a space and a line feed in text as a hard break. asWritten
-// keeps doc's blocks, and each textblock's html nodes in their order, so the two trees are walked
-// together. It is nil where no html node stands so. A heading and a table cell hold none, so no
-// line a hard break opens there is judged, nor any later line of its HTML: the HTML is written as
-// it is. The browser editor's writer reads the same set (htmlOnBreakLines in
-// packages/proof-editor/src/hard-break-before-html.ts).
+// doc on the line a hard break node opens in a paragraph outside a table cell or in a heading of
+// level 1 or 2: after a hard break that is no soft break, with no other line ending between the
+// two - no soft break, no line feed in text, code included, and no HTML value holding a line feed.
+// It reads doc's own nodes, since asWritten writes a soft break as a space and a line feed in text
+// as a hard break. asWritten keeps doc's blocks, and each textblock's html nodes in their order, so
+// the two trees are walked together. It is nil where no html node stands so. A heading of level 1
+// or 2 that holds a hard break is written setext, its lines as a paragraph's (heading), so its HTML
+// is found as a paragraph's is. A heading of level 3 to 6, written ATX on one line, and a table
+// cell hold none, so no line a hard break opens there is judged, nor any later line of its HTML:
+// the HTML is written as it is. The browser editor's writer reads the same set (htmlOnBreakLines
+// in packages/proof-editor/src/hard-break-before-html.ts).
 func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 	var found map[*Node]bool
 	var walk func(node, written *Node)
 	walk = func(node, written *Node) {
 		switch node.Type {
-		case "heading", "table_cell", "table_header":
-		case "paragraph":
+		case "table_cell", "table_header":
+		case "paragraph", "heading":
+			if node.Type == "heading" && HeadingLevel(node) > 2 {
+				return
+			}
 			open, next := false, 0
 			for _, child := range node.Children {
 				switch child.Type {
@@ -184,7 +189,7 @@ const pastAnyBlock = "    "
 // indentHTMLLine ends the line inline HTML opens after a hard break (htmlLineAt), which runs from
 // there to the end of the markdown written: where Go's reader refuses the HTML's line, as written
 // and unindented, as a paragraph's later line (refusesBlockHTML), four spaces are written before
-// it, and each text `<` recorded on it (openers) moves with them. The line is asked about after
+// it, and each offset recorded on it (shiftOffsets) moves with them. The line is asked about after
 // the line `x\`, with no container around it: it stands past its containers' prefix, which both
 // readers take off before they decide whether a block opens on it. A value holding a line feed
 // ends its first line here before writeInlineHTML writes its later lines. No text character starts
@@ -208,10 +213,8 @@ func (r *renderer) indentHTMLLine() {
 	written := r.b.Bytes()
 	copy(written[at+len(pastAnyBlock):], written[at:len(written)-len(pastAnyBlock)])
 	copy(written[at:], pastAnyBlock)
-	// The openers on the line are the last ones recorded.
-	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at >= at; index-- {
-		r.openers[index].at += len(pastAnyBlock)
-	}
+	// The offsets on the line are the last ones recorded.
+	r.shiftOffsets(at-1, len(pastAnyBlock))
 	r.htmlLine = markdownLineStart(written, at)
 }
 

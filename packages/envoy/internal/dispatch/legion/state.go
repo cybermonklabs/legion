@@ -75,10 +75,9 @@ type Daemon struct {
 type Admission struct {
 	// Cap is the deployment's admission cap, the slots the header counts against.
 	Cap *int `json:"cap,omitempty"`
-	// P0Holders is how many of the issues holding a slot are P0 and hold it outside the cap, the
-	// daemon's own count (dispatch://INFRA-5636), which the board's header copies and never
-	// counts itself. It is absent from the state of a daemon before that change and from the body
-	// a daemon serves a caller below that contract, so none stays none here rather than 0.
+	// P0Holders preserves a legacy daemon's own P0 count for the board. The current daemon
+	// retired this capacity split and sends none. Missing stays missing, never an invented zero.
+	// No consumer subtracts this count from Active or Cap.
 	P0Holders *int `json:"p0Holders,omitempty"`
 	// Active is every issue holding a slot, which a daemon may widen to children as well as
 	// roots (dispatch://INFRA-980). The board counts the slots in use from it, and from each

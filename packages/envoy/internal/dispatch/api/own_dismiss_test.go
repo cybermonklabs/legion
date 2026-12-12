@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestTheWritersOwnAnswerOrReplyDismissesTheThreadForThem(t *testing.T) {
@@ -160,7 +161,7 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, parentStatusRule: true,
 	})
@@ -852,7 +853,7 @@ func requireOwnDismissalTransaction(t *testing.T) {
 					_, refusedID = heldCommentCreated(t, events)
 					return errorf(apicode.DatabaseUnavailable, "refused after writing the comment and its mark")
 				}
-				t.Cleanup(func() { served.beforeCommentCommit = nil })
+				testcleanup.Add(t, func() { served.beforeCommentCommit = nil })
 			}
 			trace := &watchedWrite{}
 			request := newDispatchRequest(t, http.MethodPost, path, map[string]any{"body": "It should stay.", "reply_to": root}, "alice")

@@ -1,0 +1,24 @@
+diff --git a/packages/daemon/internal/record/slot_rule.go b/packages/daemon/internal/record/slot_rule.go
+--- a/packages/daemon/internal/record/slot_rule.go
++++ b/packages/daemon/internal/record/slot_rule.go
+@@ -176,12 +176,18 @@ func HoldersOf(issues []Issue, slots []Slot) SlotHolders {
+-	known := make(map[string]struct{}, len(issues))
++	known := make(map[string]bool, len(issues))
+ 	for i := range issues {
+-		known[issues[i].Key] = struct{}{}
++		known[issues[i].Key] = false
+ 	}
+ 	var held SlotHolders
+ 	for _, slot := range slots {
+ 		if _, ok := known[slot.Issue]; ok {
+ 			held.Count++
++			known[slot.Issue] = true
++		}
++	}
++	for _, issue := range issues {
++		if issue.Phase == phase.AwaitingChildren && !known[issue.Key] {
++			held.Count++
+ 		}
+ 	}
+ 	return held
+ }

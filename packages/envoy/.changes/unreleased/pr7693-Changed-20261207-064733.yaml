@@ -1,0 +1,68 @@
+kind: Changed
+body: |-
+  Dispatch now ranks the issues of every project by one delivery order, in place of a delivery-rank
+  setting of each project. An issue's own rank is its board rank, then its creation time, then its
+  key; no priority and no project orders it. An unfinished start prerequisite takes the rank of each
+  issue it blocks, through every unfinished `blocked_by` link of a chain, in any project. The
+  per-project delivery rank route (`POST /api/v1|v2/projects/{key}/delivery-rank`) always answers
+  `rank_order` `board_rank_alone` and a line of one band, `all`, and the merge window ranks pull
+  requests by the same order, so two pull requests of different projects always have an order. A
+  hold compares delivery ranks alone, so pull requests whose issues share a delivery rank, such as
+  an unfinished prerequisite and an issue it blocks, hold nothing for each other.
+
+  `POST /api/v1/delivery-rank` and `POST /api/v2/delivery-rank` read the delivery rank of up to
+  2,000 issues of any projects from one snapshot, highest first. Each order entry holds `issue`,
+  `inherits`, optional `rank_source`, `rank_chain`, `rank_inputs` and `done_boundary`. When an issue
+  inherits, `rank_source` names the ultimate source and `rank_chain` gives a deterministic path of
+  `{issue, blocked_by}` links from that source to the requested issue. Otherwise, `rank_source`
+  is absent and `rank_chain` is empty. `rank_inputs` lists every distinct readable unfinished
+  dependent in the dependency closure, including those that do not supply the winning rank,
+  excluding the requested issue. `done_boundary` lists the distinct readable done issues blocked
+  by that issue or a rank input through a stored link, where the walk stops until they reopen.
+  Inputs and done boundaries use key byte order. All three arrays are present and non-null,
+  with `[]` when empty. The routes read only issues the caller can read: any other issue lends
+  no rank, and its key is answered as a key no issue holds.
+
+  Beside the order and `read_at`, both routes answer non-null `stack_lending`, with one entry per
+  open lower pull request of a requested issue to which the repository's last completed merge-window
+  pass lent a rank. Each entry holds `issue`, `pull_request` (`{repository, number}`), `lender`,
+  `lender_pull_request` (`{repository, number}`), `stack` (`{repository, number, trunk}`) as that pass
+  read it, and `pass_at`, the pass's RFC 3339 completion time. The window stores every eligible
+  ready lender; the read selects the highest by the caller's effective rank, with unreadable issues
+  absent from every transitive rank input and ties going to the lower lender pull-request number.
+  Candidate ranks use the same snapshot without replacing the requested issues' explanation graph;
+  an unread candidate refuses the answer. An entry is absent when its lower issue or every stored
+  lender is unreadable. The read sends no GitHub request, and `read_at` remains the read time.
+  Completion replaces the repository's candidate lending in the same
+  transaction that records its completed input, in the new table `merge_window_stack_lending`
+  (migration `20261208135834_merge_window_stack_lending`, which reads, locks and rewrites no existing
+  table). An incomplete pass preserves the last completed pass's rows. A failed completion write
+  rolls back both changes and leaves the pass incomplete to run again after the pass backoff.
+  The window judges each repository once more after the upgrade, so each repository's lending is
+  stored.
+
+  The Dispatch command metadata includes `next-issue`: read a project's todo issues, exclude
+  issues with an open ask or an unfinished blocker, and take Dispatch's delivery-rank order.
+  Numeric-level descriptions name the P0 admission effects that still apply.
+
+  No project has a delivery-rank setting: project responses and `project.created` and
+  `project.updated` events carry no `rank_order`, in place of the `rank_order`, and its
+  `priority_first` default, that this release's other entries describe. The merge window reads no
+  project's setting, so its pass no longer stands down on a stored value it cannot read.
+
+  The first time every live Dispatch process serves this release, Dispatch makes the delivery-rank
+  cutover, once: it stores `one_board_order` in every project's row of `project_rank_orders`, makes
+  it the column's default, and appends one `project.updated` to every project, so a Legion daemon
+  discards a rank decision it read before. A process of the release before that serves after the
+  cutover answers no rank decision, and its merge window posts no verdict.
+  Migration `20261207062052_project_rank_orders_one_board_order` widens the table's check to take
+  that value; it takes no lock on `projects` and rewrites no row. Before rolling Dispatch back to
+  the release before, run that migration's `.down.sql` by hand: it puts every project on
+  `board_rank_alone` and narrows the check, so a project that ranked `priority_first` before the
+  cutover ranks `board_rank_alone` after the rollback. No process of this release may restart
+  between the script and the deploy of the release before: one that does applies the migration
+  again at its boot and, while the fleet still agrees on this release, makes the cutover again. If
+  one does, run the script again.
+time: 2026-12-07T06:47:33Z
+custom:
+    Issue: pr7693

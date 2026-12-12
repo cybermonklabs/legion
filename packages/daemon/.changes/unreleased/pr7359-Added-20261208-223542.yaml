@@ -1,0 +1,123 @@
+kind: Added
+custom:
+  Issue: pr7359
+body: |-
+  `legion-sim run --merge recorded-window` evaluates the recorded facts with the canonical
+  merge-window evaluator at every moment of the replay, without changing GitHub queue behavior,
+  in review mode. Queue caps are explicit replay settings (`caps=owner/name:n,...`, or
+  `caps=none`), with no defaults, and apply only while the recorded base requires merge-window;
+  unknown requirement facts stay unread. It projects only the pull requests each snapshot
+  needs through `windowfeed.Feed.Select`. Repeatable `--git <owner>/<repo>=<path>` flags provide captured
+  local clones to the canonical Git executor, which preserves source clones and removes its
+  private scratch on success or error. JSON and text output keep only the entering pull request's
+  own verdict at each entry step, with unread facts, missing observations, the queue cap and
+  counts by kind; every other verdict is counted without retaining its row. Runs refuse more than
+  50,000 retained rows or 10,000 rule breaks with exit status 1, naming the bound, repository and
+  moment on standard error and printing no report, rather than dropping or truncating any. The
+  `repos=owner/name,...` rule parameter limits observation to named recorded
+  repositories without changing any repository's queue simulation. Read gaps affect only the
+  facts their kinds name, rather than making every repository unread; unknown kinds fail closed.
+  A window's repository may record `completeReads`, the times its queue and approvals were read in
+  full; readers refuse them out of order, `windowfeed` gives the newest at a moment
+  (`CompleteRead`, a view's `completeRead`) and each repository's merge boundaries and reads
+  (`Transitions`), and the observer reads the repository and its queue at that newest read.
+  Without them, `repository_read_times` names the absent complete-read times, leaving R8's
+  give-way and 15-minute bound unknown. Missing observations and GitHub account identities stay
+  unknown. Repositories with a non-renamed repository read gap keep queued or not-judged verdicts
+  without asking Git about directional conflicts. Each run counts, for every observed repository,
+  the conflict and carry questions its judgements list, their distinct count (a lower bound past
+  4,000,000), those a Git gap covers and those left unanswered, and apart the judgements and
+  conflict questions of recorded moments rather than queue steps, in JSON `questions` and one text
+  line per repository. Repeatable `--questions-out <owner>/<repo>=<path>` writes a repository's
+  distinct questions, commit SHAs only, to a new file after the first seed, refusing before the
+  run a path that exists or whose directory is missing, and failing past 3,000,000 rather than
+  writing a partial file; repeatable `--answers <owner>/<repo>=<path>`
+  reads a Git answers file in place of that repository's clone, and a repository given both is
+  refused. A rule judge checks every evaluation against independent assertions of the merge
+  window's rules (R1 to R4, R6 to R8, R19, R25 and R26; R5's and R9's facts are not recorded and
+  stay unjudged) over the facts of the same moment, judging also the recorded merge boundaries,
+  complete reads and give-way starts between two queue steps and, once the run has ended, those
+  after each repository's last step up to the end of the window's reach, the end included, and
+  every moment of a repository whose queue never steps. A pull request is read at such a moment
+  by the work clock in force then, and its head stays unread where no clock places it. It judges
+  R8's recovery across two moments, and the cap's one tail trim at each repository's first
+  known enforcement. An empty queue counts that trim checked; a nonempty queue leaves it unjudged
+  because the observer removes no entries. A head one pull request alone holds is judged at its own rank, where no base
+  branch or stack is recorded a rank a stack layer may inherit is bounded by the ranks of the open
+  pull requests, never taken as above, a blocker of no recorded status leaves unjudged only the
+  raises that pass it, and a pull request whose trunk the window has not established may name its
+  stack as what R8 could not read. Missing raw issue fields stay unknown in the snapshot's issue
+  record rather than removing it. JSON `ruleJudgement` and a text block report the run-time rank
+  probe's cross-project, board-first, creation/key tie-break and BlockedBy answers.
+  `fullConformance` equals `oneRank`, the probe's answer that all four features hold, not full
+  recorded-history parity. The report keeps the caps as settings, the moments judged, checked and
+  unjudged predicates apart (unjudged with their reasons, never as passes),
+  violations the evaluator's old rank explains counted by cause, and every rule break whole, at
+  most 10,000. A run with a rule break within that bound prints its whole report and then exits 1.
+  The same replay lists each repository's historical merges: at each queue entry of a pull request
+  whose recorded stay merged, a pair with each other open pull request qualifies where the rule
+  judge reads that one ready and above the merge by the spec's rank and the record does not show it
+  merged at or before the merge, and asks Git, as a second family of questions counted apart and
+  asked once per base, whether its head lands on the parent of the squash commit and on the squash
+  commit; a head that lands before and not after is listed whole with the merge's verdict at its
+  entry, at most 10,000, and is no rule break. Pairs whose facts or answers are not read, and those
+  of a merge the run does not read at its recorded entry, stay unjudged with their reasons and
+  leave the list incomplete; on an older collected window with no recorded state and stack
+  courses, no pair qualifies. Questions and answers files carry that family as an optional `Listing`, which
+  `merge-window-replay commits` and `answer` read too, a file of it alone included, and a recorded
+  questions file is refused at once past the 5,000,000 entries one file holds. These observations
+  alone do not establish full recorded-history parity.
+  Optional raw inputs and format-3 window members retain recorded draft, base and native-stack
+  courses, head refs, force-push before commits, check runs and statuses per head, required-check
+  contexts and reviewer permission rebuilt from grants, rules and owner audit entries.
+  Recorded intervals distinguish facts not collected from successful empty reads, and scoped
+  unread spans name failed pull requests, heads, branches and reviewers without clean defaults.
+  Read Dispatch issues in any project can supply a pull request's linked issue and its priority
+  and board-rank courses. Old raw directories and window files remain readable without these facts.
+  Collection now discovers the week's pull requests and reads their facts in aliased GraphQL
+  batches, follows every selected timeline page, and records the check attempts and statuses of
+  every head the window's inputs reach, including successful empty reads and scoped refusals: a
+  commit a pull request's timeline and facts place only at or after `--to` plus `--after` is not
+  read. Head results are read in GraphQL queries of at most 15 commits, every check run of each
+  with its App, and a commit with no status as an empty read; a head whose check suites or runs go
+  past one page, whose suite of runs names no App, that has a status, or whose commit the answer
+  lacks or names an error of is read over REST, every page. A ruleset GitHub answers with a 200
+  that is no JSON object is a refusal of the rules snapshot rather than the end of the collection.
+  The week's other pull requests are read after the walks and queue settings and add no git read.
+  Repeatable `--github-admin-token-env owner=VARIABLE` grants permit rules, protection,
+  collaborator, team, organization, installation and audit reads; without them, those facts
+  remain named unread.
+  Collection sends GET plus POST of a query to `/graphql`, refusing mutation and subscription
+  bodies before sending.
+  It reports GitHub spending by resource and request kind, stops before its own spending passes
+  half of any hourly limit with exit status 3, and preserves finished files for `--resume` after
+  the reset.
+  Private-repository collection stays in the pod and never runs in a shared build Job.
+  The feed now supplies those recorded facts only over readable intervals, names each unread
+  subject and reason, and splits the draft/ref/stack declaration into four independent entries.
+  The judge derives standing writer approvals, approval history and first approval, reduces
+  the head's newest check attempts and commit statuses, and uses the branch's required contexts.
+  Read facts can now yield judged readiness; drafts and pull requests without a standing writer
+  approval are excluded rather than treated as unread approvals.
+  Unread permissions, incomplete head results and unproved carry remain named.
+  Older windows retain their verdicts and unknowns without inventing the new facts.
+  The simulator's live `main` reference counts runnable runs against one ordinary ceiling.
+  Started-run permission survives waits, send-backs, phase changes, restarts and idle pod release,
+  while new generations and whole-tree readmission end the old permission.
+  Runnable continuations return before new admissions without another rank, capacity or signal
+  decision. Completed merging work waiting in verifying holds no row, while remaining retro work
+  and queue obligations still count. `legion-sim run` defaults to `shared-rank`: board-rank bytes,
+  recorded creation time and key across projects, with transitive prerequisite inheritance.
+  Historical release modes retain their own policies.
+  Collection retains each first whole issue detail in the raw manifest and uses only its immutable
+  `created_at` for the optional format-3 issue creation field. Interrupted event reads reuse that
+  first response, including interruptions after the outcome journal but before event publication.
+  Incompatible unfinished legacy recordings refuse before writes or late reads. Finished legacy
+  recordings remain readable offline, with absent creation metadata left unknown.
+  Built windows retain when each complete dependency set was known, including an empty set.
+  Missing or null event fields make that set unread until another explicit array.
+  Window serialization also preserves handwritten known-empty sets separately from unknown links.
+  The recorded-history observer resolves raw rank sources through the canonical kernel and applies
+  a configured queue cap only while the recorded base requires the window check.
+  Unknown requirements remain unread, and the one trim begins at first known enforcement.
+time: 2026-12-08T22:35:42Z

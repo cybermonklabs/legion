@@ -85,10 +85,8 @@ expect.extend(reportableJestDomMatchers());
 // exploration that takes minutes, and wait on nothing else (that file and the note say why). In
 // `e2e/__tests__` a row's or a hook's own limit is a call of `rowLimit` of
 // `e2e/__tests__/bounded-subprocess.ts`, read from the bounds of the children and the polls it
-// waits for, or a number with its reason on the line directly above it: `e2e/row-limits.ts`
-// holds every test file of that directory to that rule, and `e2e/__tests__/row-limits.test.ts`
-// runs it on that lane. What lowering a flag would cut is every row of its command that sets
-// none.
+// waits for, or a number with its reason on the line directly above it. What lowering a flag
+// would cut is every row of its command that sets none.
 //
 // The wait budget is set as each wait starts, from the row's own deadline. Every `waitFor` and
 // `findBy*` runs inside Testing Library's `asyncWrapper` and reads `asyncUtilTimeout` as the wait

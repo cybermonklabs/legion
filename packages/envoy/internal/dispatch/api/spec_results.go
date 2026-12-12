@@ -2,16 +2,16 @@ package api
 
 // spec_results.go is the route a CI job writes the result of a check of the spec files with,
 // POST /api/v1/projects/{key}/results, and the read beside it (R12 of the spec). The job holds one
-// of two credentials, and this route is the one route either reaches (routeDecl.ResultsScope): a
-// results token the secrets broker minted for its run (ciphertoken.Caller.ResultsOnly), or its own
-// GitHub Actions OIDC token (actions_token.go, R5 of INFRA-6586's spec). Dispatch takes who wrote
-// the result and what it is for from that credential, from GitHub and from the spec files at the
-// result's commit; the body says only what the job observed. The recorder of a result is the run,
-// and no person: the broker's result entry names a person, whom nobody authenticated for this
-// write and who ran no test, so that person stays inside the server. The reads of GitHub the route
-// judges a result by, and the one writer of its row, are package specresults', which every
-// recorder of a result shares. Each result is a new row of spec_check_results, which nothing
-// updates or deletes.
+// of two credentials: a results token the secrets broker minted for its run
+// (ciphertoken.Caller.ResultsOnly), or its own GitHub Actions OIDC token (actions_token.go).
+// Both reach the results write (routeDecl.ResultsScope) and caller-introspection routes.
+// Dispatch takes who wrote the result and what it is for from that credential, from GitHub and
+// from the spec files at the result's commit; the body says only what the job observed. The
+// recorder of a result is the run, and no person: the broker's result entry names a person, whom
+// nobody authenticated for this write and who ran no test, so that person stays inside the server.
+// The reads of GitHub the route judges a result by, and the one writer of its row, are package
+// specresults', which every recorder of a result shares. Each result is a new row of
+// spec_check_results, which nothing updates or deletes.
 
 import (
 	"context"
@@ -35,7 +35,9 @@ import (
 // and what it observed, and nothing about who the job is. Every other member is refused by name.
 type specCheckResultInput struct {
 	// Commit is 40 lowercase hex characters: the run's commit for a broker results token,
-	// or the job's check-run head_sha for its own GitHub Actions token.
+	// or the job's check-run head_sha for its own GitHub Actions token on an ordinary run.
+	// The standalone deep workflow on the default branch may instead report a proven ancestor
+	// of its authenticated run's commit.
 	Commit string `json:"commit" required:"true"`
 	// Check is the id of a check of the spec files at that commit.
 	Check string `json:"check" required:"true"`
@@ -175,17 +177,30 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 // ci.yaml (checkrunjob.CICall) starts the name of each check run of the run.
 const actionsReviewWorkflow = ".github/workflows/large-pr-lanes.yaml"
 
+// The standalone deep submitter may finish a proof after the default branch advances.
+// Its own job, on that branch, may report only an ancestor of its authenticated run.
+const actionsDeepWorkflow = ".github/workflows/formal-models-deep-jobs.yaml"
+
 // recordActionsTokenResult judges and writes input, the result a CI job's own GitHub Actions token
-// of run wrote (R5 of INFRA-6586's spec). The checks run in this order, each refusal its own code:
+// of run wrote. An ordinary run writes at its check run's head_sha. A deep
+// run is narrower: a schedule or workflow_dispatch run whose workflow_ref and job_workflow_ref both
+// name actionsDeepWorkflow may write the result of a commit that its own commit contains, because
+// its build Job finished after the default branch advanced. The checks run in this order, each
+// refusal its own code:
 //
-//   - the run is a pull_request, merge_group, schedule or pull_request_review run (403
-//     RUN_EVENT_REFUSED);
-//   - its workflow_ref is the repository's ci.yaml, or on pull_request_review its
-//     large-pr-lanes.yaml, and its job_workflow_ref a workflow file of the repository, both at the
-//     run's own ref (403 WORKFLOW_NOT_CI; on pull_request_review 403 WORKFLOW_NOT_LARGE_PR_LANES),
-//     so a job of a file ci.yaml calls at the run's ref is admitted, and the path of the job's file
-//     is read here, never taken as a branch's (oauthwire.WorkflowPath, not JobWorkflowPath);
+//   - the run is a pull_request, merge_group, schedule or pull_request_review run, or a deep run
+//     (403 RUN_EVENT_REFUSED, a workflow_dispatch run of any other workflow among them);
+//   - its workflow_ref is the repository's ci.yaml, on pull_request_review its
+//     large-pr-lanes.yaml, and on a deep run actionsDeepWorkflow, and its job_workflow_ref a
+//     workflow file of the repository, both at the run's own ref (403 WORKFLOW_NOT_CI; on
+//     pull_request_review 403 WORKFLOW_NOT_LARGE_PR_LANES), so a job of a file ci.yaml calls at the
+//     run's ref is admitted, and the path of the job's file is read here, never taken as a
+//     branch's (oauthwire.WorkflowPath, not JobWorkflowPath);
 //   - the run's repository is the project's default repository (403 REPOSITORY_NOT_THE_PROJECTS);
+//   - on a deep run, the run's ref is the repository's default branch, which Dispatch reads of
+//     GitHub, and its job is the deep workflow's own (403 WORKFLOW_NOT_CI; 403
+//     DEFAULT_BRANCH_NOT_SHOWN or 503 DEFAULT_BRANCH_UNREADABLE where GitHub refuses that read or
+//     does not answer it);
 //   - on pull_request, and on pull_request_review where the token names a base_ref, that base_ref
 //     is the repository's default branch, which Dispatch reads of GitHub (403
 //     PULL_REQUEST_BASE_NOT_DEFAULT, an empty base_ref of a pull_request run among them; 403
@@ -201,16 +216,21 @@ const actionsReviewWorkflow = ".github/workflows/large-pr-lanes.yaml"
 //     does not answer it). It is the base the run tested on that decides, never the pull
 //     request's base read now, which a person can change after the run started. These come
 //     before the check run's read, since they need only the token and the repository;
-//   - GitHub names the token's check run, whose head_sha is the result's commit: the input's
-//     commit is that head_sha (403 COMMIT_NOT_THE_CHECK_RUNS), and on merge_group and schedule
-//     that head_sha is the token's sha too (403 CHECK_RUN_NOT_THE_RUNS). A pull request's run, of
-//     either pull request event, tested its merge commit, the token's sha, and GitHub names the
-//     pull request's head as the check run's head_sha. GitHub's answer of a check run always names
-//     a whole commit (githubapp.Client.CheckRun refuses one that does not);
+//   - GitHub names the token's check run, whose head_sha is an ordinary result's commit: the
+//     input's commit is that head_sha (403 COMMIT_NOT_THE_CHECK_RUNS), and on merge_group,
+//     schedule and a deep run that head_sha is the token's sha too (403 CHECK_RUN_NOT_THE_RUNS). A
+//     pull request's run, of either pull request event, tested its merge commit, the token's sha,
+//     and GitHub names the pull request's head as the check run's head_sha. GitHub's answer of a
+//     check run always names a whole commit (githubapp.Client.CheckRun refuses one that does not);
 //   - on pull_request_review where the token names no base_ref, the merge commit the run tested,
 //     read above, has exactly two parents, the second of them that head_sha (403
 //     TESTED_HEAD_NOT_THE_CHECK_RUNS): a stale refs/pull/<n>/merge could run an older head while
 //     the run's check runs name the newer one;
+//   - on a deep run whose commit is not the token's sha, GitHub's compare of the token's sha with
+//     that commit reads behind or identical, so the reporting run's commit contains the checked
+//     one (403 COMMIT_NOT_THE_CHECK_RUNS for a commit it does not contain; 403
+//     TESTED_BASE_NOT_SHOWN or 503 TESTED_BASE_UNREADABLE where GitHub refuses the compare or
+//     does not answer it). Ordinary runs never reach this comparison;
 //   - the graph logic takes the files at that commit, and they hold the check;
 //   - the check run's name maps to a job of the file the job ran, read at the token's
 //     job_workflow_sha (checkrunjob.JobOf; on pull_request_review JobOf maps the name
@@ -225,11 +245,16 @@ const actionsReviewWorkflow = ".github/workflows/large-pr-lanes.yaml"
 //     reason; and that job is the check's test.job (409 CHECK_NOT_THIS_JOBS).
 //
 // The row is written as a results token's is: the run, the attempt and the check run from the
-// token, the commit the check run's head_sha, and as recorder the session and the principal a
-// results token of the job's workflow file writes under, ci-results:<repository>/<path> and
-// oauthwire.ResultPrincipal. Its keys are the run's (requestKeyLogin).
+// token, the commit the check run's head_sha, or on a deep run the checked commit, and as recorder
+// the session and the principal a results token of the job's workflow file writes under,
+// ci-results:<repository>/<path> and oauthwire.ResultPrincipal. Its keys are the run's
+// (requestKeyLogin).
 func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request, token model.ActionsRun, input specCheckResultInput) {
-	if !slices.Contains(actionsResultEvents, token.EventName) {
+	caller, isCaller := oauthwire.WorkflowPath(token.WorkflowRef, token.Repository, token.Ref)
+	workflow, isWorkflow := oauthwire.WorkflowPath(token.JobWorkflowRef, token.Repository, token.Ref)
+	deep := isCaller && caller == actionsDeepWorkflow && isWorkflow && workflow == caller &&
+		(token.EventName == "schedule" || token.EventName == "workflow_dispatch")
+	if !slices.Contains(actionsResultEvents, token.EventName) && !deep {
 		writeError(w, r, apicode.RunEventRefused, fmt.Sprintf(
 			"this token's run was started by the event %s, and a GitHub Actions token writes the results of a pull_request, merge_group or schedule run, or a pull_request_review run, alone",
 			token.EventName))
@@ -239,9 +264,9 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 	entry, notEntry := actionsResultWorkflow, apicode.WorkflowNotCI
 	if review {
 		entry, notEntry = actionsReviewWorkflow, apicode.WorkflowNotLargePRLanes
+	} else if deep {
+		entry = actionsDeepWorkflow
 	}
-	caller, isCaller := oauthwire.WorkflowPath(token.WorkflowRef, token.Repository, token.Ref)
-	workflow, isWorkflow := oauthwire.WorkflowPath(token.JobWorkflowRef, token.Repository, token.Ref)
 	file, inWorkflows := strings.CutPrefix(workflow, ".github/workflows/")
 	if !isCaller || caller != entry || !isWorkflow || !inWorkflows || file == "" || strings.Contains(file, "/") {
 		writeError(w, r, notEntry, fmt.Sprintf(
@@ -262,6 +287,20 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 		return
 	}
 	reader := specresults.NewRepository(s.deps.GitHub, token.Repository)
+	if deep {
+		defaultBranch, readErr := s.specReads.DefaultBranch(ctx, reader)
+		if readErr != nil {
+			s.writeHandlerError(w, r, githubReadRefusal(readErr, "the repository "+token.Repository,
+				"which names the default branch on which the deep submitter must run",
+				apicode.DefaultBranchNotShown, apicode.DefaultBranchUnreadable))
+			return
+		}
+		branch, isBranch := strings.CutPrefix(token.Ref, "refs/heads/")
+		if !isBranch || branch != defaultBranch || token.JobWorkflowRef != token.WorkflowRef {
+			writeError(w, r, apicode.WorkflowNotCI, "only the standalone deep workflow on the repository's default branch may report a deep proof")
+			return
+		}
+	}
 	// merged is the parents of the merge commit a pull_request_review run whose token names no
 	// base_ref tested, which pullRequestBaseRefusal reads, and nil for every other run.
 	var merged []string
@@ -283,13 +322,13 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, checkRunRefusal(err, run))
 		return
 	}
-	if input.Commit != checkRun.HeadSHA {
+	if !deep && input.Commit != checkRun.HeadSHA {
 		writeError(w, r, apicode.CommitNotTheCheckRuns, fmt.Sprintf(
 			"the result is for commit %s, and GitHub names commit %s for this token's check run %d: a job writes results only for the commit of its check run",
 			input.Commit, checkRun.HeadSHA, token.CheckRun))
 		return
 	}
-	if (token.EventName == "merge_group" || token.EventName == "schedule") && checkRun.HeadSHA != token.SHA {
+	if (token.EventName == "merge_group" || token.EventName == "schedule" || deep) && checkRun.HeadSHA != token.SHA {
 		writeError(w, r, apicode.CheckRunNotTheRuns, specresults.CheckRunCommitRefusal(
 			checkRun.HeadSHA, fmt.Sprintf("check run %d", token.CheckRun), "this token's "+token.EventName+" run", token.SHA))
 		return
@@ -300,9 +339,25 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 			token.SHA, token.Repository, strings.Join(merged, ", "), checkRun.HeadSHA, token.CheckRun))
 		return
 	}
-	// The result's commit is its check run's, which for a pull request's run is the pull request's
-	// head and not the merge commit the run tested (the token's sha).
-	run.SHA = checkRun.HeadSHA
+	// Keep the authenticated reporting run's IDs and workflow, while the subject and
+	// committed spec files name the code the Job actually checked.
+	if deep && input.Commit != token.SHA {
+		ancestor, readErr := s.specReads.OnBranch(ctx, reader, token.SHA, input.Commit)
+		if readErr != nil {
+			s.writeHandlerError(w, r, githubReadRefusal(readErr,
+				fmt.Sprintf("the compare of checked commit %s with reporting run commit %s", input.Commit, token.SHA),
+				"which must prove that the checked commit is an ancestor of the reporting run",
+				apicode.TestedBaseNotShown, apicode.TestedBaseUnreadable))
+			return
+		}
+		if !ancestor {
+			writeError(w, r, apicode.CommitNotTheCheckRuns, fmt.Sprintf(
+				"the deep proof checked commit %s, which is not an ancestor of reporting run commit %s; no result was stored",
+				input.Commit, token.SHA))
+			return
+		}
+	}
+	run.SHA = input.Commit
 	check, refused := s.checkAt(ctx, reader, run.Repository, run.SHA, input.Check)
 	if refused != nil {
 		s.writeHandlerError(w, r, refused)
@@ -543,8 +598,8 @@ func jobRefusal(err error) error {
 // listSpecCheckResults is GET /api/v1/projects/{key}/results: every stored result of the project
 // at ?commit=, of ?check= alone when it is given, newest first by record number, and every read
 // Dispatch recorded of a CI-results run of the project at that commit, whatever ?check= says
-// (readSpecCheckResults). A results token never reaches it (refuseLimitedToken): it writes
-// results and reads nothing.
+// (readSpecCheckResults). A results token never reaches this read (refuseLimitedToken): it is
+// neither a results write nor a caller-introspection route.
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

@@ -5,7 +5,8 @@ A unit's patterns (BAZEL_TARGETS, whitespace-separated, a leading - subtracting:
 right, as `bazel test <patterns>` reads them, so `//a/... -//a/b/... //a/b:c_test`
 holds //a/b:c_test. Every script that reads them reads them here, so none comes to read a unit
 otherwise than Bazel and the first job do: bazel/bazel-select.sh, bazel/coverage-list.py,
-.github/scripts/go_name_lists.py and .github/scripts/ci-bazel-jobs.test.sh.
+.github/scripts/go_name_lists.py, .github/scripts/ci-bazel-jobs.test.sh and
+.github/scripts/ci_unit_results.py.
 .github/scripts/check-image-trigger-paths.sh takes only its query and path_of, and
 packages/envoy/scripts/database-skips-targets.py only its query and flag_value.
 
@@ -106,14 +107,16 @@ def path_of(label):
 
 
 def flag_value(args, flag):
-    """The value of a go test flag (`-test.run`, `-test.skip`) in a target's args, whether written
-    as two words or as `flag=value`, Bazel's `$$` read as `$`, or None."""
+    """The last scalar flag value, as two words or `flag=value`, or None when absent.
+    Go test and database-skips.sh both replace earlier assignments; keep empty values too.
+    Bazel's `$$` is read as `$`."""
+    value = None
     for i, arg in enumerate(args):
         if arg == flag and i + 1 < len(args):
-            return args[i + 1].replace("$$", "$")
-        if arg.startswith(flag + "="):
-            return arg.split("=", 1)[1].replace("$$", "$")
-    return None
+            value = args[i + 1].replace("$$", "$")
+        elif arg.startswith(flag + "="):
+            value = arg.split("=", 1)[1].replace("$$", "$")
+    return value
 
 
 class Graph:

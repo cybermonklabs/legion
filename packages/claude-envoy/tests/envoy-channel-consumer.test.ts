@@ -6,7 +6,6 @@ import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
-import type { RelayTaskValue } from "@legion/envoy-client/relay-frame"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
   type DeliveryRequest,
@@ -14,6 +13,8 @@ import {
   type SubscribeInput,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
@@ -36,6 +37,17 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
+// The inbox's unix socket stands in for `legion claude-bridge`'s, which Go binds
+// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
+// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory of its
+// own, made under TMPDIR when its path fits there and under /tmp otherwise, which says so
+// (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
+const inboxPrefix = "claude-envoy-inbox"
+const inboxDirectory = temporaryDirectories(inboxPrefix, {
+  root: socketRoot("envoy-channel-consumer.test.ts's inbox", (root) =>
+    socketPathRefusal(join(root, `${inboxPrefix}-XXXXXX`, "inbox.sock")),
+  ),
+})
 
 const SESSION = "ses_claude"
 const DIRECT = legacyAgentSubject(SESSION)
@@ -113,7 +125,7 @@ test("a terminal session answers a relay frame received at once and done only on
 })
 
 /** `legion claude-bridge`'s inbox, which answers each line once the test lets it. */
-async function heldInbox(directory: string) {
+async function heldInbox() {
   const lines: {
     readonly id: string
     readonly kind?: string
@@ -125,7 +137,7 @@ async function heldInbox(directory: string) {
     stopped(withdrawn: readonly string[]): void
   }[] = []
   const sockets = new Set<Socket>()
-  const path = join(directory, "inbox.sock")
+  const path = join(inboxDirectory(), "inbox.sock")
   const server = createServer((socket: Socket) => {
     sockets.add(socket)
     let buffered = ""
@@ -177,7 +189,7 @@ async function heldInbox(directory: string) {
 
 test("bridge mode answers done once the inbox says Claude Code took the message, and nak on an inbox error", async () => {
   const directory = scratchState()
-  const inbox = await heldInbox(directory)
+  const inbox = await heldInbox()
   const nats = new FakeNats()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
@@ -225,7 +237,7 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
 
 test("bridge mode answers done for a delivery this server's Stop withdrew, and records no delivery", async () => {
   const directory = scratchState()
-  const inbox = await heldInbox(directory)
+  const inbox = await heldInbox()
   const nats = new FakeNats()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const messageId = "33333333-3333-4333-8333-333333333333"
@@ -897,56 +909,6 @@ test("a reconnect begins a new epoch and registers it at once", async () => {
     expect(renewed).toBeString()
     expect(renewed).not.toBe(firstEpoch)
   } finally {
-    await session.shutdown()
-  }
-})
-
-test("a task frame goes to the session's task values and nowhere else, and the first answer of each epoch tells them the relay began again", async () => {
-  const directory = scratchState()
-  const nats = new FakeNats()
-  const notifier = heldNotifier()
-  const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
-  const relayed: RelayTaskValue[] = []
-  let epochs = 0
-  const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
-      connection: nats,
-      notifier: notifier.notifier,
-      client,
-      taskValues: {
-        relayed: (value) => relayed.push(value),
-        epoch: () => {
-          epochs += 1
-        },
-      },
-    }),
-  )
-  const claim = "legion-legion-legion-208-implementer"
-  const bucketEpoch = "2026-11-13T16:21:44.123456789Z"
-  try {
-    await waitFor(async () => epochs === 1, "the first epoch's answer")
-    nats.emitTaskFrame(SESSION, { claim, epoch: bucketEpoch, revision: 12, task: 4 })
-    nats.emitTaskFrame(SESSION, { claim, epoch: bucketEpoch, revision: 13 })
-    await waitFor(async () => relayed.length === 2, "the two task frames")
-    expect(relayed).toEqual([
-      { claim, epoch: bucketEpoch, revision: 12, op: "put", task: 4 },
-      { claim, epoch: bucketEpoch, revision: 13, op: "delete" },
-    ])
-    // A task frame is no message of the session's consumer: nothing is written into the
-    // conversation, and nothing is answered.
-    expect(notifier.written).toEqual([])
-    expect(nats.published).toEqual([])
-
-    // Another answer in the same epoch tells nothing; a reconnect begins another epoch.
-    const before = registrations.length
-    session.capabilitiesChanged()
-    await waitFor(async () => registrations.length > before, "another registration")
-    await settled()
-    expect(epochs).toBe(1)
-    nats.emitStatus("reconnect")
-    await waitFor(async () => epochs === 2, "the new epoch's answer")
-  } finally {
-    for (const write of notifier.pending) write.resolve()
     await session.shutdown()
   }
 })

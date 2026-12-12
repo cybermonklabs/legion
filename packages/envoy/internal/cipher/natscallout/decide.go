@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -44,7 +45,8 @@ type Deps struct {
 	Introspect func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	// ServiceToken verifies a service's platform identity token for the NATS audiences
 	// (PlatformTokens, over the identity registry's NATS verifiers) and answers the caller it
-	// names: its account, and when the token was issued and expires.
+	// names: its account, the name of the issuer that signed it, and when the token was issued and
+	// expires.
 	ServiceToken func(ctx context.Context, raw string) (identity.Caller, error)
 	// Now is the wall clock for proofs, token and hold expiries, operator lifetime and the
 	// issueless allowance. It is time.Now unless a test replaces it.
@@ -200,8 +202,11 @@ func credentialKind(req Request) string {
 // natsgrant.OSSVFindConsumers, which creates or updates it and reads its info. Each names a
 // consumer of the notification stream, which serves every project, and is held to no project:
 // config.ParseNATSServices takes an ossv-find or ossv-find-consumers entry only with *, so
-// scopeGrant passes it whole. The operator's is the hold row's phase's, which decideOperator
-// reads, and is none of this function's.
+// scopeGrant passes it whole. The topology service's is natsgrant.Topology, which creates and
+// updates only the streams and consumers the public topology table declares, and is held to no project:
+// config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
+// operator's is the hold row's phase's, which decideOperator reads, and is none of this
+// function's.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -225,6 +230,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.OSSVFind()
 	case config.NATSOSSVFindConsumers:
 		return natsgrant.OSSVFindConsumers()
+	case config.NATSTopology:
+		return natsgrant.Topology()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -272,18 +279,6 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry}, nil
 }
 
-// Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
-// is answered with natsgrant.Session of the session its live token names, once its proof verifies
-// over req's nonce and while Dispatch does not hold the person its token names (decideSession); a
-// service with its kind's grant, held to its projects (scopeGrant), once its platform token
-// verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
-// its account is listed in services in an entry for the CONNECT user it sent, natscred.StepDownUser
-// for a stepdown entry and natscred.ServiceUser for every other (decideService). The operator
-// entry's grant is the writer hold's phase's (decideOperator), and every other client it would
-// admit is refused while the hold row cannot be read (outsideTheHold); either reads the row once,
-// after the credential verified, so a client refused for its credential costs the broker's
-// Postgres nothing. The grant it answers is not yet checked: every answer passes the guard in
-// admit (callout.go), whatever decided it.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	switch credentialKind(req) {
 	case credentialSession:
@@ -403,7 +398,12 @@ const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClo
 // req sent, natscred.StepDownUser for a stepdown entry and natscred.ServiceUser for every other.
 // One account may be named in a stepdown entry and in an entry of another kind, and each
 // connection is answered one entry's grant, never both; a token whose account has no entry for
-// the user sent is refused service_not_listed, whatever other entry its account has.
+// the user sent is refused service_not_listed, whatever other entry its account has. The entry is
+// picked by the account and the user before the token's issuer is judged, so the two entries of
+// one account may name different issuers: the entry picked takes a Kubernetes token only from an
+// issuer it names (oidc.NamesIssuer), an edge listener's and the operator's as every other's,
+// since the same account name in another cluster is another ServiceAccount, and a token of
+// another issuer is refused as one whose account has no entry for the user sent.
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
@@ -428,7 +428,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			break
 		}
 	}
-	if entry == nil {
+	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User

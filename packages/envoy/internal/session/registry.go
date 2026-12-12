@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -271,10 +271,22 @@ type sessionRegistryOpts struct {
 	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
 	// sets a fake (withSessionFakeClock, export_test.go).
 	clock envoyclock.Clock
+	// bucketWrap wraps the session bucket's legacy handle (WithSessionBucketWrap), nil unless a
+	// test sets it.
+	bucketWrap func(nats.KeyValue) nats.KeyValue
 }
 
 func WithSessionReplicas(n int) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.replicas = n }
+}
+
+// WithSessionBucketWrap wraps the legacy handle of the session bucket OpenSessionRegistry opens, so
+// a test sees or holds each call the registry makes through it: wrap is given the handle
+// bus.EnsureKeyValue opened, and what it answers is paired with that handle's own connection
+// (bus.NewKeyValue). A watcher's move to another connection (Rewatch) opens a handle of its own,
+// which the wrap does not reach. The listener passes none.
+func WithSessionBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) { o.bucketWrap = wrap }
 }
 
 // BucketMaxAge is the maximum age OpenSessionRegistry creates the envoy_sessions bucket with: the
@@ -572,6 +584,9 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	if err != nil {
 		return nil, err
 	}
+	if opts.bucketWrap != nil {
+		kv = bus.NewKeyValue(opts.bucketWrap(kv.Legacy()), kv.WatchHandle(), kv.Streams())
+	}
 	// The deployment's maximum age is written before the bucket's own is read, so the TTL below is
 	// the age the bucket carries from here on. A bucket created by an older build at the 5-minute
 	// default is raised here, and a record then stands past the gone horizon instead of being
@@ -771,6 +786,15 @@ func (r *SessionRegistry) WaitForCacheReady(ctx context.Context) error {
 	return r.watcher.WaitReady(ctx)
 }
 
+// WaitForCompleteRead blocks until a read of the watcher has delivered every session
+// (kvwatch.Watcher.WaitComplete), or until ctx is done. A scan that timed out, which releases
+// WaitForCacheReady, does not release it, so a caller that must judge every session - the
+// known-session store's start pass (cmd/listener's knownTouchSessions) - waits on this. A watcher
+// that ended or stopped ends it with its own error.
+func (r *SessionRegistry) WaitForCompleteRead(ctx context.Context) error {
+	return r.watcher.WaitComplete(ctx)
+}
+
 // TTL returns the maximum age of the backing session bucket, the backstop the registry expires a
 // cached row by. It is not the window a session's state is measured in (LiveWindow).
 func (r *SessionRegistry) TTL() time.Duration {
@@ -941,13 +965,13 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // bus.ErrReconnecting with nothing sent, so it never lands after this answer. Several live
 // processes can hold the same session (shared on-disk state) - a harness can keep a session's
 // state on shared disk - and each heartbeats a claim of its own. The route follows whichever wrote
-// last: the write stamps the entry with the moment it was made (stampClaim), so a reader weighing
-// the route's freshness (ClaimStaleAfter) reads the latest heartbeat, and it is written by
-// compare-and-set (write), so the registration it ran on is the one replaced. The entry written
-// carries the gap mark of the registration it replaces (SessionEntry.RepositoryGap), whatever
-// entry's own field says (write), and the fields this build does not know of a registration bound
-// to sessionID (stampClaim). Every other field is entry's, so against another listener's write it
-// is last-writer-wins, as it always was.
+// last: the write stamps the entry with the moment it was made (stampClaim), so StateOf judges
+// the latest heartbeat on the registry's live/gone windows, whose defaults are LiveWindow and
+// GoneHorizon. It is written by compare-and-set (write), so the registration it ran on is the one
+// replaced. The entry written carries the gap mark of the registration it replaces
+// (SessionEntry.RepositoryGap), whatever entry's own field says (write), and the fields this build
+// does not know of a registration bound to sessionID (stampClaim). Every other field is entry's,
+// so against another listener's write it is last-writer-wins, as it always was.
 //
 // The entry is written naming sessionID (SessionEntry.SessionID) and stamped with this moment, so
 // every reader reads it as sessionID's registration (DecodeEntry). A caller that writes back an
@@ -1606,24 +1630,24 @@ func (r *SessionRegistry) LastSeen(sessionID string) int64 {
 	return seen.lastSeen
 }
 
-// ListEntry is a single entry from List(), keyed by session ID, with the state its record puts
-// its session in. The row's last registration is its SessionEntry.UpdatedAt, which the listener's
-// routes answer as last_seen.
+// ListEntry is a single entry from List() or ListByIDs, keyed by session ID, with the state its
+// record puts its session in. The row's last registration is its SessionEntry.UpdatedAt, which
+// the listener's routes answer as last_seen.
 type ListEntry struct {
 	SessionID string `json:"session_id"`
 	SessionEntry
 	State State `json:"state"`
 }
 
-// ListOption selects which states List answers for. It is an option rather than an argument so
-// that List() stays the live-only listing every caller already writes, and only the caller that
-// wants more names what it wants.
+// ListOption selects which states List and ListByIDs answer for. It is an option rather than an
+// argument so that List() stays the live-only listing every caller already writes, and only the
+// caller that wants more names what it wants.
 type ListOption func(*listOpts)
 
 type listOpts struct{ unresponsive bool }
 
-// IncludeUnresponsive adds the unresponsive rows to the live ones List answers with, for a caller
-// that must show, or route to, a session that has stopped answering but is not gone.
+// IncludeUnresponsive adds the unresponsive rows to the live ones List and ListByIDs answer with,
+// for a caller that must show, or route to, a session that has stopped answering but is not gone.
 func IncludeUnresponsive() ListOption {
 	return func(o *listOpts) { o.unresponsive = true }
 }
@@ -1639,25 +1663,63 @@ func IncludeUnresponsive() ListOption {
 // can't hang on a slow KV leader the way the old Keys()+per-key Get() loop did. It never refuses:
 // whether the copy can be served at all is Servable's to say.
 func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
-	var opts listOpts
-	for _, o := range include {
-		o(&opts)
-	}
+	opts := listOptions(include)
 	now := r.now()
 	r.mu.RLock()
 	entries := make([]ListEntry, 0, r.cache.Len())
 	for key, cs := range r.cache.All() {
 		state := r.stateOf(cs.entry, now)
-		if state == Gone || (state == Unresponsive && !opts.unresponsive) {
+		if !opts.includes(state) {
 			continue
 		}
 		entries = append(entries, ListEntry{SessionID: key, SessionEntry: cs.entry, State: state})
 	}
 	r.mu.RUnlock()
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].SessionID < entries[j].SessionID
-	})
+	sortListEntries(entries)
 	return entries, nil
+}
+
+// ListByIDs returns the cached registrations of the given distinct ids, sorted by SessionID.
+// It looks up only those keys, leaving out missing and gone sessions. Like List, it uses the
+// shared lock, makes no bus read, and includes unresponsive sessions only when asked.
+func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]ListEntry, error) {
+	opts := listOptions(include)
+	now := r.now()
+	entries := make([]ListEntry, 0, len(ids))
+	r.mu.RLock()
+	for _, id := range ids {
+		cs, ok := r.cache.Get(id)
+		if !ok {
+			continue
+		}
+		state := r.stateOf(cs.entry, now)
+		if !opts.includes(state) {
+			continue
+		}
+		entries = append(entries, ListEntry{SessionID: id, SessionEntry: cs.entry, State: state})
+	}
+	r.mu.RUnlock()
+	sortListEntries(entries)
+	return entries, nil
+}
+
+// listOptions applies the caller's state options to the live-only default.
+func listOptions(include []ListOption) listOpts {
+	var opts listOpts
+	for _, option := range include {
+		option(&opts)
+	}
+	return opts
+}
+
+// includes reports whether either list answers a session in state under the caller's options.
+func (opts listOpts) includes(state State) bool {
+	return state != Gone && (state != Unresponsive || opts.unresponsive)
+}
+
+// sortListEntries orders both listings by the session ids they answer.
+func sortListEntries(entries []ListEntry) {
+	slices.SortFunc(entries, func(a, b ListEntry) int { return cmp.Compare(a.SessionID, b.SessionID) })
 }
 
 // storedLocked and removedLocked are what the cache records beside its copy when the copy stores

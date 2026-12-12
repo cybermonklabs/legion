@@ -1,15 +1,8 @@
-import {
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-} from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
 import {
   primaryButtonBg,
   primaryButtonHoverBg,
@@ -18,6 +11,7 @@ import {
 } from "../../../theme/shell-classes";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
+import { focusIsLoose } from "../../shell/roving";
 import {
   type AddressFallback,
   landingPath,
@@ -36,15 +30,14 @@ import { useOutlineRequest } from "../outline-request";
 import { KEY_REPORTS } from "../page-structure";
 import { ADDRESS_FALLBACK_WORDS, EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
-import { abortOnReaderAct } from "../reader-acts";
+import { ContinuedRedirect, useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
-import { focusIsLoose } from "../tree-focus";
 import { FailedReadLine } from "./failed-read-line";
 import { useFollowing } from "./following";
 
 /** Filled by INFRA-1196 part G, "A node's row", then part I, "The outline". */
-export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNode {
+export function BodySlot({ issue, route }: SlotProps): ReactNode {
   // The outline: the issue's one tree as the Conversation view leaves it, folded to the
   // frontier, in place of the rows drawn with every branch open before it. The spec's summary
   // callout is no row of it: the Spec view draws it as the issue's three sentences.
@@ -101,21 +94,46 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   const request = useOutlineRequest();
   // Whether the reader has acted since they followed the address, after which the address's row
   // drawn after the act does nothing to the page (`IssueTree`'s `addressActs`).
-  const own = useRef<AbortController | undefined>(undefined);
-  const acts = given ?? own;
-  // Whether the focus is on the body's box - a row of the outline, or a line drawn in its place -
-  // as it stays while those swap (`useFocusHeld`).
-  const { box, held } = useFocusHeld();
+  const acts = useFollowingReaderActs();
+  // A press of the Retry of an item's failed read (`ItemReadFailed`) reads the item again, and
+  // the line its read answers with - the item gone, or the several items a short id names - is
+  // drawn in place of the failure, Retry with it, so the focus Retry held falls to the page's
+  // body: a loss the reader's own press caused, which that line answers by taking the focus while
+  // the reader has not moved the focus out of the body's box (`box`), or pressed outside it, since
+  // the press (`retried`, `useLeavingWatch`). The press is owed a line until a line takes the
+  // focus (`takesFocus`), the read answers with no line drawn in the failure's place, or the watch
+  // fires.
+  const box = useRef<HTMLDivElement>(null);
+  const retried = useLeavingWatch();
+  const retry = useCallback(
+    (again: () => void) => {
+      retried.start(true, (node) => box.current?.contains(node) === true);
+      again();
+    },
+    [retried]
+  );
+  // The read a Retry sent has answered. A line drawn in the failure's place took the focus in
+  // that commit, as a child's effect runs before its parent's; a read that failed again leaves
+  // the failure drawn, with the focus on its Retry, and the press is owed nothing more.
+  const retrying = fallback?.kind === "landing" && fallback.retrying;
+  useEffect(() => {
+    if (!retrying) retried.take();
+  }, [retried, retrying]);
   // Whether a line drawn in the outline's place takes the focus (`useFocusOnDraw`): always while
-  // the reader has not acted since they followed the address, and after an act only where the
-  // focus was on the body's box and nothing holds it as the line is drawn - it fell to the page's
-  // body with what the line replaces. The mark stays set where the focus fell to the body with no
-  // focusout leaving the box - a row the page took out while the outline stayed - and a control
-  // outside the box the reader pressed after that holds the focus, which it keeps.
+  // the reader has not acted since they followed the address, as the address's row does, and
+  // after an act only where the reader's own Retry took the focus off the page with the failure
+  // the line replaces, and nothing holds the focus as the line is drawn. A loss the reader did not
+  // cause - a row of the outline they moved to, taken out by a read, or the outline replaced as
+  // the item's read answered - leaves the focus on the page's body, as `components/focus-place.ts`
+  // states, and so does a focus the reader left there.
   const takesFocus = useCallback(
-    (drawn: HTMLElement) =>
-      acts.current?.signal.aborted !== true || (held.current && focusIsLoose(drawn)),
-    [acts, held]
+    (drawn: HTMLElement) => {
+      if (acts.current?.signal.aborted !== true) return true;
+      if (retried.held() === undefined || !focusIsLoose(drawn)) return false;
+      retried.take();
+      return true;
+    },
+    [acts, retried]
   );
   // The document a row of the outline is being edited in, and that document's one editor, which
   // the body draws for the row to take onto its own stage (`useOutlineEditing`).
@@ -123,7 +141,6 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>
-      {given === undefined && <ReaderActsWatch into={own} key={following} />}
       {/* The outline's measure, the prototype's `#pane`: at most 1000 px, in the middle of the
           column. On a phone 4 px from the left edge and 10 px from the right, as the
           prototype's `#reading` is there, so the bullets keep the picture's place. Its
@@ -137,7 +154,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
         {fallback?.kind === "landing" ? (
           // Keyed on the following, so a link to the same item followed again is drawn anew and
           // takes the focus again.
-          <ItemFallback fallback={fallback} key={following} takesFocus={takesFocus} />
+          <ItemFallback fallback={fallback} key={following} retry={retry} takesFocus={takesFocus} />
         ) : fallback?.kind === "absent" ? (
           // Keyed on the following, as the item's own page is.
           <NotFoundLine
@@ -184,78 +201,6 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
 }
 
 /**
- * Starts the controller the reader's first act since the address was followed aborts
- * (`READER_ACTS`), and puts it in `into`: one for each following, as the body keys this on the
- * following (`useFollowing`) where it is handed no controller's ref - drawn by the stage in a
- * view's place where the focus was the view's (`StageSlot`), or bare in the outline's own tests -
- * and the stage keys its own so. It draws nothing. It is
- * started in a layout effect, which runs before every passive effect of that commit, and every
- * reader of the controller reads it in a passive effect (`IssueTree.tsx`'s effect that reads
- * `addressActs`, `useFocusOnDraw`'s that calls `takesFocus`): a line drawn in the commit of the
- * following itself reads the following's own controller.
- */
-export function ReaderActsWatch({ into }: { into: ReaderActs }): ReactNode {
-  useLayoutEffect(() => {
-    const watched = abortOnReaderAct();
-    into.current = watched;
-    return () => watched.abort();
-  }, [into]);
-  return null;
-}
-
-/**
- * Whether the focus is on the body's box (`box`, given to it as its ref), which stays as the
- * outline and every line drawn in its place swap: what a line drawn in the outline's place reads
- * to take the focus the element it replaces took off the page with it (`BodySlot`'s `takesFocus`).
- *
- * It is read by listeners of the page's own on the box, which hear every focus inside its DOM,
- * an element a React portal draws there included - the document a row is being edited in, whose
- * React parent is the body's `panels`, beside the box - where React's `onFocus` and `onBlur` on
- * the box hear only what React draws inside it. The focus going into the box marks it held. The
- * focus leaving it - for an element outside it, or for none, as Tab out of the outline, the
- * page's last tab stop, or a press on blank space leaves it - clears the mark, unless the element
- * it left has left the page: Chromium fires blur and focusout, its relatedTarget null, at a
- * focused element React takes out of the page, while that element is still connected (measured
- * in Chromium 156), so the mark is cleared a microtask later, and only where that element is
- * still connected and the focus has not come back into the box. React commits synchronously, so
- * an element it took out is detached by then, and the line drawn in its place takes the focus.
- * The listeners are added in a layout effect, before the passive effect that focuses a line
- * drawn in the same commit (`useFocusOnDraw`), which they hear.
- */
-function useFocusHeld(): { box: RefObject<HTMLDivElement | null>; held: FocusHeld } {
-  const box = useRef<HTMLDivElement | null>(null);
-  const held = useRef(false);
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (element === null) return;
-    const listening = new AbortController();
-    element.addEventListener(
-      "focusin",
-      () => {
-        held.current = true;
-      },
-      { signal: listening.signal }
-    );
-    element.addEventListener(
-      "focusout",
-      (event) => {
-        const to = event.relatedTarget;
-        if (to instanceof Node && element.contains(to)) return;
-        const left = event.target;
-        queueMicrotask(() => {
-          if (left instanceof Node && left.isConnected) {
-            held.current = element.contains(document.activeElement);
-          }
-        });
-      },
-      { signal: listening.signal }
-    );
-    return () => listening.abort();
-  }, []);
-  return { box, held };
-}
-
-/**
  * The address's item's own page, drawn in the outline's place where the tree holds no node of
  * the item and the old page's landing has read it (`useAddressFallback`), as today's page draws
  * it (`issue/IssuePage.tsx`, `IssueDetail`): an item of another issue, or one beside a document,
@@ -264,26 +209,33 @@ function useFocusHeld(): { box: RefObject<HTMLDivElement | null>; held: FocusHel
  * is said to be so. The list and the failure take the focus as they are drawn, so it is on the
  * line that names the item and never left on the page's body, unless the reader has acted since
  * the address was followed: the focus is then where they put it, nowhere included - a press on
- * blank space. A line drawn in place of what held the focus on the body's box takes it while
- * nothing else holds it, as the focus fell to the page's body with what it was on, which is no
- * place the reader put it: a row of the outline the reader had moved to, the outline replaced as
- * the item's read answered, or a Retry pressed, and its read answering that the item is gone, or
- * naming several. `takesFocus` says which (`BodySlot`).
+ * blank space. After an act a line takes the focus only where it is drawn in place of the
+ * failure whose Retry the reader pressed, its read answering that the item is gone, or naming
+ * several, and nothing else holds the focus. A line drawn in place of a row of the outline the
+ * reader had moved to, or of the outline as the item's read answered, takes none: no act of the
+ * reader's took that focus. `takesFocus` says which (`BodySlot`), and `retry` is what a press of
+ * the failure's Retry calls, with the read it asks again.
  *
  * Going to a document goes to the address that opens it with the item marked (`landingPath`),
  * never to the one the old landing writes (`?comment=`), which this page reads as the item's
- * node again and would go to the same document again and again.
+ * node again and would go to the same document again and again. Going to the issue that owns the
+ * item goes on with the address's following (`ContinuedRedirect`).
  */
 function ItemFallback({
   fallback,
+  retry,
   takesFocus,
 }: {
   fallback: Extract<AddressFallback, { kind: "landing" }>;
+  retry: (again: () => void) => void;
   takesFocus: TakesFocus;
 }): ReactNode {
   const { failure, landing, retrying, route } = fallback;
   // The address is replaced rather than added to the reader's history, so Back still leaves the
   // page they came from.
+  if (landing.kind === "redirect" && landing.owner !== undefined) {
+    return <ContinuedRedirect to={landingPath(landing.to)} />;
+  }
   if (landing.kind === "redirect" || landing.kind === "rewrite") {
     return <Navigate replace to={landingPath(landing.to)} />;
   }
@@ -298,7 +250,7 @@ function ItemFallback({
     <ItemReadFailed
       {...words.unreadable}
       failure={failure}
-      onRetry={landing.retry}
+      onRetry={() => retry(landing.retry)}
       retrying={retrying}
       takesFocus={takesFocus}
     />
@@ -324,19 +276,6 @@ function MatchList({
   );
 }
 
-/** What the reader's first act since the address was followed aborts (`ReaderActsWatch`). */
-type ReaderActs = RefObject<AbortController | undefined>;
-
-/** The body's props: the slot's own, and the reader's acts since the address was followed, which
- *  the stage watches and hands the body it draws (`acts`). Left out, the body watches its own from
- *  its first draw: the stage leaves it out where it draws the body in a view's place while the
- *  focus was the view's (`StageSlot`), and the outline's own tests draw the body bare. */
-type BodySlotProps = SlotProps & { readonly acts?: ReaderActs };
-
-/** Whether the focus is on the body's box, or was as the element holding it there left the
- *  page (`BodySlot`'s `held`). */
-type FocusHeld = RefObject<boolean>;
-
 /** Whether an element drawn in the outline's place, `drawn`, takes the focus as it is drawn
  *  (`BodySlot`'s `takesFocus`). */
 type TakesFocus = (drawn: HTMLElement) => boolean;
@@ -344,13 +283,12 @@ type TakesFocus = (drawn: HTMLElement) => boolean;
 /**
  * The element its ref is given to takes the focus once it is drawn where `takesFocus` says it
  * does: while the reader has not acted since the address was followed, as the landing on a row
- * does (`IssueTree.tsx`), or where the focus was on the body's box and nothing else holds it as
- * the element is drawn, since what it is drawn in place of took the focus off the page with it -
- * a row of the outline the reader had moved to, or a Retry they pressed, whose read then
- * answered. Anywhere else the focus is the reader's after such an act, nowhere included: a line
- * drawn after they pressed blank space, or Tab from the outline to the page's body, takes none,
- * as the row takes none, and one drawn after they pressed a control outside the box leaves the
- * focus on that control.
+ * does (`IssueTree.tsx`), or where what it is drawn in place of took the focus off the page with
+ * the reader's own Retry, and nothing else holds the focus as the element is drawn. Anywhere else
+ * the focus is the reader's after such an act, nowhere included: a line drawn after they pressed
+ * blank space, or Tab from the outline to the page's body, takes none, as the row takes none; one
+ * drawn after they pressed a control outside the box leaves the focus on that control; and one
+ * drawn after a change they did not make took the focus to the page's body leaves it there.
  */
 function useFocusOnDraw<T extends HTMLElement>(takesFocus: TakesFocus) {
   const element = useRef<T>(null);

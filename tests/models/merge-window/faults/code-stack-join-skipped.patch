@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/mergewindow/window.go b/packages/envoy/internal/dispatch/mergewindow/window.go
+--- a/packages/envoy/internal/dispatch/mergewindow/window.go
++++ b/packages/envoy/internal/dispatch/mergewindow/window.go
+@@ -435,7 +435,7 @@
+ // through the head they share, as it holds nothing of that layer. It reads only facts read
+ // now (stackMates), so a stack or a chain that was not read gives no new success.
+ func (w *window) joinsStack(i, q int) bool {
+-	return slices.ContainsFunc(w.atHead[w.prs[i].Head], func(m int) bool { return m != i && w.stackMates(m, q) })
++	return false
+ }
+ 
+ // stackMates is whether pull requests i and j are layers of one stack as their stacks show it

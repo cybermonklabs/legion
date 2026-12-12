@@ -1,0 +1,13 @@
+[
+  {
+    "timestamp": "2026-12-01T20:46:42.084125683Z",
+    "jsonPayload": {
+      "claim": "legion-acme-acme-333-architect",
+      "generation": 3,
+      "level": "INFO",
+      "msg": "supervise: started a role's process in its issue pod",
+      "pod": "legion-acme-acme-333",
+      "time": "2026-12-01T20:46:42.084008033Z"
+    }
+  }
+]

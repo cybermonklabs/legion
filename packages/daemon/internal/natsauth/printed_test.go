@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -38,16 +39,7 @@ func listening(t *testing.T) string {
 // and handshake rules alone. Both addresses are closed ports, so the dial fails, and the failure is
 // nats.go's, not a refusal of the list.
 func TestConnectDialsALaterEntryWithAUserNameAndAnotherScheme(t *testing.T) {
-	closed := func() string {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("listen: %v", err)
-		}
-		address := listener.Addr().String()
-		_ = listener.Close()
-		return address
-	}
-	conn, err := natsauth.Connect([]string{"nats://" + closed(), "x://legion@" + closed()}, "", t.Name(), nats.Timeout(time.Second), nats.NoReconnect())
+	conn, err := natsauth.Connect([]string{"nats://" + testport.Refused(t), "x://legion@" + testport.Refused(t)}, "", t.Name(), nats.Timeout(time.Second), nats.NoReconnect())
 	if err == nil {
 		conn.Close()
 		t.Fatal("Connect reached a server at a closed port")

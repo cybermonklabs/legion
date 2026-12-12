@@ -20,11 +20,17 @@ go_test(
         "activity_test.go",
         "conditional_test.go",
         "githubrest_test.go",
+        "native_receipts_test.go",
         "page_test.go",
         "poststatus_test.go",
         "pullrequest_test.go",
         "transport_test.go",
     ],
     embed = [":githubrest"],
-    deps = ["//packages/daemon/internal/ghrepo"],
+    deps = [
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubtest",
+        "//packages/daemon/internal/testlog",
+        "//packages/envoy/githubrate",
+    ],
 )

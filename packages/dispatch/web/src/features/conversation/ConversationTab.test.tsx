@@ -8,7 +8,13 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { type Lists, newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
+import {
+  type Lists,
+  newQueryClient,
+  STOPPED_NOTES,
+  stubLists,
+  tab,
+} from "../../__tests__/draft-matrix-fixture";
 import { jump, settle } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import {
@@ -20,12 +26,13 @@ import {
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
-import { ApiError, api } from "../../api/client";
-import { userStateQuery } from "../../api/queries";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { askThreadQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Agent,
@@ -46,12 +53,11 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
-import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
-import { SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
@@ -478,57 +484,89 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
   }
 });
 
-test("a scroll event measures the reader position in O(1) rect reads", async () => {
+/** How tall each card stands in `readsOfOneScroll`. */
+const STACKED_CARD_HEIGHT = 100;
+
+/**
+ * The elements whose rects one scroll of the reader's reads, down a Conversation of `cards`
+ * message cards, and the card the focus is in. happy-dom lays nothing out, so each card stands
+ * `STACKED_CARD_HEIGHT` px tall one under the other down the page, an element inside a card
+ * where its card stands, and the window is scrolled to the last ten cards, every card above
+ * them out of the view. The focus is on the first card's Pin, far above the view, so the
+ * reader's scroll names that card and the anchor keeps the first card in view in its stead
+ * (`rowToKeep`).
+ */
+async function readsOfOneScroll(cards: number): Promise<{ focused: Element; read: unknown[] }> {
   const stub = stubLists({
-    messages: Array.from({ length: 250 }, (_, index) =>
+    messages: Array.from({ length: cards }, (_, index) =>
       thread(
         message(`message-${index}`, {
-          body: `Message ${index}`,
-          created_at: `2026-09-09T00:00:${String(index % 60).padStart(2, "0")}Z`,
+          created_at: new Date(Date.UTC(2026, 8, 9) + index * 1000).toISOString(),
         })
       )
     ),
   });
-  const rectSpy = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
-    bottom: 10,
-    height: 10,
-    left: 0,
-    right: 10,
-    toJSON: () => ({}),
-    top: 0,
-    width: 10,
-    x: 0,
-    y: 0,
+  const order = new Map<Element, number>();
+  const rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const card = this.closest("[data-turn]");
+    const index = card === null ? undefined : order.get(card);
+    return index === undefined
+      ? new DOMRect()
+      : new DOMRect(0, index * STACKED_CARD_HEIGHT - window.scrollY, 100, STACKED_CARD_HEIGHT);
   });
-  const elementFromPointSpy = spyOn(document, "elementFromPoint").mockImplementation(() =>
-    document.querySelector("[data-turn]")
-  );
+  const setScrollY = (y: number) =>
+    Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
+  setScrollY(0);
   const queryClient = newQueryClient();
   queryClient.setQueryData<UserState>(["user-state"], { "CORE-1": issueState() });
-  let unmount: (() => void) | undefined;
-
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   try {
-    unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
-    await screen.findByText("Message 0");
-
-    rectSpy.mockClear();
-    // The scroll listener sets the follow state, as a reader's scroll does, so the event goes
-    // inside `act` like every other scroll of this file.
+    // The list is drawn a few cards a step, and the scroll comes once every card is drawn. The
+    // wait counts the cards by their attribute: a text query walks every node of the page.
+    await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(cards));
+    const drawn = [...document.querySelectorAll<HTMLElement>("[data-turn]")];
+    for (const [index, card] of drawn.entries()) order.set(card, index);
+    const focused = drawn[0];
+    const at = (cards - 10) * STACKED_CARD_HEIGHT + STACKED_CARD_HEIGHT / 2;
+    setScrollY(at);
+    // The browser's scroll event for the page at the last ten cards, which user-event has no
+    // form for: the tab reads that the reader has left the newest card.
+    fireEvent.scroll(document);
     act(() => {
-      window.dispatchEvent(new Event("scroll"));
+      within(focused).getByRole("button", { name: "Pin" }).focus({ preventScroll: true });
     });
 
-    // ViewportAnchor measures only in the commit phase, immediately before a content reflow; a
-    // scroll alone must do no layout reads. This guards both against O(n) scans over every card
-    // and unnecessary per-scroll layout work.
-    expect(rectSpy.mock.calls.length).toBe(0);
+    // The reader turns the wheel, which makes the scroll that follows theirs; user-event has no
+    // wheel.
+    fireEvent.wheel(document, { deltaY: STACKED_CARD_HEIGHT });
+    setScrollY(at + STACKED_CARD_HEIGHT);
+    rects.mockClear();
+    // The browser's scroll event for the reader's scroll, which user-event has no form for.
+    fireEvent.scroll(document);
+    return { focused, read: [...rects.mock.contexts] };
   } finally {
-    unmount?.();
-    rectSpy.mockRestore();
-    elementFromPointSpy.mockRestore();
+    view.unmount();
+    rects.mockRestore();
     stub.restore();
   }
-});
+}
+
+test(
+  "a reader's scroll with the focus above the view reads rects by the cards in view, not by the cards above it",
+  withScrollY(async () => {
+    const short = await readsOfOneScroll(25);
+    const long = await readsOfOneScroll(100);
+    // The scroll read the focus's card, which it names, and so looked for the card to keep in
+    // its stead.
+    expect(short.read).toContain(short.focused);
+    expect(long.read).toContain(long.focused);
+    // Four times the cards, 90 above the view against 15, cost a binary search over their tops
+    // about two reads more, where a walk down every card above the view would read about 75 more.
+    expect(long.read.length).toBeLessThanOrEqual(short.read.length + 4);
+  })
+);
 
 test("agent authors render the registry title and fall back to a short id", async () => {
   const stub = stubLists({
@@ -1437,7 +1475,8 @@ function ownResolveOverAReply() {
   const stub = stubLists({ comments: [root] });
   const resolution = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<Comment>();
-  const listComments = api.listComments as Mock<typeof api.listComments>;
+  // The Conversation's comments read: the paged route's (`conversationCommentsQuery`).
+  const commentsRead = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const spies = [
     spyOn(api, "createComment").mockImplementation(() => reply.promise),
     spyOn(api, "resolveComment").mockImplementation(async () => {
@@ -1450,13 +1489,13 @@ function ownResolveOverAReply() {
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   return {
     land: async () => {
-      const reads = listComments.mock.calls.length;
+      const reads = commentsRead.mock.calls.length;
       await act(async () => {
         resolution.resolve();
         await resolution.promise;
       });
       // The read after the Resolve lists the comment resolved, so only a hold keeps its thread.
-      await waitFor(() => expect(listComments.mock.calls.length).toBeGreaterThan(reads));
+      await waitFor(() => expect(commentsRead.mock.calls.length).toBeGreaterThan(reads));
     },
     refuse: async () => {
       await act(async () => {
@@ -1649,9 +1688,9 @@ test("on a phone, another comment's Reply opens the thread whose reply was refus
 });
 
 // At a desktop width a comment's Reply answers the same docked composer and send name the phone
-// thread composer uses on a phone (`CommentTurn`'s `onReply` prop in `ConversationTab.tsx`), so
-// the same hazard applies: a refusal the composer holds for one comment must redirect, not be
-// silently overwritten, when the reader taps Reply on a different one.
+// thread composer uses on a phone, so the same hazard applies: a refusal the composer holds for
+// one comment must redirect, not be silently overwritten, when the reader taps Reply on a
+// different one.
 test("at a desktop width, another comment's Reply redirects onto the one whose refusal it holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1696,6 +1735,70 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
     view.unmount();
     createComment.mockRestore();
     stub.restore();
+  }
+});
+
+// A reply Dispatch refused is held in the tab, and the Conversation drawn again - another tab's
+// issue page choice draws today's page anew - shows it again, with its draft and its refusal
+// (`useHeldReplyTo`). The Reply that put the focus in the field ended long before, so the reply
+// drawn again takes none and the focus stays on the body; the reader's next Reply takes it. The
+// module doc of `components/focus-place.ts` states the rule.
+test("a refused reply the Conversation draws again as it mounts takes no focus, and the reader's next Reply does", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  // A message's Reply uses the docked field at every width. A comment also mounts an inline
+  // composer under hidden={hideReplyComposer}; happy-dom would let that hidden field steal focus.
+  const stub = stubLists({
+    messages: [
+      thread(message("message-a", { body: "Message A", created_at: "2026-09-20T00:00:00Z" })),
+      thread(message("message-b", { body: "Message B", created_at: "2026-09-20T00:01:00Z" })),
+    ],
+  });
+  const createMessage = spyOn(api, "createMessage").mockRejectedValue(
+    new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const queryClient = newQueryClient();
+  let view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const turn = (id: string) => {
+    const element = view.container.querySelector<HTMLElement>(`[data-turn="message:${id}"]`);
+    if (element === null) throw new Error(`expected ${id}'s turn`);
+    return element;
+  };
+  const composer = () => screen.getByRole("form", { name: "Comment composer" });
+  const field = () =>
+    within(composer()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+
+  try {
+    await screen.findByText("Message A");
+    await user.click(within(turn("message-a")).getByRole("button", { name: "Reply" }));
+    expect(field(), "the reader's Reply put no focus in the field").toHaveFocus();
+    await user.clear(field());
+    await user.click(field());
+    await user.paste("Reply meant for A");
+    await user.click(within(composer()).getByRole("button", { name: "Send" }));
+    await within(composer()).findByText(refusedText);
+
+    view.unmount();
+    view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+    const kept = await screen.findByRole("form", { name: "Comment composer" });
+    await within(kept).findByText(refusedText);
+    expect({
+      quoted: within(kept).queryByText(/Message A/) !== null,
+      text: field().value,
+    }).toEqual({ quoted: true, text: "Reply meant for A" });
+    expect(document.activeElement, "the refused reply drawn again took the focus").toBe(
+      document.body
+    );
+
+    await user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
+    await user.click(within(turn("message-b")).getByRole("button", { name: "Reply" }));
+    expect(field(), "the reader's next Reply put no focus in the field").toHaveFocus();
+    expect(createMessage).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    createMessage.mockRestore();
+    stub.restore();
+    restoreViewport();
   }
 });
 
@@ -1754,9 +1857,8 @@ test("a comment's Reply names its session author's mention as the picker does", 
   }
 });
 
-// A message's Reply answers the same docked composer at every width (`MessageTurn`'s `onReply`
-// prop in `ConversationTab.tsx`, unconditional - not gated on phone viewport the way a
-// comment's is), so the hazard, and the redirect that closes it, hold here too.
+// A message's Reply answers the same docked composer at every width, not gated on the phone
+// viewport the way a comment's is, so the hazard, and the redirect that closes it, hold here too.
 test("another message's Reply redirects onto the one whose refusal the docked composer holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -2015,9 +2117,10 @@ test("on a phone, Cancel reply over a docked draft of its own keeps both, and th
   }
 });
 
-/** What a send the reader stopped says in its composer at its own address: Dispatch has not
- *  confirmed it, and its Retry asks again under its own key. */
-const stoppedText = new SendStoppedError().message;
+/** What a send the reader stopped says in its composer at its own address, in a comment's words:
+ *  Dispatch has not confirmed it, it may have been posted, and its Retry asks again under its own
+ *  key. */
+const stoppedText = STOPPED_NOTES.comment;
 
 /** The phone thread composer's send name, and the one of `Comment A`'s thread card's own reply. */
 const threadComposerKey: MutationKey = ["conversation-composer", "CORE-1", "phone-thread"];
@@ -2542,7 +2645,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
   const reply = comment("reply-comment", { body: "Reply comment", reply_to: "root-comment" });
   const stub = stubLists({ comments: [root, reply] });
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2561,8 +2664,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        "root-comment",
-        { body: "Updated root" },
+        commentBodyRequest("root-comment", { body: "Updated root" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2592,7 +2694,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
   const reply = comment("reply-comment", { body: "Reply comment", reply_to: "root-comment" });
   const stub = stubLists({ comments: [root, reply] });
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2611,8 +2713,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        "root-comment",
-        { body: "Draft survives" },
+        commentBodyRequest("root-comment", { body: "Draft survives" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2797,6 +2898,9 @@ test("at a desktop width, landing on a comment opens its thread inline and readi
     expect(
       page.turn("comment:root-comment").querySelector("article")?.getAttribute("aria-expanded")
     ).toBe("true");
+    // The reply can draw before the sign-in read enables its dwell watch. A browser reports the
+    // element when observation starts; this test drives that report only after the watch exists.
+    await waitFor(() => expect(page.viewport.observed()).toContain(replyItem));
     await dwellOnFakeClock(page.viewport, replyItem);
     expect(page.mark.mock.calls).toEqual([
       ["root-comment", { read_through: reply.created_at }, keyedAttempt],
@@ -3422,3 +3526,196 @@ test("a reply open when its message is deleted sends nothing, and Cancel reply t
     stub.restore();
   }
 });
+
+/** How far each reply added to the newest card's own thread read grows that card. */
+const REPLY_GROWTH = 300;
+
+/**
+ * Two answered asks, the newest card above the one the reader is on, and that card's reply
+ * control (`point`): its Write a reply, or the Reply box Write a reply opens. happy-dom lays
+ * nothing out, so the cards' boxes are stated here, 300 px down what carries them: the page, or
+ * a reading column 800 px tall (`carrier`) that carries them only once they overflow it
+ * (`whatScrolls`), since until then they fill it exactly. `addReply` answers the newest card's
+ * own thread read with one more reply, which grows that card once it is drawn, and the frame's
+ * resize observation follows.
+ */
+async function drawAskCards(point: "button" | "textbox", carrier: "column" | "page") {
+  const user = userEvent.setup();
+  const layout = installScrollLayoutMocks();
+  const sizes = installResizeObserver();
+  const newest = askRow({
+    id: "newest-ask",
+    created_at: "2026-09-10T10:00:00Z",
+    question: "The newest question?",
+    answer: { at: "2026-09-10T10:05:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  });
+  const reading = askRow({
+    id: "reading-ask",
+    question: "The question being read?",
+    answer: { at: "2026-09-10T09:05:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  });
+  const stub = stubLists({ asks: [newest, reading] });
+  const queryClient = newQueryClient();
+  const innerHeight = window.innerHeight;
+  const scrollBy = window.scrollBy;
+  Object.defineProperty(window, "innerHeight", {
+    configurable: true,
+    value: 800,
+    writable: true,
+  });
+  window.scrollBy = ((x: number | ScrollToOptions, y?: number) => {
+    const top = typeof x === "number" ? y : x.top;
+    if (top !== undefined) {
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: window.scrollY + top,
+        writable: true,
+      });
+    }
+  }) as typeof window.scrollBy;
+  const column = document.createElement("div");
+  const container = document.createElement("div");
+  column.append(container);
+  document.body.append(column);
+  let grown = 0;
+  let scrolled = 0;
+  if (carrier === "column") {
+    column.style.overflowY = "auto";
+    Object.defineProperty(column, "clientHeight", { configurable: true, value: 800 });
+    Object.defineProperty(column, "scrollHeight", { configurable: true, get: () => 800 + grown });
+    Object.defineProperty(column, "scrollTop", {
+      configurable: true,
+      get: () => scrolled,
+      set: (next: number) => {
+        scrolled = Math.max(0, Math.min(next, column.scrollHeight - column.clientHeight));
+      },
+    });
+    column.getBoundingClientRect = () => new DOMRect(0, 0, 100, 800);
+  }
+  const offset = () => (carrier === "column" ? column.scrollTop : window.scrollY);
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient), { container });
+  const restore = () => {
+    view.unmount();
+    column.remove();
+    window.scrollBy = scrollBy;
+    window.innerHeight = innerHeight;
+    sizes.restore();
+    layout.restore();
+    stub.restore();
+  };
+  try {
+    await screen.findByText(reading.question);
+    const above = view.container.querySelector<HTMLElement>('[data-turn="ask:newest-ask"]');
+    const row = view.container.querySelector<HTMLElement>('[data-turn="ask:reading-ask"]');
+    const root = screen.getByRole("region", { name: "Conversation" });
+    if (above === null || row === null) throw new Error("the ask cards are missing");
+    above.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP - offset(), 100, 200 + grown);
+    row.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP + 220 + grown - offset(), 100, 200);
+    root.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP - offset(), 100, 420 + grown);
+    const reply = within(row).getByRole("button", { name: "Write a reply" });
+    if (point === "textbox") await user.click(reply);
+    const control =
+      point === "textbox" ? await within(row).findByRole("textbox", { name: "Reply" }) : reply;
+    control.getBoundingClientRect = () =>
+      new DOMRect(0, row.getBoundingClientRect().top + 156, 100, 44);
+    const replies: Comment[] = [];
+    return {
+      // Only the per-card query answers: no list refetch, new ordering or parent rerender is
+      // needed to deliver the reply. The root's resize observation must keep the reading point.
+      addReply: async (body: string) => {
+        replies.push(comment(`reply-${replies.length + 1}`, { ask_id: newest.id, body }));
+        await act(async () => {
+          queryClient.setQueryData(askThreadQuery(newest.id).queryKey, {
+            ask: newest,
+            ...newest.thread,
+            replies: [...replies],
+          });
+        });
+        await within(above).findByText(body);
+        grown += REPLY_GROWTH;
+        sizes.resize(root);
+      },
+      column,
+      control,
+      restore,
+    };
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
+for (const point of ["button", "textbox"] as const) {
+  test(
+    `a focused ask reply ${point} stays in place when the newest card's own thread read grows it`,
+    withScrollY(async () => {
+      const cards = await drawAskCards(point, "page");
+      try {
+        Object.defineProperty(window, "scrollY", {
+          configurable: true,
+          value: 400,
+          writable: true,
+        });
+        act(() => {
+          // The browser's scroll event for the page at 400 px, which user-event has no form for;
+          // then the focus moves to the control.
+          fireEvent.scroll(document);
+          cards.control.focus({ preventScroll: true });
+        });
+        const top = cards.control.getBoundingClientRect().top;
+        expect(top).toBe(276);
+        expect(document.documentElement.style.overflowAnchor).toBe("none");
+
+        await cards.addReply("A reply read asynchronously in the newest card");
+        expect(cards.control.getBoundingClientRect().top).toBe(top);
+        expect(cards.control).toHaveFocus();
+        expect(window.scrollY).toBe(700);
+      } finally {
+        cards.restore();
+      }
+    })
+  );
+
+  // The Inbox's reading column carries the Conversation only once its turns overflow it
+  // (`whatScrolls`). The cards fill this one exactly, so the reader, at its top, follows the
+  // newest card, and the first reply read into that card lands in place and makes the column
+  // scroll. From then on the column carries the turns.
+  test(
+    `a focused ask reply ${point} in a reading column the cards first fit stays in place once a card's own read makes the column scroll, and the window does not move`,
+    withScrollY(async () => {
+      const cards = await drawAskCards(point, "column");
+      try {
+        const windowAt = window.scrollY;
+        expect(cards.control.getBoundingClientRect().top).toBe(676);
+        await cards.addReply("A first reply, which makes the column scroll");
+        expect(cards.column.scrollTop).toBe(0);
+        expect(cards.control.getBoundingClientRect().top).toBe(976);
+
+        // The reader scrolls the column, and the browser says so with the column's own scroll
+        // event, which user-event has no form for; then the focus moves to the control.
+        act(() => {
+          cards.column.scrollTop = 250;
+          fireEvent.scroll(cards.column);
+          cards.control.focus({ preventScroll: true });
+        });
+        const top = cards.control.getBoundingClientRect().top;
+        expect(top).toBe(726);
+        expect(cards.column.style.overflowAnchor).toBe("none");
+        expect(document.documentElement.style.overflowAnchor).toBe("");
+
+        await cards.addReply("A second reply, read while the column carries the cards");
+        expect(cards.control.getBoundingClientRect().top).toBe(top);
+        expect(cards.control).toHaveFocus();
+        expect(cards.column.scrollTop).toBe(550);
+        expect(window.scrollY).toBe(windowAt);
+      } finally {
+        cards.restore();
+      }
+    })
+  );
+}

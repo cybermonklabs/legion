@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -38,12 +39,22 @@ func (s *observingSource) State(context.Context, pgx.Tx) (State, []supervise.Cla
 	return State{}, nil, nil
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s *observingSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
+}
+
 func (s *observingSource) ObservedState(_ context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
 	s.tx, _ = tx.(*fakeTx)
 	if s.tx != nil {
 		s.bounded = s.tx.bounded
 	}
 	return s.observed, nil, s.err
+}
+
+// Claim answers no claim: the state this source answers holds none.
+func (*observingSource) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
 }
 
 // observedFixture is the part of a state an observed read answers, with one issue of each shape the

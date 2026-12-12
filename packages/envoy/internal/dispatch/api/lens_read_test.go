@@ -85,11 +85,11 @@ func lensNamed(t *testing.T, lenses []lensRead, address string) lensRead {
 // lensKindWords is the words the catalogue's lens_kind node id carries.
 func lensKindWords(t *testing.T, rig reasoningRig, id string) string {
 	t.Helper()
-	node, found, err := graphstore.ReadNode(context.Background(), rig.database.Pool, graphstore.KindLensKind, id)
+	node, found, err := graphstore.ReadNode[graphstore.LensKindAttributes](context.Background(), rig.database.Pool, graphstore.KindLensKind, id)
 	if err != nil || !found {
 		t.Fatalf("read the lens_kind %s: found %t, %v", id, found, err)
 	}
-	words, _ := node.Attributes[graphstore.AttributeWords].(string)
+	words := node.Attributes.(graphstore.LensKindAttributes).Words
 	if words == "" {
 		t.Fatalf("the lens_kind %s carries no words: %+v", id, node.Attributes)
 	}
