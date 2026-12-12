@@ -90,25 +90,44 @@ func TestExecutedTargetsReadsEachJobsFile(t *testing.T) {
 	t.Parallel()
 	data := []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"` + strings.Repeat("a", 64) + `","cache_hit":false}]}]}`)
 	z := stagingZip(t, "executed-targets.json", data)
+	secondData := []byte(`{"version":1,"complete":true,"targets":[{"label":"//other:y_test","status":"PASSED","spawns":[{"key":"` + strings.Repeat("b", 64) + `","cache_hit":false}]}]}`)
+	secondZip := stagingZip(t, "executed-targets.json", secondData)
 	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "shard", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "success"}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{
+				map[string]any{"name": "shard one", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "success"},
+				map[string]any{"name": "shard two", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/502", "status": "completed", "conclusion": "success"},
+			}})
 		case "/repos/" + repo + "/actions/runs/100/artifacts":
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": len(z), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(z))}, map[string]any{"id": 2, "name": "bazel-executed-999", "expired": true}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 3, "artifacts": []any{
+				map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": len(z), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(z))},
+				map[string]any{"id": 2, "name": "bazel-executed-502", "size_in_bytes": len(secondZip), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(secondZip))},
+				map[string]any{"id": 3, "name": "bazel-executed-999", "expired": true},
+			}})
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
 			w.Header().Set("Location", "http://"+r.Host+"/storage/1")
 			w.WriteHeader(http.StatusFound)
 		case "/storage/1":
 			_, _ = w.Write(z)
+		case "/repos/" + repo + "/actions/artifacts/2/zip":
+			w.Header().Set("Location", "http://"+r.Host+"/storage/2")
+			w.WriteHeader(http.StatusFound)
+		case "/storage/2":
+			_, _ = w.Write(secondZip)
 		default:
 			t.Errorf("unexpected artifact request %s", r.URL.Path)
 			http.NotFound(w, r)
 		}
 	})
 	targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
-	if err != nil || len(targets) != 1 || len(targets[0].Spawns) != 1 || targets[0].Spawns[0].Key != strings.Repeat("a", 64) || targets[0].Spawns[0].CacheHit {
+	if err != nil || len(targets) != 2 {
 		t.Fatalf("executed = %+v %v", targets, err)
+	}
+	for i, want := range []struct{ label, key string }{{"//pkg:x_test", strings.Repeat("a", 64)}, {"//other:y_test", strings.Repeat("b", 64)}} {
+		if targets[i].Label != want.label || len(targets[i].Spawns) != 1 || targets[i].Spawns[0].Key != want.key || targets[i].Spawns[0].CacheHit {
+			t.Fatalf("executed job %d = %+v, want %+v", i, targets[i], want)
+		}
 	}
 }
 func TestAttemptStartedReadsAttemptOneNotTheLatestRun(t *testing.T) {
