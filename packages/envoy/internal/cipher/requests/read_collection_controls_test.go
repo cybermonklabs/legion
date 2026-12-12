@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"slices"
@@ -462,25 +463,175 @@ func TestReadCollectionVisibilityPostgres18(t *testing.T) {
 
 func readAwaitParallelWorker(t testing.TB, c *readCollection, leaderPID uint32, command *readControlCommand) readObservation {
 	t.Helper()
-	return testwait.Until(t, "an actual parallel worker of the control leader", func() (readObservation, bool) {
+	return testwait.Until(t, "an actual active parallel worker of the control leader", func() (readObservation, bool) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		for _, s := range c.observations {
 			if slices.ContainsFunc(s.Actors, func(a readActor) bool {
-				return a.BackendType == "parallel worker" && a.LeaderPID != nil && *a.LeaderPID == leaderPID
+				return a.BackendType == "parallel worker" && a.LeaderPID != nil && *a.LeaderPID == leaderPID &&
+					a.State != nil && (*a.State == "active" || *a.State == "fastpath function call")
 			}) {
 				return s, true
 			}
 		}
 		select {
 		case <-command.done:
-			t.Fatalf("parallel statement ended without an observed worker: %s", readObservationError(command.err))
+			t.Fatalf("parallel statement ended without an observed active worker: %s", readObservationError(command.err))
 		case <-c.done:
-			t.Fatal("observer ended without an observed parallel worker")
+			t.Fatal("observer ended without an observed active parallel worker")
 		default:
 		}
 		return readObservation{}, false
 	})
+}
+
+func readIsIndependentCollectionReason(reason string) bool {
+	switch reason {
+	case "other_active_backend", "ambiguous_backend_activity",
+		"system_catalog_vacuum", "owned_relation_vacuum",
+		"ambiguous_fixture_vacuum", "ambiguous_vacuum_database":
+		return true
+	default:
+		return false
+	}
+}
+
+// readWorkerOwnershipVerdict separates measured-worker ownership from the full
+// collection's validity. Independent actor or vacuum failures stay recorded in
+// Independent and keep CollectionValid false; a passing ownership control never
+// publishes the collection as valid performance evidence.
+type readWorkerOwnershipVerdict struct {
+	Witnessed       int
+	Problems        []string
+	Defeating       []readFailure
+	Independent     []readFailure
+	CollectionValid bool
+}
+
+func (v readWorkerOwnershipVerdict) Owned() bool {
+	return v.Witnessed > 0 && len(v.Problems) == 0 && len(v.Defeating) == 0
+}
+
+func readAssessMeasuredWorkerOwnership(c *readCollection, leader *readLifetime, failures []readFailure) readWorkerOwnershipVerdict {
+	verdict := readWorkerOwnershipVerdict{CollectionValid: len(failures) == 0}
+	if leader == nil || leader.PID == 0 || leader.BackendStart == nil || leader.BackendStart.IsZero() ||
+		leader.Connected.Before(leader.Began) || leader.Closed.IsZero() || leader.Closed.Before(leader.Connected) ||
+		leader.Absent.IsZero() || leader.Absent.Before(leader.Closed) {
+		verdict.Problems = append(verdict.Problems, "incomplete_measured_leader_lifetime")
+	}
+	relatedPIDs := map[uint32]bool{}
+	if leader != nil && leader.PID != 0 {
+		relatedPIDs[leader.PID] = true
+	}
+	for _, w := range c.workers {
+		if w.PID != 0 {
+			relatedPIDs[w.PID] = true
+		}
+	}
+	type workerIncarnation struct {
+		pid   uint32
+		start time.Time
+	}
+	var linked []workerIncarnation
+	seenLinked := map[workerIncarnation]bool{}
+	for _, s := range c.observations {
+		if s.Failure != "" {
+			continue
+		}
+		for _, a := range s.Actors {
+			if a.BackendType != "parallel worker" || a.LeaderPID == nil || leader == nil || *a.LeaderPID != leader.PID {
+				continue
+			}
+			if a.PID != 0 {
+				relatedPIDs[a.PID] = true
+			}
+			if a.PID == 0 || a.PID == leader.PID || a.BackendStart == nil || a.BackendStart.IsZero() || a.Datid != c.inventory.Database {
+				verdict.Problems = append(verdict.Problems, fmt.Sprintf("invalid_witnessed_worker_identity pid=%d datid=%d", a.PID, a.Datid))
+				continue
+			}
+			inc := workerIncarnation{pid: a.PID, start: a.BackendStart.UTC()}
+			if !seenLinked[inc] {
+				seenLinked[inc] = true
+				linked = append(linked, inc)
+			}
+		}
+	}
+	verdict.Witnessed = len(linked)
+	for _, f := range failures {
+		if readIsIndependentCollectionReason(f.Reason) && f.PID != 0 && !relatedPIDs[f.PID] {
+			verdict.Independent = append(verdict.Independent, f)
+		} else {
+			verdict.Defeating = append(verdict.Defeating, f)
+		}
+	}
+	if len(linked) == 0 {
+		verdict.Problems = append(verdict.Problems, "no_witnessed_measured_workers")
+		return verdict
+	}
+	for _, w := range c.workers {
+		if leader == nil || w.LeaderPID != leader.PID || leader.BackendStart == nil || !w.LeaderBackendStart.Equal(*leader.BackendStart) {
+			verdict.Problems = append(verdict.Problems, fmt.Sprintf("unexpected_tracked_worker_leader pid=%d leader=%d", w.PID, w.LeaderPID))
+		}
+		if !seenLinked[workerIncarnation{pid: w.PID, start: w.BackendStart.UTC()}] {
+			verdict.Problems = append(verdict.Problems, fmt.Sprintf("unwitnessed_tracked_worker pid=%d", w.PID))
+		}
+	}
+	for _, inc := range linked {
+		var matches []*readWorkerLifetime
+		for _, w := range c.workers {
+			if w.PID == inc.pid && w.BackendStart.Equal(inc.start) {
+				matches = append(matches, w)
+			}
+		}
+		if len(matches) != 1 {
+			verdict.Problems = append(verdict.Problems, fmt.Sprintf("missing_or_duplicate_worker_lifetime pid=%d count=%d", inc.pid, len(matches)))
+			continue
+		}
+		w := matches[0]
+		if leader == nil || leader.BackendStart == nil || w.LeaderPID != leader.PID || !w.LeaderBackendStart.Equal(*leader.BackendStart) {
+			verdict.Problems = append(verdict.Problems, fmt.Sprintf("worker_leader_identity_mismatch pid=%d", inc.pid))
+		}
+		var firstSent, firstReturned, lastSent, lastReturned, firstActiveSent, absent time.Time
+		var startupNull bool
+		firstIdx, lastIdx := -1, -1
+		for i, s := range c.observations {
+			if s.Failure != "" {
+				continue
+			}
+			idx := slices.IndexFunc(s.Actors, func(a readActor) bool {
+				return a.PID == inc.pid && a.BackendStart != nil && a.BackendStart.Equal(inc.start)
+			})
+			if idx >= 0 {
+				row := s.Actors[idx]
+				if firstIdx < 0 {
+					firstIdx = i
+					firstSent, firstReturned = s.Sent, s.Returned
+					startupNull = row.State == nil
+				}
+				if row.State != nil && (*row.State == "active" || *row.State == "fastpath function call") && firstActiveSent.IsZero() {
+					firstActiveSent = s.Sent
+				}
+				lastIdx = i
+				lastSent, lastReturned = s.Sent, s.Returned
+			} else if firstIdx >= 0 && absent.IsZero() && s.Sent.After(lastReturned) && !slices.ContainsFunc(s.Actors, func(a readActor) bool {
+				return a.PID == inc.pid && a.BackendStart == nil
+			}) {
+				absent = s.Returned
+			}
+		}
+		if firstIdx < 0 || lastIdx < firstIdx || !w.FirstSent.Equal(firstSent) || !w.FirstReturned.Equal(firstReturned) ||
+			!w.LastSent.Equal(lastSent) || !w.LastReturned.Equal(lastReturned) ||
+			w.FirstReturned.Before(w.FirstSent) || w.LastSent.Before(w.FirstSent) || w.LastReturned.Before(w.LastSent) {
+			verdict.Problems = append(verdict.Problems, fmt.Sprintf("worker_observation_bounds_mismatch pid=%d", inc.pid))
+		}
+		if w.StartupNull != startupNull || !w.FirstActiveSent.Equal(firstActiveSent) {
+			verdict.Problems = append(verdict.Problems, fmt.Sprintf("worker_activity_state_mismatch pid=%d", inc.pid))
+		}
+		if absent.IsZero() || w.Absent.IsZero() || !w.Absent.Equal(absent) || !w.Absent.After(w.LastReturned) {
+			verdict.Problems = append(verdict.Problems, fmt.Sprintf("worker_absence_bound_mismatch pid=%d", inc.pid))
+		}
+	}
+	return verdict
 }
 
 func TestReadCollectionParallelWorkersPostgres18(t *testing.T) {
@@ -548,9 +699,10 @@ func TestReadCollectionParallelWorkersPostgres18(t *testing.T) {
 			}
 			var workers []readActor
 			for _, a := range witness.Actors {
-				if a.BackendType == "parallel worker" && a.LeaderPID != nil && *a.LeaderPID == pid {
+				if a.BackendType == "parallel worker" && a.LeaderPID != nil && *a.LeaderPID == pid &&
+					a.State != nil && (*a.State == "active" || *a.State == "fastpath function call") {
 					if a.PID == pid || a.PID == 0 || a.BackendStart == nil || a.Datid != c.inventory.Database ||
-						leader.Datid != c.inventory.Database || a.State == nil || *a.State != "active" {
+						leader.Datid != c.inventory.Database {
 						t.Fatalf("incomplete actual worker witness: %+v", a)
 					}
 					workers = append(workers, a)
@@ -561,7 +713,7 @@ func TestReadCollectionParallelWorkersPostgres18(t *testing.T) {
 				}
 			}
 			if len(workers) == 0 {
-				t.Fatal("control recorded no actual parallel worker")
+				t.Fatal("control recorded no actual active parallel worker")
 			}
 			if measured {
 				<-command.done
@@ -576,17 +728,28 @@ func TestReadCollectionParallelWorkersPostgres18(t *testing.T) {
 			}
 			failures := c.end()
 			if measured {
-				if len(failures) != 0 {
-					t.Fatalf("measured parallel workers rejected: %+v", failures)
+				// This control proves measured-worker ownership and own observed exit.
+				// Report unrelated actor/vacuum failures separately; they keep the
+				// collection invalid and never become performance evidence.
+				verdict := readAssessMeasuredWorkerOwnership(c, life, failures)
+				for _, f := range verdict.Independent {
+					t.Logf("independent collection failure retained (collection_valid=false): reason=%s pid=%d datid=%d relid=%d sent=%s returned=%s",
+						f.Reason, f.PID, f.Datid, f.Relid, f.Sent.Format(time.RFC3339Nano), f.Returned.Format(time.RFC3339Nano))
+				}
+				t.Logf("measured parallel-worker control verdict: ownership_valid=%t witnessed_workers=%d defeating_failures=%d independent_failures=%d collection_valid=%t",
+					verdict.Owned(), verdict.Witnessed, len(verdict.Defeating), len(verdict.Independent), verdict.CollectionValid)
+				if !verdict.Owned() {
+					t.Fatalf("measured parallel-worker ownership failed: problems=%v defeating=%+v independent=%+v",
+						verdict.Problems, verdict.Defeating, verdict.Independent)
 				}
 				for _, a := range workers {
 					if !slices.ContainsFunc(c.workers, func(w *readWorkerLifetime) bool {
 						return w.PID == a.PID && w.BackendStart.Equal(*a.BackendStart) &&
 							w.LeaderPID == life.PID && w.LeaderBackendStart.Equal(*life.BackendStart) &&
-							w.FirstSent.Equal(witness.Sent) && !w.LastReturned.Before(w.FirstReturned) &&
-							w.Absent.After(w.LastReturned)
+							!w.FirstSent.After(witness.Sent) && !w.FirstActiveSent.IsZero() && !w.FirstActiveSent.After(witness.Sent) &&
+							!w.LastReturned.Before(witness.Returned) && w.Absent.After(w.LastReturned)
 					}) {
-						t.Fatalf("actual measured worker lacked exact attribution and observed exit: %+v", a)
+						t.Fatalf("actual witnessed worker lacked exact attribution, active bound and observed exit: %+v", a)
 					}
 				}
 			} else {
@@ -628,6 +791,12 @@ func readWorkerJudgeControl() *readCollection {
 	return c
 }
 
+func readOtherLeaderActor(c *readCollection) readActor {
+	idle := "idle"
+	start := c.lifetimes[0].BackendStart.Add(2 * time.Second)
+	return readActor{PID: 40, Datid: 1, BackendType: "client backend", State: &idle, BackendStart: &start}
+}
+
 func TestReadCollectionParallelWorkerAttribution(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -635,8 +804,187 @@ func TestReadCollectionParallelWorkerAttribution(t *testing.T) {
 		change func(*readCollection)
 		reason string
 		pid    uint32
+		check  func(*testing.T, *readCollection)
 	}{
 		{name: "exact_leader_and_observed_exit"},
+		{name: "startup_null_then_active_and_observed_exit", change: func(c *readCollection) {
+			c.observations[0].Actors[2].State = nil
+		}, check: func(t *testing.T, c *readCollection) {
+			if len(c.workers) != 1 || !c.workers[0].StartupNull ||
+				!c.workers[0].FirstSent.Equal(c.observations[0].Sent) ||
+				!c.workers[0].FirstActiveSent.Equal(c.observations[1].Sent) ||
+				!c.workers[0].Absent.Equal(c.observations[2].Returned) {
+				t.Fatalf("startup NULL->active worker lifetime mismatch: %+v", c.workers)
+			}
+		}},
+		{name: "startup_null_never_active_and_observed_exit", change: func(c *readCollection) {
+			c.observations[0].Actors[2].State = nil
+			c.observations[1].Actors[2].State = nil
+		}, check: func(t *testing.T, c *readCollection) {
+			if len(c.workers) != 1 || !c.workers[0].StartupNull || !c.workers[0].FirstActiveSent.IsZero() ||
+				!c.workers[0].FirstSent.Equal(c.observations[0].Sent) ||
+				!c.workers[0].LastReturned.Equal(c.observations[1].Returned) ||
+				!c.workers[0].Absent.Equal(c.observations[2].Returned) {
+				t.Fatalf("never-active startup NULL worker claimed activity or missed exit: %+v", c.workers)
+			}
+		}},
+		{name: "startup_null_single_sample_then_exit", change: func(c *readCollection) {
+			c.observations[0].Actors[2].State = nil
+			c.observations[1].Actors = slices.Delete(slices.Clone(c.observations[1].Actors), 2, 3)
+		}, check: func(t *testing.T, c *readCollection) {
+			if len(c.workers) != 1 || !c.workers[0].StartupNull || !c.workers[0].FirstActiveSent.IsZero() ||
+				!c.workers[0].Absent.Equal(c.observations[1].Returned) {
+				t.Fatalf("single-sample startup NULL worker missed its own absence: %+v", c.workers)
+			}
+		}},
+		{name: "shutdown_missing_leader_pid_continues_verified_pair", change: func(c *readCollection) {
+			c.observations[1].Actors[2].LeaderPID = nil
+		}, check: func(t *testing.T, c *readCollection) {
+			if len(c.workers) != 1 || c.workers[0].StartupNull ||
+				!c.workers[0].FirstActiveSent.Equal(c.observations[0].Sent) ||
+				!c.workers[0].LastReturned.Equal(c.observations[1].Returned) ||
+				!c.workers[0].Absent.Equal(c.observations[2].Returned) {
+				t.Fatalf("shutdown continuity worker lifetime mismatch: %+v", c.workers)
+			}
+		}},
+		{name: "startup_null_other_leader", reason: "parallel_worker_leader_not_measured", pid: 30, change: func(c *readCollection) {
+			other := readOtherLeaderActor(c)
+			otherPID := other.PID
+			for i := range 2 {
+				c.observations[i].Actors = append(slices.Clone(c.observations[i].Actors), other)
+				c.observations[i].Actors[2].State = nil
+				c.observations[i].Actors[2].LeaderPID = &otherPID
+			}
+		}, check: func(t *testing.T, c *readCollection) {
+			if len(c.workers) != 0 || !readHasFailure(c.failures, "ambiguous_backend_activity", 30, 0) {
+				t.Fatalf("other-leader startup NULL worker gained ownership or lost ambiguity failure: workers=%+v failures=%+v", c.workers, c.failures)
+			}
+		}},
+		{name: "startup_null_leader_gone", reason: "parallel_worker_leader_not_visible", pid: 30, change: func(c *readCollection) {
+			for i := range 2 {
+				c.observations[i].Actors[2].State = nil
+				c.observations[i].Actors = slices.Delete(slices.Clone(c.observations[i].Actors), 1, 2)
+			}
+		}, check: func(t *testing.T, c *readCollection) {
+			if len(c.workers) != 0 || !readHasFailure(c.failures, "ambiguous_backend_activity", 30, 0) {
+				t.Fatalf("gone-leader startup NULL worker gained ownership or lost ambiguity failure: workers=%+v failures=%+v", c.workers, c.failures)
+			}
+		}},
+		{name: "startup_null_then_missing_leader_pid_active", reason: "parallel_worker_missing_leader", pid: 30, change: func(c *readCollection) {
+			c.observations[0].Actors[2].State = nil
+			c.observations[1].Actors[2].LeaderPID = nil
+		}, check: func(t *testing.T, c *readCollection) {
+			if !readHasFailure(c.failures, "other_active_backend", 30, 0) {
+				t.Fatalf("startup NULL worker waived every-observation link via shutdown continuity: %+v", c.failures)
+			}
+		}},
+		{name: "startup_null_then_missing_leader_pid_null", reason: "parallel_worker_missing_leader", pid: 30, change: func(c *readCollection) {
+			c.observations[0].Actors[2].State = nil
+			c.observations[1].Actors[2].State = nil
+			c.observations[1].Actors[2].LeaderPID = nil
+		}, check: func(t *testing.T, c *readCollection) {
+			if !readHasFailure(c.failures, "ambiguous_backend_activity", 30, 0) {
+				t.Fatalf("startup NULL worker missing later link lost ambiguity failure: %+v", c.failures)
+			}
+		}},
+		{name: "startup_null_then_active_then_null", reason: "ambiguous_backend_activity", pid: 30, change: func(c *readCollection) {
+			c.observations[0].Actors[2].State = nil
+			worker := c.observations[1].Actors[2]
+			worker.State = nil
+			c.observations[2].Actors = append(slices.Clone(c.observations[2].Actors), worker)
+		}},
+		{name: "startup_null_then_idle_then_null", reason: "ambiguous_backend_activity", pid: 30, change: func(c *readCollection) {
+			idle := "idle"
+			c.observations[0].Actors[2].State = nil
+			c.observations[1].Actors[2].State = &idle
+			worker := c.observations[1].Actors[2]
+			worker.State = nil
+			c.observations[2].Actors = append(slices.Clone(c.observations[2].Actors), worker)
+		}},
+		{name: "startup_null_then_contradictory_leader", reason: "parallel_worker_relationship_changed", pid: 30, change: func(c *readCollection) {
+			other := readOtherLeaderActor(c)
+			otherPID := other.PID
+			c.observations[0].Actors[2].State = nil
+			c.observations[1].Actors = append(slices.Clone(c.observations[1].Actors), other)
+			c.observations[1].Actors[2].LeaderPID = &otherPID
+		}, check: func(t *testing.T, c *readCollection) {
+			if !readHasFailure(c.failures, "other_active_backend", 30, 0) {
+				t.Fatalf("startup NULL worker with later contradictory leader lost active failure: %+v", c.failures)
+			}
+		}},
+		{name: "earlier_missing_link_invalidates_startup_null", reason: "parallel_worker_startup_link_inconsistent", pid: 30, change: func(c *readCollection) {
+			c.observations[0].Actors[2].State = nil
+			c.observations[0].Actors[2].LeaderPID = nil
+			c.observations[1].Actors[2].State = nil
+		}, check: func(t *testing.T, c *readCollection) {
+			if len(c.workers) != 0 || !readHasFailure(c.failures, "parallel_worker_missing_leader", 30, 0) ||
+				!readHasFailure(c.failures, "ambiguous_backend_activity", 30, 0) {
+				t.Fatalf("earlier missing link still admitted startup NULL worker: workers=%+v failures=%+v", c.workers, c.failures)
+			}
+		}},
+		{name: "earlier_other_leader_invalidates_startup_null", reason: "parallel_worker_startup_link_inconsistent", pid: 30, change: func(c *readCollection) {
+			other := readOtherLeaderActor(c)
+			otherPID := other.PID
+			c.observations[0].Actors = append(slices.Clone(c.observations[0].Actors), other)
+			c.observations[0].Actors[2].State = nil
+			c.observations[0].Actors[2].LeaderPID = &otherPID
+			c.observations[1].Actors[2].State = nil
+		}, check: func(t *testing.T, c *readCollection) {
+			if len(c.workers) != 0 || !readHasFailure(c.failures, "parallel_worker_leader_not_measured", 30, 0) ||
+				!readHasFailure(c.failures, "ambiguous_backend_activity", 30, 0) {
+				t.Fatalf("earlier other-leader observation still admitted startup NULL worker: workers=%+v failures=%+v", c.workers, c.failures)
+			}
+		}},
+		{name: "startup_null_unobserved_exit", reason: "unobserved_measured_worker_exit", pid: 30, change: func(c *readCollection) {
+			c.observations[0].Actors[2].State = nil
+			c.observations = c.observations[:1]
+		}, check: func(t *testing.T, c *readCollection) {
+			if len(c.workers) != 1 || !c.workers[0].StartupNull || !c.workers[0].Absent.IsZero() {
+				t.Fatalf("never-active startup NULL worker was not tracked for unresolved exit: %+v", c.workers)
+			}
+		}},
+		{name: "startup_null_missing_worker_backend_start", reason: "ambiguous_parallel_worker_identity", pid: 30, change: func(c *readCollection) {
+			c.observations[0].Actors[2].State = nil
+			c.observations[0].Actors[2].BackendStart = nil
+		}},
+		{name: "startup_null_leader_before_startup_gate", reason: "parallel_worker_leader_not_measured", pid: 30, change: func(c *readCollection) {
+			c.observations[0].Actors[2].State = nil
+			c.lifetimes[0].Began = c.observations[0].Returned.Add(time.Nanosecond)
+		}},
+		{name: "startup_null_pid_reuse_missing_link", reason: "parallel_worker_missing_leader", pid: 30, change: func(c *readCollection) {
+			c.observations[0].Actors[2].State = nil
+			start := c.observations[1].Actors[2].BackendStart.Add(time.Second)
+			c.observations[1].Actors[2].BackendStart = &start
+			c.observations[1].Actors[2].State = nil
+			c.observations[1].Actors[2].LeaderPID = nil
+		}, check: func(t *testing.T, c *readCollection) {
+			if len(c.workers) != 1 || !c.workers[0].Absent.Equal(c.observations[1].Returned) {
+				t.Fatalf("startup NULL PID reuse inherited credit or failed to close the old incarnation: %+v", c.workers)
+			}
+		}},
+		{name: "shutdown_missing_leader_pid_leader_gone", reason: "parallel_worker_leader_not_visible", pid: 30, change: func(c *readCollection) {
+			c.observations[1].Actors[2].LeaderPID = nil
+			c.observations[1].Actors = slices.Delete(slices.Clone(c.observations[1].Actors), 1, 2)
+		}, check: func(t *testing.T, c *readCollection) {
+			if !readHasFailure(c.failures, "other_active_backend", 30, 0) {
+				t.Fatalf("shutdown continuity without visible leader lost active failure: %+v", c.failures)
+			}
+		}},
+		{name: "shutdown_missing_leader_pid_leader_pid_reused", reason: "parallel_worker_relationship_changed", pid: 30, change: func(c *readCollection) {
+			start := c.lifetimes[0].BackendStart.Add(time.Second)
+			c.observations[1].Actors[1].BackendStart = &start
+			c.observations[1].Actors[2].LeaderPID = nil
+		}},
+		{name: "shutdown_missing_leader_pid_reappears_after_exit", reason: "parallel_worker_reappeared_after_exit", pid: 30, change: func(c *readCollection) {
+			worker := c.observations[1].Actors[2]
+			worker.LeaderPID = nil
+			c.observations[1].Actors = slices.Clone(c.observations[1].Actors[:2])
+			c.observations[2].Actors = append(slices.Clone(c.observations[2].Actors), worker)
+		}},
+		{name: "shutdown_missing_leader_pid_unobserved_exit", reason: "unobserved_measured_worker_exit", pid: 30, change: func(c *readCollection) {
+			c.observations[1].Actors[2].LeaderPID = nil
+			c.observations = c.observations[:2]
+		}},
 		{name: "leader_backend_start_mismatch", reason: "parallel_worker_leader_not_measured", pid: 30, change: func(c *readCollection) {
 			start := c.lifetimes[0].BackendStart.Add(time.Second)
 			for i := range 2 {
@@ -665,9 +1013,6 @@ func TestReadCollectionParallelWorkerAttribution(t *testing.T) {
 			for i := range 2 {
 				c.observations[i].Actors[2].LeaderPID = nil
 			}
-		}},
-		{name: "tracked_missing_leader_pid", reason: "parallel_worker_missing_leader", pid: 30, change: func(c *readCollection) {
-			c.observations[1].Actors[2].LeaderPID = nil
 		}},
 		{name: "changed_leader_pid", reason: "parallel_worker_relationship_changed", pid: 30, change: func(c *readCollection) {
 			other := uint32(40)
@@ -774,8 +1119,14 @@ func TestReadCollectionParallelWorkerAttribution(t *testing.T) {
 					if len(c.workers) != 0 {
 						t.Fatal("idle worker visit gained a measured identity")
 					}
-				} else if len(c.workers) != 1 || c.workers[0].Absent.IsZero() {
-					t.Fatal("exact measured worker was not tracked through server absence")
+				} else {
+					if len(c.workers) != 1 || c.workers[0].Absent.IsZero() {
+						t.Fatal("exact measured worker was not tracked through server absence")
+					}
+					verdict := readAssessMeasuredWorkerOwnership(c, c.lifetimes[0], c.failures)
+					if !verdict.Owned() || !verdict.CollectionValid {
+						t.Fatalf("valid judge control failed ownership assessment: %+v", verdict)
+					}
 				}
 			} else if !readHasFailure(c.failures, tc.reason, tc.pid, 0) {
 				t.Fatalf("missing %s for pid=%d: %+v", tc.reason, tc.pid, c.failures)
@@ -784,7 +1135,174 @@ func TestReadCollectionParallelWorkerAttribution(t *testing.T) {
 				(len(c.workers) != 1 || !c.workers[0].Absent.Equal(c.observations[1].Returned)) {
 				t.Fatal("PID reuse inherited earlier credit or failed to close the old incarnation")
 			}
+			if tc.check != nil {
+				tc.check(t, c)
+			}
 			t.Logf("judge control failures=%+v", c.failures)
+		})
+	}
+}
+
+// Mixed-observation regressions verify that measured-worker ownership and full
+// collection validity stay separate verdicts. Suppressing the unrelated actor or
+// catalog-vacuum guard must fail these regressions, and any worker-specific or
+// premise failure must still defeat the ownership verdict.
+func TestReadCollectionParallelWorkerMixedCausality(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		change         func(*readCollection)
+		wantOwned      bool
+		defeatReason   string
+		defeatPID      uint32
+		wantProblemSub string
+	}{
+		{
+			name:      "active_worker_owned_while_foreign_actor_and_catalog_vacuum_invalidate_collection",
+			wantOwned: true,
+		},
+		{
+			name:      "startup_null_worker_owned_while_foreign_actor_and_catalog_vacuum_invalidate_collection",
+			wantOwned: true,
+			change: func(c *readCollection) {
+				c.observations[0].Actors[2].State = nil
+			},
+		},
+		{
+			name:      "never_active_startup_null_worker_owned_while_collection_invalid",
+			wantOwned: true,
+			change: func(c *readCollection) {
+				c.observations[0].Actors[2].State = nil
+				c.observations[1].Actors[2].State = nil
+			},
+		},
+		{
+			name:      "shutdown_continuity_worker_owned_while_collection_invalid",
+			wantOwned: true,
+			change: func(c *readCollection) {
+				c.observations[1].Actors[2].LeaderPID = nil
+			},
+		},
+		{
+			name:           "unresolved_worker_exit_still_fails_ownership",
+			defeatReason:   "unobserved_measured_worker_exit",
+			defeatPID:      30,
+			wantProblemSub: "worker_absence_bound_mismatch",
+			change: func(c *readCollection) {
+				c.observations = c.observations[:2]
+			},
+		},
+		{
+			name:         "missing_visibility_premise_still_fails_ownership",
+			defeatReason: "insufficient_statistics_visibility",
+			defeatPID:    10,
+			change: func(c *readCollection) {
+				disabled := false
+				c.observations[1].StatsVisible = &disabled
+			},
+		},
+		{
+			name:         "missing_tracking_premise_still_fails_ownership",
+			defeatReason: "disabled_activity_or_statistics_tracking",
+			defeatPID:    10,
+			change: func(c *readCollection) {
+				disabled := false
+				c.observations[1].TrackActivities = &disabled
+			},
+		},
+		{
+			name:         "lost_interval_premise_still_fails_ownership",
+			defeatReason: "lost_observation_interval",
+			defeatPID:    10,
+			change: func(c *readCollection) {
+				c.observations[1].Sent = c.observations[1].Returned.Add(-readObserverLost - time.Nanosecond)
+			},
+		},
+		{
+			name:         "worker_specific_unmeasured_leader_still_fails_ownership",
+			defeatReason: "parallel_worker_leader_not_measured",
+			defeatPID:    30,
+			change: func(c *readCollection) {
+				start := c.lifetimes[0].BackendStart.Add(time.Second)
+				for i := range 2 {
+					c.observations[i].Actors[1].BackendStart = &start
+				}
+			},
+		},
+		{
+			name:         "startup_null_then_missing_link_still_fails_ownership",
+			defeatReason: "parallel_worker_missing_leader",
+			defeatPID:    30,
+			change: func(c *readCollection) {
+				c.observations[0].Actors[2].State = nil
+				c.observations[1].Actors[2].LeaderPID = nil
+			},
+		},
+		{
+			name:         "vacuum_on_worker_own_pid_still_fails_ownership",
+			defeatReason: "system_catalog_vacuum",
+			defeatPID:    30,
+			change: func(c *readCollection) {
+				c.observations[1].Vacuums = append(c.observations[1].Vacuums, readVacuum{PID: 30, Datid: 1, Relid: 100, Catalog: true})
+			},
+		},
+		{
+			name:           "missing_measured_leader_lifetime_premise_still_fails_ownership",
+			defeatReason:   "incomplete_measured_lifetime",
+			defeatPID:      20,
+			wantProblemSub: "incomplete_measured_leader_lifetime",
+			change: func(c *readCollection) {
+				c.lifetimes[0].Closed = time.Time{}
+			},
+		},
+		{
+			name:           "no_witnessed_workers_still_fails_ownership",
+			wantProblemSub: "no_witnessed_measured_workers",
+			change: func(c *readCollection) {
+				for i := range 2 {
+					c.observations[i].Actors = slices.Clone(c.observations[i].Actors[:2])
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := readWorkerJudgeControl()
+			if tc.change != nil {
+				tc.change(c)
+			}
+			active := "active"
+			foreignStart := c.lifetimes[0].BackendStart.Add(5 * time.Second)
+			const foreignPID uint32 = 6751
+			const catalogRelid uint32 = 1214
+			c.observations[1].Actors = append(slices.Clone(c.observations[1].Actors), readActor{
+				PID: foreignPID, Datid: 1, BackendType: "autovacuum worker", State: &active, BackendStart: &foreignStart,
+			})
+			c.observations[1].Vacuums = append(slices.Clone(c.observations[1].Vacuums), readVacuum{
+				PID: foreignPID, Datid: 1, Relid: catalogRelid, Phase: "scanning heap", Catalog: true,
+			})
+			c.judge()
+			verdict := readAssessMeasuredWorkerOwnership(c, c.lifetimes[0], c.failures)
+			if verdict.CollectionValid {
+				t.Fatalf("independent foreign actor/catalog vacuum must keep collection invalid: %+v", verdict)
+			}
+			if !readHasFailure(c.failures, "other_active_backend", foreignPID, 0) ||
+				!readHasFailure(c.failures, "system_catalog_vacuum", foreignPID, catalogRelid) {
+				t.Fatalf("collection failures suppressed independent guard verdicts: %+v", c.failures)
+			}
+			if !readHasFailure(verdict.Independent, "other_active_backend", foreignPID, 0) ||
+				!readHasFailure(verdict.Independent, "system_catalog_vacuum", foreignPID, catalogRelid) {
+				t.Fatalf("ownership verdict suppressed independent guard verdicts: %+v", verdict.Independent)
+			}
+			if verdict.Owned() != tc.wantOwned {
+				t.Fatalf("ownership verdict=%t, want %t: problems=%v defeating=%+v independent=%+v",
+					verdict.Owned(), tc.wantOwned, verdict.Problems, verdict.Defeating, verdict.Independent)
+			}
+			if tc.defeatReason != "" && !readHasFailure(verdict.Defeating, tc.defeatReason, tc.defeatPID, 0) {
+				t.Fatalf("missing defeating failure %s pid=%d in %+v", tc.defeatReason, tc.defeatPID, verdict.Defeating)
+			}
+			if tc.wantProblemSub != "" && !slices.ContainsFunc(verdict.Problems, func(p string) bool { return strings.Contains(p, tc.wantProblemSub) }) {
+				t.Fatalf("missing problem %q in %v", tc.wantProblemSub, verdict.Problems)
+			}
 		})
 	}
 }
