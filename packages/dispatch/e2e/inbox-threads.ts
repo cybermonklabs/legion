@@ -315,7 +315,11 @@ export async function holdReadMarks(page: Page): Promise<void> {
     await page.route(pattern, (route) =>
       route.request().method() === "GET"
         ? route.fallback()
-        : route.fulfill({ body: "{}", contentType: "application/json", status: 503 })
+        : route.fulfill({
+            body: '{"code":"TEST_REFUSED","error":"test refusal"}',
+            contentType: "application/json",
+            status: 503,
+          })
     );
   }
 }

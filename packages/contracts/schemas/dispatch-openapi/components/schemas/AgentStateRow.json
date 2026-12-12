@@ -1,0 +1,62 @@
+{
+  "properties": {
+    "capabilities": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "dir": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "last_seen": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "machine_id": {
+      "type": "string"
+    },
+    "roles": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "live",
+        "unresponsive"
+      ],
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "title",
+    "dir",
+    "machine_id",
+    "host",
+    "roles",
+    "capabilities",
+    "state",
+    "last_seen"
+  ],
+  "type": "object"
+}

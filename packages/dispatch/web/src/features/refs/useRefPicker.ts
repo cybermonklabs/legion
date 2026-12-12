@@ -7,11 +7,11 @@ import { useEffect, useMemo, useState } from "react";
 import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
-import { useAgents } from "../conversation/useAgents";
 import { readRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
-import { useAgentText } from "./AgentName";
+import { useCachedAgentText } from "./AgentName";
+import { useAgentRows } from "./agent-registry";
 import { withBlock } from "./block-reference";
 import { headRefs } from "./head-refs";
 import { partyOfAddress } from "./party-mention";
@@ -439,7 +439,7 @@ export function useRefPicker({
     words: wordsToFind,
   });
   const readsParties = open && (door === "parties" || (door === "all" && query !== ""));
-  const live = useAgents(readsParties, true);
+  const live = useAgentRows(readsParties);
   const { refetch: refreshAgents } = live;
   useEffect(() => {
     // Refresh as the picker starts to read parties even if the cached list is fresh, but
@@ -447,7 +447,7 @@ export function useRefPicker({
     // the picker reads parties.
     if (readsParties) void refreshAgents({ cancelRefetch: false });
   }, [readsParties, refreshAgents]);
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   const readsCollaborators = readsParties && issueKey !== undefined;
   const collaborators = useQuery({
     ...issueCollaboratorsQuery(issueKey),

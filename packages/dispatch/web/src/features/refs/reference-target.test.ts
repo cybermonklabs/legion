@@ -9,11 +9,11 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { seedChunk } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
@@ -22,7 +22,7 @@ import { queryRetry } from "../../api/query-client";
 import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { refocus } from "../issue-page/window-focus-fixture";
 import { comment as commentFixture } from "../margin/margin-fixture";
-import { agentsQuery } from "./agent-registry";
+import { namesValues } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   blockQuery,
@@ -952,11 +952,10 @@ test("artifactAtAddress finds an artifact by slug first, then a document by its 
   expect(artifactAtAddress(null, "notes-md")).toBeUndefined();
 });
 
-// The registry is the shell's poller's to refresh: a session reference reads the answer the page
-// holds, older than the registry's `staleTime` here, and asks for it on no mount of its own.
+// Seed data older than staleTime so a refetch on an individual reference's mount cannot hide.
 test("a session the registry lists reads as its title trimmed, one it lists untitled links in its words, and neither reads the registry", () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  restore = () => listAgents.mockRestore();
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  restore = () => listAgentStates.mockRestore();
   const listed = (session_id: string, title: string): Agent => ({
     capabilities: ["aside"],
     dir: "/workspaces/legion",
@@ -970,15 +969,16 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     state: "running",
     title,
   });
+  const planner = listed("11111111-1111-4111-8111-111111111111", "  Planner  ");
+  const untitled = listed("22222222-2222-4222-8222-222222222222", "   ");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(
-    agentsQuery().queryKey,
-    [
-      listed("11111111-1111-4111-8111-111111111111", "  Planner  "),
-      listed("22222222-2222-4222-8222-222222222222", "   "),
-    ],
-    { updatedAt: Date.now() - 60_000 }
-  );
+  const updatedAt = Date.now() - 60_000;
+  const first = planner.session_id;
+  const second = untitled.session_id;
+  seedChunk(queryClient, namesValues({ sessions: [first] }), [planner, untitled], { updatedAt });
+  seedChunk(queryClient, namesValues({ sessions: [first, second] }), [planner, untitled], {
+    updatedAt,
+  });
   const read = (session: string) => {
     const hook = renderTarget(queryClient, { kind: "agent-session", session });
     const { known, missing, title } = hook.result.current;
@@ -995,5 +995,5 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     missing: false,
     title: undefined,
   });
-  expect(listAgents).not.toHaveBeenCalled();
+  expect(listAgentStates).not.toHaveBeenCalled();
 });

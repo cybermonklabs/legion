@@ -1,35 +1,26 @@
 /**
- * The project page's `Blocked on you · N` pill, which counts what waits for the reader by
- * `waitingOnYou`'s rule (`BlockedOnYou.tsx`). A file of its own, apart from that rule, because
- * the shell's `Needs you N` reads the rule (`useNeedsYouCount`, through `useInboxCount.ts`) and
- * draws none of this: a module's every function goes where the module goes, so a module that
- * needs only the rule imports it without this component. Only the project page
- * (`ProjectPage.tsx`) draws this.
+ * The project page's `Blocked on you · N` pill, which draws the count of the project's asks that
+ * wait on the reader (`projectAsksWaitingCountQuery`, by `waitingOnYou`'s rule in
+ * `BlockedOnYou.tsx`). Only the project page (`ProjectPage.tsx`) draws this.
  */
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { InboxRow } from "../../api/types";
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
-import { waitingOnYou } from "./BlockedOnYou";
 
 /** The project page's `Blocked on you · N` pill, linking to the Inbox: the reader's own
- *  questions over the project's rows, and no credential request, since a request belongs to no
- *  project. Absent while nothing waits on the reader. */
+ *  questions on the project, and no credential request, since a request belongs to no project.
+ *  Absent while nothing waits on the reader, and while the count has not answered
+ *  (`undefined`), which no number is drawn from. */
 export function BlockedOnYou({
-  asks,
   className,
-  viewer,
+  count,
 }: {
-  asks: readonly InboxRow[];
   className?: string;
-  /** The signed-in person's lowercase login, whose questions this counts; nothing is counted
-   *  until the caller's `/auth/whoami` read resolves. */
-  viewer: string | undefined;
+  count: number | undefined;
 }): ReactNode {
-  const count = waitingOnYou(asks, viewer).length;
-  if (count === 0) return null;
+  if (count === undefined || count === 0) return null;
   return (
     <Link
       className={`${className ?? ""} inline-flex min-h-11 items-center rounded-full px-3 text-xs font-medium md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}

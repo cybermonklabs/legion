@@ -13,13 +13,13 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
 import { artifact as specDocument } from "../../__tests__/proof-document";
+import { statesOf } from "../../__tests__/registry-states";
 import {
   answerArtifactReviews,
   answerAskAnswers,
@@ -182,6 +182,7 @@ interface Stubs {
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly listAgents: Mock<typeof api.listAgents>;
+  readonly listAgentStates: Mock<typeof api.listAgentStates>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
   readonly listPriorities: Mock<typeof api.listPriorities>;
   readonly listProjectArchitectureSources: Mock<typeof api.listProjectArchitectureSources>;
@@ -200,6 +201,10 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  const registry = [
+    listed(LIVE_SESSION, "Implementer"),
+    listed(STALLED_SESSION, "Reviewer", "unresponsive"),
+  ];
   stubs = {
     getArchitecture: spyOn(api, "getArchitecture").mockResolvedValue(architecture),
     getArtifact: spyOn(api, "getArtifact").mockResolvedValue(specDocument),
@@ -244,10 +249,8 @@ beforeEach(() => {
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
     }),
-    listAgents: spyOn(api, "listAgents").mockResolvedValue([
-      listed(LIVE_SESSION, "Implementer"),
-      listed(STALLED_SESSION, "Reviewer", "unresponsive"),
-    ]),
+    listAgents: spyOn(api, "listAgents").mockResolvedValue(registry),
+    listAgentStates: spyOn(api, "listAgentStates").mockImplementation(statesOf(registry)),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
     listPriorities: spyOn(api, "listPriorities").mockResolvedValue(priorities),
     listProjectArchitectureSources: spyOn(api, "listProjectArchitectureSources").mockResolvedValue([
@@ -1169,11 +1172,11 @@ async function readClaim<T>(
   read: (chip: HTMLElement) => T
 ): Promise<T> {
   if (state === "unchecked") {
-    stubs.listAgents.mockRejectedValueOnce(new Error("Envoy listener unreachable"));
+    stubs.listAgentStates.mockRejectedValueOnce(new Error("Envoy listener unreachable"));
   }
   const view = draw(claimIn(state, inRow), surface);
   try {
-    await waitFor(() => expect(stubs.listAgents).toHaveBeenCalled());
+    await waitFor(() => expect(stubs.listAgentStates).toHaveBeenCalled());
     await settleReads();
     return read(within(view.container).getByTestId("issue-claim"));
   } finally {
@@ -1752,7 +1755,7 @@ function AuthorProbe({
 }: {
   actors: readonly (readonly [string, Actor | undefined])[];
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(actors);
   return (
     <ul>
       {actors.map(([name, actor]) => (
@@ -1769,8 +1772,8 @@ function AuthorProbe({
  *  rather than says what is drawn: `sessionText`, and the title of the mention picker's option for
  *  that session listed untitled, the `@` text a sent message keeps. */
 function SpelledProbe(): ReactNode {
-  const text = useAgentText();
-  const option = mentionOptions([listed(NAMELESS_SESSION, "")], text).find(
+  const text = useAgentText(NAMELESS_SESSION);
+  const option = mentionOptions([listed(NAMELESS_SESSION, "")], text.cached).find(
     (each) => each.target === `session:${NAMELESS_SESSION}`
   );
   return (

@@ -55,7 +55,7 @@ export function AskAsker({
   thread: AskRead | undefined;
 }): ReactNode {
   const tooltips = useTooltips();
-  const agentText = useAgentText();
+  const agentText = useAgentText(ask.author);
   // The asker as its popover's label: a block ask the server indexed with no pending author has
   // an empty label and reads as "asked". A session's label also carries its full id, since an
   // untitled session's name is the short form `session:<8>…` that sessions started in the same

@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { Agent, CredentialSession } from "../../api/types";
+import type { CredentialSession } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import {
   type CredentialSessionLine,
+  type CredentialSessionRow,
   type CredentialSessionSource,
   credentialSessionLines,
 } from "./logic/session";
@@ -62,11 +63,11 @@ function CredentialSessionLineText({
  * (`CredentialRequestsSection.tsx`, the one caller: a machine login carries no session id, so the
  * machine page's facts show none). Each id is an `AgentName` and its full id, and a line says in
  * words when its session isn't running or could not be checked, and why when the agent list is
- * refilling. Takes the agents list (and its loading/error state) as props rather than calling
- * `useAgents` itself: the Inbox renders one of these per pending row and reads the list once from
- * its own page-level `useAgents` call, and that one read decides every line's status, so the
- * words follow the same `["agents"]` query as each name's mark. Renders bare text/links, no
- * wrapping element: the call site supplies its own layout.
+ * refilling. Takes the registry's rows (and their loading/error state) as props rather than
+ * reading them itself: the Inbox renders one of these per pending row and reads the states of
+ * every row's sessions once, in its page-level `useAgentStates` call, and that one read decides
+ * every line's status, so the words follow the same read as each name's mark. Renders bare
+ * text/links, no wrapping element: the call site supplies its own layout.
  */
 export function CredentialSessionLines({
   agents,
@@ -75,7 +76,7 @@ export function CredentialSessionLines({
   refilling,
   session,
 }: {
-  agents: readonly Agent[];
+  agents: readonly CredentialSessionRow[];
   isError: boolean;
   isPending: boolean;
   refilling: boolean;

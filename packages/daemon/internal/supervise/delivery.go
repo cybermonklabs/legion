@@ -2747,10 +2747,10 @@ func (m *Machine) tellStartRefused(ctx context.Context, p *Delivery, err error) 
 // delivery is unconfirmed is re-sent under the same id and answered by the shim without a second
 // turn, so its worker is never prompted again, and an idle claim holding a confirmed delivery holds
 // one nothing retires. Once the write holds, the workflow is told the agent took its work
-// (Deps.TaskConfirmed): a root whose wait that untaken task held is decided on this fact rather
-// than at the next tick. A write that failed tells no one, and one the rule owes is owed: the
-// claim it carries is the claim memory holds from here on — the turn started whether or not the
-// row says so — so the write is marked and made again at the claim's next decision
+// (Deps.TaskConfirmed): a root whose wait that untaken task held is decided at the pass this fact
+// owes rather than at the next tick. A write that failed tells no one, and one the rule owes is
+// owed: the claim it carries is the claim memory holds from here on — the turn started whether or
+// not the row says so — so the write is marked and made again at the claim's next decision
 // (claimWriteFailed). The mark is taken beside saved rather than instead of it, and saved still
 // sees the same error, because the two say different things: saved is the delivery's own, and
 // settle writes it again before the next decision, where the mark is the claim's.

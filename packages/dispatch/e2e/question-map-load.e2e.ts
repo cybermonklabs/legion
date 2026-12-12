@@ -72,6 +72,7 @@ import {
   rotateLiveSockets,
 } from "./api";
 import { issueReferenceName } from "./reference-surfaces";
+import { setHidden } from "./shell";
 import { expect, type Page, type Request, type Response, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
@@ -326,20 +327,6 @@ async function writeVersion(artifact: string, words: string): Promise<void> {
     { ops: [{ after: "end", markdown: `${words}\n`, op: "insert" }] },
     BOB
   );
-}
-
-/** Sets the page's `document.visibilityState`, as a tab put behind another and brought back,
- *  and tells the page as the browser does: `visibilitychange` on `document`, which bubbles to
- *  `window`, where TanStack's `focusManager` listens. */
-async function setHidden(page: Page, hidden: boolean): Promise<void> {
-  await page.evaluate((hide) => {
-    if (hide) {
-      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-    } else {
-      Reflect.deleteProperty(document, "visibilityState");
-    }
-    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-  }, hidden);
 }
 
 // SLOW(>=2s): the shape's issue is seeded through the API (24 comments at `ci`), the page loads

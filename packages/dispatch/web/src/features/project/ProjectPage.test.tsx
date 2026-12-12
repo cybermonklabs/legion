@@ -17,8 +17,8 @@ import { controlBar } from "../../__tests__/chips-line";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { ArchitectureSource, InboxRow, IssueSummary } from "../../api/types";
-import { withWaitingOnPerson } from "../inbox/inbox-fixture";
+import { projectAsksWaitingCountQuery } from "../../api/queries";
+import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { ProjectPage } from "./ProjectPage";
@@ -49,57 +49,10 @@ function GoBack(): ReactNode {
   );
 }
 
-/** One open ask. The person it waits on is resolved as the server resolves it
- *  (`coalesce(a.asked_of, i.assignee, p.default_assignee)`, through `withWaitingOnPerson`), so
- *  an override that moves the issue's assignee, or hands the ask to somebody, moves that person
- *  with it. */
-function inboxRow(overrides: Partial<InboxRow> = {}): InboxRow {
-  const row: InboxRow = {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    author: { id: "session-1", kind: "session" },
-    block_id: null,
-    created_at: "2026-09-11T00:00:00Z",
-    edited_at: null,
-    id: "ask-1",
-    // The pill counts the reader's own: `renderPage` signs in as `alice`.
-    issue: { assignee: "alice", key: "CORE-1", title: "Fix the thing" },
-    issue_key: "CORE-1",
-    last_reply: null,
-    kind: "question",
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
-    thread: {
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_status: null,
-      route_holder: null,
-      route_status_reason: null,
-    },
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
-    snoozed_until: null,
-    question: "Which approach?",
-    state: "open",
-    waiting_on: "human",
-    urgency: "med",
-    ...overrides,
-  };
-  return withWaitingOnPerson(row);
-}
-
 /** `path` is the address the page opens at, or the reader's history, oldest first, ending at that
- *  address: a page with history behind it draws a Go back button beside it. `sources` is what
+ *  address: a page with history behind it draws a Go back button beside it. `blockedOnYou` is
+ *  what the project's count of the asks waiting on the reader answers; the Inbox is not answered,
+ *  so a read of it reaches the network, which fails the row. `sources` is what
  *  `GET /projects/CORE/architecture-sources` answers: the project's sources (a non-empty list
  *  opens it on Architecture; `[]`, the default, on Issues, as every render here expects unless it
  *  says otherwise), an `ApiError` for a failure, or `"pending"` for a lookup that never
@@ -117,7 +70,7 @@ function renderPage(
     },
   ],
   login: string | null = "alice",
-  inboxRows: InboxRow[] = [],
+  blockedOnYou = 0,
   sources: ArchitectureSource[] | ApiError | "pending" = []
 ) {
   // The project's issue list is read through `api.listIssues`, which the spy below answers -
@@ -125,7 +78,9 @@ function renderPage(
   // board-move gate first, so the call lands a microtask later, after this render's spies are
   // restored. That one reaches the client, and this answers it with the same empty list.
   answerRequests(http.get("/api/v1/issues", () => Response.json([])));
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(inboxRows);
+  const getProjectAsksWaitingCount = spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({
+    count: blockedOnYou,
+  });
   const whoAmI = spyOn(api, "whoAmI");
   if (login === null) {
     whoAmI.mockImplementation(() => Promise.withResolvers<never>().promise);
@@ -166,7 +121,7 @@ function renderPage(
     view.unmount();
     getArchitecture.mockRestore();
     listProjectArchitectureSources.mockRestore();
-    getInbox.mockRestore();
+    getProjectAsksWaitingCount.mockRestore();
     getMyState.mockRestore();
     listIssues.mockRestore();
     listProjectArtifacts.mockRestore();
@@ -175,11 +130,12 @@ function renderPage(
   };
   return {
     listProjectArchitectureSources,
-    getInbox,
+    getProjectAsksWaitingCount,
     getMyState,
     listIssues,
     listProjectArtifacts,
     listProjects,
+    queryClient,
     restore,
     view,
     whoAmI,
@@ -201,13 +157,10 @@ const coreSource: ArchitectureSource = {
 
 test("the bare project path opens on Architecture when the project has sources, forwarding nothing, from one read", async () => {
   const user = userEvent.setup();
-  const page = renderPage(
-    "/projects/CORE",
-    undefined,
-    "alice",
-    [],
-    [coreSource, { ...coreSource, repo: "acme/infra" }]
-  );
+  const page = renderPage("/projects/CORE", undefined, "alice", 0, [
+    coreSource,
+    { ...coreSource, repo: "acme/infra" },
+  ]);
   try {
     await screen.findByRole("heading", { name: "Core" });
     expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/architecture");
@@ -230,13 +183,9 @@ test("the bare project path opens on Architecture when the project has sources, 
 });
 
 test("the bare project path with a query opens on Architecture without it when the project has sources", async () => {
-  const page = renderPage(
-    "/projects/CORE?label=frontend&q=core",
-    undefined,
-    "alice",
-    [],
-    [coreSource]
-  );
+  const page = renderPage("/projects/CORE?label=frontend&q=core", undefined, "alice", 0, [
+    coreSource,
+  ]);
   try {
     // The filter parameters are the Issues tab's; the Architecture tab carries no query.
     await waitFor(() =>
@@ -269,7 +218,7 @@ test("the bare project path opens on Issues with the filter parameters forwarded
 });
 
 test("any other failure of the source lookup is shown, never silently turned into Issues", async () => {
-  const page = renderPage("/projects/CORE", undefined, "alice", [], new ApiError(500, {}));
+  const page = renderPage("/projects/CORE", undefined, "alice", 0, new ApiError(500, {}));
   try {
     expect(await screen.findByRole("alert")).toHaveProperty(
       "textContent",
@@ -287,7 +236,7 @@ test("any other failure of the source lookup is shown, never silently turned int
 // it failed and can be retried, rather than gaining a tab from a read the reader never saw.
 test("on Issues, Navigation says the source read is pending, or failed with a Retry that brings the Architecture tab", async () => {
   const user = userEvent.setup();
-  const pending = renderPage("/projects/CORE/issues", undefined, "alice", [], "pending");
+  const pending = renderPage("/projects/CORE/issues", undefined, "alice", 0, "pending");
   try {
     expect(await screen.findByText("Checking for an architecture…")).toHaveAttribute(
       "role",
@@ -298,7 +247,7 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
     pending.restore();
   }
 
-  const failed = renderPage("/projects/CORE/issues", undefined, "alice", [], new ApiError(500, {}));
+  const failed = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(500, {}));
   try {
     const alert = await screen.findByText(/^Could not check for an architecture\./);
     expect(alert).toHaveAttribute("role", "alert");
@@ -312,7 +261,7 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
 });
 
 test("/architecture renders nothing while the source lookup is pending, like the bare path, so the tab strip never shows without its active tab", async () => {
-  const page = renderPage("/projects/CORE/architecture", undefined, "alice", [], "pending");
+  const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, "pending");
   try {
     // Past the projects query (the `Loading project…` placeholder), with the source lookup
     // still open: no header, no tabs. Scoped to this render: bun runs every test file in one
@@ -356,24 +305,31 @@ test("renders header, tabs, and the Issues panel; /documents selects Documents",
 });
 
 test("shows a compact blocker link only when asks await the viewer", async () => {
-  const waiting = renderPage("/projects/CORE", undefined, "alice", [inboxRow()]);
+  const waiting = renderPage("/projects/CORE", undefined, "alice", 1);
   try {
     await screen.findByRole("heading", { name: "Core" });
-    expect(screen.getByRole("link", { name: "Blocked on you · 1" })).toHaveAttribute("href", "/");
+    expect(await screen.findByRole("link", { name: "Blocked on you · 1" })).toHaveAttribute(
+      "href",
+      "/"
+    );
     expect(screen.queryByText(/oldest/)).not.toBeInTheDocument();
+    expect(waiting.getProjectAsksWaitingCount).toHaveBeenCalledWith("CORE");
   } finally {
     waiting.restore();
   }
 
-  const clear = renderPage("/projects/CORE", undefined, "alice", [
-    inboxRow({
-      last_reply: { author: { id: "alice", kind: "user" }, created_at: "2026-09-11T01:00:00Z" },
-
-      waiting_on: "agent",
-    }),
-  ]);
+  const clear = renderPage("/projects/CORE", undefined, "alice", 0);
   try {
     await screen.findByRole("heading", { name: "Core" });
+    await waitFor(() => expect(clear.getProjectAsksWaitingCount).toHaveBeenCalledWith("CORE"));
+    // The count has answered (zero) and the page has drawn it: a pill that drew a zero would show
+    // now.
+    await waitFor(() =>
+      expect(
+        clear.queryClient.getQueryState(projectAsksWaitingCountQuery("CORE").queryKey)?.status
+      ).toBe("success")
+    );
+    await act(async () => {});
     expect(screen.queryByRole("link", { name: /Blocked on you/ })).not.toBeInTheDocument();
   } finally {
     clear.restore();

@@ -5,7 +5,7 @@ import { issueQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { queuedParts } from "../conversation/delivery";
 import { claimHoldingFromRead } from "../issue/ClaimChip";
-import { AgentParts, useAgentText } from "../refs/AgentName";
+import { AgentParts, useCachedAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { useWrites } from "../writes/write-store";
@@ -87,8 +87,10 @@ export function useSendToAgentOffer({
   const writes = useWrites();
   const detail = useQuery({ ...issueQuery(issue), enabled: issue !== undefined && words !== "" });
   const claim = detail.data?.claim;
-  const registry = useAgentRegistry(claim?.actor.kind === "session");
-  const text = useAgentText();
+  const registry = useAgentRegistry({
+    sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
+  });
+  const text = useCachedAgentText();
   const [here, setState] = useWordsState<OfferState>(words);
   const holder = liveHolderOf(detail.data, registry);
   // Nothing to offer and nothing to say: no words, or no live agent on the issue. Once a press
@@ -104,7 +106,7 @@ export function useSendToAgentOffer({
         setState(
           outcome.kind === "refused"
             ? { kind: "refused", refusal: outcome.refusal, words }
-            : { agent: text.label({ id: session, kind: "session" }), kind: outcome.kind, words }
+            : { agent: text.sessionText(session, undefined), kind: outcome.kind, words }
         );
       },
       (error: unknown) => {
