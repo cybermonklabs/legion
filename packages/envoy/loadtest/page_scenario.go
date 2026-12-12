@@ -50,12 +50,26 @@ const (
 )
 
 // The reasons a trace request or socket is not replayed (scenario.json's not_replayed[].why).
+// pageSkipCache is a request Chromium answered from its own HTTP cache, whatever its path: it
+// reached no server, so a replay that sent it would add load the page never made.
 const (
 	pageSkipAsset  = "asset"
 	pageSkipSocket = "socket"
 	pageSkipAuth   = "auth"
 	pageSkipNotAPI = "not_api"
+	pageSkipCache  = "cache"
 )
+
+// The actor ids: beside the graph's objects, a trace's ids names the person the page is open as
+// (me: the signed-in login, and any other real value the page addresses that person by) and the
+// agent session that wrote the graph (writer). A request that names either is normalized to
+// {me} or {writer}, so a scenario holds neither the capture's login nor its seeding session.
+const (
+	pageActorMe     = "me"
+	pageActorWriter = "writer"
+)
+
+var pageActorIDs = []string{pageActorMe, pageActorWriter}
 
 // pageSourceKinds are the kinds a question-map read names (the route's kind parameter).
 var pageSourceKinds = []string{"artifact", "ask", "comment", "message"}
@@ -153,10 +167,11 @@ func parsePageGraph(b []byte) (pageGraph, error) {
 	return g, nil
 }
 
-// check refuses a graph a seeder cannot write as it says: a missing or repeated id, a document
-// whose blocks its content does not declare, a write of an unknown kind or with the wrong text
-// field, an anchor on anything but a comment, a source that binds a block of another document
-// than its text belongs to, and a write without binds after the first one with them.
+// check refuses a graph a seeder cannot write as it says: a missing or repeated id, an id that
+// names an actor (me, writer), a document whose blocks its content does not declare, a write of
+// an unknown kind or with the wrong text field, an anchor on anything but a comment, a source
+// that binds a block of another document than its text belongs to, and a write without binds
+// after the first one with them.
 func (g pageGraph) check() error {
 	if g.Source == "" || g.Project.Key == "" || g.Project.Name == "" || g.Issue.ID == "" || g.Issue.Title == "" {
 		return errors.New("source, project.key, project.name, issue.id and issue.title are each required")
@@ -165,6 +180,9 @@ func (g pageGraph) check() error {
 	name := func(id, what string) error {
 		if id == "" || strings.ContainsAny(id, "{}") {
 			return fmt.Errorf("%s has id %q, want a non-empty id without braces", what, id)
+		}
+		if slices.Contains(pageActorIDs, id) {
+			return fmt.Errorf("%s has id %s, which names a trace's actor, not an object of the graph", what, id)
 		}
 		if seen[id] {
 			return fmt.Errorf("id %s names two objects", id)
@@ -281,8 +299,8 @@ func (g pageGraph) isDocument(id string) bool {
 
 // pageTrace is one arm's capture of one load of the page: every request the page sent and every
 // socket it opened, in send order, with real-clock times from the navigation's start, and the map
-// of each real id it holds to the graph's synthetic id. It holds a live stack's ids, so no trace
-// is a public fixture; a scenario is what the builder makes public.
+// of each real id it holds to the graph's synthetic id or to an actor id (me, writer). It holds a
+// live stack's ids, so no trace is a public fixture; a scenario is what the builder makes public.
 type pageTrace struct {
 	Schema            int                `json:"schema"`
 	Arm               string             `json:"arm"`
@@ -296,9 +314,11 @@ type pageTrace struct {
 }
 
 // pageTraceRequest is one HTTP request the page sent. EndMs and Status are null for a request
-// that got no answer, whose Failure is the browser's failure text. Document is set on a
-// question-map read alone: the real id of the document its answer named, or null where the
-// answer named none or never came; an absent field leaves Document nil, which a map read refuses.
+// that got no answer, whose Failure is the browser's failure text. FromCache is whether Chromium
+// answered it from its own HTTP cache, so it reached no server; every request carries it, and an
+// absent field leaves it nil, which the trace's reader refuses. Document is set on a question-map
+// read alone: the real id of the document its answer named, or null where the answer named none
+// or never came; an absent field leaves Document nil, which a map read refuses.
 type pageTraceRequest struct {
 	Seq          int             `json:"seq"`
 	StartMs      float64         `json:"start_ms"`
@@ -308,6 +328,7 @@ type pageTraceRequest struct {
 	ResourceType string          `json:"resource_type"`
 	Status       *int            `json:"status"`
 	Failure      *string         `json:"failure"`
+	FromCache    *bool           `json:"from_cache"`
 	Document     json.RawMessage `json:"document,omitempty"`
 }
 
@@ -326,7 +347,8 @@ type pageTraceLink struct {
 }
 
 // parsePageTrace reads one arm's trace.json, refusing another schema or arm, a field it does not
-// know, an address that is not a path, and requests out of send order.
+// know, an address that is not a path, a request without from_cache, and requests out of send
+// order.
 func parsePageTrace(b []byte, arm string) (pageTrace, error) {
 	var head struct {
 		Schema int `json:"schema"`
@@ -359,6 +381,8 @@ func parsePageTrace(b []byte, arm string) (pageTrace, error) {
 			return pageTrace{}, fmt.Errorf("%s trace: request seq %d starts at %.3f ms, before the navigation's start at %.3f ms", arm, r.Seq, r.StartMs, t.NavigationStartMs)
 		case r.EndMs != nil && *r.EndMs < r.StartMs:
 			return pageTrace{}, fmt.Errorf("%s trace: request seq %d ends at %.3f ms, before its start at %.3f ms", arm, r.Seq, *r.EndMs, r.StartMs)
+		case r.FromCache == nil:
+			return pageTrace{}, fmt.Errorf("%s trace: request seq %d has no from_cache: the capture says of each request whether Chromium answered it from its own HTTP cache", arm, r.Seq)
 		}
 	}
 	for _, s := range t.Sockets {
@@ -369,19 +393,21 @@ func parsePageTrace(b []byte, arm string) (pageTrace, error) {
 	return t, nil
 }
 
-// checkIDs refuses a trace whose ids do not name exactly the graph's synthetic ids, one real id
-// each: the logical graph the trace captured must be the graph, whichever stack it ran on.
+// checkIDs refuses a trace whose ids do not name exactly the graph's synthetic ids and the two
+// actors: each id of the graph and writer by one real id, me by one or more (the signed-in login,
+// and any other real value the page addresses that person by), and no other id. The logical
+// graph the trace captured must be the graph, whichever stack it ran on.
 func (t pageTrace) checkIDs(g pageGraph) error {
-	want := g.syntheticIDs()
-	named := map[string]string{} // synthetic -> real
+	want := append(g.syntheticIDs(), pageActorIDs...)
+	named := map[string]string{} // synthetic -> a real id it names
 	for real, synthetic := range t.IDs {
 		if real == "" {
 			return fmt.Errorf("%s trace: ids maps an empty real id to {%s}", t.Arm, synthetic)
 		}
 		if !slices.Contains(want, synthetic) {
-			return fmt.Errorf("%s trace: ids names {%s}, which the page graph lacks", t.Arm, synthetic)
+			return fmt.Errorf("%s trace: ids names {%s}, which is neither an id of the page graph nor an actor (%s)", t.Arm, synthetic, strings.Join(pageActorIDs, ", "))
 		}
-		if other, ok := named[synthetic]; ok {
+		if other, ok := named[synthetic]; ok && synthetic != pageActorMe {
 			return fmt.Errorf("%s trace: ids maps both %s and %s to {%s}", t.Arm, other, real, synthetic)
 		}
 		named[synthetic] = real
@@ -393,7 +419,7 @@ func (t pageTrace) checkIDs(g pageGraph) error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("%s trace: ids names no real id for %s, which the page graph holds", t.Arm, strings.Join(missing, ", "))
+		return fmt.Errorf("%s trace: ids names no real id for %s; it names each id of the page graph and the actors %s", t.Arm, strings.Join(missing, ", "), strings.Join(pageActorIDs, " and "))
 	}
 	return nil
 }
@@ -516,9 +542,11 @@ func readPageScenario(path string, in pageScenarioInputs) (*pageScenario, error)
 // a capture whose commit or digest is malformed, or whose digest or request count is not the
 // given trace's; clients or openings other than the fixed ones; an empty requests; a request out
 // of order, after no earlier request, with a negative time, outside /api/, holding an id outside
-// a placeholder, or naming a placeholder the graph or the seed's page.ids lacks; a question-map
-// read without its target and source, or another request with them; and a not_replayed entry
-// with an unknown reason, a query, or an id.
+// a placeholder, naming a placeholder that is neither the graph's nor an actor's (me, writer),
+// naming a graph id the seed's page.ids lacks, or naming {writer} where the seed's page names no
+// writer; a question-map read without its target and source, or whose target is no object of
+// the graph, or another request with them; and a not_replayed entry with an unknown reason, a
+// query, or an id.
 func parsePageScenario(b []byte, in pageScenarioInputs) (*pageScenario, error) {
 	var head struct {
 		Schema int `json:"schema"`
@@ -608,11 +636,16 @@ func checkPageScenarioRequest(i int, r pageScenarioRequest, g pageGraph, ids []s
 		return fmt.Errorf("request %d has delay_ms %v and offset_ms %v, want neither negative", i, r.DelayMs, r.OffsetMs)
 	}
 	for _, m := range pagePlaceholder.FindAllStringSubmatch(r.Path, -1) {
-		id := m[1]
-		if !slices.Contains(ids, id) {
-			return fmt.Errorf("request %d names {%s}, which the page graph lacks", i, id)
-		}
-		if page != nil && page.IDs[id] == "" {
+		switch id := m[1]; {
+		case id == pageActorMe:
+			// The person the page is open as: each client's own login, which no seed records.
+		case id == pageActorWriter:
+			if page != nil && page.Writer == "" {
+				return fmt.Errorf("request %d names {%s}, and the polls seed's page names no writer", i, id)
+			}
+		case !slices.Contains(ids, id):
+			return fmt.Errorf("request %d names {%s}, which is neither an id of the page graph nor an actor (%s)", i, id, strings.Join(pageActorIDs, ", "))
+		case page != nil && page.IDs[id] == "":
 			return fmt.Errorf("request %d names {%s}, which the polls seed's page.ids lacks", i, id)
 		}
 	}
@@ -628,6 +661,9 @@ func checkPageScenarioRequest(i int, r pageScenarioRequest, g pageGraph, ids []s
 	}
 	if r.Target == nil || r.Source == nil {
 		return fmt.Errorf("request %d is a question-map read with no target or source", i)
+	}
+	if !slices.Contains(ids, *r.Target) {
+		return fmt.Errorf("request %d is a question-map read of %s, which is no object of the page graph", i, *r.Target)
 	}
 	q, err := url.ParseQuery(query)
 	if err != nil {
@@ -646,12 +682,12 @@ func checkPageScenarioSkip(k pageScenarioSkip) error {
 	switch k.Why {
 	case pageSkipSocket:
 		// A socket of the trace's sockets carries no seq; a /ws/ request of its requests does.
-	case pageSkipAsset, pageSkipAuth, pageSkipNotAPI:
+	case pageSkipAsset, pageSkipAuth, pageSkipNotAPI, pageSkipCache:
 		if k.Seq == nil {
 			return fmt.Errorf("not_replayed %s (%s) carries no request seq", k.URL, k.Why)
 		}
 	default:
-		return fmt.Errorf("not_replayed %s has reason %q, want asset, socket, auth or not_api", k.URL, k.Why)
+		return fmt.Errorf("not_replayed %s has reason %q, want asset, socket, auth, not_api or cache", k.URL, k.Why)
 	}
 	if !strings.HasPrefix(k.URL, "/") || strings.Contains(k.URL, "?") {
 		return fmt.Errorf("not_replayed url %q, want a path from / with no query", k.URL)
@@ -667,10 +703,12 @@ func checkPageScenarioSkip(k pageScenarioSkip) error {
 // --- the builder ---
 
 // buildPageScenario normalizes the candidate trace into a scenario of the graph, recording both
-// traces. Both traces' ids must name exactly the graph's ids. Each candidate request under /api/
-// is replayed, its real ids replaced by {synthetic id}, and a question-map read takes its target,
-// source and document; each other request and socket is listed in not_replayed by its path and
-// why. The scenario it answers is one parsePageScenario accepts against the same inputs.
+// traces. Both traces' ids must name exactly the graph's ids and the two actors (checkIDs). Each
+// candidate request under /api/ that reached the server is replayed, its real ids replaced by
+// {synthetic id} (the actors' by {me} and {writer}), and a question-map read takes its target,
+// source and document; each other request, those Chromium answered from its own cache among them,
+// and each socket is listed in not_replayed by its path and why. The scenario it answers is one
+// parsePageScenario accepts against the same inputs.
 func buildPageScenario(graph, mainTrace, candidateTrace []byte, seed int) (*pageScenario, error) {
 	g, err := parsePageGraph(graph)
 	if err != nil {
@@ -707,9 +745,11 @@ func buildPageScenario(graph, mainTrace, candidateTrace []byte, seed int) (*page
 	var replayed []pageTraceRequest
 	for _, r := range candidate.Requests {
 		pathOnly, _, _ := strings.Cut(r.URL, "?")
-		why := pageSkipReason(pathOnly, r.ResourceType)
+		why := pageSkipReason(pathOnly, r.ResourceType, *r.FromCache)
 		if why != "" {
-			skipped, err := normalizePagePath(pathOnly, candidate.IDs, why == pageSkipAsset && strings.HasPrefix(pathOnly, pageAssetsPrefix))
+			// A bundle of the web build keeps its path: its name holds no id of the data. Its
+			// reason is asset, or cache where Chromium answered it.
+			skipped, err := normalizePagePath(pathOnly, candidate.IDs, strings.HasPrefix(pathOnly, pageAssetsPrefix))
 			if err != nil {
 				return nil, fmt.Errorf("candidate trace: request seq %d (%s): %w", r.Seq, why, err)
 			}
@@ -755,10 +795,13 @@ func buildPageScenario(graph, mainTrace, candidateTrace []byte, seed int) (*page
 	return s, nil
 }
 
-// pageSkipReason is why a request to path is not replayed, "" for a request under /api/, which
-// is.
-func pageSkipReason(path, resourceType string) string {
+// pageSkipReason is why a request to path is not replayed, "" for a request under /api/ that
+// reached the server, which is. A request Chromium answered from its own HTTP cache (fromCache)
+// is cache whatever its path, since no server saw it.
+func pageSkipReason(path, resourceType string, fromCache bool) string {
 	switch {
+	case fromCache:
+		return pageSkipCache
 	case strings.HasPrefix(path, "/api/"):
 		return ""
 	case strings.HasPrefix(path, "/ws/"):
@@ -803,8 +846,8 @@ func normalizePageRequest(r pageTraceRequest, ids map[string]string, g pageGraph
 		return pageScenarioRequest{}, fmt.Errorf("question-map read: %w", err)
 	}
 	target, ok := ids[q.Get("id")]
-	if !ok {
-		return pageScenarioRequest{}, errors.New("question-map read: its id parameter is no id the trace's ids map")
+	if !ok || slices.Contains(pageActorIDs, target) {
+		return pageScenarioRequest{}, errors.New("question-map read: its id parameter is no object of the page graph that the trace's ids map")
 	}
 	kind := q.Get("kind")
 	if !slices.Contains(pageSourceKinds, kind) {

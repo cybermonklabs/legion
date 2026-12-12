@@ -328,7 +328,7 @@ func writePollsPage(ctx context.Context, a *api, g pageGraph) (map[string]string
 	if !res.ok() && res.status != http.StatusConflict {
 		return nil, fmt.Errorf("create page project %s: %d %s %v", g.Project.Key, res.status, trunc(res.body), res.err)
 	}
-	actor := sessionActor("ses-polls")
+	actor := sessionActor(pollsPageWriter)
 	spec := g.Documents[0]
 	res = a.callRetryKeyed(ctx, http.MethodPost, "/api/v1/issues", who{}, map[string]any{
 		"project": g.Project.Key, "title": g.Issue.Title, "spec": spec.Content, "force": true, "actor": actor,

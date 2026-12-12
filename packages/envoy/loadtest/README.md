@@ -956,8 +956,9 @@ object named by a synthetic id:
 `documents[0]` is written with the issue, and `documents[1:]` after the writes without `binds`
 and before the sources. The ask that settlement makes for a block is named by the block's id. A
 reader refuses another `schema`, a field it does not know, and a graph a seeder cannot follow: a
-repeated id, a block its document's content does not declare, an anchor on anything but a
-comment, or a source that binds a block of another document than the one its text belongs to.
+repeated id, an id `me` or `writer` (the names of a trace's two actors, below), a block its
+document's content does not declare, an anchor on anything but a comment, or a source that binds
+a block of another document than the one its text belongs to.
 
 **The seed.** `loadgen seed-polls`, after the poll fixtures and their read-back, seeds this graph
 from the copy built into `loadgen`: the project as `person-seed`, then, as the session `ses-polls`
@@ -973,12 +974,15 @@ records what it seeded under `polls-seed.json`'s `page` key:
   "graph_sha256": "<sha256 of map-page-seed.json>",
   "project": "CORE",
   "issue_key": "CORE-1",
+  "writer": "ses-polls",
   "ids": {"A": "CORE-1", "A_spec": "<uuid>", "c00": "<uuid>", "q1": "<uuid of q1's settled ask>", "...": "..."}
 }
 ```
 
-`ids` holds every synthetic id of the graph, and one missing fails the seed. `loadgen run`,
-`stack.sh seed --polls` and `polls-check.sh` read their own keys of the file and not this one.
+`ids` holds every synthetic id of the graph, and one missing fails the seed. `writer` is the
+session the page's writes went as, `ses-polls`, the real value a scenario's `{writer}` stands for
+on this stack; a page key without it fails the seed too. `loadgen run`, `stack.sh seed --polls`
+and `polls-check.sh` read their own keys of the file and not this one.
 
 **The scenario.**
 
@@ -989,42 +993,52 @@ records what it seeded under `polls-seed.json`'s `page` key:
 
 A capture trace (schema 1) is one arm's record of one load of the page: every request the page
 sent, in send order, with its `start_ms` and `end_ms` in real-clock milliseconds from the
-navigation's start, its method, path and query, resource type, status and failure; each socket it
-opened; and `ids`, each real id or key of the stack it ran on with the graph's synthetic id. A
-question-map read also carries `document`, the real id of the document its answer named, or null.
-A trace holds a live stack's ids, so it is no public fixture.
+navigation's start, its method, path and query, resource type, status and failure, and
+`from_cache`, whether Chromium answered it from its own HTTP cache, so it reached no server; each
+socket it opened; and `ids`, each real id or key of the stack it ran on with the graph's synthetic
+id. Beside the graph's ids, `ids` names two actors, so a request that names one is normalized and
+not frozen with the capture's literal: `me`, the person the page is open as (the signed-in login,
+and any other real value the page addresses that person by), and `writer`, the agent session that
+wrote the graph (the capture's seeding session, `e2e-seed`). A question-map read also carries
+`document`, the real id of the document its answer named, or null. A trace holds a live stack's
+ids, so it is no public fixture.
 
-The builder refuses a `--graph` that is not the graph this `loadgen` seeds (by sha256), and a
-trace whose `ids` does not name each synthetic id of the graph, one real id each, and no other id.
-It writes `scenario.json` (schema 1) from the candidate trace:
+The builder refuses a `--graph` that is not the graph this `loadgen` seeds (by sha256), a trace
+request without `from_cache`, and a trace whose `ids` does not name each synthetic id of the graph
+and `writer` by one real id each and `me` by one or more, or names any other id. It writes
+`scenario.json` (schema 1) from the candidate trace:
 
 - `graph_sha256`, `seed`, and for each arm its commit, its trace's sha256 and its trace's count of
   requests (`captures`); `replayed` is `candidate`;
 - `clients`: ten, `client-00` to `client-09`, with the User-Agent `dispatch-map-scenario/client-NN`
   and the name `map-client-NN`; `openings`: thirty, at `30 + 60k` seconds into the window for
   `k = 0..29`, each opened by all ten clients at once;
-- `requests`: each request under `/api/`, in send order, its path and query with each real id
-  replaced by `{<synthetic id>}`. A path or query that still holds a uuid or an issue key that the
-  trace's `ids` does not map is refused, naming it. `after` is the `order` of the request whose
-  answer the page last received before this one started, or -1 for the opening; `delay_ms` is the
-  time from that answer (or from the opening) to this request's start; `offset_ms` is its start
-  from the opening. A `GET /api/v1/references/questions` names its `target` (the synthetic id of
-  its `id`), its `source` (its `kind`) and the synthetic `document` its answer named, and a map
-  read whose trace entry has no `document` field is refused. `status` and `failure` are the
-  captured outcome, kept for the record (`status` 0 where the request got no answer): the replay
-  judges its own answers, not these;
+- `requests`: each request under `/api/` that reached the server (`from_cache` false), in send
+  order, its path and query with each real id replaced by `{<synthetic id>}`: an object's by its
+  graph id, the signed-in login by `{me}` and the seeding session by `{writer}`. A path or query
+  that still holds a uuid or an issue key that the trace's `ids` does not map is refused, naming
+  it. `after` is the `order` of the request whose answer the page last received before this one
+  started, or -1 for the opening; `delay_ms` is the time from that answer (or from the opening) to
+  this request's start; `offset_ms` is its start from the opening. A
+  `GET /api/v1/references/questions` names its `target` (the synthetic id of its `id`), its
+  `source` (its `kind`) and the synthetic `document` its answer named, and a map read whose trace
+  entry has no `document` field is refused. `status` and `failure` are the captured outcome, kept
+  for the record (`status` 0 where the request got no answer): the replay judges its own answers,
+  not these;
 - `not_replayed`: every other request and socket, by its path alone (a query can carry a sign-in's
-  code), with its reason: `asset` (a bundle under `/assets/`, or a script, stylesheet, image, font,
-  media or manifest), `socket` (`/ws/`), `auth` (`/auth/`) or `not_api` (anything else, the page's
-  own address among them).
+  code), with its reason: `cache` (a request Chromium answered from its own HTTP cache, whatever
+  its path, since no server saw it), `asset` (a bundle under `/assets/`, or a script, stylesheet,
+  image, font, media or manifest), `socket` (`/ws/`), `auth` (`/auth/`) or `not_api` (anything
+  else, the page's own address among them).
 
 Then it reads the written file back through the scenario's reader, against the same graph and
 traces, and prints the file's sha256. The reader refuses an unknown `schema` or field, a
 `graph_sha256` that is not the given graph's, a seed whose `page.graph_sha256` is another, a
 capture's digest or request count that is not the given trace's, clients or openings other than
-the fixed ones, an empty `requests`, a request whose `{id}` the graph or the seed's `page.ids`
-lacks, a uuid or issue key outside a placeholder, and a `not_replayed` entry with a query or an
-unknown reason.
+the fixed ones, an empty `requests`, a request whose `{id}` is neither an id of the graph nor
+`me` or `writer`, a graph id the seed's `page.ids` lacks, a `{writer}` where the seed's page names
+no `writer`, a question-map read whose `target` is no object of the graph, a uuid or issue key
+outside a placeholder, and a `not_replayed` entry with a query or an unknown reason.
 
 ### The paired page capture (`capture-pages.sh`)
 

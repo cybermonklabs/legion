@@ -28,12 +28,12 @@ func pollsTestSeedFixture(t *testing.T) *pollsSeed {
 		AnswersSessionFull:  []string{"ses-lg-0000"},
 	}
 	// The page key as seed-polls writes it: a real id for every synthetic id of the embedded page
-	// graph, and the issue's key for the issue.
+	// graph, the issue's key for the issue, and the session the page's writes went as.
 	graph, err := parsePageGraph(pageGraphJSON)
 	if err != nil {
 		t.Fatalf("parsePageGraph: %v", err)
 	}
-	fixture.Page = &pollsPageSeed{GraphSHA256: sha256Hex(pageGraphJSON), Project: graph.Project.Key, IssueKey: "CORE-1", IDs: map[string]string{}}
+	fixture.Page = &pollsPageSeed{GraphSHA256: sha256Hex(pageGraphJSON), Project: graph.Project.Key, IssueKey: "CORE-1", Writer: pollsPageWriter, IDs: map[string]string{}}
 	for i, id := range graph.syntheticIDs() {
 		fixture.Page.IDs[id] = fmt.Sprintf("77777777-7777-4777-8777-%012d", i)
 	}

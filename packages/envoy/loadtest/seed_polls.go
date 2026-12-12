@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -57,22 +58,32 @@ type pollsSeed struct {
 // pollsPageSeed is polls-seed.json's page key: the question page's graph (map-page-seed.json,
 // page_scenario.go) as seed-polls seeded it, each synthetic id of the graph with its real id:
 // the issue's key for the issue, and a uuid for each document, write and settled block ask.
+// Writer is the agent session the page's writes went as, the real value a scenario's {writer}
+// stands for on this stack.
 type pollsPageSeed struct {
 	GraphSHA256 string            `json:"graph_sha256"`
 	Project     string            `json:"project"`
 	IssueKey    string            `json:"issue_key"`
+	Writer      string            `json:"writer"`
 	IDs         map[string]string `json:"ids"`
 }
 
+// pollsPageWriter is the session writePollsPage writes the page graph as, the one every write of
+// the polls seed goes as, recorded as the page key's writer.
+const pollsPageWriter = "ses-polls"
+
 // check refuses a page key that is not the seed of graph, whose bytes are raw: another graph's
-// digest or project, an issue key ids does not name, or ids that miss a synthetic id of the
-// graph or name one it lacks.
+// digest or project, an issue key ids does not name, no writer, or ids that miss a synthetic id
+// of the graph or name one it lacks.
 func (p *pollsPageSeed) check(g pageGraph, raw []byte) error {
 	if sum := sha256Hex(raw); p.GraphSHA256 != sum {
 		return fmt.Errorf("page seed: graph_sha256 %s, and the page graph's is %s", p.GraphSHA256, sum)
 	}
 	if p.Project != g.Project.Key || p.IssueKey == "" || p.IDs[g.Issue.ID] != p.IssueKey {
 		return fmt.Errorf("page seed: project %q and issue_key %q, want project %s and ids[%s] the issue's key", p.Project, p.IssueKey, g.Project.Key, g.Issue.ID)
+	}
+	if p.Writer == "" {
+		return errors.New("page seed: writer is empty; it names the session the page's writes went as, which a scenario's {writer} stands for")
 	}
 	want := g.syntheticIDs()
 	var missing []string
@@ -520,7 +531,7 @@ func seedPollsPage(ctx context.Context, a *api, raw []byte) (*pollsPageSeed, err
 	if err := checkPollsPageAnchors(ctx, a, g, ids); err != nil {
 		return nil, err
 	}
-	page := &pollsPageSeed{GraphSHA256: sha256Hex(raw), Project: g.Project.Key, IssueKey: ids[g.Issue.ID], IDs: ids}
+	page := &pollsPageSeed{GraphSHA256: sha256Hex(raw), Project: g.Project.Key, IssueKey: ids[g.Issue.ID], Writer: pollsPageWriter, IDs: ids}
 	if err := page.check(g, raw); err != nil {
 		return nil, err
 	}
