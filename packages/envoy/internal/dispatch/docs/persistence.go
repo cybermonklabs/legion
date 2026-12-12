@@ -361,13 +361,16 @@ func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 // (keepLockedRoom): the transaction's first append of the document sends neither the lock nor,
 // for a derived append, the gate's read again (appendUpdatesTx). A transaction that has queued an
 // append of the document holds the lock from that append's own read and knows the head its queue
-// leaves, so it reads nothing here (transactionHead).
+// leaves, so it reads nothing here (transactionHead). One that began holding the room
+// (reservedRoom) holds the lock already and only reads the head.
 func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (int64, error) {
 	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
 		return pending.head, nil
 	}
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
-		return 0, err
+	if !reservedRoom(ctx, room) {
+		if err := lockDocumentRoom(ctx, tx, room); err != nil {
+			return 0, err
+		}
 	}
 	read, err := readAppendGate(ctx, tx, room, nil)
 	if err != nil {

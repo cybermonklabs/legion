@@ -1922,6 +1922,7 @@ test("the moved-wait inventory includes the new loop and document-owner entry po
     "backfill-anchor-blocks",
     "edit-queue",
     "copy-carry",
+    "block-close-room",
     "spec-terms-approval",
     "spec-terms-form-carries",
     "settlement-carry",

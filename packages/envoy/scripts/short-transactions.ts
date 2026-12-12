@@ -5128,6 +5128,28 @@ export const SITES: Site[] = [
         [c.o.ask ?? ""]
       ),
   },
+  // The same close, which writes the ask's state into its block through a live write of the
+  // block's document under that document's room lock (api.beginAskClosing,
+  // docs.KeepAskBlockInStep).
+  {
+    id: "block-close-room",
+    site: "api.beginAskClosing's document room, the resolve of a block ask on a project's document (POST /api/v1/asks/{id}/resolve; api/owner.go holds the block's document's docs.LiveWriteReservation, its flush, writer slot and room, before the transaction; docs.KeepAskBlockInStep's fork read takes the room's lock inside it at 605c67fb)",
+    lock: "room",
+    key: (c) => c.o.projectDocument ?? "",
+    setup: ["project-block-ask"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/asks/${c.o.ask}/resolve`,
+      as: "agent",
+      body: withActor(c, { kind: "resolved", reason: "Resolved behind a held document room." }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the project document's block ask resolved",
+        "select 1 from asks where id = $1::uuid and state = 'resolved'",
+        [c.o.ask ?? ""]
+      ),
+  },
   // A unique state envelope through the real NATS intake, after a successful whole read has
   // established the project's cursor. The event changes settings at sequence 2, so applyBatch
   // must record its observations and advance that cursor.

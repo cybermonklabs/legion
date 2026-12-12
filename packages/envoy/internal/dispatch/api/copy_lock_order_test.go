@@ -74,6 +74,9 @@ var (
 // after it. Each attempt of the restoration of decided wordings (restoreDecidedWordingsOnce) begins
 // its one transaction and commits it or rolls it back before it returns, so the attempt
 // RestoreDecidedWordings makes after a stale copy hold is not ordered after it.
+// Each attempt of an ask's close (closeAskOnce) runs its transaction under withPreparedWrite and
+// has committed or rolled it back when it returns, so the attempt closeAsk makes after the ask's
+// block moved (errAskBlockMoved) is not ordered after it.
 var ownTransactionFunctions = []string{
 	"docs.Service.settleOwedNow",
 	"docs.settlement.inTransaction",
@@ -84,6 +87,7 @@ var ownTransactionFunctions = []string{
 	"api.server.writeIssue",
 	"api.server.writeIssueAgainOnStale",
 	"api.server.writeIssuePrepared",
+	"api.server.closeAskOnce",
 	"api.parentStatusFixPass.run",
 	"main.restoreDecidedWordings",
 	"main.repairIssueAsks",

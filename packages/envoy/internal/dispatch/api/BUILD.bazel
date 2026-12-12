@@ -1224,6 +1224,7 @@ go_test(
         "handoffs_test.go",
         "heavy_document_write_test.go",
         "held_ask_copy_waits_test.go",
+        "held_ask_room_waits_test.go",
         "held_carry_openers_test.go",
         "held_legacy_replay_test.go",
         "held_owner_lock_test.go",

@@ -85,8 +85,9 @@ func anotherBuildServes(ctx context.Context, q store.Queryer) (bool, error) {
 // route that makes that write sends ahead of it with its copies read (SettleCopiesOf,
 // lockedCopiesOf), one round trip, and keeps on the ledger for it: the live processes
 // anotherBuildServes reads (processes.QueueLive), and, where the transaction holds no write to the
-// document yet, the room-sync members its live write's flush reads, with whether this connection
-// holds the document's lock (flushOtherRooms, queueRoomQueryMembers). The copies read comes after
+// document yet and did not begin holding its room (reservedRoom), whose flush its hold made, the
+// room-sync members its live write's flush reads, with whether this connection holds the
+// document's lock (flushOtherRooms, queueRoomQueryMembers). The copies read comes after
 // the document owner's lock and the copy lock, and before the document's lock, where the write
 // reads them too. Each is taken by the first read it stands in for (Ledger.takeLiveAhead,
 // Ledger.takeMembersAhead), and the members are dropped once the transaction takes the
@@ -95,10 +96,11 @@ func anotherBuildServes(ctx context.Context, q store.Queryer) (bool, error) {
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 type blockWriteReads struct {
-	ledger  *Ledger
-	room    string
-	live    []processes.Process
-	members *roomMembersRead
+	ledger   *Ledger
+	room     string
+	reserved bool
+	live     []processes.Process
+	members  *roomMembersRead
 }
 
 // readAheadOfBlockWrite takes, in tx, the owner's lock of the document artifactID, whose ask block
@@ -120,13 +122,13 @@ func readAheadOfBlockWrite(ctx context.Context, tx pgx.Tx, artifactID string) (*
 	if err != nil || owner.Retired {
 		return nil, err
 	}
-	return &blockWriteReads{ledger: ledger, room: artifactID}, nil
+	return &blockWriteReads{ledger: ledger, room: artifactID, reserved: reservedRoom(ctx, artifactID)}, nil
 }
 
 // queue queues the reads in b.
 func (r *blockWriteReads) queue(b *pgx.Batch) {
 	processes.QueueLive(b, &r.live)
-	if r.ledger.liveWriteFor(r.room) == nil {
+	if !r.reserved && r.ledger.liveWriteFor(r.room) == nil {
 		r.members = &roomMembersRead{}
 		queueRoomQueryMembers(b, r.room, true, r.members)
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -655,6 +656,15 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	return ask, true
 }
 
+const askClosingAttempts = 3
+
+// errAskBlockMoved is a close's transaction finding, under the ask's owner lock, the ask's block in
+// a document other than the one its hold reserved: the restoration of an issue's decisions points
+// an ask's row at its block in the spec under that lock (docs' moveRows), and the close reads the
+// document on the pool before it holds the lock (readAskClosing). Its Apply answers this before
+// any write, so the transaction rolls back, and closeAsk reads and holds the close again.
+var errAskBlockMoved = fmt.Errorf("%w: the ask's block moved to another document", store.ErrHoldStale)
+
 // closeAsk applies transition to the ask id names (an open ask, or an answered one whose answer
 // the transition changes), for actor, in a transaction of its own (closeAskTx), and commits it;
 // readBack reads on that transaction what the route answers of the ask once the write phase has
@@ -662,26 +672,66 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 // the lock of each root's list of terms it judges against inside the transaction, so it only
 // tries it (withSpecTermsTry): where another transaction holds it, the transaction rolls back,
 // the answer waits for the lock with no transaction open (waitForSpecTerms), and it is made again,
-// for as long as ctx lasts. The transaction holds the ask's owner, and for a block ask on a
-// project's document that project's copy lock, before it begins (beginAskClosing).
+// for as long as ctx lasts. The transaction holds the ask's owner, the copy lock of a block ask's
+// project document and the live write of a block ask's document before it begins
+// (beginAskClosing), and that document is prepared before its first attempt (withPreparedWrite),
+// so the attempt finds it read rather than rolling back to read it. A transaction that finds the
+// ask's block moved to another document since the read (errAskBlockMoved) rolls back, and the
+// close is read, held and made again, at most askClosingAttempts times in all.
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
+	for attempt := 1; ; attempt++ {
+		ask, err := s.closeAskOnce(ctx, id, actor, transition, readBack)
+		if attempt == askClosingAttempts || !errors.Is(err, errAskBlockMoved) {
+			return ask, err
+		}
+	}
+}
+
+// closeAskOnce is one attempt of closeAsk: it reads what the close holds (readAskClosing) and
+// runs the close's transaction under withPreparedWrite, which has committed or rolled back every
+// transaction it began when it returns.
+func (s *server) closeAskOnce(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
+	closing, err := s.readAskClosing(ctx, id)
+	if err != nil {
+		return model.Ask{}, err
+	}
+	var documents []string
+	if closing.document != "" {
+		documents = []string{closing.document}
+	}
 	var ask model.Ask
-	err := s.withPreparedWrite(ctx, nil, func(ctx context.Context) error {
+	err = s.withPreparedWrite(ctx, documents, func(ctx context.Context) error {
 		var err error
-		ask, err = s.closeAskPrepared(withSpecTermsTry(ctx), id, actor, transition, readBack)
+		ask, err = s.closeAskPrepared(withSpecTermsTry(ctx), closing, id, actor, transition, readBack)
 		return err
 	})
 	return ask, err
 }
 
-func (s *server) closeAskPrepared(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
-	tx, err := s.beginAskClosing(ctx, id)
+func (s *server) closeAskPrepared(ctx context.Context, closing askClosing, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
+	var reservation *docs.LiveWriteReservation
+	if closing.document != "" {
+		reservation = s.deps.Docs.ReserveLiveWrite(closing.document)
+	}
+	defer reservation.Release()
+	tx, err := s.beginAskClosing(ctx, closing, reservation)
 	if err != nil {
 		return model.Ask{}, err
 	}
 	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	documentCtx, ledger := s.deps.Docs.Join(reservation.Context(ctx), tx)
 	defer ledger.Discard()
+	apply := transition.Apply
+	transition.Apply = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+		var document string
+		if ask.BlockID != nil && ask.BlockArtifactID != nil {
+			document = *ask.BlockArtifactID
+		}
+		if document != closing.document {
+			return model.Ask{}, errAskBlockMoved
+		}
+		return apply(ctx, tx, ledger, ask, held)
+	}
 	ask, events, err := s.closeAskTx(documentCtx, tx, ledger, id, actor, transition)
 	if err != nil {
 		return model.Ask{}, err

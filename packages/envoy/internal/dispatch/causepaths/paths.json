@@ -175,6 +175,7 @@
       ],
       "frames": [
         "api.applyEditsIn",
+        "api.beginAskClosing",
         "api.beginCommentWrite",
         "api.removeArtifact",
         "api.repairIssueAsksOf",

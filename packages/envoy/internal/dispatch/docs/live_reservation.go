@@ -274,3 +274,10 @@ func reservationFor(ctx context.Context, artifactID string) *LiveWriteReservatio
 	}
 	return nil
 }
+
+// reservedRoom says the transaction ctx joined began holding artifactID's room and its flush:
+// ctx's reservation of the document holds a slot, which its hold took only after the flush and
+// before the room's lock (Steps), and a hold that fails at the room begins no transaction.
+func reservedRoom(ctx context.Context, artifactID string) bool {
+	return reservationFor(ctx, artifactID).held() != nil
+}

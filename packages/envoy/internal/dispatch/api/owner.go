@@ -264,40 +264,65 @@ func (s *server) beginAskHolding(ctx context.Context, id string) (pgx.Tx, error)
 	return s.beginOwnerReadHolding(ctx, `select issue_key, artifact_id::text from asks where id = $1`, id)
 }
 
-// askClosingRead reads, for the ask closeAskPrepared closes, its owner and, for a block ask on a
-// project's document, that project: the copy lock the close takes when it settles the ask's copies
-// (docs.SettleCopiesOf), which no issue's document takes (docs.ProjectCopiesKey).
+// askClosingRead reads, for the ask closeAsk closes, its owner; for a block ask on a project's
+// document, that project, whose copy lock the close takes when it settles the ask's copies
+// (docs.SettleCopiesOf; no issue's document takes one, docs.ProjectCopiesKey); and for a block ask,
+// the document that holds its block, which the close writes the ask's state into
+// (docs.KeepAskBlockInStep).
 const askClosingRead = `
-	select a.issue_key, a.artifact_id::text, coalesce(d.project_key, '')
+	select a.issue_key, a.artifact_id::text,
+		case when d.issue_key is null then coalesce(d.project_key, '') else '' end, coalesce(d.id::text, '')
 	from asks a
-	left join artifacts d on d.id = a.block_artifact_id and a.block_id is not null and d.issue_key is null
+	left join artifacts d on d.id = a.block_artifact_id and a.block_id is not null
 	where a.id = $1`
 
-// beginAskClosing begins the transaction that answers, resolves or declines the ask id names
-// (closeAskPrepared), holding before it begins what that transaction takes first and in its order:
-// the ask's owner, as beginAskHolding holds it, and then, for a block ask on a project's document,
-// that project's copy lock, which the close takes next as it settles the ask's copies
-// (docs.SettleCopiesOf). The transaction's own takes of both are then granted at once, and no
-// transaction stays open while it waits for either. A block's document never moves to another
-// owner or project, so the read on the pool names the locks the transaction takes.
-func (s *server) beginAskClosing(ctx context.Context, id string) (pgx.Tx, error) {
+// askClosing is what the close of an ask holds before its transaction begins (beginAskClosing),
+// each part empty where the close takes none: the ask's owner, the project whose copy lock it
+// takes, and the document whose block it writes. An ask never moves to another owner, nor a
+// block's document to another owner or project; an ask's block can move to another document of its
+// issue, which the close's transaction refuses (errAskBlockMoved) for closeAsk to read it again.
+type askClosing struct {
+	owner    owner
+	project  string
+	document string
+}
+
+// readAskClosing reads the askClosing of the ask id names on the pool. An id that is no uuid, or
+// that no row holds, holds nothing, and the transaction's own read refuses it.
+func (s *server) readAskClosing(ctx context.Context, id string) (askClosing, error) {
 	pool, err := s.readyPool()
+	if err != nil {
+		return askClosing{}, err
+	}
+	var closing askClosing
+	if parsed, err := uuid.Parse(id); err == nil {
+		err = pool.QueryRow(ctx, askClosingRead, parsed.String()).Scan(
+			&closing.owner.IssueKey, &closing.owner.ArtifactID, &closing.project, &closing.document)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return askClosing{}, err
+		}
+	}
+	return closing, nil
+}
+
+// beginAskClosing begins the transaction that answers, resolves or declines an ask
+// (closeAskPrepared), holding before it begins what that transaction takes, in its order: the
+// ask's owner, as beginAskHolding holds it; for a block ask on a project's document, that
+// project's copy lock, which the close takes next as it settles the ask's copies
+// (docs.SettleCopiesOf); and for a block ask, reservation's steps, the flush, the writer slot, the
+// room and the carry's lock of the live write that then writes the ask's state into its block
+// (docs.KeepAskBlockInStep, docs.LiveWriteReservation). The transaction's own takes of them are
+// then granted at once, and no transaction stays open while it waits for any of them.
+func (s *server) beginAskClosing(ctx context.Context, closing askClosing, reservation *docs.LiveWriteReservation) (pgx.Tx, error) {
+	steps := []store.HoldStep{closing.owner.hold()}
+	if closing.project != "" {
+		steps = append(steps, store.HoldKeys(docs.ProjectCopiesKey(closing.project)))
+	}
+	reserved, err := reservation.Steps(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var own owner
-	var project string
-	if parsed, err := uuid.Parse(id); err == nil {
-		err = pool.QueryRow(ctx, askClosingRead, parsed.String()).Scan(&own.IssueKey, &own.ArtifactID, &project)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-	}
-	steps := []store.HoldStep{own.hold()}
-	if project != "" {
-		steps = append(steps, store.HoldKeys(docs.ProjectCopiesKey(project)))
-	}
-	return s.beginHolding(ctx, steps...)
+	return s.beginHolding(ctx, append(steps, reserved...)...)
 }
 
 func (s *server) beginMessageHolding(ctx context.Context, id string) (pgx.Tx, error) {
