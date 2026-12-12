@@ -123,6 +123,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [first-message-lifecycle.sh](docs/first-message-lifecycle.md)
 
+## [first-message-suspension.sh](docs/first-message-suspension.md)
+
 ## [handoff-records.sh](docs/handoff-records.md)
 
 ## [left-session-claims.sh](docs/left-session-claims.md)
