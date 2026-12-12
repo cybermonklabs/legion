@@ -1,6 +1,6 @@
 // Command tagged-tests prints the -test.run pattern of the tests of one Go package that a build
-// tag selects: the tests of its files constrained by `//go:build <tag>` alone, as
-// configurations.TaggedFilter reads them, with its refusals: a file whose constraint names the tag
+// tag selects: the tests of its files constrained by `//go:build <tag>` alone, as TaggedFilter
+// (tagged.go) reads them, with its refusals: a file whose constraint names the tag
 // in another shape, and a package with no test so constrained. The public test of a tagged Go
 // wrapper (bazel/go/defs.bzl, go_tagged_test) runs it over the package's test files when the test
 // runs, so no list of the tag's tests is written into a BUILD file.
@@ -20,8 +20,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-
-	"github.com/sjawhar/legion/tools/bazelci/configurations"
 )
 
 const usage = "usage: tagged-tests --tag <tag> <package directory>"
@@ -42,7 +40,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	pattern, err := configurations.TaggedFilter(".", *tag, []string{flags.Arg(0)})
+	pattern, err := TaggedFilter(".", *tag, []string{flags.Arg(0)})
 	if err != nil {
 		fmt.Fprintf(stderr, "tagged-tests: %v\n", err)
 		return 1

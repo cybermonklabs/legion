@@ -8,10 +8,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
-- A pull request runs graph-reached work admitted by the measured policy in `.github/ci/pull-request-held-back.json`, including fast siblings of held producers.
-  `bazel-shards plan` reads target membership only from `.github/ci/configurations.json`.
-  Merge groups, scheduled runs and ordinary `workflow_dispatch` trains request the full eligible configured population; labels do not override placement.
-  Specialized two-build and deep-model dispatches retain their explicit scope.
+- CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`:
+  a pull request runs the tests its change reaches, less those tagged `slow`; a merge group runs the tests its change reaches, `slow` included; a scheduled run and a dispatch of `main` run every test.
+  Labels do not change what runs.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.
   In the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.

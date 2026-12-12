@@ -5,11 +5,6 @@ jobs:
       - name: Native browser listing
         working-directory: web
         run: bun run browser
-  modelled:
-    env:
-      CONFIGURED_GROUP: browser/modelled
-    steps:
-      - run: scripts/modelled.test.sh
   full-only:
     if: inputs.lane == 'full'
     steps:
