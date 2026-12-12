@@ -16,7 +16,7 @@ import (
 // the publish, which wrote NoReaderDelivered (EndNoReaderNoticeTx), can report after it that the
 // forward did not reach the architect's session, and the record must not say delivered while the
 // copy waits. The copy writes the record of row when it ends. Only the architect's notice is queued
-// again, so the controller's record is never cleared. It takes the lifecycle serializer, as every
+// again, so the controller's record is never cleared. It takes the project barrier, as every
 // writer of the observations does. It answers whether an observation names row: one the way back's
 // delete of the table left no record of answers false.
 func ReopenNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, row int64) (bool, error) {

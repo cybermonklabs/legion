@@ -227,8 +227,8 @@ func readPod(payload record.IssueWorkspaceCheck, work runtime.WorkspaceWork, fai
 // releaseConfirmationNow is the confirmation that lets an act over issue's pod pod go on where the
 // check's read found no path of that pod that can read the workspace, and whether one does: the
 // newest confirmation of pod that holds against the issue's claims and decline now
-// (store.Store.PodReleaseConfirmationNow), read in ctx's transaction, which holds the lifecycle
-// serializer. Only a check that names the pod it was queued over, the pod the read names, can go
+// (store.Store.PodReleaseConfirmationNow), read in ctx's transaction, which holds the project
+// barrier. Only a check that names the pod it was queued over, the pod the read names, can go
 // on by one: a confirmation over a pod the pass could not name may let the act take another pod's
 // disk (pods.IdleDecline.Confirmed reads it so too).
 func (r *outbox) releaseConfirmationNow(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, pod string) (store.PodReleaseConfirmation, bool, error) {
@@ -304,8 +304,8 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 //
 // The check takes the project barrier (store.TransactScoped) before it touches a row of the
 // issue, as every writer of the issue's lifecycle does: a clean read that deleted the decline row
-// before ReleaseIdleIssueTx took the serializer would hold that row while waiting for the serializer,
-// and a decline written under the serializer by the lane that holds the row now would wait for that
+// before ReleaseIdleIssueTx took the barrier would hold that row while waiting for the barrier,
+// and a decline written under the barrier by the lane that holds the row now would wait for that
 // row, a deadlock. The decline itself, and the claim states a launcher's decline names, are read
 // before the transaction.
 //
