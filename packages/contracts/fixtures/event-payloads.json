@@ -1,7 +1,7 @@
 [
   {
     "type": "architecture.sync_failed",
-    "source": "writer packages/envoy/internal/dispatch/architecture/importer.go:924",
+    "source": "writer packages/envoy/internal/dispatch/architecture/importer.go#recordFailure",
     "payload": {
       "repo": "acme/platform",
       "branch": "main",
@@ -10,7 +10,7 @@
   },
   {
     "type": "architecture.synced",
-    "source": "writer packages/envoy/internal/dispatch/architecture/importer.go:763",
+    "source": "writer packages/envoy/internal/dispatch/architecture/importer.go#project",
     "payload": {
       "repo": "acme/platform",
       "branch": "main",
@@ -20,7 +20,7 @@
   },
   {
     "type": "artifact.approved",
-    "source": "writer packages/envoy/internal/dispatch/docs/approval_review.go:111",
+    "source": "writer packages/envoy/internal/dispatch/docs/approval_review.go#queueReview",
     "payload": {
       "artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
       "name": "Design notes",
@@ -38,7 +38,7 @@
   },
   {
     "type": "artifact.changes_requested",
-    "source": "writer packages/envoy/internal/dispatch/docs/approval_review.go:113",
+    "source": "writer packages/envoy/internal/dispatch/docs/approval_review.go#queueReview",
     "payload": {
       "artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
       "name": "Design notes",
@@ -54,7 +54,7 @@
   },
   {
     "type": "artifact.created",
-    "source": "writer packages/envoy/internal/dispatch/api/artifacts.go:1052",
+    "source": "writer packages/envoy/internal/dispatch/api/artifacts.go#storeArtifact",
     "payload": {
       "artifact": {
         "id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
@@ -103,7 +103,7 @@
   },
   {
     "type": "artifact.human_edited",
-    "source": "writer packages/envoy/internal/dispatch/docs/edit_notices.go:373",
+    "source": "writer packages/envoy/internal/dispatch/docs/edit_notices.go#sendEditNotice",
     "payload": {
       "artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
       "name": "Design notes",
@@ -116,7 +116,7 @@
   },
   {
     "type": "artifact.removed",
-    "source": "writer packages/envoy/internal/dispatch/api/artifact_removal.go:180",
+    "source": "writer packages/envoy/internal/dispatch/api/artifact_removal.go#removeArtifact",
     "payload": {
       "artifact": {
         "id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
@@ -188,7 +188,7 @@
   },
   {
     "type": "artifact.renamed",
-    "source": "writer packages/envoy/internal/dispatch/api/artifact_rename.go:116",
+    "source": "writer packages/envoy/internal/dispatch/api/artifact_rename.go#renameArtifactTo",
     "payload": {
       "artifact": {
         "id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
@@ -292,7 +292,7 @@
   },
   {
     "type": "ask.anchor_refreshed",
-    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/ask.anchor_refreshed-11094.json, with asked_of, asked_of_by and asked_of_at null as the writer (packages/envoy/internal/dispatch/docs/anchor_refresh.go:294) writes them on an ask nobody handed on: the event predates the three fields",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/ask.anchor_refreshed-11094.json, with asked_of, asked_of_by and asked_of_at null as the writer (packages/envoy/internal/dispatch/docs/anchor_refresh.go#anchorRefreshEvent) writes them on an ask nobody handed on: the event predates the three fields",
     "payload": {
       "anchor": {
         "artifact_id": "9399696b-411e-4137-add9-fcb27181c2c6",
@@ -834,7 +834,7 @@
   },
   {
     "type": "ask.rewrite_failed",
-    "source": "writer packages/envoy/internal/dispatch/api/ask_rewrite.go:679",
+    "source": "writer packages/envoy/internal/dispatch/api/ask_rewrite.go#writeAskRewriteFailure",
     "payload": {
       "id": "092650be-1142-4f26-b35b-48245c86b925",
       "issue_key": "ACME-1",
@@ -862,7 +862,7 @@
   },
   {
     "type": "ask.rewriting",
-    "source": "writer packages/envoy/internal/dispatch/api/ask_rewrite.go:183",
+    "source": "writer packages/envoy/internal/dispatch/api/ask_rewrite.go#startAskRewrite",
     "payload": {
       "id": "092650be-1142-4f26-b35b-48245c86b925",
       "issue_key": "ACME-1",
@@ -889,7 +889,7 @@
   },
   {
     "type": "block.invalid",
-    "source": "writer packages/envoy/internal/dispatch/docs/ci_check.go:289",
+    "source": "writer packages/envoy/internal/dispatch/docs/ci_check.go#reconcileCICheckBlocks",
     "payload": {
       "block_id": "7d0e3b52-91a4-4c6f-8e2d-5b7a9c1f3e64",
       "version": 4,
@@ -903,7 +903,7 @@
   },
   {
     "type": "block.repaired",
-    "source": "writer packages/envoy/internal/dispatch/docs/ask_blocks.go:893",
+    "source": "writer packages/envoy/internal/dispatch/docs/ask_blocks.go#reconcileAskBlocks",
     "payload": {
       "block_id": "19a47fdd-a270-4e3b-bac8-159de93e2af0",
       "version": 4,
@@ -915,21 +915,21 @@
   },
   {
     "type": "child.added",
-    "source": "writer packages/envoy/internal/dispatch/api/issue_patch.go:1043",
+    "source": "writer packages/envoy/internal/dispatch/api/issue_patch.go#writeIssue",
     "payload": {
       "child_key": "ACME-2"
     }
   },
   {
     "type": "child.removed",
-    "source": "writer packages/envoy/internal/dispatch/api/issue_patch.go:1034",
+    "source": "writer packages/envoy/internal/dispatch/api/issue_patch.go#writeIssue",
     "payload": {
       "child_key": "ACME-2"
     }
   },
   {
     "type": "child.status",
-    "source": "writer packages/envoy/internal/dispatch/api/issue_patch.go:1022",
+    "source": "writer packages/envoy/internal/dispatch/api/issue_patch.go#writeIssue",
     "payload": {
       "child_key": "ACME-2",
       "from": "in_progress",
@@ -981,7 +981,7 @@
   },
   {
     "type": "comment.answered",
-    "source": "writer packages/envoy/internal/dispatch/api/comment_delivery.go:1811, a session's reply as packages/envoy/internal/dispatch/asof/testdata/payloads/comment.created-609415.json carries it, less mentions_decide_routes, which only the create writes",
+    "source": "writer packages/envoy/internal/dispatch/api/comment_delivery.go#answerCommentDelivery, a session's reply as packages/envoy/internal/dispatch/asof/testdata/payloads/comment.created-609415.json carries it, less mentions_decide_routes, which only the create writes",
     "payload": {
       "id": "f12c26f8-cada-45ce-82b9-5ebedd4278d2",
       "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolo",
@@ -1075,7 +1075,7 @@
   },
   {
     "type": "comment.deleted",
-    "source": "writer packages/envoy/internal/dispatch/api/comment_delete.go:288, the comment of packages/envoy/internal/dispatch/asof/testdata/payloads/comment.edited-679699.json as its delete leaves it: body cleared, deleted_at and deleted_by stamped, and the thread's logins",
+    "source": "writer packages/envoy/internal/dispatch/api/comment_delete.go#deleteCommentAs, the comment of packages/envoy/internal/dispatch/asof/testdata/payloads/comment.edited-679699.json as its delete leaves it: body cleared, deleted_at and deleted_by stamped, and the thread's logins",
     "payload": {
       "id": "00e45473-7839-489c-89a7-9604349ca627",
       "body": "",
@@ -1257,7 +1257,7 @@
   },
   {
     "type": "decision.kept",
-    "source": "writer packages/envoy/internal/dispatch/api/decisions.go:814",
+    "source": "writer packages/envoy/internal/dispatch/api/decisions.go#writeDecisionKeep",
     "payload": {
       "artifact_id": "b1f970fb-45a2-4afd-9b57-ab76bfce4bdd",
       "block_id": "2b8f4d6a-0c1e-4a3b-9d5f-7e6c8a0b1d2f",
@@ -1266,7 +1266,7 @@
   },
   {
     "type": "deploy.recorded",
-    "source": "writer packages/envoy/internal/dispatch/delivery/deploys.go:130",
+    "source": "writer packages/envoy/internal/dispatch/delivery/deploy_fan_out.go#fanOutBatch",
     "payload": {
       "repo": "acme/platform",
       "program": "dispatch",
@@ -1277,7 +1277,7 @@
   },
   {
     "type": "document.retired",
-    "source": "writer packages/envoy/internal/dispatch/docs/retire.go:163, the retirement of an issue's Verification document that a person approved at its second version, as packages/envoy/internal/dispatch/api/retire_document_test.go retires one",
+    "source": "writer packages/envoy/internal/dispatch/docs/retire.go#retireDocument, the retirement of an issue's Verification document that a person approved at its second version, as packages/envoy/internal/dispatch/api/retire_document_test.go retires one",
     "payload": {
       "artifact_id": "1db27127-e7e0-4d30-b9f1-e5f8d897de2f",
       "ref_key": "ACME-1/verification-md",
@@ -1298,7 +1298,7 @@
   },
   {
     "type": "handoff.recorded",
-    "source": "writer packages/envoy/internal/dispatch/api/handoffs.go:137",
+    "source": "writer packages/envoy/internal/dispatch/api/handoffs.go#recordHandoff",
     "payload": {
       "handoff_id": "5e2c7a91-3d4b-4f60-8a1e-9b7c2d0f4e38",
       "phase": "plan",
@@ -1471,7 +1471,7 @@
   },
   {
     "type": "issue.deployed",
-    "source": "writer packages/envoy/internal/dispatch/delivery/deployed.go:139",
+    "source": "writer packages/envoy/internal/dispatch/delivery/deployed.go#recordDeployedEvent",
     "payload": {
       "repo": "acme/platform",
       "number": 6852,
@@ -1481,7 +1481,7 @@
   },
   {
     "type": "issue.pull_request_attribution_changed",
-    "source": "writer packages/envoy/internal/dispatch/delivery/pull_request_heads.go:435",
+    "source": "writer packages/envoy/internal/dispatch/delivery/pull_request_heads.go#writeHeadAttributionAndLinkRead",
     "payload": {
       "repo": "acme/platform",
       "number": 6852,
@@ -1493,7 +1493,7 @@
   },
   {
     "type": "issue.pull_request_closed",
-    "source": "writer packages/envoy/internal/dispatch/prclose/records.go:316",
+    "source": "writer packages/envoy/internal/dispatch/prclose/records.go#recordClose",
     "payload": {
       "repo": "acme/platform",
       "number": 6852,
@@ -1534,7 +1534,7 @@
   },
   {
     "type": "issue.role_holders_changed",
-    "source": "writer packages/envoy/internal/dispatch/api/issue_role_holders.go:502",
+    "source": "writer packages/envoy/internal/dispatch/api/issue_role_holders.go#putIssueRoleHoldersFrom",
     "payload": {
       "key": "ACME-1",
       "holders": [
@@ -1634,7 +1634,7 @@
   },
   {
     "type": "message.accepted",
-    "source": "writer packages/envoy/internal/dispatch/api/message_delivery.go:188, the message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.created-125162.json taken by the session it names",
+    "source": "writer packages/envoy/internal/dispatch/api/message_delivery.go#acceptDeliveryAs, the message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.created-125162.json taken by the session it names",
     "payload": {
       "message_id": "822bdfb1-b760-4282-bf67-6cfe9e00daa6",
       "attempt": 1,
@@ -1686,7 +1686,7 @@
   },
   {
     "type": "message.deleted",
-    "source": "writer packages/envoy/internal/dispatch/api/message_corrections.go:259, the issue message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.answered-81810.json, addressed to a session, as its delete leaves it: body cleared, deleted_at and deleted_by stamped, no reply_body, and the fields the writer adds since that capture",
+    "source": "writer packages/envoy/internal/dispatch/api/message_corrections.go#deleteMessageAs, the issue message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.answered-81810.json, addressed to a session, as its delete leaves it: body cleared, deleted_at and deleted_by stamped, no reply_body, and the fields the writer adds since that capture",
     "payload": {
       "id": "34cc609f-8cee-416c-a569-9a0f421611b5",
       "body": "",
@@ -1733,7 +1733,7 @@
   },
   {
     "type": "message.edited",
-    "source": "writer packages/envoy/internal/dispatch/api/message_corrections.go:172, the issue message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.answered-81810.json, addressed to a session, as its edit leaves it: edited_at stamped, and the fields the writer adds since that capture",
+    "source": "writer packages/envoy/internal/dispatch/api/message_corrections.go#editMessageAs, the issue message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.answered-81810.json, addressed to a session, as its edit leaves it: edited_at stamped, and the fields the writer adds since that capture",
     "payload": {
       "id": "34cc609f-8cee-416c-a569-9a0f421611b5",
       "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lore",
@@ -1764,7 +1764,7 @@
   },
   {
     "type": "message.withdrawn",
-    "source": "writer packages/envoy/internal/dispatch/api/agent_interrupts.go:321, the message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.created-125162.json withdrawn from the queue of the session it names by a stop of that session's turn",
+    "source": "writer packages/envoy/internal/dispatch/api/agent_interrupts.go#recordWithdrawals, the message of packages/envoy/internal/dispatch/asof/testdata/payloads/message.created-125162.json withdrawn from the queue of the session it names by a stop of that session's turn",
     "payload": {
       "message_id": "822bdfb1-b760-4282-bf67-6cfe9e00daa6",
       "attempt": 1,
@@ -1775,7 +1775,7 @@
   },
   {
     "type": "priority.updated",
-    "source": "writer packages/envoy/internal/dispatch/api/priorities.go:625",
+    "source": "writer packages/envoy/internal/dispatch/api/priorities.go#priorityEvent",
     "payload": {
       "id": "ship-the-weekly-report",
       "change": "created"
@@ -1783,7 +1783,7 @@
   },
   {
     "type": "project.access_changed",
-    "source": "writer packages/envoy/internal/dispatch/access/store.go:765",
+    "source": "writer packages/envoy/internal/dispatch/access/store.go#projectChangeEvent",
     "payload": {
       "project": "ACME",
       "change": "person_added"
@@ -1791,7 +1791,7 @@
   },
   {
     "type": "project.controller_changed",
-    "source": "writer packages/envoy/internal/dispatch/api/project_controller.go:190",
+    "source": "writer packages/envoy/internal/dispatch/api/project_controller.go#storeProjectController",
     "payload": {
       "previous_session": null,
       "session": "01a1e5eb-b495-7213-8d40-53e9e7239103",
@@ -1800,7 +1800,7 @@
   },
   {
     "type": "project.created",
-    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/project.created-322373.json, its key, which the capture redacted, restored as the event's project ACME, and proven_sessions false, which the writer (packages/envoy/internal/dispatch/api/projects.go:195) writes since #4725, after the capture",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/project.created-322373.json, its key, which the capture redacted, restored as the event's project ACME, and proven_sessions false, which the writer (packages/envoy/internal/dispatch/api/projects.go#createProjectFrom) writes and the capture predates",
     "payload": {
       "key": "ACME",
       "name": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem",
@@ -1812,7 +1812,7 @@
   },
   {
     "type": "project.updated",
-    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/project.updated-318415.json, its key and gated step, which the capture redacted, restored as the event's project ACME and spec, the one four-letter gated step, and proven_sessions false, which the writer (packages/envoy/internal/dispatch/api/project_gated_steps.go:172) writes since #4725, after the capture",
+    "source": "packages/envoy/internal/dispatch/asof/testdata/payloads/project.updated-318415.json, its key and gated step, which the capture redacted, restored as the event's project ACME and spec, the one four-letter gated step, and proven_sessions false, which the writer (packages/envoy/internal/dispatch/api/project_gated_steps.go#writeProjectGatedSteps) writes and the capture predates",
     "payload": {
       "key": "ACME",
       "name": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lo",
@@ -1833,7 +1833,7 @@
   },
   {
     "type": "result.recorded",
-    "source": "writer packages/envoy/internal/dispatch/api/results.go:653",
+    "source": "writer packages/envoy/internal/dispatch/api/results.go#recordResultUnderOwnerLocks",
     "payload": {
       "result_id": "a3c9e1f7-5b2d-4d8e-b6a0-1f4e7c9d2b85",
       "issue": "ACME-1",
@@ -1849,7 +1849,7 @@
   },
   {
     "type": "result.retracted",
-    "source": "writer packages/envoy/internal/dispatch/api/results_retract.go:170",
+    "source": "writer packages/envoy/internal/dispatch/api/results_retract.go#retractCheckResultAs",
     "payload": {
       "result_id": "a3c9e1f7-5b2d-4d8e-b6a0-1f4e7c9d2b85",
       "issue": "ACME-1",
@@ -1861,7 +1861,7 @@
   },
   {
     "type": "role.undelivered",
-    "source": "writer packages/envoy/internal/dispatch/outbox/role_expiry.go:204",
+    "source": "writer packages/envoy/internal/dispatch/outbox/role_expiry.go#appendUndelivered",
     "payload": {
       "event_id": 758301,
       "event_type": "comment.created",
@@ -1874,7 +1874,7 @@
   },
   {
     "type": "settings.architecture_source.updated",
-    "source": "writer packages/envoy/internal/dispatch/api/architecture_source.go:200",
+    "source": "writer packages/envoy/internal/dispatch/api/architecture_source.go#putArchitectureSourceFrom",
     "payload": {
       "source": {
         "project": "ACME",
@@ -1904,7 +1904,7 @@
   },
   {
     "type": "settings.repo_project.updated",
-    "source": "no writer at the base (a type kept for the events earlier builds stored); written from its last writer, packages/envoy/internal/dispatch/api/repo_projects.go:393 at 85f90626d~1, which #4457 (85f90626d) removed",
+    "source": "no writer (a type kept for the events earlier builds stored); written from its last writer, packages/envoy/internal/dispatch/api/repo_projects.go#repoProjectEvent, a file the tree no longer holds",
     "payload": {
       "mapping": {
         "repo": "acme/platform",
@@ -1922,7 +1922,7 @@
   },
   {
     "type": "settings.spec_source.updated",
-    "source": "writer packages/envoy/internal/dispatch/api/spec_source.go:125",
+    "source": "writer packages/envoy/internal/dispatch/api/spec_source.go#putSpecSource",
     "payload": {
       "source": {
         "project": "ACME",
@@ -1941,7 +1941,7 @@
   },
   {
     "type": "subscription.remove_requested",
-    "source": "writer packages/envoy/internal/dispatch/api/subscribers.go:426",
+    "source": "writer packages/envoy/internal/dispatch/api/subscribers.go#unsubscribeSession",
     "payload": {
       "session_id": "01a1e5eb-b495-7213-8d40-53e9e7239103",
       "by": {
@@ -1954,7 +1954,7 @@
   },
   {
     "type": "subscription.removed",
-    "source": "writer packages/envoy/internal/dispatch/api/subscribers.go:335",
+    "source": "writer packages/envoy/internal/dispatch/api/subscribers.go#completeSubscriptionRemoval",
     "payload": {
       "session_id": "01a1e5eb-b495-7213-8d40-53e9e7239103",
       "by": {
@@ -1968,7 +1968,7 @@
   },
   {
     "type": "suggestion.accepted",
-    "source": "writer packages/envoy/internal/dispatch/api/comment_actions.go:586, the document comment of packages/envoy/internal/dispatch/asof/testdata/payloads/comment.resolved-125010.json as a suggestion a person accepted",
+    "source": "writer packages/envoy/internal/dispatch/api/comment_actions.go#commentActionAs, the document comment of packages/envoy/internal/dispatch/asof/testdata/payloads/comment.resolved-125010.json as a suggestion a person accepted",
     "payload": {
       "id": "c8f25a23-bfef-4741-a8df-79316972f981",
       "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit am",
@@ -2018,7 +2018,7 @@
   },
   {
     "type": "suggestion.rejected",
-    "source": "writer packages/envoy/internal/dispatch/api/comment_actions.go:588, the document comment of packages/envoy/internal/dispatch/asof/testdata/payloads/comment.resolved-125010.json as a suggestion a person rejected",
+    "source": "writer packages/envoy/internal/dispatch/api/comment_actions.go#commentActionAs, the document comment of packages/envoy/internal/dispatch/asof/testdata/payloads/comment.resolved-125010.json as a suggestion a person rejected",
     "payload": {
       "id": "c8f25a23-bfef-4741-a8df-79316972f981",
       "body": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit am",
@@ -2068,7 +2068,7 @@
   },
   {
     "type": "thread.follower_added",
-    "source": "writer packages/envoy/internal/dispatch/api/thread_followers.go:104",
+    "source": "writer packages/envoy/internal/dispatch/api/thread_followers.go#changeThreadFollower",
     "payload": {
       "comment_id": "c8f25a23-bfef-4741-a8df-79316972f981",
       "session_id": "01a1e5eb-b495-7213-8d40-53e9e7239103",
@@ -2080,7 +2080,7 @@
   },
   {
     "type": "thread.follower_removed",
-    "source": "writer packages/envoy/internal/dispatch/api/thread_followers.go:102",
+    "source": "writer packages/envoy/internal/dispatch/api/thread_followers.go#changeThreadFollower",
     "payload": {
       "comment_id": "c8f25a23-bfef-4741-a8df-79316972f981",
       "session_id": "01a1e5eb-b495-7213-8d40-53e9e7239103",
@@ -2092,7 +2092,7 @@
   },
   {
     "type": "user_agent_state.updated",
-    "source": "writer packages/envoy/internal/dispatch/api/state.go:388",
+    "source": "writer packages/envoy/internal/dispatch/api/state.go#userAgentStateEvent",
     "payload": {
       "login": "alice@example.com",
       "session_id": "01a16553-3e04-7776-a285-c3590293cf71"
@@ -2100,7 +2100,7 @@
   },
   {
     "type": "user_state.updated",
-    "source": "writer packages/envoy/internal/dispatch/api/state.go:258",
+    "source": "writer packages/envoy/internal/dispatch/api/state.go#writeUserIssueStateIn",
     "payload": {
       "login": "alice@example.com",
       "state": {
@@ -2114,7 +2114,7 @@
   },
   {
     "type": "user_thread_state.updated",
-    "source": "writer packages/envoy/internal/dispatch/api/inbox_read.go:585",
+    "source": "writer packages/envoy/internal/dispatch/api/inbox_read.go#markInboxReadThreads",
     "payload": {
       "login": "alice@example.com"
     }

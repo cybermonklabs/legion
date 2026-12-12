@@ -429,7 +429,8 @@ Each read of an ask event reads the ask's first event, so the hook refuses any o
 It changes no row but the event, the owner's event bookkeeping that the event's insert writes (an issue's `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, and a project's `last_seq` alone) and the display trees the server stores for the event's texts.
 It writes on the process the call reached alone and notifies no other process, since every process carries an event of the shared log to its own sockets.
 The browser suite's two-process proxy sends it to one process (`e2e/round-robin-proxy.ts`).
-The hook also answers at `POST /api/v2/_test/events/publish`, and its `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`).
+The hook also answers at `POST /api/v2/_test/events/publish`.
+Its `/api/v1` path answers `410 API_V1_ENDED`, as every path under `/api/v1` does, once the instant `DISPATCH_API_V1_END` names has passed.
 Neither path is mounted without `DISPATCH_TEST_HOOKS=1`.
 Leave the flag unset in every real deployment.
 

@@ -430,7 +430,7 @@ const manyEvents = (writer: string, others: string) =>
 const needsRow = (writer: string, row: string) =>
   `its write (${writer}) needs ${row}, which the shape does not hold and whose own writes are events of the issue`;
 const noHelper = (writer: string, what: string) =>
-  `no e2e/api.ts helper ${what} (${writer}), and a new helper's route literal would add one to the census's e2e-api-route-literal count, a breach kind INFRA-7103 removes`;
+  `no e2e/api.ts helper ${what} (${writer}), and a new helper's route literal would add one to the census's e2e-api-route-literal count, which counts breaches`;
 
 function write<T extends EventType>(
   event: T,
@@ -458,46 +458,43 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     "architecture.sync_failed",
     "project",
     ofA("architecture.sync_failed"),
-    `${internal("architecture/importer.go:923")}: a sync's outcome is the fake GitHub's answer`
+    `${internal("architecture/importer.go#recordFailure")}: a sync's outcome is the fake GitHub's answer`
   ),
   "architecture.synced": hook(
     "architecture.synced",
     "project",
     ofA("architecture.synced"),
-    `${internal("architecture/importer.go:762")}: a sync's outcome is the fake GitHub's answer`
+    `${internal("architecture/importer.go#project")}: a sync's outcome is the fake GitHub's answer`
   ),
   "artifact.approved": hook(
     "artifact.approved",
     "subject",
     ofA("artifact.approved"),
-    manyEvents("docs/approval_review.go:111", "the approval ask's ask.resolved")
+    manyEvents("docs/approval_review.go#queueReview", "the approval ask's ask.resolved")
   ),
   "artifact.changes_requested": hook(
     "artifact.changes_requested",
     "subject",
     ofA("artifact.changes_requested"),
-    manyEvents("docs/approval_review.go:113", "the approval ask's ask.resolved")
+    manyEvents("docs/approval_review.go#queueReview", "the approval ask's ask.resolved")
   ),
   "artifact.created": hook(
     "artifact.created",
     "subject",
     ofSpec("artifact.created"),
-    manyEvents(
-      "api/artifacts.go:1052",
-      "the new document's first artifact.version (api/artifacts.go:1049)"
-    )
+    manyEvents("api/artifacts.go#storeArtifact", "the new document's first artifact.version")
   ),
   "artifact.human_edited": hook(
     "artifact.human_edited",
     "subject",
     ofA("artifact.human_edited"),
-    `${internal("docs/edit_notices.go:373")}: the notice follows a person's edit, which is itself an artifact.version`
+    `${internal("docs/edit_notices.go#sendEditNotice")}: the notice follows a person's edit, which is itself an artifact.version`
   ),
   "artifact.removed": hook(
     "artifact.removed",
     "subject",
     ofSpec("artifact.removed"),
-    noHelper("api/artifact_removal.go:179", "removes a document")
+    noHelper("api/artifact_removal.go#removeArtifact", "removes a document")
   ),
   "artifact.renamed": write(
     "artifact.renamed",
@@ -508,7 +505,7 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         { name: `Tab work notes ${context.round}` },
         AS_BOB(context)
       ),
-    "a rename of a document of A that no page reads by its slug writes one event (api/artifact_rename.go:115)"
+    "a rename of a document of A that no page reads by its slug writes one event (api/artifact_rename.go#renameArtifactTo)"
   ),
   "artifact.version": write(
     "artifact.version",
@@ -527,13 +524,13 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         },
         AS_SESSION(context)
       ),
-    "an insert of prose into A's spec by a session writes one version (api/artifacts.go:1699) and opens no question block; a person's insert is followed, some windows later, by its artifact.human_edited notice (docs/edit_notices.go:373), which the ci run of 2026-12-04 saw land in the comment.created window"
+    "an insert of prose into A's spec by a session writes one version (api/artifacts.go#commitArtifactVersionEvent) and opens no question block; a person's insert is followed, some windows later, by its artifact.human_edited notice (docs/edit_notices.go#sendEditNotice), a second event in another class's window"
   ),
   "ask.anchor_refreshed": hook(
     "ask.anchor_refreshed",
     "subject",
     ofAsk("ask.anchor_refreshed"),
-    `${internal("docs/anchor_refresh.go:293")}: it follows a version that moves an anchored ask's quote`
+    `${internal("docs/anchor_refresh.go#anchorRefreshEvent")}: it follows a version that moves an anchored ask's quote`
   ),
   "ask.answered": write(
     "ask.answered",
@@ -547,13 +544,13 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         },
         AS_READER(context)
       ),
-    "an answer of an ask of A on no block writes one event (api/ask_transitions.go:86): no settlement follows it"
+    "an answer of an ask of A on no block writes one event (api/ask_transitions.go#answerTransition): no settlement follows it"
   ),
   "ask.asked_of": write(
     "ask.asked_of",
     "handAskOn",
     (api, context) => api.handAskOn(context.targets.askToHand, context.readerLogin),
-    "handing an ask of A on to the reader writes one event (api/ask_asked_of.go:160)"
+    "handing an ask of A on to the reader writes one event (api/ask_asked_of.go#handAskOn)"
   ),
   "ask.edited": write(
     "ask.edited",
@@ -564,7 +561,7 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         { question: `Which way does round ${context.round} of the tab work measure go?` },
         AS_BOB(context)
       ),
-    "its author's edit of an ask of A on no block writes one event (api/asks.go:718)"
+    "its author's edit of an ask of A on no block writes one event (api/asks.go#writeAskEdit)"
   ),
   "ask.follower_added": write(
     "ask.follower_added",
@@ -574,26 +571,26 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         id: context.otherSession,
         kind: "session",
       }),
-    "a session that follows an ask of A writes one event (api/ask_followers.go:174)"
+    "a session that follows an ask of A writes one event (api/ask_followers.go#writeAskFollower)"
   ),
   "ask.follower_removed": hook(
     "ask.follower_removed",
     "subject",
     ofA("ask.follower_removed"),
-    noHelper("api/ask_followers.go:186", "removes a follower of an ask")
+    noHelper("api/ask_followers.go#writeAskFollower", "removes a follower of an ask")
   ),
   "ask.handed_back": hook(
     "ask.handed_back",
     "subject",
     ofAsk("ask.handed_back"),
-    needsRow("api/reviews.go:1225", "an approval ask handed to a reviewer")
+    needsRow("api/reviews.go#handBackApprovalAsk", "an approval ask handed to a reviewer")
   ),
   "ask.opened": hook(
     "ask.opened",
     "second",
     // A new id for each window that publishes it, so no ask row holds one.
     (context) => inboxAskOpened(context, randomUUID()),
-    "D1: the Inbox's ask.opened line needs an ask that the Inbox answer holds no row of, which no write can make (the Inbox lists every open ask on an open issue)"
+    "the Inbox's ask.opened line needs an ask that the Inbox answer holds no row of, which no write can make (the Inbox lists every open ask on an open issue)"
   ),
   "ask.resolved": write(
     "ask.resolved",
@@ -604,15 +601,15 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         { kind: "resolved", reason: `Settled in tab work round ${context.round}.` },
         AS_BOB(context)
       ),
-    "its author's resolution of an ask of A on no block writes one event (api/ask_transitions.go:460)"
+    "its author's resolution of an ask of A on no block writes one event (api/ask_transitions.go#recordResolution)"
   ),
   "ask.rewrite_failed": hook(
     "ask.rewrite_failed",
     "subject",
     ofAsk("ask.rewrite_failed"),
     manyEvents(
-      "a person's Rewrite ending at api/ask_rewrite.go:679",
-      "ask.rewriting first (api/ask_rewrite.go:183)"
+      "a person's Rewrite ending at api/ask_rewrite.go#writeAskRewriteFailure",
+      "ask.rewriting first (api/ask_rewrite.go#startAskRewrite)"
     )
   ),
   "ask.rewriting": hook(
@@ -620,7 +617,7 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     "subject",
     ofAsk("ask.rewriting"),
     manyEvents(
-      "a person's Rewrite starting at api/ask_rewrite.go:183",
+      "a person's Rewrite starting at api/ask_rewrite.go#startAskRewrite",
       "ask.edited or ask.rewrite_failed at its end"
     )
   ),
@@ -628,52 +625,43 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     "block.invalid",
     "subject",
     ofA("block.invalid"),
-    `${internal("docs/ask_blocks.go:686")}: it follows the version that breaks the block`
+    `${internal("docs/ask_blocks.go#reconcileAskBlocks")}: it follows the version that breaks the block`
   ),
   "block.repaired": hook(
     "block.repaired",
     "subject",
     ofA("block.repaired"),
-    `${internal("docs/ask_blocks.go:893")}: it follows the version that mends the block`
+    `${internal("docs/ask_blocks.go#reconcileAskBlocks")}: it follows the version that mends the block`
   ),
   "child.added": hook(
     "child.added",
     "subject",
     ofA("child.added"),
-    manyEvents(
-      "api/issue_patch.go:1042",
-      "the patch's own issue.updated first (api/issue_patch.go:1008-1049)"
-    )
+    manyEvents("api/issue_patch.go#writeIssue", "the patch's own issue.updated first")
   ),
   "child.removed": hook(
     "child.removed",
     "subject",
     ofA("child.removed"),
-    manyEvents(
-      "api/issue_patch.go:1033",
-      "the patch's own issue.updated first (api/issue_patch.go:1008-1049)"
-    )
+    manyEvents("api/issue_patch.go#writeIssue", "the patch's own issue.updated first")
   ),
   "child.status": hook(
     "child.status",
     "subject",
     ofA("child.status"),
-    manyEvents(
-      "api/issue_patch.go:1021",
-      "the patch's own issue.updated first (api/issue_patch.go:1008-1049)"
-    )
+    manyEvents("api/issue_patch.go#writeIssue", "the patch's own issue.updated first")
   ),
   "comment.anchor_refreshed": hook(
     "comment.anchor_refreshed",
     "subject",
     ofComment("comment.anchor_refreshed"),
-    `${internal("api/comment_projection.go:275")}: it follows a version that moves an anchored comment's quote`
+    `${internal("api/comment_projection.go#commentAnchorRefreshEvent")}: it follows a version that moves an anchored comment's quote`
   ),
   "comment.answered": hook(
     "comment.answered",
     "subject",
     ofComment("comment.answered"),
-    manyEvents("api/comment_delivery.go:1810", "the reply's comment.created")
+    manyEvents("api/comment_delivery.go#answerCommentDelivery", "the reply's comment.created")
   ),
   "comment.created": write(
     "comment.created",
@@ -684,19 +672,19 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         { body: `Tab work note ${context.round}: this one cites ${context.secondIssue}.` },
         AS_BOB(context)
       ),
-    "a root comment by a person that names no one writes one event (api/comment_create.go:1423) and one new reference, to B"
+    "a root comment by a person that names no one writes one event (api/comment_create.go#queueCommentCreated) and one new reference, to B"
   ),
   "comment.deleted": write(
     "comment.deleted",
     "deleteComment",
     (api, context) => api.deleteComment(context.targets.commentToDelete, AS_BOB(context)),
-    "its author's withdrawal of a comment of A older than the one the issue page's mark waits for writes one event (api/comment_delete.go:288)"
+    "its author's withdrawal of a comment of A older than the one the issue page's mark waits for writes one event (api/comment_delete.go#deleteCommentAs)"
   ),
   "comment.delivery": hook(
     "comment.delivery",
     "subject",
     ofA("comment.delivery"),
-    `${internal("api/comment_delivery.go:504")}: it records a delivery to a session, which the fake listener does not acknowledge`
+    `${internal("api/comment_delivery.go#commentDeliveryReceipt")}: it records a delivery to a session, which the fake listener does not acknowledge`
   ),
   "comment.edited": write(
     "comment.edited",
@@ -707,58 +695,58 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         { body: `A note the tab work measure edited in round ${context.round}.` },
         AS_BOB(context)
       ),
-    "its author's edit of a comment of A writes one event (api/comment_actions.go:359)"
+    "its author's edit of a comment of A writes one event (api/comment_actions.go#editCommentAs)"
   ),
   "comment.reopened": hook(
     "comment.reopened",
     "subject",
     ofComment("comment.reopened"),
-    noHelper("api/comment_actions.go:207", "reopens a resolved comment")
+    noHelper("api/comment_actions.go#reopenCommentAs", "reopens a resolved comment")
   ),
   "comment.resolved": write(
     "comment.resolved",
     "resolveComment",
     (api, context) => api.resolveComment(context.targets.commentToResolve, AS_BOB(context)),
-    "resolving a root comment of A older than the one the issue page's mark waits for writes one event (api/comment_actions.go:472)"
+    "resolving a root comment of A older than the one the issue page's mark waits for writes one event (api/comment_actions.go#commentActionAs)"
   ),
   "decision.kept": hook(
     "decision.kept",
     "subject",
     ofA("decision.kept"),
-    needsRow("api/decisions.go:814", "a decision block in A's spec")
+    needsRow("api/decisions.go#writeDecisionKeep", "a decision block in A's spec")
   ),
   "deploy.recorded": hook(
     "deploy.recorded",
     "project",
     ofA("deploy.recorded"),
-    internal("delivery/deploys.go:130")
+    internal("delivery/deploy_fan_out.go#fanOutBatch")
   ),
   "document.retired": hook(
     "document.retired",
     "subject",
     // A's spec, which plays no role, so the payload names none.
     (context) => templatedPayload("document.retired", { ...rowIds(context), role: undefined }),
-    `${internal("docs/retire.go:163")}: the server retires a document only in the decisions step (docs/decision_restore.go:515), once it has converted every section of an issue's decisions document, and no write makes a decisions document now (409 DECISIONS_ARE_NODES)`
+    `${internal("docs/retire.go#retireDocument")}: the server retires a document only in the decisions step (docs/decision_restore.go#restoreIssueDecisions), once it has converted every section of an issue's decisions document, and no write makes a decisions document now (409 DECISIONS_ARE_NODES)`
   ),
   "handoff.recorded": hook(
     "handoff.recorded",
     "subject",
     (context) =>
       templatedPayload("handoff.recorded", { ...rowIds(context), handoff_id: randomUUID() }),
-    "its write (api/handoffs.go:137) records a phase of the issue's Legion route, and the shape seeds no Legion route"
+    "its write (api/handoffs.go#recordHandoff) records a phase of the issue's Legion route, and the shape seeds no Legion route"
   ),
   "issue.claimed": write(
     "issue.claimed",
     "claimIssue",
     (api, context) => api.claimIssue(context.targets.issueToClaim, AS_SESSION(context)),
-    "a session's claim of an unclaimed scratch issue of P writes one event (api/issue_claim.go:793)"
+    "a session's claim of an unclaimed scratch issue of P writes one event (api/issue_claim.go#claimIssueAs)"
   ),
   "issue.closed": write(
     "issue.closed",
     "changeIssueStatus",
     (api, context) =>
       api.changeIssueStatus(context.targets.issueToClose, { status: "done" }, AS_BOB(context)),
-    "closing a scratch issue of P that holds no open ask and no child writes one event (api/issue_patch.go:918)"
+    "closing a scratch issue of P that holds no open ask and no child writes one event (api/issue_patch.go#writeIssue)"
   ),
   "issue.created": write(
     "issue.created",
@@ -773,37 +761,37 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         },
         AS_BOB(context)
       ),
-    "a plain issue whose spec holds no ask block writes one event (api/issue_create.go:651-655)"
+    "a plain issue whose spec holds no ask block writes one event (api/issue_create.go#createIssueFrom)"
   ),
   "issue.deployed": hook(
     "issue.deployed",
     "subject",
     ofPullRequest("issue.deployed"),
-    internal("delivery/deployed.go:136")
+    internal("delivery/deployed.go#recordDeployedEvent")
   ),
   "issue.pull_request_attribution_changed": hook(
     "issue.pull_request_attribution_changed",
     "subject",
     ofPullRequest("issue.pull_request_attribution_changed"),
-    internal("delivery/pull_request_heads.go:395")
+    internal("delivery/pull_request_heads.go#writeHeadAttributionAndLinkRead")
   ),
   "issue.pull_request_closed": hook(
     "issue.pull_request_closed",
     "subject",
     ofPullRequest("issue.pull_request_closed"),
-    internal("prclose/records.go:315")
+    internal("prclose/records.go#recordClose")
   ),
   "issue.released": write(
     "issue.released",
     "releaseClaim",
     (api, context) => api.releaseClaim(context.targets.issueToRelease, AS_SESSION(context)),
-    "the holder's release of its claim of a scratch issue of P writes one event (api/issue_claim.go:869)"
+    "the holder's release of its claim of a scratch issue of P writes one event (api/issue_claim.go#releaseIssueClaimAs)"
   ),
   "issue.role_holders_changed": hook(
     "issue.role_holders_changed",
     "subject",
     ofA("issue.role_holders_changed"),
-    "its write (api/issue_role_holders.go:502) is the Legion daemon's of the issue's project, and the shape configures no Legion deployment"
+    "its write (api/issue_role_holders.go#putIssueRoleHoldersFrom) is the Legion daemon's of the issue's project, and the shape configures no Legion deployment"
   ),
   "issue.updated": write(
     "issue.updated",
@@ -814,68 +802,68 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         { title: `Second issue, tab work round ${context.round}` },
         AS_BOB(context)
       ),
-    "a patch of B's title alone writes the patch's own event (api/issue_patch.go:1315) and no child event, which only a change of parent writes"
+    "a patch of B's title alone writes the patch's own event (api/issue_patch.go#writeIssue) and no child event, which only a change of parent writes"
   ),
   "message.accepted": hook(
     "message.accepted",
     "none",
     ofA("message.accepted"),
-    `${internal("api/message_delivery.go:188")}: a session accepts a delivery the fake listener carried`
+    `${internal("api/message_delivery.go#acceptDeliveryAs")}: a session accepts a delivery the fake listener carried`
   ),
   "message.answered": hook(
     "message.answered",
     "none",
     ofA("message.answered"),
-    manyEvents("api/messages.go:475", "the reply's message.created (api/messages.go:473)")
+    manyEvents("api/messages.go#createStoredMessage", "the reply's message.created")
   ),
   "message.created": hook(
     "message.created",
     "none",
     ofA("message.created"),
-    manyEvents("api/messages.go:473", "its delivery's message.delivery")
+    manyEvents("api/messages.go#createStoredMessage", "its delivery's message.delivery")
   ),
   "message.deleted": hook(
     "message.deleted",
     "none",
     ofA("message.deleted"),
-    needsRow("api/message_corrections.go:259", "a message of the writer's to a session")
+    needsRow("api/message_corrections.go#deleteMessageAs", "a message of the writer's to a session")
   ),
   "message.delivery": hook(
     "message.delivery",
     "none",
     ofA("message.delivery"),
-    internal("api/message_delivery.go:739")
+    internal("api/message_delivery.go#messageDeliveryReceipt")
   ),
   "message.edited": hook(
     "message.edited",
     "none",
     ofA("message.edited"),
-    needsRow("api/message_corrections.go:172", "a message of the writer's to a session")
+    needsRow("api/message_corrections.go#editMessageAs", "a message of the writer's to a session")
   ),
   "message.withdrawn": hook(
     "message.withdrawn",
     "none",
     ofA("message.withdrawn"),
-    `${noHelper("api/agent_interrupts.go:321", "stops a session's turn")}: the stop withdraws a message only when a session on the agent stream answers it naming that message`
+    `${noHelper("api/agent_interrupts.go#recordWithdrawals", "stops a session's turn")}: the stop withdraws a message only when a session on the agent stream answers it naming that message`
   ),
   "priority.updated": write(
     "priority.updated",
     "createPriority",
     (api, context) =>
       api.createPriority({ title: `Tab work priority ${context.round}` }, AS_BOB(context)),
-    "a new priority writes one event (api/priorities.go:625)"
+    "a new priority writes one event (api/priorities.go#priorityEvent)"
   ),
   "project.access_changed": hook(
     "project.access_changed",
     "project",
     ofA("project.access_changed"),
-    `${internal("access/store.go:765")}: no route changes a project's access at the base`
+    `${internal("access/store.go#projectChangeEvent")}: no route changes a project's access`
   ),
   "project.controller_changed": hook(
     "project.controller_changed",
     "project",
     ofA("project.controller_changed"),
-    "its write (api/project_controller.go:190) is the Legion daemon's, and the shape configures no Legion deployment"
+    "its write (api/project_controller.go#storeProjectController) is the Legion daemon's, and the shape configures no Legion deployment"
   ),
   "project.created": write(
     "project.created",
@@ -885,7 +873,7 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         key: projectKeyOf(context.round),
         name: `Tab work project ${context.round}`,
       }),
-    "a new project with no default assignee named writes one event (api/projects.go:195)"
+    "a new project with no default assignee named writes one event (api/projects.go#createProjectFrom)"
   ),
   "project.updated": write(
     "project.updated",
@@ -898,7 +886,7 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
       );
       targets.scratchGatedSteps = answer.steps;
     },
-    "a change of a scratch project's gated steps writes one event (api/project_gated_steps.go:172), and a list the row holds writes none (api/project_gated_steps.go:163), so the write sends the list the row does not hold: the server's own answers give it, createProject's and then each setGatedSteps', since no e2e/api.ts helper reads the list and this class is the row's only writer in a run"
+    "a change of a scratch project's gated steps writes one event, and a list the row holds writes none (api/project_gated_steps.go#writeProjectGatedSteps), so the write sends the list the row does not hold: the server's own answers give it, createProject's and then each setGatedSteps', since no e2e/api.ts helper reads the list and this class is the row's only writer in a run"
   ),
   "references.published": hook(
     "references.published",
@@ -910,25 +898,25 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     "result.recorded",
     "subject",
     ofA("result.recorded"),
-    needsRow("api/results.go:653", "a check block in A's spec")
+    needsRow("api/results.go#recordResultUnderOwnerLocks", "a check block in A's spec")
   ),
   "result.retracted": hook(
     "result.retracted",
     "subject",
     ofA("result.retracted"),
-    needsRow("api/results_retract.go:169", "a recorded result of A")
+    needsRow("api/results_retract.go#retractCheckResultAs", "a recorded result of A")
   ),
   "role.undelivered": hook(
     "role.undelivered",
     "subject",
     ofA("role.undelivered"),
-    internal("outbox/role_expiry.go:204")
+    internal("outbox/role_expiry.go#appendUndelivered")
   ),
   "settings.architecture_source.updated": hook(
     "settings.architecture_source.updated",
     "project",
     ofA("settings.architecture_source.updated"),
-    "its write (api/architecture_source.go:199) names P's architecture source, which starts a sync whose events follow it"
+    "its write (api/architecture_source.go#putArchitectureSourceFrom) names P's architecture source, which starts a sync whose events follow it"
   ),
   "settings.project_default_assignee.updated": write(
     "settings.project_default_assignee.updated",
@@ -948,55 +936,61 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         reader
       );
     },
-    "naming a scratch project's default assignee writes one event (api/project_default_assignee.go:174), and the project holds no ask; it names whichever of the other person and the reader is not the default that listProjectDefaultAssignees reads first, as the reader, so the default moves between two people (api/project_default_assignee.go:177)"
+    "naming a scratch project's default assignee writes one event (api/project_default_assignee.go#writeProjectDefaultAssignee), and the project holds no ask; it names whichever of the other person and the reader is not the default that listProjectDefaultAssignees reads first, as the reader, so the default moves between two people"
   ),
   "settings.repo_project.updated": hook(
     "settings.repo_project.updated",
     "project",
     ofA("settings.repo_project.updated"),
-    "no writer at the base: the type is kept for the events an earlier build stored"
+    "no writer: the type is kept for the events an earlier build stored"
   ),
   "settings.spec_source.updated": hook(
     "settings.spec_source.updated",
     "project",
     ofA("settings.spec_source.updated"),
-    "its write (api/spec_source.go:124) names a spec source, which reads a repository through the fake GitHub"
+    "its write (api/spec_source.go#putSpecSource) names a spec source, which reads a repository through the fake GitHub"
   ),
   "subscription.remove_requested": hook(
     "subscription.remove_requested",
     "subject",
     ofA("subscription.remove_requested"),
-    needsRow("api/subscribers.go:425", "a subscription of a session")
+    needsRow("api/subscribers.go#unsubscribeSession", "a subscription of a session")
   ),
   "subscription.removed": hook(
     "subscription.removed",
     "subject",
     ofA("subscription.removed"),
-    needsRow("api/subscribers.go:335", "a subscription of a session")
+    needsRow("api/subscribers.go#completeSubscriptionRemoval", "a subscription of a session")
   ),
   "suggestion.accepted": hook(
     "suggestion.accepted",
     "subject",
     ofComment("suggestion.accepted"),
-    manyEvents("api/comment_actions.go:586", "the version that applies the suggestion to A's spec")
+    manyEvents(
+      "api/comment_actions.go#commentActionAs",
+      "the version that applies the suggestion to A's spec"
+    )
   ),
   "suggestion.rejected": hook(
     "suggestion.rejected",
     "subject",
     ofComment("suggestion.rejected"),
-    needsRow("api/comment_actions.go:588", "a suggestion on A's spec")
+    needsRow("api/comment_actions.go#commentActionAs", "a suggestion on A's spec")
   ),
   "thread.follower_added": hook(
     "thread.follower_added",
     "subject",
     ofA("thread.follower_added"),
-    needsRow("api/thread_followers.go:102", "a session that does not yet follow the thread")
+    needsRow(
+      "api/thread_followers.go#changeThreadFollower",
+      "a session that does not yet follow the thread"
+    )
   ),
   "thread.follower_removed": hook(
     "thread.follower_removed",
     "subject",
     ofA("thread.follower_removed"),
-    needsRow("api/thread_followers.go:106", "a session that follows the thread")
+    needsRow("api/thread_followers.go#changeThreadFollower", "a session that follows the thread")
   ),
   "user_agent_state.updated": write(
     "user_agent_state.updated",
@@ -1010,7 +1004,7 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
         reader
       );
     },
-    "the reader's pin of a second listed session, set to the other of the pin that getAgentStates reads first, as the reader, writes one event (api/state.go:388)"
+    "the reader's pin of a second listed session, set to the other of the pin that getAgentStates reads first, as the reader, writes one event (api/state.go#userAgentStateEvent)"
   ),
   "user_state.updated": write(
     "user_state.updated",
@@ -1020,13 +1014,13 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
       const held = (await api.getMyState(reader.login))[context.secondIssue];
       return api.putIssueState(context.secondIssue, { pinned: held?.pinned !== true }, reader);
     },
-    "the reader's pin of B, set to the other of the pin that getMyState reads first, as the reader, writes one event (api/state.go:257) whose changed names the pin (api/state.go:237)"
+    "the reader's pin of B, set to the other of the pin that getMyState reads first, as the reader, writes one event (api/state.go#writeUserIssueStateIn) whose changed names the pin"
   ),
   "user_thread_state.updated": hook(
     "user_thread_state.updated",
     "subject",
     ofA("user_thread_state.updated"),
-    "its write (api/inbox_read.go:584) marks only threads the reader holds unread, and the shape seeds no thread that waits unread on the reader, so the write could make no event"
+    "its write (api/inbox_read.go#markInboxReadThreads) marks only threads the reader holds unread, and the shape seeds no thread that waits unread on the reader, so the write could make no event"
   ),
 };
 

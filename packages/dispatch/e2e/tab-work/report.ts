@@ -296,8 +296,14 @@ function readRun(value: unknown, what: string): TabWorkRun {
 }
 
 /** The checkout's commit and dirty state in `cwd`'s repository, or `"unknown"` where git is
- *  missing or refuses; never throws. */
-export function readGitRun(cwd: string, web: string, gitBinary = "git"): TabWorkRun {
+ *  missing or refuses; never throws. `timeoutMs`, where given, bounds each git child, which is
+ *  killed with SIGKILL at it and then reads as a refusal. */
+export function readGitRun(
+  cwd: string,
+  web: string,
+  gitBinary = "git",
+  timeoutMs?: number
+): TabWorkRun {
   const git = (args: readonly string[]): string | null => {
     try {
       const result = spawnSync(gitBinary, [...args], {
@@ -305,6 +311,7 @@ export function readGitRun(cwd: string, web: string, gitBinary = "git"): TabWork
         encoding: "utf8",
         env: withoutGitVariables(process.env),
         stdio: ["ignore", "pipe", "ignore"],
+        ...(timeoutMs === undefined ? {} : { killSignal: "SIGKILL" as const, timeout: timeoutMs }),
       });
       if (result.error !== undefined || result.status !== 0) return null;
       return result.stdout;

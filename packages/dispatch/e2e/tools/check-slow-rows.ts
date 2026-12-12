@@ -42,10 +42,12 @@
  *
  *  That run names no project, which is the default selection, and the three wall-clock projects
  *  carry `default: false` (`clockProjectNames`, e2e/configurations.ts), so it runs none of the
- *  seven wall-clock files: `agent-workspace-budget.e2e.ts`, `agent-workspace-timing.e2e.ts`,
- *  `conversation-large.e2e.ts`, `heavy-bodies.e2e.ts`, `inbox-dismissed-timing.e2e.ts`,
- *  `nested-directive.e2e.ts` and `tab-work-task-time.e2e.ts`. Their slow-row markers land
- *  in "a file the report never ran" above. Read their rows from a second report:
+ *  ten wall-clock files (`clockSpecNames`, the same module): `agent-workspace-budget.e2e.ts`,
+ *  `agent-workspace-timing.e2e.ts`, `block-places.e2e.ts`, `conversation-large.e2e.ts`,
+ *  `heavy-bodies.e2e.ts`, `inbox-dismissed-timing.e2e.ts`, `nested-directive.e2e.ts`,
+ *  `priority-page-lab.e2e.ts`, `selection-in-view-cost.e2e.ts` and `tab-work-task-time.e2e.ts`.
+ *  Their slow-row markers land in "a file the report never ran" above. Read their rows from a
+ *  second report:
  *
  *    PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/clock-report.json bunx playwright test \
  *      --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone \

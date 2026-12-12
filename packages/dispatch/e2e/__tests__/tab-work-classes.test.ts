@@ -264,10 +264,11 @@ const READ_FIRST: readonly ReadFirst[] = [
   },
 ];
 
-// A write of the value the server already holds makes no event (api/project_gated_steps.go:163) or
-// one that changes nothing, so each of these classes sends the other of the value the server holds,
-// whatever the window's number. Each runs from both of its values, at an odd and an even window, so
-// a write that picks its value by the window's parity fails here.
+// A write of the value the server already holds makes no event
+// (api/project_gated_steps.go#writeProjectGatedSteps) or one that changes nothing, so each of
+// these classes sends the other of the value the server holds, whatever the window's number. Each
+// runs from both of its values, at an odd and an even window, so a write that picks its value by
+// the window's parity fails here.
 test("each write of a value the server may hold sends the other one, from either value", async () => {
   for (const round of [1, 2]) {
     for (const steps of [[], ["spec"]]) {

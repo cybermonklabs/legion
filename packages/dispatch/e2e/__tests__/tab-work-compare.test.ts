@@ -32,13 +32,17 @@ import { formatLine, LINE_PREFIX, type TabWorkLine } from "../tab-work/line";
 import type { TabWorkPage } from "../tab-work/pages";
 import { leftOutLines } from "../tab-work/reads";
 import { readGitRun, readVerdict, type TabWorkRun, type TabWorkVerdict } from "../tab-work/report";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { bounds, rowLimit, runBounded } from "./bounded-subprocess";
 import { committed } from "./committed-tree";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const compareTool = fileURLToPath(new URL("../tools/tab-work-compare.ts", import.meta.url));
 
 const directories = temporaryDirectories("tw-");
+
+/** The `short` waits of one `readGitRun` that finds git: up to three git children, one after
+ *  another, each bounded at `bounds.short`. A git binary that is missing starts none. */
+const readGitRunWaits = ["short", "short", "short"] as const;
 
 const pageLine = (
   page: TabWorkLine["page"],
@@ -546,11 +550,16 @@ test("version 1 verdict without run reads back and compares with commit printed 
 test(
   "readGitRun reports commit and dirty state, and falls back to unknown when git is missing",
   async () => {
-    const missingGit = readGitRun(dispatchPackage, "head build", "/nonexistent/git-binary-12345");
+    const missingGit = readGitRun(
+      dispatchPackage,
+      "head build",
+      "/nonexistent/git-binary-12345",
+      bounds.short
+    );
     expect(missingGit).toEqual({ commit: "unknown", dirty: "unknown", web: "head build" });
 
     const outsideRepo = directories();
-    expect(readGitRun(outsideRepo, "/some/web")).toEqual({
+    expect(readGitRun(outsideRepo, "/some/web", "git", bounds.short)).toEqual({
       commit: "unknown",
       dirty: "unknown",
       web: "/some/web",
@@ -565,20 +574,30 @@ test(
     });
     expect(head.code).toBe(0);
     const sha = head.stdout.trim();
-    expect(readGitRun(repo, "head build")).toEqual({
+    expect(readGitRun(repo, "head build", "git", bounds.short)).toEqual({
       commit: sha,
       dirty: false,
       web: "head build",
     });
 
     writeFileSync(join(repo, "file.txt"), "changed\n");
-    expect(readGitRun(repo, "/custom/dist")).toEqual({
+    expect(readGitRun(repo, "/custom/dist", "git", bounds.short)).toEqual({
       commit: sha,
       dirty: true,
       web: "/custom/dist",
     });
   },
-  rowLimit("short", "short", "short", "short")
+  // The missing binary starts no child. Then, one after another: the outside read's git children,
+  // the committed tree's three and the rev-parse, and each read of the repository's.
+  rowLimit(
+    ...readGitRunWaits,
+    "short",
+    "short",
+    "short",
+    "short",
+    ...readGitRunWaits,
+    ...readGitRunWaits
+  )
 );
 
 test(
@@ -589,12 +608,12 @@ test(
     const restore = captureEnvironment(["GIT_DIR"]);
     try {
       process.env.GIT_DIR = join(repo, ".git");
-      expect(readGitRun(repo, "head build")).toEqual({
+      expect(readGitRun(repo, "head build", "git", bounds.short)).toEqual({
         commit: expect.stringMatching(/^[0-9a-f]{40,64}$/),
         dirty: false,
         web: "head build",
       });
-      expect(readGitRun(outsideRepo, "head build")).toEqual({
+      expect(readGitRun(outsideRepo, "head build", "git", bounds.short)).toEqual({
         commit: "unknown",
         dirty: "unknown",
         web: "head build",
@@ -603,7 +622,8 @@ test(
       restore();
     }
   },
-  rowLimit("short", "short", "short")
+  // The committed tree's three git children, then each of the two reads.
+  rowLimit("short", "short", "short", ...readGitRunWaits, ...readGitRunWaits)
 );
 
 test("parseCompareArgs reads positional and optional --against and refuses bad invocations", () => {

@@ -217,7 +217,7 @@ test("no other file under e2e holds a table of shape counts", () => {
       "const SHAPES: Readonly<Record<string, Shape>> = {\n" +
         "  ci: { asks: 4, candidates: 12, comments: 24, repeats: 2, specBytes: 4_096 },\n"
     ),
-    "the scan finds the table question-map-load.e2e.ts held at the base"
+    "the scan finds a SHAPES table of shape counts"
   ).toBe(true);
   const scanned = [...new Bun.Glob("**/*.ts").scanSync({ cwd: e2eDirectory })]
     .filter(

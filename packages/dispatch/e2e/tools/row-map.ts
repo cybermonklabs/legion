@@ -74,11 +74,11 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 //
 // The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
 // the bus project (`busProjectNames`, the same module), in one listing.
-// They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
-// project holds none of the clock rows of the seven clock files, including
-// `inbox-dismissed-timing.e2e.ts`, or any row of `answer-parties.bus.e2e.ts`. With only the default
-// listing, this tool originally refused with "the listing names no real-stack row in them:
-// heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
+// They carry `default: false`, so a listing that names no project holds none of the clock rows of
+// the ten clock files (`clockSpecNames`), including `inbox-dismissed-timing.e2e.ts`, or any row
+// of `answer-parties.bus.e2e.ts`. The second listing adds those rows: without it the map would
+// miss them, and `unused` below would refuse each file that declares the real stack and holds no
+// real-stack row outside them.
 // Neither listing names a process count, so both run
 // one Dispatch process, which is the only mode whose project list declares these projects at all.
 const [defaultListing, clockListing] = await Promise.all([

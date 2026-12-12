@@ -548,7 +548,7 @@ describe("the state table", () => {
         why: "the window holds a second event: event 24 (issue.updated on SHAPE-2)",
       },
     ]);
-    // A marker written on A, not on project M, is such an event (step (4) of c-measure-runs).
+    // A marker written on A, not on project M, is such an event.
     const onA = stepWindow(state, {
       event: event(MARKER.eventId, MARKER.eventType, "SHAPE-1", "SHAPE"),
       input: "tab-frame",
