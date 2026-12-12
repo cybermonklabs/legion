@@ -3444,6 +3444,7 @@ export const dispatchToolSpecs = [
     description:
       "List the project's todo issues in Dispatch's delivery-rank order, with the next issue first. " +
       "Exclude issues with open asks or unfinished blocked_by links. " +
+      "Take the issue it prints first. " +
       "This read needs no AskGate review or marker. " +
       "json prints the complete rank answer. " +
       "With no candidate, print a notice and exit 0. " +
