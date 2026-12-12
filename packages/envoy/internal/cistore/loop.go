@@ -865,6 +865,8 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			z.giveUp(logger, key, cachedOf(fenced, 0), wait, now, errPublicationHistory.Error())
 			return publishStopped
 		}
+		state = fenced
+		env, err = settlementEnvelope(state, contracts.NowMillis())
 	} else {
 		env, err = settlementEnvelope(state, contracts.NowMillis())
 	}
