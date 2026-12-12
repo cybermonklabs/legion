@@ -336,7 +336,7 @@
           { "project": "firefox-alone" },
           { "project": "webkit-alone" }
         ],
-        "deadline_minutes": 26,
+        "deadline_minutes": 18,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
