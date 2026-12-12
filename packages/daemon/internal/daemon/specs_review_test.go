@@ -345,7 +345,7 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	wrongRole.Role = "critic"
 	launchHead(wrongRole, "")
 	if head, base, err := w.reviewCommits(ctx, "CAPTURE-1", "critic", second.Token); err != nil || head != "" || base != "" {
-		t.Fatalf("launch commits of a claim whose agent runs no step as critic = %q..%q, %v; want none, unread", base, head, err)
+		t.Fatalf("launch commits of a critic claim whose agent runs a step of another role = %q..%q, %v; want none, unread", base, head, err)
 	}
 }
 
