@@ -27,9 +27,6 @@ import (
 // publishes: on a daemon on this machine. On a daemon on another machine the row fails as UNKNOWN,
 // naming the daemon, rather than fail on a probe count that says nothing of the configuration.
 func TestAStartRetriedAfterARefusedPublishEnforcesItsUsers(t *testing.T) {
-	if server, _, err := external(); err == nil && server != "" {
-		t.Skipf("%s names a running NATS server, so the package starts no container", externalURLEnv)
-	}
 	if daemon, err := reachedDaemon(); err != nil {
 		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)
 	} else if !daemon.local() {
