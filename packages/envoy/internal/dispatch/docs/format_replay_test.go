@@ -23,8 +23,8 @@ import (
 // them. It must not be zero sized, since ygo compares origins by interface equality.
 type browserOrigin struct{ _ byte }
 
-// Each copy of a room replays the room's own commits to the room's markdown: the replica its reads
-// walk, the fold of its stored history, and the room that loads that history again. A copy applies
+// Each copy of a room replays the room's own commits to the room's markdown: the fold of its
+// stored history and the room that loads that history again. A copy applies
 // each of those commits with format cleanup off (newDocumentCopy), so it makes no cleanup commit of
 // its own. A browser now cleans the markers its local delete leaves before it sends the update, as
 // Yjs does (#350), so the room receives no formatting cleanup to make after these browser updates.
@@ -117,7 +117,7 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 
 	want := roomMarkdown(t, service, artifactID)
 	if got, err := service.Text(ctx, artifactID); err != nil || got != want {
-		t.Fatalf("the replica reads %q (%v), want the room's %q", got, err, want)
+		t.Fatalf("the live read returns %q (%v), want the room's %q", got, err, want)
 	}
 	if err := service.Evict(ctx, artifactID); err != nil {
 		t.Fatalf("evict the room: %v", err)
@@ -459,7 +459,7 @@ func encodedRoom(t *testing.T, service *Service, artifactID string) []byte {
 	return state
 }
 
-// roomMarkdown renders the room's own tree, not the replica its reads walk. Nothing else writes
+// roomMarkdown renders the room's own tree directly. Nothing else writes
 // the room while this test reads it.
 func roomMarkdown(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()

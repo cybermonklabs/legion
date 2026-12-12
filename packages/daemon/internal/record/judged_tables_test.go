@@ -38,8 +38,7 @@ import (
 // the list. It reads those counts at the start of the transaction too, and takes as scanned only
 // the tables whose count rose: Postgres shows there a backend's counts of earlier transactions it
 // has not flushed yet, and the pool gives the judgement the backend the seed ran on, so the seed's
-// reads, such as the outbox's foreign key reading outbox_kinds at each row the seed queues, would
-// else read as the judgement's.
+// own reads would else read as the judgement's.
 func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_record_test")

@@ -7,13 +7,20 @@
  */
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
+import { isPages } from "../../api/corrected-post";
 import {
   inboxQuery,
   issueListRows,
   projectDefaultAssigneesQuery,
   readIssueList,
 } from "../../api/queries";
-import type { InboxRow, Issue, IssueDetails, IssueSummary } from "../../api/types";
+import type {
+  InboxRow,
+  Issue,
+  IssueDetails,
+  IssueSummary,
+  IssueSummaryPage,
+} from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import type { IssueField, IssueFieldPick } from "./issue-field-writes";
 
@@ -22,7 +29,8 @@ export const everyField: readonly IssueField[] = ["assignee", "due_date", "prior
 
 /** The lists of issues a pick shows on beside the issue's detail: each project's
  *  (`["issues", "project", …]`, its board and its table) and each of the Priorities view
- *  (`["issues", "advances", …]`, `/priorities` and `/priorities/<id>`). */
+ *  (`["issues", "advances", …]`, `/priorities` and `/priorities/<id>`), read whole, or as the first
+ *  page of a list read in pages (`listRows`). */
 const issueLists: readonly unknown[] = ["project", "advances"];
 
 /** The key of the Inbox's read, every row of which a pick of its issue shows on. */
@@ -195,11 +203,17 @@ function lookOf(
   return { ...look, waiting: waitingOf(rows) };
 }
 
+/** A list can be read whole, as a closed-issue page, or as the first page of an infinite read. */
+function listRows(data: unknown): readonly IssueSummary[] {
+  if (isPages<IssueSummaryPage>(data)) return data.pages.flatMap((page) => page.issues ?? []);
+  return issueListRows(data) ?? [];
+}
+
 /** The row of `issueKey` in the first list of issues the client holds that has one. */
 function listedIssue(client: QueryClient, issueKey: string): IssueSummary | undefined {
   for (const query of client.getQueryCache().getAll()) {
     if (cacheOf(query.queryKey) !== "list") continue;
-    const row = issueListRows(query.state.data)?.find((each) => each.key === issueKey);
+    const row = listRows(query.state.data).find((each) => each.key === issueKey);
     if (row !== undefined) return row;
   }
   return undefined;
@@ -236,13 +250,12 @@ export function answeredLooks(queryKey: QueryKey, data: unknown): Map<string, Lo
     return looks;
   }
   if (cache === "list") {
-    for (const row of issueListRows(data) ?? []) {
+    for (const row of listRows(data)) {
       if (!looks.has(row.key)) looks.set(row.key, { fields: pickedFields(row) });
     }
     return looks;
   }
-  if (!Array.isArray(data)) return looks;
-  if (cache !== "inbox") return looks;
+  if (cache !== "inbox" || !Array.isArray(data)) return looks;
   const rows = new Map<string, InboxRow[]>();
   for (const row of data as InboxRow[]) {
     if (row.issue_key === null) continue;
@@ -266,9 +279,9 @@ function withFields<T extends IssueFields>(issue: T, fields: Partial<IssueFields
 /** `row` with `showing` over it, where the row is of its issue: `row` itself where it shows it
  *  already. A priority shows on a row with the priority it resolves to, as the look carries them.
  *  A row is judged by the person it waits on, which Dispatch answers as
- *  `coalesce(a.asked_of, i.assignee, p.default_assignee)`: so a row whose ask nobody has handed on
- *  follows the assignee here, and one somebody handed to a person keeps that person whoever holds
- *  its issue. An unassign moves a row nobody handed on to its project's default assignee, taken
+ *  `coalesce(a.asked_of, i.assignee, p.default_assignee)`: a row without an explicit recipient
+ *  follows the assignee here; one with an explicit recipient keeps that person whoever holds
+ *  its issue. An unassign moves a row without an explicit recipient to its project's default assignee, taken
  *  from the defaults read the Settings page holds (`projectDefaultAssigneesQuery`, `fallback`)
  *  where the client has it; where it does not, the row keeps the person it waited on until the
  *  read again names the default. It never names nobody: every project names a default, so no row
@@ -350,17 +363,29 @@ export function shownOn(
     );
   }
   if (cache === "list") {
+    const shown = (rows: readonly IssueSummary[]) =>
+      mapRows(rows, (row) =>
+        showings.reduce(
+          (issue, showing) =>
+            showing.issueKey === issue.key ? withFields(issue, showing.look.fields) : issue,
+          row
+        )
+      );
+    // The first page of a list read in pages is an infinite read: each of its pages' rows are
+    // shown on, and a page, like the pages, is copied only where one of its rows changes.
+    if (isPages<IssueSummaryPage>(data)) {
+      const pages = mapRows(data.pages, (page) => {
+        const rows = page.issues ?? [];
+        const issues = shown(rows);
+        return issues === rows ? page : { ...page, issues: issues as IssueSummary[] };
+      });
+      return pages === data.pages ? data : { ...data, pages };
+    }
     const read = readIssueList(data);
     if (read === undefined) return data;
-    const shown = mapRows(read.issues, (row) =>
-      showings.reduce(
-        (issue, showing) =>
-          showing.issueKey === issue.key ? withFields(issue, showing.look.fields) : issue,
-        row
-      )
-    );
-    if (shown === read.issues) return data;
-    return read.kind === "page" ? { ...read.page, issues: shown } : shown;
+    const issues = shown(read.issues);
+    if (issues === read.issues) return data;
+    return read.kind === "page" ? { ...read.page, issues } : issues;
   }
   if (!Array.isArray(data)) return data;
   if (cache === "inbox") {

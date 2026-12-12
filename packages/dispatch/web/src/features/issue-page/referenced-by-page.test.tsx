@@ -31,6 +31,7 @@ import type { IssueField } from "./IssueFieldForms";
 import { IssueMarginPanel } from "./IssueMargin";
 import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
@@ -299,11 +300,13 @@ function renderDetails(drawer: MarginDrawer) {
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawer={drawer}>
-            <NoTooltips>
-              <CachedIssue>
-                {(details, state) => <Details issue={details} state={state} />}
-              </CachedIssue>
-            </NoTooltips>
+            <FollowingReaderActsProvider>
+              <NoTooltips>
+                <CachedIssue>
+                  {(details, state) => <Details issue={details} state={state} />}
+                </CachedIssue>
+              </NoTooltips>
+            </FollowingReaderActsProvider>
           </MarginSlotProvider>
         </MarginProvider>
       </QueryClientProvider>
@@ -359,7 +362,12 @@ test("Details' Referenced by reads no count until its list is read, then the row
   const listReads = () =>
     getReferences.mock.calls.filter(([to, options]) => to === REFERENCE && options === undefined)
       .length;
-  const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: true,
+    setOpen: () => undefined,
+    setPage: () => undefined,
+  };
   const { unmount } = renderDetails(drawer);
 
   try {
@@ -487,7 +495,12 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
     ],
     node: READ.node,
   });
-  const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: true,
+    setOpen: () => undefined,
+    setPage: () => undefined,
+  };
   const { unmount } = renderDetails(drawer);
 
   try {

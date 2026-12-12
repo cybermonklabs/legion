@@ -2,7 +2,7 @@
  *  Done's reads are the server's own pages and windows of the list route and the items route as
  *  the facts consumer and the eval refresher leave them, read request by request with the board
  *  over the live socket, and the list route's sort is read straight from the server. */
-// Done and the reads behind it (dispatch://INFRA-3221, Verification k6 and k9): what a fresh
+// Done and the reads behind it (Verification k6 and k9): what a fresh
 // load of Done reads, with and without a saved view, a saved view of done issues and its counts,
 // Done's pages and its Closed window, the reads of every view that lists done issues, the items
 // read of `legion-work-time` held, failed and answering 404, the addresses of today's list, the
@@ -1253,7 +1253,7 @@ test("Open sorts by Time waiting, Time in Legion phase and Worker state as the b
   }
 });
 
-// R5 and the Design's date range filter, found by INFRA-3221's tester: a Closed window the list
+// R5 and the Design's date range filter: a Closed window the list
 // route refuses is never what Done asks it for. A window whose To comes before its From, picked in
 // the Closed filter's panel or written in an address, holds no time and so no close; a day count
 // past the earliest date a read can send holds every close. Neither draws a failed read.
@@ -1310,7 +1310,7 @@ test("a Closed window the list route would refuse draws no failed read: To befor
     await expect(failed).toBeHidden();
     expect(refused).toEqual([]);
 
-    // k9, found by INFRA-3221's tester: a To day equal to its From day holds no moment either, so
+    // k9: a To day equal to its From day holds no moment either, so
     // Done lists no row, sends no request the route refuses, and its chip shows the window.
     await page.goto(`/projects/${ACME}/issues?view=done&f.closed=2026-11-10..2026-11-10`);
     await expect(noRow).toBeVisible();
@@ -1329,8 +1329,7 @@ test("a Closed window the list route would refuse draws no failed read: To befor
   }
 });
 
-// R5, the Design's Loading and its date range filter, found by INFRA-3221's tester, and the
-// architect's ruling on the rolling window's clock: Done holds the clock a rolling window is read
+// R5, the Design's Loading and its date range filter: Done holds the clock a rolling window is read
 // against while the Closed filter stays, and moves it to now at each hour boundary the page's
 // clock crosses (`issues-tab-reads.ts`). Its page read and the table's filter (`inRange` in
 // `issues-table-columns.tsx`) read that one clock, so they move together, once an hour. On a
@@ -1392,8 +1391,7 @@ test("a rolling Closed window keeps its page read and its filter on one clock: h
   }
 });
 
-// R11 and the architect's ruling on INFRA-3221's test round 10 (dispatch://INFRA-3221/comment/
-// 2da1f7b0-8cbe-45e9-846f-bd2c84e2c64e), found by INFRA-3221's tester: a rolling Closed window's
+// R11: a rolling Closed window's
 // read moves on at each hour boundary, and a read that only moves the window forward by an hour
 // takes no reader's place. While the next hour's read is out, Done keeps the previous hour's rows
 // on screen in the same table, and its box keeps the reader's scroll; once the read answers, the
@@ -1485,7 +1483,7 @@ test("a rolling Closed window's hourly move keeps the table, its rows and the re
   }
 });
 
-// R2, the Design's Loading and the architect's ruling on INFRA-3221's review: a page read whose
+// R2 and the Design's Loading: a page read whose
 // answer names no `sort` comes from a server older than `sort` while a release rolls out, which
 // answers the route's own order with `closed_at` on its rows. Done draws none of its rows and
 // counts none on its tab or its pager: it reads the page again, then says the server did not sort
@@ -1533,7 +1531,7 @@ test("a Done page whose answer names no sort draws no row, counts none, and says
   }
 });
 
-// R2, found by INFRA-3221's tester: the open tab counts the rows the table lists. While the page
+// R2: the open tab counts the rows the table lists. While the page
 // read of a newly picked Closed window is out, Done shows no count of the window before it beside
 // the rows it lists.
 // SLOW(>=2s): ACME seeded, and Done narrowed to one day while that page read is held.
@@ -1580,7 +1578,7 @@ test("while a newly picked Closed window's page read is out, Done's tab counts n
   }
 });
 
-// k6 (R2 and the Design's Loading), found by INFRA-3221's tester: the list route names in a page's
+// k6 (R2 and the Design's Loading): the list route names in a page's
 // `sort` member the sort it applied, and names none where it was asked for none. Done draws nothing
 // of a page whose answer names no sort, no row and no count at any moment from the page's open to
 // the alert; it reads that page three times, each read 500 ms or more after the one before, as the
@@ -1776,9 +1774,6 @@ test("a failed hourly Closed-window read keeps the table and the reader's scroll
     const retry = page.getByRole("button", { name: /^Retry/ });
     await expect(retry).toBeVisible();
     const marked = await page.locator("table[data-hour-fail-mark]").count();
-    console.log(
-      `Hourly failure: refused=${refused}, same table=${marked}, table count=${await table.count()}, row count=${await rowKeys(table).then((rows) => rows.length)}`
-    );
     expect(marked, "the failed hourly read removed the existing table").toBe(1);
     expect(await rowKeys(table), "the failed hourly read removed the existing rows").toEqual(drawn);
     await expect

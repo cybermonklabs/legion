@@ -341,7 +341,7 @@ const (
 )
 
 // WriteOneTree writes the history the checks of main's pass and main's four reads of events run
-// over (dispatch://INFRA-7766: legionfacts' TestAPassWritesMainsFactsAndFilings, legion/metrics'
+// over (legionfacts' TestAPassWritesMainsFactsAndFilings, legion/metrics'
 // TestEachFactsReadAnswersMainsRows): Write's nine trees with every shape a Spec turns on, joined
 // into one tree of at least 54 issues, so that a pass after an event on any issue of it computes
 // every issue of it, and each read that pass sends answers all of them at once. The tests seed it
@@ -1454,7 +1454,7 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 // transaction WriteOneTreeCases writes its cases in.
 type eventWriter interface {
 	legion.Execer
-	legion.RowQueryer
+	store.Queryer
 }
 
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests

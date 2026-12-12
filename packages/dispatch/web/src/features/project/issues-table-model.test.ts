@@ -30,9 +30,11 @@ import {
   queuedInOrder,
   readSelection,
   readUrl,
+  SERVER_ORDER,
   selectIssues,
   startNextWrites,
   UNCLAIMED_FACET,
+  viewAnsweredByRead,
   viewLayoutColumns,
   writeUrl,
 } from "./issues-table-model";
@@ -1099,4 +1101,39 @@ test("an issue table another page draws keeps today's columns and widths, with C
   expect(ISSUE_TABLE_COLUMNS.hiddenByDefault).toEqual({ updated: false, closed: false });
   expect(ISSUE_TABLE_COLUMNS.minimums).toMatchObject({ key: 108, title: 116, status: 132 });
   expect(ISSUE_TABLE_COLUMNS.sizes).toMatchObject({ key: 104, queue: 96, claim: 220 });
+});
+
+test("a table read in pages opens in the server's order, and its link names only another sort", () => {
+  expect(readUrl(new URLSearchParams(), "w", SERVER_ORDER).sorting).toEqual([]);
+  expect(readUrl(new URLSearchParams(), "w").sorting).toEqual(defaultView.sorting);
+  const opened = readUrl(new URLSearchParams(), "w", SERVER_ORDER);
+  expect(writeUrl(new URLSearchParams(), opened, "w", SERVER_ORDER).get("w.sort")).toBeNull();
+  const sorted = { ...opened, sorting: [{ id: "key", desc: true }] };
+  const link = writeUrl(new URLSearchParams(), sorted, "w", SERVER_ORDER);
+  expect(link.get("w.sort")).toBe("-key");
+  expect(readUrl(link, "w", SERVER_ORDER).sorting).toEqual([{ id: "key", desc: true }]);
+  const queued = { ...opened, sorting: defaultView.sorting };
+  expect(writeUrl(new URLSearchParams(), queued, "w", SERVER_ORDER).get("w.sort")).toBe("queue");
+});
+
+test("only a view its read answers in the server's order draws before the whole read is in", () => {
+  const opened = { ...defaultView, sorting: [] };
+  const rowsIn = 200;
+  expect(viewAnsweredByRead(opened, false, rowsIn)).toBe(true);
+  expect(viewAnsweredByRead({ ...opened, filters: [] }, true, rowsIn)).toBe(true);
+  expect(viewAnsweredByRead(opened, true, rowsIn)).toBe(false);
+  expect(viewAnsweredByRead({ ...opened, filters: [] }, false, rowsIn)).toBe(false);
+  expect(viewAnsweredByRead({ ...opened, page: 3 }, false, rowsIn)).toBe(true);
+  const waits = [
+    { ...opened, sorting: [{ id: "key", desc: true }] },
+    { ...opened, sorting: defaultView.sorting },
+    { ...opened, grouping: ["status"] },
+    { ...opened, search: "rank" },
+    { ...opened, filters: [...opened.filters, { id: "assignee", value: ["ada"] }] },
+    { ...opened, filters: [{ id: "status", value: ["todo"] }] },
+    { ...opened, selection: { keys: new Set(["CORE-1"]), label: "Picked" } },
+    { ...opened, page: 4 },
+    { ...opened, page: 9 },
+  ];
+  for (const view of waits) expect(viewAnsweredByRead(view, false, rowsIn)).toBe(false);
 });

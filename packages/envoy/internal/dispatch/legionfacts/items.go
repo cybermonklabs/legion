@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // items.go turns the stored rows into the rows an eval's issue list serves. The items route is
@@ -200,7 +202,7 @@ type ItemIssue struct {
 
 // ReadItemIssues reads the title and priority of each of keys that an issue holds, by key: the
 // join of an items page's rows with issues, one read of the primary key per page.
-func ReadItemIssues(ctx context.Context, q Querier, keys []string) (map[string]ItemIssue, error) {
+func ReadItemIssues(ctx context.Context, q store.Queryer, keys []string) (map[string]ItemIssue, error) {
 	issues := make(map[string]ItemIssue, len(keys))
 	if len(keys) == 0 {
 		return issues, nil

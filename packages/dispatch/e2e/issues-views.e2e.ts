@@ -2,7 +2,7 @@
  *  The views' rows, tabs and counts are read against the server's own listing and board route,
  *  saved views are read by a second login signed in on the same context and on its own, and the
  *  Board's frames come over the live socket. */
-// The Issues tab's views (dispatch://INFRA-3221, Verification k3, k4, k10 and k12): the two
+// The Issues tab's views (Verification k3, k4, k10 and k12): the two
 // built-in views and the older view addresses, their rows, headers and widths; the views a reader
 // saves, per login and per project; the page's words, tooltips and counts; and the Title column's
 // width on a desktop and its place on a phone.
@@ -333,8 +333,7 @@ function expectInBox(read: BoxRead, labels: readonly string[], where: string): v
 }
 
 /** The Open asks header of `table`, sorted by it with a press on its sort button, lies whole
- *  inside its cell with its sort mark
- *  (dispatch://INFRA-3221/comment/141bbad2-b75e-4bb4-b0a7-b5b1af541a3c). */
+ *  inside its cell with its sort mark. */
 async function expectSortedAsksWhole(page: Page, table: Locator, where: string): Promise<void> {
   await sortButton(table, "Open asks").click();
   await expect.poll(() => new URL(page.url()).searchParams.get("sort")).toMatch(/^-?asks$/);
@@ -660,10 +659,10 @@ test("Done's header and Open's first row stay where they are through a narrowing
   }
 });
 
-// R8 and the Design (spec v127, "Clear filters and Save view are drawn as main's one control bar
-// draws them"), found by INFRA-3221's tester in round 10: "Clear filters is the bar's own: it
+// R8 and the Design ("Clear filters and Save view are drawn as main's one control bar
+// draws them"): "Clear filters is the bar's own: it
 // shows while a narrowing differs from the view's own, and below 640 px of the bar's width it is
-// in the Filters panel with the chips." Verification v88's k3 presses Clear filters at 390 px
+// in the Filters panel with the chips." Verification k3 presses Clear filters at 390 px
 // too. On a phone the Filters panel holds the narrowing's chip and Clear filters beside it, and
 // Clear filters takes Done back to its own rows.
 // SLOW(>=2s): ACME seeded, and Done narrowed and cleared at 390 px.
@@ -2031,7 +2030,7 @@ test("on a phone Select and Key are pinned, Title follows them to the table's ri
   }
 });
 
-// R2 and R5, found by INFRA-3221's tester: a saved view whose filter reads the board counts its
+// R2 and R5: a saved view whose filter reads the board counts its
 // rows from the board, so while the board's first snapshot has not answered its tab gives no
 // count, or the count the board gives - never a count of rows the board has not placed yet.
 // SLOW(>=2s): ACME seeded, three views saved, and the Issues tab opened again with the board's
@@ -2094,7 +2093,7 @@ test("a saved view's tab gives no count that the board read it needs has not ans
   }
 });
 
-// R2, found by INFRA-3221's tester: an address with no `view` is Open, however the reader reached
+// R2: an address with no `view` is Open, however the reader reached
 // it. The project's own link in the page's header leaves the Issues tab drawn, so the saved view
 // open before it must not stay the open tab over Open's rows.
 // SLOW(>=2s): ACME seeded, a view saved, and the header's link followed from it.
@@ -2127,7 +2126,7 @@ test("the project's link in the header opens Open, unchanged, from an open saved
   }
 });
 
-// R2, found by INFRA-3221's tester: every tab but the open one counts its own view, so a saved
+// R2: every tab but the open one counts its own view, so a saved
 // view that leaves a tree out (`exclude_tree`, which an Evals link writes) gives the same count
 // from Open's tab as it does open.
 // SLOW(>=2s): ACME seeded, a child added, and a view that leaves its tree out saved and counted.
@@ -2166,7 +2165,7 @@ test("a saved view that leaves a tree out counts from another tab the rows it li
   }
 });
 
-// R2, found by INFRA-3221's tester: a saved view that lists closed issues shows a count only while
+// R2: a saved view that lists closed issues shows a count only while
 // it is the open tab, and a pick in another case is the same pick (R14), so `status=Done` lists
 // closed issues as `status=done` does and gives no count from Open's tab.
 // SLOW(>=2s): ACME seeded, and a view of `status=Done` saved and read from Open's tab.
@@ -2193,7 +2192,7 @@ test("a saved view of status=Done gives no count from Open's tab, as one of stat
   }
 });
 
-// R2, found by INFRA-3221's tester: the Done tab shows its count once that view has been opened
+// R2: the Done tab shows its count once that view has been opened
 // in the page, in either layout, so a Done kept on its Board keeps its count on Open's tab too.
 // SLOW(>=2s): ACME seeded, Done switched to its Board, and the page loaded again on Open.
 test("Done opened on its Board keeps its count on the tab when the reader goes back to Open", async ({
@@ -2228,7 +2227,7 @@ test("Done opened on its Board keeps its count on the tab when the reader goes b
   }
 });
 
-// R4 and the Design's columns, found by INFRA-3221's tester: a measure header's tooltip closes on
+// R4 and the Design's columns: a measure header's tooltip closes on
 // Escape, so one Escape closes it while a filter's panel is open too, as it closes the panel.
 // SLOW(>=2s): ACME seeded, a filter panel opened and a measure header's tooltip shown over it.
 test("one Escape closes a measure header's tooltip shown while a filter's panel is open", async ({
@@ -2276,8 +2275,7 @@ function createdByLines(
   });
 }
 
-// dispatch://INFRA-3221 (the architect's decisions of comments 2b0fd08c and b45e5326): a Legion
-// session's title parts its words with a "·" of its own ("Legion planner · INFRA-455"), and the
+// A Legion session's title parts its words with a "·" of its own ("Legion planner · INFRA-455"), and the
 // key after it names the issue its creator worked on. The Issues tab's Created by cell draws each
 // "·" on the line of the word before it, and clamps a name that holds one at three lines rather
 // than two, so the key is drawn whole where the dot ends the second line. At 1440 by 900, 25

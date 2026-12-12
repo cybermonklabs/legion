@@ -1,4 +1,5 @@
 -- 20261117100006_eval_days.up.sql
+-- replaces: 20261117100006_eval_days.up.sql sha256:2af1331d5a7675b603d32396f33adac45e9a980995ecb206f3d3e244cf6f729b
 --
 -- The stored per-day aggregates of every eval (dispatch://INFRA-2916, R12), which every window
 -- read folds: a window's value is the fold of its days' rows, and a compare range is a second
@@ -146,6 +147,11 @@
 -- day's write writes the day's rows and items of every deploy repository, so the day owed names
 -- none.
 --
+-- The eval day-row refresher calls the delivery, Legion and unowned-P0 day builders; the
+-- readings write keeps the logged rows. The items route reads their day rows and members in one
+-- read-only repeatable-read transaction with the registry, settings and source items, so a
+-- refresher commit is visible in the whole answer or in none of it.
+--
 -- Three new tables, all empty, two more below, two views, two functions and a trigger: nothing
 -- existing is read or rewritten, and the release before this one neither reads nor writes any, so
 -- the two builds roll together (cmd/dispatch/README.md, "Database migrations"). The three tables
@@ -154,7 +160,7 @@
 -- eval_days_project_deleted below, and leaves a repository's, which belong to no project.
 -- eval_days_defaults references projects; that foreign key and the trigger take SHARE ROW
 -- EXCLUSIVE on projects for the length of this transaction, which holds a project write and no
--- project read. The census answers 0, and rolling back past it is an image rollback alone.
+-- project read. Rolling back past it is an image rollback alone.
 create table eval_days (
     project_key text not null,
     eval_id text not null,

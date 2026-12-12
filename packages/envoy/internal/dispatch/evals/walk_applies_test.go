@@ -116,8 +116,8 @@ func TestAReadOfSeveralDaysAnswersEachDaysOwnReads(t *testing.T) {
 			}
 			if !reflect.DeepEqual(deploys.Deploys[i], ownDeploys) {
 				t.Errorf("%s: the read of %d days holds %d deploy runs of the day and %d earlier pull requests, the day's own read %d and %d, and they differ",
-					what, len(days), len(deploys.Deploys[i].Started.Runs), len(deploys.Deploys[i].Earlier.PullRequests), len(ownDeploys.Started.Runs),
-					len(ownDeploys.Earlier.PullRequests))
+					what, len(days), len(deploys.Deploys[i].Started.Runs), len(deploys.Deploys[i].Earlier), len(ownDeploys.Started.Runs),
+					len(ownDeploys.Earlier))
 			}
 			ownCI, err := delivery.ReadCIRows(ctx, pool, settings.DeployRepo, day, end, cards)
 			if err != nil {
@@ -148,9 +148,8 @@ func TestAReadOfSeveralDaysAnswersEachDaysOwnReads(t *testing.T) {
 					what, len(days))
 			}
 			prsRead, deploysRead, earlierRead, checksRead, pushesRead = prsRead+len(ownPRs), deploysRead+len(ownDeploys.Started.Runs),
-				earlierRead+len(ownDeploys.Earlier.PullRequests), checksRead+len(ownCI.Checks.Runs), pushesRead+len(ownCI.Deploys.Runs)
-			for _, prs := range ownDeploys.ShippedBy(delivery.MergedRows{PullRequests: ownPRs, ApplyRuns: walked[settings.DeployRepo].Runs,
-				ApplyJobs: walked[settings.DeployRepo].Jobs}, settings) {
+				earlierRead+len(ownDeploys.Earlier), checksRead+len(ownCI.Checks.Runs), pushesRead+len(ownCI.Deploys.Runs)
+			for _, prs := range ownDeploys.ShippedBy(ownPRs) {
 				shipped += len(prs)
 			}
 		}

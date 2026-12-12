@@ -285,12 +285,23 @@ test("a window that holds no moment is read as no done issue, with no request", 
 });
 
 test("Open's count is the total of a one-row page of the open listing", async () => {
-  const asked: Record<string, string>[] = [];
+  let requests = 0;
   answerRequests(
     http.get("/api/v1/issues", ({ request }) => {
-      asked.push(Object.fromEntries(new URL(request.url).searchParams));
+      requests += 1;
+      const params = new URL(request.url).searchParams;
+      if (
+        params.get("project") !== "CORE" ||
+        params.get("open") !== "true" ||
+        params.get("limit") !== "1" ||
+        params.get("offset") !== "0"
+      )
+        return Response.json(
+          { code: "INVALID_PAGINATION", error: "Request the first one-row page of open CORE issues." },
+          { status: 400 }
+        );
       return Response.json({
-        issues: [issue("CORE-1", "2026-10-03T00:00:00Z")],
+        issues: [{ ...issue("CORE-1", "2026-10-03T00:00:00Z"), status: "in_progress" }],
         limit: 1,
         offset: 0,
         total: 47,
@@ -298,7 +309,7 @@ test("Open's count is the total of a one-row page of the open listing", async ()
     })
   );
   expect(await client().fetchQuery(projectOpenCountQuery("CORE"))).toBe(47);
-  expect(asked).toEqual([{ project: "CORE", open: "true", limit: "1" }]);
+  expect(requests).toBe(1);
 });
 
 test("the board is one live subscription per project, on TanStack Query's own sharing", () => {

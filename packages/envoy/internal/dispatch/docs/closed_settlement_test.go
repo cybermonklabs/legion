@@ -496,7 +496,7 @@ type refusalWatch struct {
 func (w *refusalWatch) let() { w.once.Do(func() { close(w.release) }) }
 
 // watchRefusals installs f's refusalWatch. The parked close is let go before the service shuts
-// down: cleanups run in reverse, and Shutdown joins it (evictWG).
+// down: cleanups run in reverse, and Shutdown joins it (evictions).
 func (f closedSettlementFixture) watchRefusals(t *testing.T) *refusalWatch {
 	t.Helper()
 	watch := &refusalWatch{failedNow: make(chan struct{}), parked: make(chan struct{}), release: make(chan struct{})}

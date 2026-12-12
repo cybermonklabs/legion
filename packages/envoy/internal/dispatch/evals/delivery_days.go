@@ -35,14 +35,12 @@ import (
 // workflow's pull_request runs started that day with every job (pr-ci, and its unlisted
 // `job:<name>` series), and the deploy workflow's push runs on main started that day with the
 // jobs the deploy cards follow (production-deploy, staging-e2e and staging-deploy, the last two
-// where the settings name their jobs). A pull request's deploy is its first shipping apply
-// (delivery.ContainingRun) among the deploy runs GitHub created from its merge on, the deploy it
-// has on the delivery routes. A deploy's shipped set is every population pull request whose first
-// shipping apply it is, whatever day that pull request merged (delivery.Deploys.ShippedBy): the
-// deploy's own, which counts it as a deploy with pull requests (with_prs), as the delivery routes
-// count it, and names the projects it counts for. Two kinds of row are not settled when their
-// day is first built (measures.go names them): a pull request with no deploy yet and a deploy run
-// still running; a build of the day once the run lands holds them settled. change-fail-rate and
+// where the settings name their jobs). A pull request's deploy is its stored attribution
+// (delivery.DeliveryPullRequest.Deploy), shared with the delivery routes rather than inferred
+// again from run times. A deploy's shipped set includes pull requests merged before the day
+// (delivery.Deploys.ShippedBy), so with_prs and project ownership do not depend on the read window.
+// A pull request awaiting attribution and a run still running are not settled when their day is
+// first built; a later build reads their recorded outcomes. change-fail-rate and
 // failed-deploy-recovery get no rows: no failure source exists, so they read "no data".
 //
 // Attribution, decided in one place (attribution), by R15: a pull request counts for its issue's
@@ -335,14 +333,13 @@ func (d deliveryRead) zeros(settings delivery.DeliverySettings, project string) 
 	})
 }
 
-// repoReads is what a day reads of one repository as the deploy repository, under settings, whose
-// DeployRepo is that repository, whose history starts at since: its deploys, its apply runs and its
-// CI runs.
+// Shipping metadata is kept beside the day's bounded run lists because an attributed run need
+// not have been created inside the apply window.
 type repoReads struct {
 	settings delivery.DeliverySettings
 	since    time.Time
 	deploys  delivery.Deploys
-	applies  delivery.ApplyRows
+	shipping map[int64]delivery.DeliveryRun
 	ci       delivery.CIRows
 }
 
@@ -351,10 +348,8 @@ type repoReads struct {
 // its projects: answers index-aligned with days. Its reads answer, for each day, what the delivery
 // routes' read of a window of that day answers with that repository as the deploy repository: the
 // day's deploys and the rows before the day their shipped sets read (delivery.ReadDeploys), the
-// pull requests merged in the day (delivery.ListPullRequestsInWindow) and the deploy runs created
-// from the day's start on that can ship them (the routes' bound, windowApplyRunsCreated), which are
-// delivery.ReadWindowRows' rows (TestAWindowsReadAnswersWhatItsTwoReadsAnswer holds them to
-// delivery.ReadMergedRows' two reads); the day's CI runs (delivery.ReadCIRows); and what
+// pull requests merged in the day with their stored shipping attribution
+// (delivery.ListPullRequestsInWindow); the day's CI runs (delivery.ReadCIRows); and what
 // attributes them (readAttribution): the attribution list of each of those pull requests and of
 // the pull requests the day's PR-checks runs are of. Each read is made once for every day
 // (delivery.ListPullRequestsOnDays, ReadDaysDeploys and ReadCIDays), so a read of many days
@@ -362,11 +357,9 @@ type repoReads struct {
 // aside, which is read a day at a time, a few days side by side; the pull requests are read once,
 // and every other read once for each repository. Each deploy's shipped pull requests are
 // delivery.Deploys.ShippedBy's, the rule the routes count with_prs by; the pull requests merged
-// before a day are read for them alone. A repository's deploy runs created from a day's start on
-// are taken from applyRows where it holds them (delivery.ApplyRows.Since): rows its caller read
-// once from the first of the days, every run created from then to now, which every later day
-// takes its part of. The reads of the rows depend on none of each other, and are read side by
-// side, and then the reads of what attributes them, side by side too. A window of a day's read that
+// before a day are read for them alone. applyRows supplies run metadata the caller already read;
+// a stored attribution outside those rows is followed by its run's key, not by another temporal
+// shipping scan. A window of a day's read that
 // the bound of a window's read refuses (delivery.RefusedWindow: the day's own, that of the rows
 // before the day a repository's deploys of the day can ship, or that of a repository's PR-checks
 // runs or deploy pushes of the day, delivery.CIDay) drops from that day alone what it decides
@@ -383,6 +376,8 @@ func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.Delivery
 		settings delivery.DeliverySettings
 		since    time.Time
 		deploys  delivery.DaysDeploys
+		shipping map[int64]delivery.DeliveryRun
+		missing  map[int64]bool
 		ci       []delivery.CIDay
 	}
 	var prs [][]delivery.DeliveryPullRequest
@@ -415,33 +410,65 @@ func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.Delivery
 	if err := store.ReadSideBySide(ctx, parts...); err != nil {
 		return nil, err
 	}
-	// A day the deploys read refused holds no window of the read's apply rows, which answer only an
-	// answered day (delivery.ApplyRows.Since). That day's apply rows are read on their own from its
-	// start, so the day keeps the lead times its pull requests' shipping decides and the refusal
-	// drops only what its window decides.
-	refusedApplies := make([][]*delivery.ApplyRows, len(reads))
-	var reread []func(context.Context) error
+	// An attributed deploy can belong to a run created before the merge day's apply window.
+	// Read only its missing run metadata by key; run times must not decide its attribution.
+	byRepo := make(map[string]*repoDays, len(reads))
 	for i := range reads {
 		one := &reads[i]
-		if applyRows[one.settings.DeployRepo] != nil {
-			continue
+		repo := one.settings.DeployRepo
+		held := &one.deploys.Applies
+		if walked := applyRows[repo]; walked != nil {
+			held = walked
 		}
-		refusedApplies[i] = make([]*delivery.ApplyRows, len(days))
-		for d, day := range days {
-			if one.deploys.Refused[d] == nil {
+		one.shipping = make(map[int64]delivery.DeliveryRun, len(held.Runs))
+		for _, run := range held.Runs {
+			one.shipping[run.RunID] = run
+		}
+		byRepo[repo] = one
+	}
+	for _, day := range prs {
+		for _, pr := range day {
+			if pr.Deploy == nil || pr.Deploy.RunID == nil {
 				continue
 			}
-			rows := &delivery.ApplyRows{}
-			refusedApplies[i][d] = rows
-			reread = append(reread, func(ctx context.Context) (err error) {
-				if *rows, err = delivery.ReadApplyRows(ctx, pool, one.settings, day); err != nil {
-					return fmt.Errorf("read the deploy runs of %s from %s on: %w", one.settings.DeployRepo, day.Format(time.DateOnly), err)
+			one := byRepo[pr.Repo]
+			if one == nil {
+				continue
+			}
+			id := *pr.Deploy.RunID
+			if _, found := one.shipping[id]; !found {
+				if one.missing == nil {
+					one.missing = map[int64]bool{}
 				}
-				return nil
-			})
+				one.missing[id] = true
+			}
 		}
 	}
-	if err := store.ReadSideBySide(ctx, reread...); err != nil {
+	var shippingReads []func(context.Context) error
+	for i := range reads {
+		one := &reads[i]
+		if len(one.missing) == 0 {
+			continue
+		}
+		repo := one.settings.DeployRepo
+		ids := slices.Sorted(maps.Keys(one.missing))
+		shippingReads = append(shippingReads, func(ctx context.Context) error {
+			rows, err := pool.Query(ctx, `select `+delivery.RunColumns+` from delivery_runs where repo = $1 and run_id = any($2)`, repo, ids)
+			if err != nil {
+				return fmt.Errorf("read the attributed deploy runs of %s: %w", repo, err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				run, err := delivery.ScanRun(rows)
+				if err != nil {
+					return fmt.Errorf("read an attributed deploy run of %s: %w", repo, err)
+				}
+				one.shipping[run.RunID] = run
+			}
+			return rows.Err()
+		})
+	}
+	if err := store.ReadSideBySide(ctx, shippingReads...); err != nil {
 		return nil, err
 	}
 	var pulls []delivery.DeliveryPullRequest
@@ -449,7 +476,7 @@ func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.Delivery
 	for d := range days {
 		pulls = append(pulls, prs[d]...)
 		for _, one := range reads {
-			pulls = append(pulls, one.deploys.Deploys[d].Earlier.PullRequests...)
+			pulls = append(pulls, one.deploys.Deploys[d].Earlier...)
 			checks = append(checks, one.ci[d].Checks.Runs...)
 		}
 	}
@@ -474,19 +501,9 @@ func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.Delivery
 			alone.refuse(*own)
 		}
 		read.days = append(read.days, alone)
-		for i, one := range reads {
-			held := &one.deploys.Applies
-			if walked := applyRows[one.settings.DeployRepo]; walked != nil {
-				held = walked
-			} else if own := refusedApplies[i][d]; own != nil {
-				held = own
-			}
-			applies, err := held.Since(day)
-			if err != nil {
-				return nil, fmt.Errorf("read the deploy runs of %s from %s on: %w", one.settings.DeployRepo, day.Format(time.DateOnly), err)
-			}
+		for _, one := range reads {
 			repoDay := attribute.dayAs(day, cards, prs[d], repoReads{
-				settings: one.settings, since: one.since, deploys: one.deploys.Deploys[d], applies: applies, ci: one.ci[d].CIRows,
+				settings: one.settings, since: one.since, deploys: one.deploys.Deploys[d], shipping: one.shipping, ci: one.ci[d].CIRows,
 			})
 			window := refused[d]
 			if earlier := one.deploys.Refused[d]; earlier != nil {
@@ -519,11 +536,9 @@ func daysOf(days []time.Time) string {
 	return fmt.Sprintf("%d days from %s to %s", len(days), days[0].Format(time.DateOnly), days[len(days)-1].Format(time.DateOnly))
 }
 
-// dayAs is the day's rows as read with one.settings.DeployRepo as the deploy repository: prs, the
-// pull requests merged that day, each shipped by its first shipping apply among that repository's
-// apply runs (delivery.ContainingRun, under which a pull request of that repository alone ships);
-// that repository's deploys, each with the pull requests it ships (delivery.Deploys.ShippedBy);
-// and its CI runs; each attributed to its projects.
+// A stored deploy belongs to the pull request's repository, not to every repository whose runs
+// the evals retain. Keeping that boundary prevents one repository's lead times from appearing
+// under another deploy repository.
 func (a attribution) dayAs(day time.Time, cards []measures.DeployJobCard, prs []delivery.DeliveryPullRequest, one repoReads) DeliveryDay {
 	settings := one.settings
 	read := DeliveryDay{Day: day, deployRepo: settings.DeployRepo, since: one.since, cards: cards}
@@ -531,20 +546,20 @@ func (a attribution) dayAs(day time.Time, cards []measures.DeployJobCard, prs []
 	for _, apply := range one.deploys.Applies {
 		reached[apply.RunID] = true
 	}
-	applies := delivery.ProductionApplies(one.applies.Runs, one.applies.Jobs, settings.Production()).Applies
-	applyRuns := make(map[int64]delivery.DeliveryRun, len(one.applies.Runs))
-	for _, run := range one.applies.Runs {
-		applyRuns[run.RunID] = run
-	}
 	for _, pr := range prs {
 		// A partial row, whose opening is not known yet, as readDeliveryDays leaves it out.
 		if pr.CreatedAt != nil {
-			read.prs = append(read.prs, a.pullRequest(pr, delivery.ContainingRun(pr, settings.DeployRepo, applies), applyRuns))
+			var deploy *delivery.PullRequestDeploy
+			if pr.Repo == settings.DeployRepo {
+				deploy = pr.Deploy
+			}
+			read.prs = append(read.prs, a.pullRequest(pr, deploy, one.shipping))
 		}
 	}
-	shipped := one.deploys.ShippedBy(delivery.MergedRows{PullRequests: prs, ApplyRuns: one.applies.Runs, ApplyJobs: one.applies.Jobs}, settings)
+	shipped := one.deploys.ShippedBy(prs)
 	for _, run := range one.deploys.Started.Runs {
-		read.deploys = append(read.deploys, a.deploy(run, reached[run.RunID], shipped[run.RunID]))
+		pulls := slices.DeleteFunc(shipped[run.RunID], func(pr *delivery.DeliveryPullRequest) bool { return pr.Repo != settings.DeployRepo })
+		read.deploys = append(read.deploys, a.deploy(run, reached[run.RunID], pulls))
 	}
 	read.checks, read.checkJobs = a.checkRuns(one.ci.Checks.Runs), one.ci.Checks.Jobs
 	read.pushes, read.pushJobs = a.pushRuns(one.ci.Deploys.Runs, read.deploys), one.ci.Deploys.Jobs
@@ -702,16 +717,14 @@ func (a attribution) check(run delivery.DeliveryRun) []counted {
 	return []counted{a.counts(run.Repo, list)}
 }
 
-// pullRequest is pr, merged on the day, as the builders read it: shipped by apply (nil while none
-// does), whose run, where runs holds it, is the deploy of another day that the day's rows link it
-// to.
-func (a attribution) pullRequest(pr delivery.DeliveryPullRequest, apply *delivery.Apply, runs map[int64]delivery.DeliveryRun) dayPR {
+func (a attribution) pullRequest(pr delivery.DeliveryPullRequest, deploy *delivery.PullRequestDeploy, runs map[int64]delivery.DeliveryRun) dayPR {
+	pr.Deploy = deploy
 	entry := dayPR{
-		pr: measures.PROf(pr, apply), repo: pr.Repo, member: PullRequestMember(pr.Repo, pr.Number),
+		pr: measures.PROf(pr), repo: pr.Repo, member: PullRequestMember(pr.Repo, pr.Number),
 		counted: a.of(pr),
 	}
-	if apply != nil {
-		if run, found := runs[apply.RunID]; found {
+	if deploy != nil && deploy.RunID != nil {
+		if run, found := runs[*deploy.RunID]; found {
 			entry.deploy = &dayItem{member: RunMember(run.Repo, run.RunID), day: measures.Midnight(run.StartedAt)}
 		}
 	}

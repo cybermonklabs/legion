@@ -167,7 +167,7 @@ export function IssueViewTabs({
               compact
               message={`Could not read the Legion daemon setting: ${daemonFailure.message}`}
               onRetry={daemonFailure.retry}
-              retryLabel="Retry reading the Legion daemon setting"
+              retryAriaLabel="Retry reading the Legion daemon setting"
               retrying={daemonFailure.retrying}
             />
           )}
@@ -186,7 +186,7 @@ export function IssueViewTabs({
               compact
               message={`Could not read the Legion board: ${boardFailure.message}`}
               onRetry={boardFailure.retry}
-              retryLabel="Retry reading the Legion board"
+              retryAriaLabel="Retry reading the Legion board"
               retrying={boardFailure.retrying}
             />
           )}
@@ -195,7 +195,7 @@ export function IssueViewTabs({
               compact
               message={`Could not read the Legion columns of the closed issues: ${factsFailure.message}`}
               onRetry={factsFailure.retry}
-              retryLabel="Retry reading the Legion columns"
+              retryAriaLabel="Retry reading the Legion columns"
               retrying={factsFailure.retrying}
             />
           )}

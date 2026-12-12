@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // deploy_repos.go is how the delivery and CI evals that read the deploy repository are kept
@@ -22,8 +23,8 @@ import (
 // repository's rows as they stand, which every write of a day keeps beside the others.
 //
 // What reads the deploy repository is what a day reads of it (readDeliveryDays): its deploy runs
-// (delivery.ReadDeploys), its apply runs, under which containment ships its pull requests alone
-// (delivery.ContainingRun), and its CI runs (delivery.ReadCIRows). So the three lead times to
+// (delivery.ReadDeploys), its pull requests' stored deploys (delivery.DeliveryPullRequest.Deploy),
+// and its CI runs (delivery.ReadCIRows). So the three lead times to
 // production, deploy-frequency, deploy-run-success, pr-ci with its job series and the three deploy
 // cards are kept per repository, and so are the members of the delivery and CI families those
 // rows count: each pull request with the run of that repository that ships it, that repository's
@@ -90,7 +91,7 @@ func DeployRepoOf(definition Definition, deployRepo string) string {
 // (rewriteSettings, or the page's commit where no row moved), so a read in one snapshot answers
 // the old settings whole or the new ones whole (BuiltSettingsIn says the same of every field).
 // One statement, two primary-key reads.
-func DeployRepoIn(ctx context.Context, q delivery.Querier) (string, error) {
+func DeployRepoIn(ctx context.Context, q store.Queryer) (string, error) {
 	var repo string
 	if err := q.QueryRow(ctx, `
 		select coalesce(
@@ -148,7 +149,7 @@ type keptRepo struct {
 // statement walks delivery_runs' primary key from one repository to the next (repo, run_id), one
 // probe each, and reads delivery_runs_kind_started_at's first entry of each repository and kind,
 // so it reads a handful of index entries however many runs there are.
-func readDeployRepos(ctx context.Context, q delivery.Querier) ([]keptRepo, error) {
+func readDeployRepos(ctx context.Context, q store.Queryer) ([]keptRepo, error) {
 	rows, err := q.Query(ctx, `
 		with recursive held as (
 			(select repo from delivery_runs order by repo limit 1)

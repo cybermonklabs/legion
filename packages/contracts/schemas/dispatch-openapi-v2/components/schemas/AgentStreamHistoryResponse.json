@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "earlier": {
+      "type": "string"
+    },
+    "frames": {
+      "items": {},
+      "type": "array"
+    },
+    "kind": {
+      "enum": [
+        "history"
+      ],
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "v": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "v",
+    "kind",
+    "session_id",
+    "frames"
+  ],
+  "type": "object"
+}

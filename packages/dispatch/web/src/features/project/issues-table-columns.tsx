@@ -8,7 +8,7 @@ import type {
   SortingState,
   Table,
 } from "@tanstack/react-table";
-import { type ReactNode, useMemo, useRef } from "react";
+import { createContext, type ReactNode, useContext, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import type { UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
@@ -113,6 +113,10 @@ declare module "@tanstack/react-table" {
     value?: [TData, TValue];
   }
 }
+
+/** A partial listing cannot supply queue places, matching counts or Start next's predecessor. */
+export const AllInContext = createContext(true);
+
 /** A picks column's filter: each row tested against the values picked, with the clock of the
  *  table's Closed window (`now()`) that `matchesFilters` takes. */
 function inPicks(now: () => number): FilterFn<Item> {
@@ -245,6 +249,8 @@ function CardTime({
 function QueuePlace({ place, queued }: { place: number | undefined; queued: boolean }): ReactNode {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const tooltip = useTooltip();
+  const allIn = useContext(AllInContext);
+  if (!allIn) return null;
   if (place !== undefined)
     return (
       <span
@@ -1038,8 +1044,9 @@ export function useIssueTableColumns(
   mode: IssueTableMode,
   /** The clock the Closed filter resolves its window against: on the Issues tab, the clock its
    *  rolling Closed window was read against (`useTabReads`'s `closedAt`), so a read and the
-   *  table's filter share one clock; on a table whose read holds none (`ListingTable`), the
-   *  moment of the draw. */
+   *  table's filter share one clock; on a listing table, the displayed read's last successful
+   *  answer (`ListingRead.dataUpdatedAt`). An unchanged successful refetch advances the listing
+   *  clock; selection, menu and registry-only renders do not. */
   closedAt: number
 ): ColumnDef<Item>[] {
   const [phaseMode, setPhaseMode] = usePhaseHoursMode();

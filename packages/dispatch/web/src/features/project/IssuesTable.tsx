@@ -446,6 +446,7 @@ function IssuesTabView({
         ]
       : [],
     hint: hasLegion ? daemonHint : undefined,
+    narrowDisplayInMore: true,
   };
   // The Board's columns: Legion phases in a project with a Legion daemon whose view groups by
   // them, else statuses, whose Board alone has the Icebox rail that Show Icebox opens.

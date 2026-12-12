@@ -37,6 +37,7 @@ import { inExcludedTree } from "./issues-views";
 import { issueIsUnread } from "./UnreadDot";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
+const NO_ITEMS: Item[] = [];
 const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.original, query);
 
 /** The table's grouping on the Board, whose Group by picks the Board's columns instead: its rows
@@ -184,13 +185,15 @@ export function useIssueTable({
   serverRowCount,
   userState,
   viewKey,
+  waitingForRows = false,
 }: {
   actions: IssueTableActions;
   address: TableAddress<View>;
   allItems: readonly Item[];
   /** The clock the table's Closed filter and its facet counts read the Closed window against:
-   *  the clock its read held (`useTabReads`'s `closedAt`), or the moment of the draw where no
-   *  read holds one (`ListingTable`). */
+   *  the Issues tab's held window clock (`useTabReads`), or the displayed listing read's last
+   *  successful answer (`ListingRead.dataUpdatedAt`). An unchanged successful refetch advances
+   *  the listing clock; selection, menu and registry-only renders do not. */
   closedAt: number;
   /** The columns the table has, their widths and their minimums. */
   columnsLayout: LayoutColumns;
@@ -209,6 +212,8 @@ export function useIssueTable({
   userState: UserState | undefined;
   /** The view the reader picked, and whether its first draw is whole (`DataTableOptions`). */
   viewKey: string;
+  /** A partial listing cannot answer this view's sorting or narrowing yet. */
+  waitingForRows?: boolean;
 }): IssueTableState {
   const { view, setFilters, setGrouping, setPagination, setSearch, setSorting } = address;
   const { sorting, grouping, filters, search } = view;
@@ -303,7 +308,7 @@ export function useIssueTable({
   const drawnColumns = useRef(columns);
   drawnColumns.current = columns;
   const model = useDataTable<Item>({
-    rows: items,
+    rows: waitingForRows ? NO_ITEMS : items,
     columns,
     getRowId: (item) => item.issue.key,
     layout,

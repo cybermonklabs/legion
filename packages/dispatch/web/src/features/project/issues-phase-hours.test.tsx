@@ -10,12 +10,9 @@ import { WORK_PHASES } from "./issues-legion";
 import { PhaseHoursCell, type PhaseHoursMode, PhaseHoursModeControl } from "./issues-phase-hours";
 
 /** The Design's colour for each phase, in the board's order with Other last: one in both
- *  schemes, but Waiting on a person's, black on a light page and white on a dark one. Retro's
- *  `#666666` is from the spec's correction
- *  (dispatch://INFRA-3221/comment/57ac6e4d-c2d8-4e1d-a082-f26b0dc34ae7), and Deployment step's,
- *  Waiting on children's and Verifying's are the green, the wine and the olive of Paul Tol's
- *  muted palette, Verifying's from the architect's decision
- *  (dispatch://INFRA-3221/comment/1139ea3d-10f2-4f5e-95f3-4e16046c91fc). */
+ *  schemes, but Waiting on a person's, black on a light page and white on a dark one.
+ *  Retro's colour is `#666666`, and Deployment step's, Waiting on children's and Verifying's
+ *  are the green, the wine and the olive of Paul Tol's muted palette. */
 const DESIGN_COLOURS: Readonly<Record<string, readonly [light: string, dark?: string]>> = {
   design: ["#e69f00"],
   planning: ["#56b4e9"],
@@ -242,8 +239,7 @@ test("a row with Deployment step and Waiting on children hours draws their segme
     ).toHaveClass(fill);
 });
 
-// The architect's decision (dispatch://INFRA-3221/comment/1139ea3d-10f2-4f5e-95f3-4e16046c91fc):
-// the hours a merged issue waits in Verifying for its checks are Verifying's, not Other's, as
+// The hours a merged issue waits in Verifying for its checks are Verifying's, not Other's, as
 // `metrics/breakdown_test.go` holds them under `verifying`.
 test("a row with Verifying hours draws its own olive segment and tooltip line between Merging and Waiting on children", async () => {
   const user = userEvent.setup();

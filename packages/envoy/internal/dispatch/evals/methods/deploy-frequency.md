@@ -5,7 +5,7 @@ A deploy counts for each project whose pull requests it ships, through the issue
 **The rule for `with_prs` changed.** dispatch://INFRA-2916 changed which deploys count as deploys with pull requests.
 
 - The old rule: a deploy counted when it shipped a pull request that merged inside the reader's window.
-- The new rule: a deploy counts when it shipped any pull request, whenever that pull request merged. A pull request ships with the first deploy run, created after its merge, that applies it to production (`delivery.ContainingRun`).
+- The new rule: a deploy counts when it shipped any pull request, whenever that pull request merged. A pull request's deploy is the first deploy whose commit holds its merge commit, read from its stored attribution (`delivery.DeliveryPullRequest.Deploy`, counted by `delivery.Deploys.ShippedBy`).
 - Why it changed: a day row holds one value, and every window that contains the day reads that value. A rule that depends on the reader's window cannot be a part of one day.
 - The measured difference, over the golden delivery history: the Delivery page's count moved by one deploy in 4 of 20 windows. The comparison of the day rows with the Delivery routes measured one deploy in 5 of 10 windows. A deploy moves when every pull request it shipped merged before the window started. The old rule counted such a deploy as one with no pull request.
 

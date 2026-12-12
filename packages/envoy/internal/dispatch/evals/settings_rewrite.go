@@ -48,24 +48,19 @@ import (
 // Each is a rule every repository's rows are built by alike, so it moves the rows of each
 // repository that holds a run it reads, and of no other (rewriteSettings):
 //
-//   - the production rule (production_job_names, production_apply_step_name): it decides which run
-//     is a deploy (ProductionApplies), so containment (the three lead times to production, and the
-//     delivery family, whose shipped_by is containment's and whose deploy runs count for the
-//     projects of the pull requests they ship), deploy-frequency and deploy-run-success. And each
-//     deploy card either settings make, with the CI family: a push run counts for the projects of
-//     the deploy it is (attribution.pushRuns), which containment names, so the rule moves which
-//     projects count each card's rows and members. The rule reads its names as a set
-//     (Production.Job), so their order alone moves nothing.
+//   - the production rule (production_job_names, production_apply_step_name) decides which runs
+//     count as successful deploys (ProductionApplies). Their shipped sets determine their
+//     projects, which also count their deploy cards (attribution.pushRuns). Stored PR shipping
+//     attribution and its lead times do not change with a later job verdict. The affected-slug
+//     set remains conservative; the rewrite compares actual rows before writing them.
 //   - each deploy card (production-deploy, staging-e2e and staging-deploy, cardParts): the job
 //     names it counts a run by and its apply step, and whether the settings make it at all. So the
 //     production rule moves production-deploy, a staging job name its card, and a production job
 //     name a staging card follows that card too (a name two cards follow counts for the first).
 //     The push runs the cards read are every push run on main whatever its jobs, so a card's own
 //     parts move no member.
-//   - deploy_repo: none. Every read of a day names it (the deploys, the apply runs, the CI runs),
-//     and containment ships its pull requests alone, but the evals those reads build are kept for
-//     every repository that holds a delivery run, each as if it were the deploy repository, and
-//     a read of the evals takes those of the repository recorded with the rows (DeployRepoIn).
+//   - deploy_repo: none. The evals are kept for every repository that holds a delivery run;
+//     a read selects the repository recorded with their rows (DeployRepoIn).
 //   - deploy_workflow_path, pr_checks_workflow_path, population_authors, excluded_repos and
 //     pr_checks_rollup_job_name: none. The first four decide what the intake and the reconcile
 //     store, each store a change of its own, and no read of a day names them; the roll-up job is
@@ -163,7 +158,7 @@ func (s *Store) readBuiltUnder(ctx context.Context) (*delivery.DeliverySettings,
 // builtUnderIn reads, in q, the delivery settings the stored delivery and CI rows stand built
 // under (eval_days_settings), the fields recorded there alone (sameBuiltSettings), nil where none
 // are recorded, and the repositories that hold a delivery run they stand built for.
-func builtUnderIn(ctx context.Context, q delivery.Querier) (*delivery.DeliverySettings, []keptRepo, error) {
+func builtUnderIn(ctx context.Context, q store.Queryer) (*delivery.DeliverySettings, []keptRepo, error) {
 	var built delivery.DeliverySettings
 	var names []string
 	var since []time.Time
@@ -196,7 +191,7 @@ func builtUnderIn(ctx context.Context, q delivery.Querier) (*delivery.DeliverySe
 // evals then reads the rows and the settings they were built under together, the old ones whole,
 // and from that commit on the new ones whole. Where no pass has recorded the rows' settings (a
 // walk that begins again builds every day under the saved ones), it is the saved settings.
-func BuiltSettingsIn(ctx context.Context, q delivery.Querier) (*delivery.DeliverySettings, error) {
+func BuiltSettingsIn(ctx context.Context, q store.Queryer) (*delivery.DeliverySettings, error) {
 	settings, err := delivery.GetSettings(ctx, q)
 	if errors.Is(err, delivery.ErrNoSettings) {
 		return nil, nil
@@ -772,7 +767,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 				if err := groupCtx.Err(); err != nil {
 					return err
 				}
-				was[k] = containmentOf(repo.name, deploys[repo.name], prs, prevProduction)
+				was[k] = containmentOf(deploys[repo.name], prevProduction)
 				return nil
 			})
 		}
@@ -792,7 +787,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 				was[k] = histories[k].containment
 			}
 		}
-		days = movedDeliveryDays(histories, was, prs, prevCards, cards, slugs, *start, r.today)
+		days = movedDeliveryDays(histories, was, prevCards, cards, slugs, *start, r.today)
 	} else if start != nil {
 		for day := *start; !day.After(r.today); day = day.AddDate(0, 0, 1) {
 			days = append(days, day)
@@ -1030,32 +1025,10 @@ func MarkSettingsRewrite(ctx context.Context, tx pgx.Tx) error {
 	return markCause(ctx, tx, delivery.EvalDaysWrittenBySettingsRewrite, "the rewrite of a settings change")
 }
 
-// movedDeliveryDays is, in day order, each day from start through today whose rows of the evals
-// slugs names a change of the delivery settings can move, where the production rule's verdict on
-// each repository's history goes from was to that of histories (containmentOf, historyOf) and the
-// deploy cards from before to after. A repository's rows of a day are built from the pull requests
-// merged that day, each with its first shipping apply, the deploy runs started that day, each with
-// whether it reached production and the pull requests it ships first, and the push runs started
-// that day with the jobs the cards follow (rewriteSettings' dayOf), and from each eval's first
-// input day (dropUnshipped, zerosFrom). So, for each repository of histories:
-//
-//   - the start day of each deploy run whose apply moved: one under one rule and none under the
-//     other, or another (its creation or its completion);
-//   - for each pull request whose first shipping apply moved, its merge day, whose lead times and
-//     member time it to its deploy, and the start day of each of the two applies' runs, whose
-//     shipped sets, and so whose with_prs and projects, it moves;
-//   - where slugs names a deploy card, each day whose push runs the two settings' cards build that
-//     card's part of otherwise (measures.DeployJobsDay): every day with a push run, where the
-//     card is made or unmade.
-//
-// Every other day builds the rows it holds from its inputs, its evals' first days and what it
-// reads of the settings, which are what its rows were built from, but a day after a moved one that
-// moves a series' first input day earlier (noteBuilt), up to the old first day: such a day holds
-// the series' zero row, and a lead time's row that counts no deployed pull request, from the new
-// first day on (zerosFrom, dropUnshipped). Which series a moved day begins earlier is known once
-// it is built, so rewriteSettings adds those days as it builds (firstMoved), and a series that
-// begins on no moved day adds none.
-func movedDeliveryDays(histories []repoHistory, was []containment, prs []delivery.DeliveryPullRequest,
+// Stored shipping attribution does not move with the production rule. A settings rewrite must
+// still rebuild runs whose production verdict changes, because their counts and the projects
+// that count them depend on that verdict.
+func movedDeliveryDays(histories []repoHistory, was []containment,
 	before, after []measures.DeployJobCard, slugs []string, start, today time.Time) []time.Time {
 	var cards []measures.DeployJobCardID
 	for _, slug := range slugs {
@@ -1079,19 +1052,6 @@ func movedDeliveryDays(histories []repoHistory, was []containment, prs []deliver
 		for id := range was[k].applied {
 			if _, held := h.applied[id]; !held {
 				note(started(id))
-			}
-		}
-		for i := range prs {
-			now, then := h.containing[i], was[k].containing[i]
-			if now == nil && then == nil || now != nil && then != nil && *now == *then {
-				continue
-			}
-			// Either apply ships the pull request, which has merged.
-			note(measures.Midnight(*prs[i].MergedAt))
-			for _, apply := range []*delivery.Apply{now, then} {
-				if apply != nil {
-					note(started(apply.RunID))
-				}
 			}
 		}
 		if len(cards) > 0 {
@@ -1185,33 +1145,21 @@ func (r *refresh) lostFirstDays(days []time.Time, owners []string, firsts map[st
 	return days
 }
 
-// containment is a production rule's verdict on one repository's history as the deploy
-// repository: the apply of each deploy run that reached production, by its run id, and each pull
-// request's first shipping apply, by its index among the history's pull requests, nil for none.
 type containment struct {
-	applied    map[int64]delivery.Apply
-	containing []*delivery.Apply
+	applied map[int64]delivery.Apply
 }
 
-// containmentOf is containment over repo's deploy runs and their jobs, deploys, as the deploy
-// repository, of prs, every population pull request, under production.
-func containmentOf(repo string, deploys delivery.RunsWithJobs, prs []delivery.DeliveryPullRequest, production delivery.Production) containment {
+func containmentOf(deploys delivery.RunsWithJobs, production delivery.Production) containment {
 	applies := delivery.ProductionApplies(deploys.Runs, deploys.Jobs, production).Applies
-	judged := containment{applied: make(map[int64]delivery.Apply, len(applies)), containing: make([]*delivery.Apply, len(prs))}
+	judged := containment{applied: make(map[int64]delivery.Apply, len(applies))}
 	for _, apply := range applies {
 		judged.applied[apply.RunID] = apply
-	}
-	shipping := delivery.NewShippingIndex(applies)
-	for i := range prs {
-		judged.containing[i] = shipping.Containing(prs[i], repo)
 	}
 	return judged
 }
 
-// repoHistory is containment over one repository's whole history as the deploy repository
-// (historyOf): the production rule's verdict on its runs and its pull requests (containment), the
-// start of its history, its deploy runs by id, the pull requests each apply ships first, and its
-// deploy runs and push runs on main by the day they started, with their jobs.
+// The stored pull request deploys are shared by every production rule; only the run verdicts
+// and the shipped sets counted for successful runs vary under a settings rewrite.
 type repoHistory struct {
 	containment
 	repo                      string
@@ -1222,20 +1170,20 @@ type repoHistory struct {
 	jobs                      map[int64][]delivery.DeliveryRunJob
 }
 
-// historyOf is containmentOf over repo's deploy runs and their jobs, deploys, as the deploy
-// repository, of prs, every population pull request, under production, with what a day's rows
-// read of the history beside it: its deploy runs by id, the pull requests each apply ships first,
-// and its deploy runs and push runs on main by the day they started, with their jobs.
 func historyOf(repo keptRepo, deploys delivery.RunsWithJobs, prs []delivery.DeliveryPullRequest, production delivery.Production) repoHistory {
 	h := repoHistory{
-		containment: containmentOf(repo.name, deploys, prs, production),
+		containment: containmentOf(deploys, production),
 		repo:        repo.name, since: repo.since, runByID: make(map[int64]delivery.DeliveryRun, len(deploys.Runs)),
 		shipped:      map[int64][]*delivery.DeliveryPullRequest{},
 		deploysByDay: map[time.Time][]delivery.DeliveryRun{}, pushesByDay: map[time.Time][]delivery.DeliveryRun{}, jobs: deploys.Jobs,
 	}
-	for i, apply := range h.containing {
-		if apply != nil {
-			h.shipped[apply.RunID] = append(h.shipped[apply.RunID], &prs[i])
+	for i := range prs {
+		deploy := prs[i].Deploy
+		if prs[i].Repo != repo.name || deploy == nil || deploy.RunID == nil {
+			continue
+		}
+		if _, reached := h.applied[*deploy.RunID]; reached {
+			h.shipped[*deploy.RunID] = append(h.shipped[*deploy.RunID], &prs[i])
 		}
 	}
 	for _, run := range deploys.Runs {
@@ -1261,19 +1209,17 @@ func prsByMergeDay(prs []delivery.DeliveryPullRequest) map[time.Time][]int {
 	return byDay
 }
 
-// deliveryDay is the repository's DeliveryDay of day, as readDeliveryDays builds it, from the
-// history's rows: of prs, every population pull request, those merged on the day (byDay,
-// prsByMergeDay), each shipped by its first shipping apply; the deploy runs started on the day,
-// each with whether it reached production and the pull requests it ships first; and the push runs
-// on main started on the day with the jobs the cards follow; each attributed by attribute. It holds
-// no PR-checks run, which the history does not hold.
 func (h *repoHistory) deliveryDay(day time.Time, cards []measures.DeployJobCard, prs []delivery.DeliveryPullRequest, byDay map[time.Time][]int,
 	attribute attribution) DeliveryDay {
 	one := DeliveryDay{Day: day, deployRepo: h.repo, since: h.since, cards: cards}
 	for _, i := range byDay[day] {
 		// A partial row, whose opening is not known yet, as readDeliveryDays leaves it out.
 		if prs[i].CreatedAt != nil {
-			one.prs = append(one.prs, attribute.pullRequest(prs[i], h.containing[i], h.runByID))
+			var deploy *delivery.PullRequestDeploy
+			if prs[i].Repo == h.repo {
+				deploy = prs[i].Deploy
+			}
+			one.prs = append(one.prs, attribute.pullRequest(prs[i], deploy, h.runByID))
 		}
 	}
 	for _, run := range h.deploysByDay[day] {

@@ -1,0 +1,54 @@
+{
+  "properties": {
+    "cols": {
+      "additionalProperties": {},
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "href": {
+      "type": "string"
+    },
+    "links": {
+      "items": {
+        "$ref": "#/components/schemas/Link"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "measured_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "range": {
+      "enum": [
+        "window",
+        "compare"
+      ],
+      "type": "string"
+    },
+    "row_key": {
+      "type": "string"
+    },
+    "row_kind": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "row_key",
+    "row_kind",
+    "cols",
+    "measured_at",
+    "source",
+    "href",
+    "links",
+    "range"
+  ],
+  "type": "object"
+}

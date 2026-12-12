@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -188,8 +189,9 @@ func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
 }
 
 // everyArtifactIDColumn is every uuid column of the catalogue whose name ends in artifact_id.
-// Several of those carry no foreign key on purpose, so that the pre-deploy census does not size
-// the table a key would point at, and they are the reason this reading stands beside the keys.
+// Several of those carry no foreign key on purpose, so that a migration that adds the column
+// takes no lock on the large table a key would point at, and they are the reason this reading
+// stands beside the keys.
 func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn {
 	t.Helper()
 	const where = `
@@ -828,7 +830,7 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// one, hearing the first's announcements over the database alone.
 	secondStore := storetest.SecondProcess(t, database)
 	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	runDocumentRoomSync(t, secondStore, holding)
 
 	issue := createInteractionIssue(t, handler, "ROOM", "A document two processes hold", "# Spec\n")
@@ -852,14 +854,14 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// removal on the other process must close, and the person R10 leaves holding nothing live
 	// over a row that has gone. Opening it types nothing, so the document is still untouched.
 	secondServer := httptest.NewServer(http.HandlerFunc(holding.ServeHTTP))
-	t.Cleanup(secondServer.Close)
+	testcleanup.Add(t, secondServer.Close)
 	connection, wsResponse, err := dialLive(t, gws.DefaultDialer,
 		"ws"+strings.TrimPrefix(secondServer.URL, "http")+"/ws/doc/"+document.ID,
 		http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
 		t.Fatalf("open the document on the second process: response=%#v err=%v", wsResponse, err)
 	}
-	t.Cleanup(func() { _ = connection.Close() })
+	testcleanup.Add(t, func() { _ = connection.Close() })
 
 	// Each process is read holding a room of the document, so what is said of the two rooms
 	// after the removal is said of rooms that existed. The removing process loads its own in the
@@ -926,7 +928,7 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	untouched := emptyDocument(t, handler, issue.Key, "Notes a third process holds")
 	thirdStore := storetest.SecondProcess(t, database)
 	third := docs.New(docs.Deps{Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: pastTheRun})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
 	// The hub's first dial fails and every later one waits on through, so this process hears
 	// nothing until the test lets it dial: the shape
 	// docs.TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect drives the
@@ -950,14 +952,14 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// would load none. Opening it types nothing, so this is still the untouched document the
 	// route removes, which the read below says.
 	thirdServer := httptest.NewServer(http.HandlerFunc(third.ServeHTTP))
-	t.Cleanup(thirdServer.Close)
+	testcleanup.Add(t, thirdServer.Close)
 	thirdConnection, thirdResponse, err := dialLive(t, gws.DefaultDialer,
 		"ws"+strings.TrimPrefix(thirdServer.URL, "http")+"/ws/doc/"+untouched.ID,
 		http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
 		t.Fatalf("open the document on the third process: response=%#v err=%v", thirdResponse, err)
 	}
-	t.Cleanup(func() { _ = thirdConnection.Close() })
+	testcleanup.Add(t, func() { _ = thirdConnection.Close() })
 	if text, err := third.Text(ctx, untouched.ID); err != nil || text != "" {
 		t.Fatalf("the third process reads the live document as %q, %v; want the empty document it was made as", text, err)
 	}
@@ -1013,7 +1015,7 @@ func loggedSince(logs *storetest.LockedLog, from int, substring string) string {
 // one row (migration 20261101182501), whose artifact_id is the keyset cursor: the highest document
 // id the pass has covered, and no row of that document's. A removal that deleted it where the
 // cursor equals the removed id left the table empty, and store.FillDocumentSearch, which the boot
-// runs before the server serves (cmd/dispatch/main.go), then failed its read of the row, so no
+// runs before the server serves (cmd/dispatch/startup_database.go), then failed its read of the row, so no
 // process could start again.
 //
 // The cursor is set rather than reached by a pass, since which document a pass ends on is the

@@ -133,6 +133,7 @@ export interface RangeFilterProps<TData> {
   /** The trigger's look while a window is set and while none is: the header filter's own
    *  (`ColumnFilter`). */
   readonly triggerClass: (active: boolean) => string;
+  readonly waits?: string;
 }
 
 /**
@@ -148,6 +149,7 @@ export function RangeFilter<TData>({
   open,
   onOpenChange,
   triggerClass,
+  waits,
 }: RangeFilterProps<TData>): ReactNode {
   const value = (column.getFilterValue() as string | undefined) ?? "";
   const name = String(column.columnDef.header);
@@ -159,7 +161,7 @@ export function RangeFilter<TData>({
       onOpenChange={onOpenChange}
       open={open}
       stacked
-      title={`Filter ${name}`}
+      title={`Filter ${name}${waits === undefined ? "" : ` ${waits}`}`}
       appearance={{
         className: triggerClass(value !== "" && value !== ALL_CLOSED),
         kind: "class",

@@ -1,5 +1,12 @@
 import type { Table } from "@tanstack/react-table";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { Chip } from "../../components/Chip";
 import { ControlRow, type ControlRowProps } from "../../components/ControlRow";
@@ -14,7 +21,8 @@ import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
 import { countStatuses, statusSegments } from "./issues-table-bar";
 import { type OwnNarrowings, viewChips } from "./issues-table-chips";
-import { COLUMNS, type Item, UNCLAIMED_FACET } from "./issues-table-model";
+import { AllInContext } from "./issues-table-columns";
+import { COLUMNS, ISSUE_ROWS_WAIT, type Item, UNCLAIMED_FACET } from "./issues-table-model";
 
 /** The type of a status segment, with its name or with its count alone. */
 const SEGMENT_TYPE = "text-xs font-medium whitespace-nowrap";
@@ -163,9 +171,10 @@ type ToolbarPanel = "flags" | "view";
 
 /** A page's own controls in the List's or the Board's control bar, each as the props of its
  *  slot (`ControlRow`): the Issues tab's actions - Save view while the view is changed - and its
- *  (i) hint (`hint`). The tab's Table and Board switch and the Board's toggles stand in the
- *  project header instead (`IssueLayoutControls`). A priority page's table gives none. */
-export type IssuePageControls = Pick<ControlRowProps, "actions" | "hint">;
+ *  (i) hint (`hint`), with the List's narrow display rule (`narrowDisplayInMore`). The tab's
+ *  Table and Board switch and the Board's toggles stand in the project header instead
+ *  (`IssueLayoutControls`). A priority page's table gives none. */
+export type IssuePageControls = Pick<ControlRowProps, "actions" | "hint" | "narrowDisplayInMore">;
 
 /**
  * The control bar the List's controls sit in (`ControlRow`), handed each control as its props:
@@ -179,13 +188,13 @@ export type IssuePageControls = Pick<ControlRowProps, "actions" | "hint">;
  * its chip is drawn here as well, whether its column is shown or hidden, so a column the reader
  * hid keeps its narrowing in sight.
  *
- * A page that gives its own controls, the Issues tab, sets the bar's narrow display rule
+ * The Issues tab sets the bar's narrow display rule
  * (`narrowDisplayInMore`): below 640 px of the bar's width Group by is an item of **More**, which
  * Save view joins there once the view is changed, so the line holds the search box, **Filters**,
  * the columns menu and **More**, four controls, as `main`'s List line holds four with its display
  * menu's glyph. With Group by in the line as well, a changed view's **More** made the page 400 px
- * wide on a 390 px phone. A priority page's table gives no controls and draws no **More**, so it
- * keeps Group by in its line.
+ * wide on a 390 px phone. A priority page's table leaves the rule unset and draws no **More**,
+ * so it keeps Group by in its line.
  *
  * Use the short placeholder `Search issues` so it stays legible on a phone or beside
  * a priority's margin.
@@ -248,7 +257,7 @@ export function IssueTableToolbar({
           sections: [groupBySection(table, COLUMNS)],
         }}
         hint={controls?.hint}
-        narrowDisplayInMore={controls !== undefined}
+        narrowDisplayInMore={controls?.narrowDisplayInMore}
         search={{
           label: "Search issues",
           onChange: (value) => setSearch(value),
@@ -286,7 +295,8 @@ export function IssueTableToolbar({
  * row does.
  *
  * Its groups, in this order: Count ("N selected" and "Select all N matching"), Start next and
- * Clear. A screen too narrow for one line moves the last groups that do not fit to the next line
+ * Clear. Select all matching and Start next wait for the whole listing (`AllInContext`).
+ * A screen too narrow for one line moves the last groups that do not fit to the next line
  * whole, so every action stays in sight and nothing scrolls sideways. Below `sm` the bar stands
  * under the header; from `sm` up it stands at the foot of the screen, where the List keeps room
  * for its whole height (`SelectionBar`'s `BAR_LINE`).
@@ -312,6 +322,7 @@ export function IssueTableSelection({
   startNext: (keys: readonly string[], confirmFirst?: boolean) => void;
 }): ReactNode {
   const selectedKeys = table.getSelectedRowModel().flatRows.map((row) => row.original.issue.key);
+  const allIn = useContext(AllInContext);
   const leafCount = table.getFilteredRowModel().rows.length;
   const setSelection = table.setRowSelection;
   return (
@@ -320,7 +331,7 @@ export function IssueTableSelection({
       barRef={barRef}
       count={selectedKeys.length}
       countAction={
-        selectedKeys.length < leafCount ? (
+        allIn && selectedKeys.length < leafCount ? (
           <StepButton
             ariaDisabled={busy}
             onClick={() => table.toggleAllRowsSelected(true)}
@@ -338,13 +349,13 @@ export function IssueTableSelection({
       {/* A selection the reader cannot see all of — "Select all N matching" — is asked
           about first: Start next writes once per issue. */}
       <StepButton
-        ariaDisabled={busy}
+        ariaDisabled={busy || !allIn}
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
         }
         size="compact"
       >
-        Start next
+        Start next{allIn ? null : ` ${ISSUE_ROWS_WAIT}`}
       </StepButton>
       <StepButton ariaDisabled={busy} onClick={() => setSelection({})} size="compact">
         Clear selection

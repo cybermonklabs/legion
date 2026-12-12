@@ -1,4 +1,5 @@
 -- 20261117100005_eval_registry.up.sql
+-- replaces: 20261117100005_eval_registry.up.sql sha256:d2dc1ead82ee62bfe9f7dec5c299efd4b91ae896eae22bd81816286d7c387cb1
 --
 -- The eval registry (dispatch://INFRA-2916, R1 and R2): every number a project page shows is an
 -- eval, with its definition, its series and its readings in these three tables. An eval's id is
@@ -94,12 +95,16 @@
 -- corrects, which it folds that day's rows from again (evals' standingParts), and the items route
 -- asked for no row_kind.
 --
+-- The catalogue seed (evals.Store.Ensure) runs in the transaction that creates a project and in
+-- the eval day-row refresher's passes, so a project made by SQL also gets this build's catalogue.
+-- evals.Store.Register and WriteReadings write the registry, but no route of this build exposes
+-- either write; GET /api/v1/projects/{key}/evals/{slug}/items and its /api/v2 path read it.
+--
 -- Three new tables, two views and their indexes, all empty: nothing existing is read or rewritten,
 -- and the release before this one neither reads nor writes any of them, so the two builds roll
 -- together (cmd/dispatch/README.md, "Database migrations"). eval_versions' foreign key to projects
 -- takes SHARE ROW EXCLUSIVE on projects for the length of this transaction, which holds a project
--- write and no project read. The census answers 0, and rolling back past it is an image rollback
--- alone.
+-- write and no project read. Rolling back past it is an image rollback alone.
 create table eval_versions (
     eval_id text not null,
     version integer not null check (version >= 1),

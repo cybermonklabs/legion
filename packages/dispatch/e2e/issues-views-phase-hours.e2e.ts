@@ -2,7 +2,7 @@
  *  Time per phase is read against the board route's hours as the facts consumer writes them from
  *  role events, phase observations and an ask, with every board frame of the live socket
  *  rewritten in flight. */
-// Time per phase on the Issues tab (dispatch://INFRA-3221, Verification k8): its two modes, the
+// Time per phase on the Issues tab (Verification k8): its two modes, the
 // tooltip that names each phase's hours and share, where that tooltip opens near the window's
 // edges, each phase's fixed fill in both colour schemes, and the bars and totals of Hours on
 // each page.
@@ -56,10 +56,8 @@ const OTHER_HOURS = 1.5;
  *  board route from Design to Held (`BOARD_COLUMNS` but Queue). */
 const P_KEYS = BOARD_COLUMNS.map(([id]) => id).filter((id) => id !== "queue");
 
-/** Each phase's fill, in the light scheme and in the dark one, as the Design's table lists them,
- *  Retro's from the architect's correction
- *  (dispatch://INFRA-3221/comment/57ac6e4d-c2d8-4e1d-a082-f26b0dc34ae7) and Verifying's from the
- *  architect's decision (dispatch://INFRA-3221/comment/1139ea3d-10f2-4f5e-95f3-4e16046c91fc). */
+/** Each phase's fill, in the light scheme and in the dark one, as the Design's table lists
+ *  them. */
 const FILLS: Readonly<Record<string, readonly [string, string]>> = {
   design: ["#E69F00", "#E69F00"],
   planning: ["#56B4E9", "#56B4E9"],

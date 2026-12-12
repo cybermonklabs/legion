@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "legionseed",
+    srcs = ["legionseed.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/legionseed",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "legionseed_test",
+    srcs = ["legionseed_test.go"],
+    embed = [":legionseed"],
+    deps = ["//packages/envoy/internal/dispatch/legion"],
+)

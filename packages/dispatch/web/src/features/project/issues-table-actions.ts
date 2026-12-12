@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ApiError, api, issuePatchRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { advancesIssuesParams, advancesIssuesQuery, projectIssuesQuery } from "../../api/queries";
+import { advancesIssuesParams, issueListingQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { UpdateIssueInput } from "../../api/types";
@@ -106,12 +106,7 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
   // Why the read of this table's listing after an action has not settled, once its hold ran out,
   // which the next action takes away as its hold begins: one hold for every table of the listing
   // (`useReadBound`).
-  const [unsettled, holdThrough] = useReadBound(
-    ("project" in listing
-      ? projectIssuesQuery(listing.project, true)
-      : advancesIssuesQuery(listing, true)
-    ).queryKey
-  );
+  const [unsettled, holdThrough] = useReadBound(issueListingQuery(listing, true).queryKey);
   const [moved, setMoved] = useState<ReadonlySet<string>>(new Set());
   // The issues the action in hand is taking out of the view, which `leaving` names: each issue
   // its writes are for, from the reader's press that began it (`perform`). An issue whose write
@@ -190,7 +185,7 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
   const perform = async (
     said: string,
     sends: readonly string[],
-    action: () => Promise<readonly string[] | undefined>,
+    action: () => Promise<MoveOutcome<readonly string[]>>,
     clearSelection: () => void
   ) => {
     // The action's whole run keeps the armed hand-off of the reader's press that began it live
@@ -222,11 +217,11 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
     });
     try {
       const changed = await action();
-      if (changed !== undefined) {
+      if (changed.kind === "done") {
         mayHaveChanged = true;
         answered = true;
         setNotice({ kind: "success", text: said });
-        setMoved(new Set(changed));
+        setMoved(new Set(changed.moved));
       }
     } catch (error) {
       setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
@@ -344,7 +339,7 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
           }
         );
         if (begun.kind === "refused") throw new Error(begun.text);
-        return begun.kind === "done" ? begun.moved : undefined;
+        return begun;
       },
       clearSelection
     );
@@ -440,7 +435,7 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
             return recovery.active(record.id) ? { kind: "done", moved: record.keys } : MOVE_STOPPED;
           }
         );
-        return outcome.kind === "done" ? outcome.moved : undefined;
+        return outcome;
       },
       clearSelection
     ).finally(unwatch);

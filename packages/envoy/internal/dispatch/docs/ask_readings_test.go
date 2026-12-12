@@ -27,7 +27,7 @@ func shipAsk(blockID string) string {
 func readingNode() *pmdoc.Node {
 	return &pmdoc.Node{
 		Type:     "reading",
-		Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "r1"},
+		Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("r1")},
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "The agent reads it so."}}}},
 	}
 }
@@ -77,7 +77,7 @@ func TestAReadingInAnAskWithNoAnswerIsRefused(t *testing.T) {
 
 	editLiveTree(t, service, artifactID, appendToAsk(&pmdoc.Node{
 		Type:     "reading",
-		Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "r1"},
+		Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("r1")},
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "The agent reads it so."}}}},
 	}))
 	settleCurrentGeneration(t, service, artifactID)
@@ -169,14 +169,14 @@ func requireCopyKeptWithReading(t *testing.T, service *Service, document, source
 		t.Errorf("%s opened %d asks, want none", what, count)
 	}
 	ask := firstAsk(liveTree(t, service, document))
-	if invalid, flagged := ask.Attrs["invalid"]; flagged && invalid != nil {
+	if invalid, flagged := ask.Attrs.Block["invalid"]; flagged && invalid != nil {
 		t.Errorf("%s is flagged invalid: %v", what, invalid)
 	}
-	if state, copied := ask.Attrs["state"], ask.Attrs["copied_from"]; state != asks.StateAnswered || copied != source {
+	if state, copied := ask.Attrs.Block["state"], ask.Attrs.Block["copied_from"]; state != asks.StateAnswered || copied != source {
 		t.Errorf("%s holds state %v copied from %v in the document, want what a version keeps of its source's ask: answered, copied from %s", what, state, copied, source)
 	}
 	for _, name := range []string{"selected", "answer"} {
-		if value, held := ask.Attrs[name]; held {
+		if value, held := ask.Attrs.Block[name]; held {
 			t.Errorf("%s holds %s=%v in the document, want none of the answer's words", what, name, value)
 		}
 	}
@@ -251,15 +251,15 @@ func TestACopyFlaggedForItsReadingStaysACopyOfItsSource(t *testing.T) {
 			settleCurrentGeneration(t, service, copied)
 
 			ask := firstAsk(liveTree(t, service, copied))
-			if reason, flagged := ask.Attrs["invalid"].(string); !flagged || reason == "" {
-				t.Fatalf("the copy's block holds invalid=%v, want it flagged for its reading, whose ask holds no answer", ask.Attrs["invalid"])
+			if reason, flagged := ask.Attrs.Block["invalid"].(string); !flagged || reason == "" {
+				t.Fatalf("the copy's block holds invalid=%v, want it flagged for its reading, whose ask holds no answer", ask.Attrs.Block["invalid"])
 			}
 			want := map[string]any{"copied_from": source.ID, "copied_from_document": documentAddress(t, service, original)}
 			if test.state != "" {
 				want["state"] = test.state
 			}
-			for _, name := range storedAskAttributes() {
-				if got, held := ask.Attrs[name]; got != want[name] || held != (want[name] != nil) {
+			for _, name := range pmdoc.ServerAttributesInMarkdown(ask.Type) {
+				if got, held := ask.Attrs.Block[name]; got != want[name] || held != (want[name] != nil) {
 					t.Errorf("the flagged copy's block holds %s=%v (held %v), want %v: what a version keeps of its source", name, got, held, want[name])
 				}
 			}
@@ -326,7 +326,7 @@ func TestARetractedAnsweredAskReturningWithAReadingIsRestored(t *testing.T) {
 					restored.State, restored.Resolution, restored.Answer)
 			}
 			ask := firstAsk(liveTree(t, service, artifactID))
-			if invalid, flagged := ask.Attrs["invalid"]; flagged && invalid != nil {
+			if invalid, flagged := ask.Attrs.Block["invalid"]; flagged && invalid != nil {
 				t.Errorf("the returning ask block is flagged invalid: %v", invalid)
 			}
 			if readings := closingReadings(ask); !slices.Equal(readings, []askReading{{ask: "ship", reading: "r1", kind: "reading"}}) {

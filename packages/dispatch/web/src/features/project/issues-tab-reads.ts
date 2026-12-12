@@ -12,11 +12,12 @@ import { picksOf } from "./issues-table-state";
 /** The hour `ms` falls in, counted from the epoch: a rolling window's read holds for one. */
 const hourOf = (ms: number) => Math.floor(ms / HOUR_MS);
 
-/** The clock a view's Closed window is read against (`useTabReads`): the Closed filter it was
- *  taken for, the moment the window's read runs to (`now`), and, while the read the hour's step
- *  moved on to is out, the moment of the read whose rows stay on screen until it answers
- *  (`from`). */
+/** The clock a view's Closed window is read against (`useTabReads`): its project and address
+ *  (`scope`), the Closed filter, the moment the window's read runs to (`now`), and, while the
+ *  read the hour's step moved on to is out, the moment of the read whose rows stay on screen
+ *  until it answers (`from`). */
 interface HeldClock {
+  readonly scope: string;
   readonly closed: string | undefined;
   readonly now: number;
   readonly from?: number;
@@ -26,7 +27,7 @@ interface HeldClock {
  *  the rows on screen stay those of the read they came from until the new read answers, however
  *  many steps come before it does. */
 function stepped(clock: HeldClock, now: number): HeldClock {
-  return { closed: clock.closed, now, from: clock.from ?? clock.now };
+  return { ...clock, now, from: clock.from ?? clock.now };
 }
 
 /** The done issues a view reads (`DoneRead`) with its Closed filter `closed` read against the
@@ -115,11 +116,17 @@ export function useTabReads({
   // the step takes no reader's place: no loading state, no failure state, and the same table. A
   // change of the Closed filter moves no rows on that way: its read shows the loading state until
   // it answers.
-  const [clock, setClock] = useState<HeldClock>(() => ({ closed, now: Date.now() }));
+  const scope = `${project}\n${params.toString()}`;
+  const [clock, setClock] = useState<HeldClock>(() => ({ closed, now: Date.now(), scope }));
   const drawnAt = Date.now();
   const rolling = readWindow(closed, drawnAt)?.rolling === true;
   let held = clock;
-  if (clock.closed !== closed) held = { closed, now: drawnAt };
+  if (clock.closed !== closed || clock.scope !== scope)
+    held = {
+      closed,
+      now: clock.closed !== closed || hourOf(drawnAt) !== hourOf(clock.now) ? drawnAt : clock.now,
+      scope,
+    };
   else if (rolling && hourOf(drawnAt) !== hourOf(clock.now)) held = stepped(clock, drawnAt);
   if (held !== clock) setClock(held);
   const readAt = held.now;
@@ -158,12 +165,12 @@ export function useTabReads({
     registry,
     viewer,
   });
-  const { board, doneRead, issues, itemsStatus, steppedFromShown } = rows;
+  const { board, doneRead, issues, itemsStatus, doneHeld } = rows;
   // The step is over once its reads have answered: from then on the window is read against the
   // new read's own clock. One that failed ends it only where no answer of the read it moved on
   // from is at hand to keep on screen.
-  if (held.from !== undefined && !steppedFromShown) setClock({ closed, now: readAt });
-  const closedAt = held.from !== undefined && steppedFromShown ? held.from : readAt;
+  if (held.from !== undefined && !doneHeld) setClock({ closed, now: readAt, scope });
+  const closedAt = held.from !== undefined && doneHeld ? held.from : readAt;
   const reading = [...filters.map(({ id }) => id), ...sorting.map(({ id }) => id), ...grouping];
   const boardWaits =
     hasLegion && (narrowsByBoard(filters, excluded) || reading.some(isBoardFedColumn));
@@ -174,7 +181,7 @@ export function useTabReads({
   const loading =
     (readsOpen && issues.isPending) ||
     userState.isPending ||
-    (!readsOpen && done !== undefined && doneRead.isPending) ||
+    (!readsOpen && done !== undefined && doneRead.isPending && !doneHeld) ||
     (boardWaits && board.isPending) ||
     (factsWait && itemsStatus === "pending");
   const failed =

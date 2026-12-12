@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Read eval shipping measures and item rows from the recorded first-deploy attribution,
+  consistently with Delivery. Keep recorded shipping stable across later job or run changes
+  and leave lead time unknown when the original deployment predates recorded history.
+time: 2026-12-12T20:43:35Z
+custom:
+  Issue: eval-stored-deploys

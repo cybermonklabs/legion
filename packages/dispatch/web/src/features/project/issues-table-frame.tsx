@@ -183,6 +183,7 @@ export function IssueTableFrame({
   rowActions,
   state,
   strip,
+  waits,
 }: {
   actions: IssueTableActions;
   /** The closed issues are not read yet, so the Status filter does not count Done. */
@@ -211,6 +212,8 @@ export function IssueTableFrame({
   rowActions: boolean;
   state: IssueTableState;
   strip: ReactNode;
+  /** Why sorting, filtering and pagination cannot answer over the whole listing yet. */
+  waits?: string;
 }): ReactNode {
   const { lastMarked, model, panel, table } = state;
   const { attachAbove, boxWidth } = model.layout;
@@ -424,6 +427,7 @@ export function IssueTableFrame({
               size="compact"
               stackColumns={STACKED_HEADERS}
               trailingWidth={rowActions ? ROW_ACTIONS_WIDTH : 0}
+              waits={waits}
             />
           </OpenedLabelsContext.Provider>
 

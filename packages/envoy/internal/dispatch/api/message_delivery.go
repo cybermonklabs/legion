@@ -5,21 +5,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // createDeliveryInput is the body of POST /api/v1/messages/{id}/deliveries and of POST
@@ -85,6 +92,9 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 // acceptedAsUserTurn is what an accepted attempt records it became: the session's own user turn.
 const acceptedAsUserTurn = "user_turn"
 
+// MessageDeliveryAcceptances are the marks a session can leave on an accepted delivery.
+var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
+
 // acceptFresh is one of the accept's checks, judged by Postgres against the created_at Postgres
 // wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute.
 // claimed_at, because a resume moves claimed_at. So only an attempt a person has just asked for
@@ -124,6 +134,44 @@ type acceptedDelivery struct {
 	Body string `json:"body"`
 }
 
+// acceptDeliveryInput leaves the optional timing unparsed so a bad sample does not refuse an
+// otherwise valid v1 accept, including requests from clients built before the timing fields.
+type acceptDeliveryInput struct {
+	Actor                   *model.Actor    `json:"actor"`
+	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
+	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
+}
+
+// The accept window bounds a useful sample, regardless of the wall clocks of the host and server.
+const maxPluginReceiptToAcceptMS = 60_000
+
+// Go's time parser also takes a comma fraction and some out-of-range offsets. Take only the
+// RFC3339 shape the relay uses, with a fraction that fits in a Go timestamp without truncation.
+var envoyStoreTimeRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
+func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
+	if len(input.EnvoyStoredAt) == 0 || len(input.PluginReceiptToAcceptMS) == 0 {
+		return time.Time{}, 0
+	}
+	var stamp string
+	if json.Unmarshal(input.EnvoyStoredAt, &stamp) != nil || !envoyStoreTimeRFC3339.MatchString(stamp) {
+		return time.Time{}, 0
+	}
+	storedAt, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return time.Time{}, 0
+	}
+	storedAt = storedAt.UTC()
+	if year := storedAt.Year(); year < 0 || year > 9999 {
+		return time.Time{}, 0
+	}
+	elapsedMs, err := strconv.ParseFloat(string(input.PluginReceiptToAcceptMS), 64)
+	if err != nil || !(elapsedMs >= 0 && elapsedMs <= maxPluginReceiptToAcceptMS) {
+		return time.Time{}, 0
+	}
+	return storedAt, elapsedMs
+}
+
 // acceptDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/accept: the session an
 // attempt went to records that it took the message as its user's own turn, and is answered the
 // message's stored body in that attempt's mode. It is one compare-and-set under the message's
@@ -157,7 +205,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token")
 		return
 	}
-	var input actorInput
+	var input acceptDeliveryInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -166,7 +214,8 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.acceptDeliveryAs(w, r, actor)
+	storedAt, elapsedMs := input.logTiming()
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs)
 }
 
 // acceptDeliveryAs is the accept's compare-and-set for the attempt the path's {attempt} names of
@@ -174,7 +223,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 // who acts: the work of POST /api/v1/messages/{id}/deliveries/{attempt}/accept and PUT
 // /api/v2/messages/{id}/deliveries/{attempt}/state {state: accepted}. It answers the accepted
 // attempt with the message's stored body, or the refusal naming the check.
-func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -300,6 +349,12 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteDeliveryAccept(ctx, message.ID, storedAt, elapsedMs)
+	if s.deliveryAcceptLatency != nil && accepted.AcceptedAt != nil {
+		if elapsed := accepted.AcceptedAt.Sub(accepted.CreatedAt); elapsed >= 0 {
+			s.deliveryAcceptLatency.Observe(elapsed.Seconds())
+		}
+	}
 	s.publish(ctx, appended)
 	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body})
 }
@@ -320,12 +375,14 @@ type pendingMessageDelivery struct {
 	// switch the session runs as its own turn (deliverMessageResuming, isSessionSwitch): a person's
 	// own issue-less Send or Aside (not one an agent wrote for them), no broadcast's copy, whose
 	// body is one switch line. The listener then refuses a stopped target rather than storing the
-	// message for it: attempt 1's own send, the delivery sweep's resume, a Retry and a mode change
-	// alike. No row records the switch rule, which each send judges from the message and the mode
-	// it is sent in: a switch an earlier release stored has rows with no flag, which a resume
-	// claims as they stand, and the rule's verdict for a Send must not pass to a Use BTW instead,
-	// which changes no model. Every other message - an issue message, a broadcast copy, a BTW, a
-	// session's message - is queued for a stopped session.
+	// message for it, and no role is kept for its next holder either (publishForRole): attempt 1's
+	// own send, the delivery sweep's resume, a Retry and a mode change alike. No row records the
+	// switch rule, which each send judges from the message and the mode it is sent in: a switch an
+	// earlier release stored has rows with no flag, which a resume claims as they stand, and the
+	// rule's verdict for a Send must not pass to a Use BTW instead, which changes no model. Every
+	// other message - an issue message, a broadcast copy, a BTW, a session's message - is queued
+	// for a stopped session, and a role-routed one published for the holder of a role no live
+	// session holds whose project answers.
 	connectedOnly bool
 	frame         []byte
 	// message is the message this attempt is sent with, carrying the text its row held under the
@@ -745,8 +802,14 @@ func messageDeliveryReceipt(
 		})
 }
 
-// completeMessageDelivery records what a targeted delivery did and appends its message.delivery
-// receipt.
+// completeMessageDelivery is the settle transaction of a targeted delivery: it records what the
+// send did and appends the message.delivery receipt, holding no listener call. The attempt's
+// session is written back with the outcome, which changes it only for a send the listener refused
+// to a redirected session and for a publish for a role's holder whose answer names the session it
+// reached (deliverMessageResuming). A send that reported the copy the listener kept for a role
+// queued settles failed instead when the outbox has read the listener's notice that the copy
+// ended before this settle (settleDeliveryAttempt, keptDeliveryExpired), so the attempt ends
+// settled whichever came first.
 func (s *server) completeMessageDelivery(
 	ctx context.Context,
 	message model.Message,
@@ -755,20 +818,27 @@ func (s *server) completeMessageDelivery(
 	outcome sendOutcome,
 ) (model.MessageDelivery, error) {
 	state, failure := deliveryOutcome(outcome.failure, outcome.queued)
-	// The receipt this send owes, read off the row it is about to write.
-	receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
+	// The attempt as this send reported it, the row it is about to write.
+	reported := model.MessageDelivery{
 		MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
-		SessionID: pending.resolved.attemptSessionID, State: state, Duplicate: outcome.duplicate, Error: failure,
-	}, pending.resolved.title)
-	return s.settleMessageDelivery(ctx, message, actor, pending, receipt,
+		SessionID: pending.resolved.attemptSessionID, EnvelopeID: outcome.envelopeID, State: state,
+		Duplicate: outcome.duplicate, Error: failure,
+	}
+	return s.settleMessageDelivery(ctx, message, actor, pending, reported,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
-			settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
-				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7
+			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID}
+			written, writtenFailure, envelopeID, err := keptDeliveryExpired(ctx, tx, post, messageTarget(message.Target),
+				reported.State, reported.Error, reported.EnvelopeID)
+			if err != nil {
+				return model.MessageDelivery{}, err
+			}
+			return scanMessageDelivery(tx.QueryRow(ctx, `
+				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7, session_id = $8
 				where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
 				returning `+messageDeliveryColumns,
-				message.ID, pending.attempt, pending.claimedAt, outcome.envelopeID, state, failure, outcome.duplicate,
+				message.ID, pending.attempt, pending.claimedAt, envelopeID, written, writtenFailure, reported.Duplicate,
+				reported.SessionID,
 			))
-			return settled, err
 		},
 		// The session this attempt reached, in the transaction that records that it did and
 		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
@@ -784,11 +854,11 @@ func (s *server) completeMessageDelivery(
 // It then appends only the receipt still owed for a reply under this sender's claim.
 func (s *server) settleMessageDelivery(
 	ctx context.Context, message model.Message, actor model.Actor, pending pendingMessageDelivery,
-	receipt model.Event,
+	reported model.MessageDelivery,
 	settle func(context.Context, pgx.Tx) (model.MessageDelivery, error),
 	stated func(*store.WriteBatch, model.MessageDelivery) error,
 ) (model.MessageDelivery, error) {
-	return settleDeliveryAttempt(ctx, s, receipt, settle,
+	return settleDeliveryAttempt(ctx, s, reported, settle,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, bool, *string, error) {
 			var mine bool
 			answered, err := scanMessageDelivery(tx.QueryRow(ctx, `
@@ -797,8 +867,8 @@ func (s *server) settleMessageDelivery(
 			`, message.ID, pending.attempt, pending.claimedAt), &mine)
 			return answered, mine, answered.ReplyID, err
 		},
-		func(answered model.MessageDelivery) model.Event {
-			return messageDeliveryReceipt(message, actor, answered, pending.resolved.title)
+		func(settled model.MessageDelivery) model.Event {
+			return messageDeliveryReceipt(message, actor, settled, pending.resolved.title)
 		},
 		stated,
 	)
@@ -902,9 +972,12 @@ func (s *server) deliverMessageResuming(
 	held := true
 	err = takeover.retry(ctx,
 		func() string {
-			outcome = s.sendResolvedDelivery(
-				ctx, pending.resolved, messageTarget(message.Target), message.Body, key, pending.urgency, wanted, pending.frame, connectedOnly,
-			)
+			outcome = s.sendResolvedDelivery(ctx, resolvedDelivery{
+				target: pending.resolved, route: messageTarget(message.Target),
+				post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID},
+				body: message.Body, idempotencyKey: key, urgency: pending.urgency, wanted: wanted, frame: pending.frame,
+				connectedOnly: connectedOnly,
+			})
 			return outcome.failure
 		},
 		func() (bool, error) {
@@ -928,6 +1001,22 @@ func (s *server) deliverMessageResuming(
 			return waiting, nil
 		}
 	}
+	// The listener refused the redirected session, or only stored the send for it with no daemon
+	// taking it (state stopped), or this connected-only send met a role it would be kept for, which
+	// no such send is, so the attempt records the session and title the listener's own answer gave:
+	// none for a role, the requested id for a session. An attempt pinned to a session earlier is
+	// one whose message targets that session, which that answer names too.
+	if refused := outcome.refused; refused != nil {
+		pending.resolved.attemptSessionID, pending.resolved.title = refused.attemptSessionID, refused.title
+	}
+	// The publish for a role's holder reached the session the listener's answer names - the role's
+	// stopped agent whose daemon it handed the message to, or a live holder - so the attempt
+	// records that session, whose reply answers it, under the title Dispatch's own read gives it.
+	if outcome.reached != "" {
+		pending.resolved.attemptSessionID, pending.resolved.title = outcome.reached, s.storedSessionTitle(ctx, outcome.reached)
+	}
+	// The listener's own answer is then the attempt's, so a session neither of the listener's
+	// stores holds is queued by Dispatch itself all the same.
 	if held && s.mayQueueForUnknownSession(message, pending, connectedOnly, outcome.failure) {
 		// The last try was a listener call with nothing held, and a delete that committed during it
 		// settled the attempt and moved its claim (queueDeletedPostSettlement); a copy published
@@ -949,15 +1038,31 @@ func (s *server) deliverMessageResuming(
 				}
 				// The row changed while the publish was in flight. Read it under the receipt's
 				// owner lock, without attempting to settle it using the publish result.
-				receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
+				reported := model.MessageDelivery{
 					MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
 					SessionID: pending.resolved.attemptSessionID, State: model.DeliveryStatePending,
-				}, pending.resolved.title)
-				return s.settleMessageDelivery(ctx, message, actor, pending, receipt, nil, nil)
+				}
+				return s.settleMessageDelivery(ctx, message, actor, pending, reported, nil, nil)
 			}
 		}
 	}
 	return s.completeMessageDelivery(ctx, message, actor, pending, outcome)
+}
+
+// storedSessionTitle is what Dispatch's own session-title read names sessionID by
+// (delivery.ResolveSessionTitles): the newest title the session stamped, "" where it stamped
+// none. It names, on its attempt's receipt (messageDeliveryReceipt), the session a role publish
+// reached (sendOutcome.reached), which the listener's answer names by its id alone. A read that
+// fails is logged and names no title: the publish reached the session, and the attempt records
+// it all the same.
+func (s *server) storedSessionTitle(ctx context.Context, sessionID string) string {
+	titles, err := delivery.ResolveSessionTitles(ctx, s.deps.Store.Pool, []string{sessionID})
+	if err != nil {
+		slog.Warn("dispatch: read the title of the session a role publish reached; its attempt names none",
+			"session", sessionID, "error", err)
+		return ""
+	}
+	return titles[sessionID]
 }
 
 // renewMessageDeliveryClaim prepares one more try of an attempt this sender holds, after a try a
@@ -1018,7 +1123,7 @@ func (s *server) holdMessageDeliveryClaim(
 
 // roleHolderWait bounds retries after a refused send to a role with no live holder. It uses
 // the same hour as a kept role copy, from the attempt's creation rather than a stream write.
-const roleHolderWait = bus.KeptRoleWindow
+const roleHolderWait = roleholder.KeptRoleWindow
 
 // awaitRoleHolder keeps an attempt pending whose last try the listener refused because the role
 // the message is for has no live holder and no Legion daemon took it, and the send named no source
@@ -1076,6 +1181,9 @@ type messageReplyInput struct {
 	Attempt int          `json:"attempt" required:"true"`
 	Body    *string      `json:"body"`
 	Error   *string      `json:"error"`
+	// CommandOutcome is optional terminal metadata from the original session of an accepted
+	// direct command Send or Aside. A notice that the command is still running leaves it out.
+	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
 	// InReplyToBlock is the id of the block of message {id} the reply answers ("b2"), and Quote
 	// and Occurrence the words of that block the reply quotes, as createMessageInput's.
 	InReplyToBlock *string `json:"in_reply_to_block"`
@@ -1173,6 +1281,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Body != nil {
+		body := pmdoc.LineFeeds(*input.Body)
+		input.Body = &body
 		if strings.TrimSpace(*input.Body) == "" {
 			writeError(w, r, apicode.MessageInput, "message body is required")
 			return
@@ -1183,6 +1293,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
+	// The error the session met is stored on its attempt with line feeds alone (pmdoc.LineFeeds),
+	// as every text a write stores is.
+	input.Error = lineFeedsOf(input.Error)
 	if input.InReplyToBlock != nil && input.Body == nil {
 		writeError(w, r, apicode.InvalidMessage, "in_reply_to_block names the block a reply's body answers; an error report has none")
 		return
@@ -1191,9 +1304,20 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
+		writeError(w, r, apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
+		return
+	}
 
 	if followUpErr != nil {
 		s.writeHandlerError(w, r, followUpErr)
+		return
+	}
+	// A reply to a definition's side question names the definition's id: it is the asking
+	// session's answer, kept with the definition, and no message (definitions.go). Only /api/v1's
+	// route reaches here with such an id: /api/v2's reads the message its path names first
+	// (requireMessageV2), and a definition's id names none.
+	if s.answerDefinitionFrame(w, r, actor, input) {
 		return
 	}
 	// The message's target and the session its attempt names are read before the transaction,
@@ -1218,6 +1342,14 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 
+	// A reply to an attempt Dispatch kept for a role is taken from the session holding that role
+	// now, which only the listener can say, so it is read here with nothing held, before the
+	// transaction opens (keptMessageReplier).
+	kept, err := s.keptMessageReplier(r.Context(), r.PathValue("id"), input.Attempt)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1286,12 +1418,37 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
 		return
 	}
+	if kept.takes(messageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {
+		// The role's holder answers the attempt kept for its role: the attempt is pinned to it,
+		// guarded on still naming no session, so every later reply of this attempt passes the
+		// check below as its own. A later live holder of the role passes it too, by the
+		// role-holder rule every attempt sent for a role takes (roleHolderReply).
+		pinned, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
+			update message_deliveries set session_id = $3
+			where message_id = $1 and attempt = $2 and coalesce(session_id, '') = '' and state = 'queued'
+			returning `+messageDeliveryColumns,
+			message.ID, input.Attempt, actor.ID,
+		))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err == nil {
+			attempt = pinned
+		}
+	}
 	// The session the attempt names answers it, and so does the session that holds the role the
 	// message went to now, while it is live, and a session that replaced the one the attempt
 	// names: a different session that took the role, or that replaced the session, is handed what
 	// that session had not read (lookUpRoleHolderReply).
 	if attempt.SessionID != actor.ID && !roleReply.allows(messageTarget(message.Target)) {
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
+		return
+	}
+	// Acceptance proves the message was the person's own direct message to this session.
+	// Unlike the reply itself, its command outcome cannot come from a replacement session.
+	if input.CommandOutcome != nil && (!model.IsCommandLine(message.Body) || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {
+		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
 		return
 	}
 	// Each outcome is a response, its status, and the event it appended, if any; they share one
@@ -1309,6 +1466,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		answer, err := s.loadMessage(r.Context(), tx, messageIssueKey(message), *attempt.ReplyID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
+			return
+		}
+		if input.CommandOutcome != nil && followUp && input.Body != nil &&
+			(answer.Author.Kind != "session" || answer.Author.ID != actor.ID) {
+			writeError(w, r, apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
 			return
 		}
 		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, wantsDisplayTrees(r))
@@ -1385,12 +1547,53 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
 	}
+	// Only a newly written reply or failed receipt can settle a command, never a duplicate.
+	// The attempt lock above serializes the first outcome with all other replies. now() is
+	// the transaction time used by both the reply and the receipt in the historical read.
+	if input.CommandOutcome != nil && len(events) != 0 {
+		if _, err := tx.Exec(r.Context(), `
+			update message_deliveries set command_outcome = $3, command_outcome_at = now()
+			where message_id = $1 and attempt = $2 and command_outcome is null
+		`, message.ID, input.Attempt, *input.CommandOutcome); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), events...)
 	WriteJSON(w, status, response)
+}
+
+// keptMessageReplier is who may answer attempt of a targeted message when that attempt is one
+// Dispatch kept for a role (keptRoleAttempt), and nobody otherwise. It reads the attempt through
+// the pool and then the listener, before the reply's transaction opens; the transaction judges the
+// row again under its lock (keptRoleReplier.takes). An attempt past message_deliveries.attempt's
+// range names no delivery and is read for nobody, as the role-holder read above it skips one
+// (fitsIntegerColumn): the transaction answers it not found.
+func (s *server) keptMessageReplier(ctx context.Context, messageID string, attempt int) (keptRoleReplier, error) {
+	if _, err := uuid.Parse(messageID); err != nil || !fitsIntegerColumn(attempt) {
+		return keptRoleReplier{}, nil
+	}
+	var target *string
+	var sessionID, state string
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select m.target, coalesce(d.session_id, ''), d.state
+		from messages m join message_deliveries d on d.message_id = m.id
+		where m.id = $1 and d.attempt = $2
+	`, messageID, attempt).Scan(&target, &sessionID, &state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return keptRoleReplier{}, nil
+	}
+	if err != nil {
+		return keptRoleReplier{}, err
+	}
+	if !keptRoleAttempt(messageTarget(target), sessionID, state) {
+		return keptRoleReplier{}, nil
+	}
+	return s.keptRoleHolder(ctx, messageTarget(target))
 }
 
 // replyAfterAnswer is the reply route on an attempt the session already answered with answer.

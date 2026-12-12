@@ -25,8 +25,8 @@ import (
 //
 // readDeliveryDays reads the three days two times. The read with the apply rows given gets the
 // apply rows that delivery.ReadApplyRows reads from the first day on, as a caller that read them
-// once gives them. The read with no apply rows given (applyRows nil) takes each day's apply rows
-// from its deploys read, except the refused day's, which it reads on their own; that read must
+// once gives them. The read with no apply rows given (applyRows nil) takes known run metadata
+// from its deploys read and follows any missing stored attribution by run key; that read must
 // not fail. In each read, the day past the bound names one refused window: the deploy runs on
 // main of the repository, with a bound of 50,000. No other day names a refused window. In the
 // read with the apply rows given, the refused day loses only the zero rows of the deploy evals of
@@ -36,9 +36,7 @@ import (
 // n 1. That row is the lead time of the day's pull request, and no refusal drops it
 // (refusedEval).
 //
-// Red where readDeliveryDays takes the apply rows of a refused day from its deploys read
-// (delivery.DaysDeploys.Applies, delivery.ApplyRows.Since): those rows hold no window of a
-// refused day, so the whole read fails.
+// A refused run listing must not hide a pull request's already recorded shipping attribution.
 func TestARefusedDeploysReadOfADayCostsThatDayAloneAndKeepsItsLeadTimes(t *testing.T) {
 	t.Parallel()
 	first := time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC)
@@ -103,6 +101,7 @@ func TestARefusedDeploysReadOfADayCostsThatDayAloneAndKeepsItsLeadTimes(t *testi
 					t.Fatalf("seed the production job of the deploy of %s: %v", day.Format(time.DateOnly), err)
 				}
 			}
+			shipEvalHistory(t, r, settings, first.AddDate(0, 0, -1))
 			if _, err := pool.Exec(ctx, `
 				insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at,
 					started_at, completed_at, created_at, url, head_branch, event, conclusion)

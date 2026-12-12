@@ -86,6 +86,13 @@ func TestAWindowPastTheBoundCostsItsOwnDayAlone(t *testing.T) {
 	}
 	merge("merge one pull request more than the bound on the middle day", "acme/merge-train", 0, middle)
 	merge("merge one pull request more than the bound of the deploy repository before the history", firstRun.Repo, 1_000_000, fixture.From.AddDate(0, 0, -1))
+	r.exec(t, "attribute the earlier pull requests to the first recorded deploy", `
+		insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+		select lower(pr.repo), pr.number, lpad(to_hex(pr.number), 40, '0'), deploy.id
+		from delivery_pull_requests pr
+		join deploys deploy on deploy.repo = lower(pr.repo) and deploy.source = 'delivery_run' and deploy.run_id = $2
+		where pr.repo = $1 and pr.number > 1000000
+	`, firstRun.Repo, firstRun.RunID)
 	r.exec(t, "log the pull requests' changes again", `alter table delivery_pull_requests enable trigger delivery_pull_requests_changed`)
 
 	values := func() map[string]DayRow {

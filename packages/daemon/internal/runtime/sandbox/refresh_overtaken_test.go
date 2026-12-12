@@ -160,7 +160,7 @@ func TestARefreshReadsTheLaunchRecordOnlyOfTheClaimsLatestGeneration(t *testing.
 			}
 			g.store.mu.Lock()
 			g.store.claims = append(g.store.claims, supervise.Claim{
-				Token: implementerToken, Issue: testTree, Role: claim.RoleImplementer, Generation: tc.generation,
+				Token: implementerToken, Project: testProject, Issue: testTree, Role: claim.RoleImplementer, Generation: tc.generation,
 			})
 			g.store.mu.Unlock()
 			editSecret(g, roleSecretName(name, claim.RoleImplementer), func(s *corev1.Secret) {

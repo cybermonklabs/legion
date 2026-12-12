@@ -54,7 +54,8 @@ func checkerAtStep2(t *testing.T, pool *pgxpool.Pool) record.Issue {
 // hands it to the engine, and fails the test on a refusal.
 func stepVerdict(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, verdict, summary string) {
 	t.Helper()
-	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: claim.Token(string(role) + "-claim"), Summary: summary, Commit: stepHead,
+	token := wakeTokenOf(t, key, role)
+	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: summary, Commit: stepHead,
 		Verdict: verdict, HandoffVersion: 1}
 	if result := applyFacts(t, pool, engine)(string(role)+"-"+verdict+"-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion of %s was refused: %+v", role, key, result.Refusal)
@@ -172,7 +173,8 @@ func TestADeploymentRolesFailNamingAnEarlierStepReturnsThere(t *testing.T) {
 	root := stepRoot(t, pool, phase.Step)
 	seedStepsAt(t, pool, root.Key, root.Generation, 3, map[string]string{"checker": "testing"}, "planner", "implementer", "checker")
 
-	fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "checker", Claim: "checker-claim", Summary: "The plan misses a case.", Commit: stepHead,
+	checker := wakeTokenOf(t, root.Key, "checker")
+	fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "checker", Claim: checker, Summary: "The plan misses a case.", Commit: stepHead,
 		Verdict: "fail", HandoffVersion: 1, ReturnTo: 1}
 	if result := applyFacts(t, pool, engine)("checker-fail-to-1", fact); result.Refusal != nil {
 		t.Fatalf("the checker's fail naming step 1 was refused: %+v", result.Refusal)
@@ -272,7 +274,8 @@ func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 	root := stepRoot(t, pool, phase.Step)
 	seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing"}, "implementer", "checker")
 
-	fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "linter", Claim: "linter-claim", Summary: "Linted.", Commit: stepHead,
+	// The real claim of the linter: the step-worker fence takes only the claim that runs a step.
+	fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "linter", Claim: wakeTokenOf(t, root.Key, "linter"), Summary: "Linted.", Commit: stepHead,
 		Verdict: "pass", HandoffVersion: 1}
 	if result := applyFacts(t, pool, engine)("linter-pass", fact); result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 		t.Fatalf("the linter's pass at the checker's step = %+v, want HANDOFF_NOT_CURRENT_PHASE", result.Refusal)
@@ -288,7 +291,8 @@ func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 // engine, and fails the test on a refusal.
 func stepFailsTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary string, returnTo int) {
 	t.Helper()
-	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: claim.Token(string(role) + "-claim"), Summary: summary, Commit: stepHead,
+	// The role's real claim: the step-worker fence takes only the claim that runs the step.
+	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: wakeTokenOf(t, key, role), Summary: summary, Commit: stepHead,
 		Verdict: "fail", HandoffVersion: 1, ReturnTo: returnTo}
 	if result := applyFacts(t, pool, engine)(string(role)+"-fail-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's fail of %s naming step %d was refused: %+v", role, key, returnTo, result.Refusal)
@@ -319,7 +323,9 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 			t.Fatalf("the linter's starts = %+v, want one", starts)
 		}
 
-		fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "checker", Claim: "checker-claim", Summary: "Checked again.", Commit: stepHead,
+		// The checker's real claim: the step-worker fence takes only the claim that runs a step, so a
+		// made-up claim would be refused before the late completion's own rule is reached.
+		fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "checker", Claim: wakeTokenOf(t, root.Key, "checker"), Summary: "Checked again.", Commit: stepHead,
 			Verdict: "pass", HandoffVersion: 1}
 		applyFacts(t, pool, engine)("checker-late", fact)
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
@@ -485,8 +491,8 @@ func TestTheSecondStepOfStepWritesItsOwnAgentsRecord(t *testing.T) {
 	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checked.")
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 
-	if got, held := agentVersions(t, pool, root.Key, root.Key, "linter"); !held || !reflect.DeepEqual(got, took3) {
-		t.Fatalf("the linter's holder record after entering step 3 = %v (held %t), want its own at %v", got, held, took3)
+	if linter, held := holderRecords(t, pool, root.Key, root.Key)["linter"]; !held || !reflect.DeepEqual(linter.Versions, took3) {
+		t.Fatalf("the linter's holder record after entering step 3 = %v (held %t), want its own at %v", linter.Versions, held, took3)
 	}
 	if linter, held := holderRow("linter"); !held || linter.Session != "ses-linter" {
 		t.Fatalf("the linter's holder record session = %q (held %t), want ses-linter", linter.Session, held)

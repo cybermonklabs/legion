@@ -26,6 +26,10 @@ export interface PagerProps<TData> extends PagerOptions {
    *  `3 of 40 issues in 4 groups`, `Rows 1–25 of 40`. The table's own `noun`. */
   readonly noun: RowNoun;
   readonly table: Table<TData>;
+  /** Whether the table's rows are still loading (`DataTable`'s `waits`): every count the pager
+   *  draws would count part of them as all of them, so it draws none, and names the page it
+   *  shows without how many there are. */
+  readonly loading?: boolean;
   /** Measured by `useTableLayout`, which gives the box the room left under this line. */
   readonly pagerRef?: RefObject<HTMLDivElement | null>;
   readonly size?: ControlSize;
@@ -47,6 +51,7 @@ const sentence = (word: string) => `${word.charAt(0).toLocaleUpperCase()}${word.
  */
 export function Pager<TData>({
   allRows = Number.MAX_SAFE_INTEGER,
+  loading = false,
   noun,
   pageSizes,
   pagerRef,
@@ -73,7 +78,7 @@ export function Pager<TData>({
       data-testid={testId}
       className={`flex shrink-0 flex-wrap items-center gap-3 text-sm ${textSecondaryOnCanvas}`}
     >
-      {totals ? (
+      {totals && !loading ? (
         <span>
           {leafCount} of {total} {total === 1 ? noun.one : noun.many}
           {grouping.length > 0
@@ -82,13 +87,15 @@ export function Pager<TData>({
         </span>
       ) : null}
       <span className="ml-auto">
-        {pageSize >= allRows
-          ? totals
-            ? `All ${rowsOnPages} ${rowsOnPages === 1 ? line.one : line.many}`
-            : `All ${line.many}`
-          : totals
-            ? `${range} of ${rowsOnPages}`
-            : range}
+        {loading
+          ? null
+          : pageSize >= allRows
+            ? totals
+              ? `All ${rowsOnPages} ${rowsOnPages === 1 ? line.one : line.many}`
+              : `All ${line.many}`
+            : totals
+              ? `${range} of ${rowsOnPages}`
+              : range}
       </span>
       <StepButton
         ariaDisabled={!table.getCanPreviousPage()}
@@ -98,7 +105,8 @@ export function Pager<TData>({
         ‹ Previous
       </StepButton>
       <span>
-        Page {pageIndex + 1} of {Math.max(table.getPageCount(), 1)}
+        Page {pageIndex + 1}
+        {loading ? null : ` of ${Math.max(table.getPageCount(), 1)}`}
       </span>
       <StepButton
         ariaDisabled={!table.getCanNextPage()}

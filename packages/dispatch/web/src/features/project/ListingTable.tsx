@@ -2,10 +2,12 @@ import type { ReactNode } from "react";
 import type { FilterChip } from "../../components/filter-chips";
 import { useTableLayout } from "../../components/table-layout";
 import { useAddressUpdate } from "../../lib/page-address";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { tableStorageKey } from "./issues-table-action-storage";
 import { ISSUES_NOT_LOADED, useIssueTableActions } from "./issues-table-actions";
 import { LISTING_OWN } from "./issues-table-chips";
 import {
+  AllInContext,
   type IssueTableColumnId,
   type IssueTableWidths,
   issueTableLayout,
@@ -17,14 +19,19 @@ import {
   answeredWhole,
   listingsOf,
   listsQueued,
+  readsInPages,
   useAdvancesTableItems,
 } from "./issues-table-data";
 import { IssueTableFrame, ListingNotices, ReadStates } from "./issues-table-frame";
 import {
   defaultView,
+  ISSUE_ROWS_WAIT,
   isDefaultStatus,
   narrowsNothing,
+  pageStartsIn,
   readUrl,
+  SERVER_ORDER,
+  viewAnsweredByRead,
   writeUrl,
 } from "./issues-table-model";
 import { IssueTableStatus } from "./issues-table-page";
@@ -46,7 +53,8 @@ const NO_CHIPS: readonly FilterChip[] = [];
  * which belong to no project (`AdvancesListing`), as the List was drawn before the views: its
  * view under its own prefix in the address (`stateKey`), its status strip over it, and no view
  * tabs, no Legion column and no Board. It reads its open issues, and its whole listing once the
- * reader lets closed issues through.
+ * reader lets closed issues through. A large listing draws its first page beside one whole read,
+ * but its counts, queue actions and views that reorder or narrow it wait for that whole read.
  */
 export function ListingTable({
   empty,
@@ -100,7 +108,9 @@ export function ListingTable({
   /** The prefix this table's own view takes in the address: `<stateKey>.sort` and the rest. */
   stateKey: string;
 }): ReactNode {
-  const address = useTableView(stateKey);
+  const paged = readsInPages(listing);
+  const defaultSorting = paged ? SERVER_ORDER : undefined;
+  const address = useTableView(stateKey, defaultSorting);
   const { params, view } = address;
   // Whether the table draws a row's actions after its columns - the cell for its Start next -
   // and the width it draws them at: where the listing can hold a row a reader starts next
@@ -136,19 +146,23 @@ export function ListingTable({
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
+  const loadingRest = paged && loaded && !issues.allIn;
+  const rowsIn = issues.data?.length ?? 0;
+  const waitingForRows =
+    loadingRest &&
+    (flags.needsYou || flags.unread || !viewAnsweredByRead(view, wholeIn, rowsIn));
   const closedIn = !closed || wholeIn;
   const state = useIssueTable({
     actions,
     address,
     allItems: rows.allItems,
-    // A listing's read holds no clock, so its Closed filter reads the moment of the draw.
-    closedAt: Date.now(),
+    closedAt: issues.dataUpdatedAt,
     columnsLayout,
-    counted: loaded && listingError === undefined && closedIn,
+    counted: loaded && listingError === undefined && closedIn && issues.allIn,
     excluded: NO_TREES,
     flags,
     layout,
-    listingIn: issues.data !== undefined && closedIn,
+    listingIn: issues.allIn && closedIn,
     loaded,
     // A listing table draws today's cells at today's widths (`useIssueTableColumns`).
     mode: { kind: "embedded", priorityTitles, wrapTitles: ownLayout?.wrapTitles },
@@ -157,6 +171,7 @@ export function ListingTable({
     serverRowCount: undefined,
     userState: userState.data,
     viewKey: params.toString(),
+    waitingForRows,
   });
   const update = useAddressUpdate();
   // Clear filters shows while what it sets back differs from the view the table opens with: its
@@ -172,71 +187,85 @@ export function ListingTable({
       const next = writeUrl(
         current,
         {
-          ...readUrl(current, stateKey),
+          ...readUrl(current, stateKey, defaultSorting),
           // Back to the view the table opens with, not to no filter at all: an empty status pick
           // asks the server for every closed issue in the project.
           filters: defaultView.filters,
           search: "",
           page: 0,
         },
-        stateKey
+        stateKey,
+        defaultSorting
       );
       for (const flag of ["needs-you", "unread"]) next.delete(flag);
       return next;
     });
   return (
-    <IssueTableFrame
-      actions={actions}
-      closedUnloaded={!whole && !wholeIn}
-      empty={
-        empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
-          ? empty
-          : undefined
-      }
-      legionQueue={false}
-      loaded={loaded}
-      name={label ?? "Priority issues"}
-      narrowings={NO_CHIPS}
-      notices={
-        loaded ? (
-          <ListingNotices
-            closed={closed}
-            closedPending={closed && rows.whole.isPending}
-            error={listingError}
-          />
-        ) : null
-      }
-      onClear={narrowed ? clearFilters : undefined}
-      own={LISTING_OWN}
-      readStates={
-        <ReadStates
-          failure={
-            failed
-              ? {
-                  text: ISSUES_NOT_LOADED,
-                  retry: () => {
-                    void issues.refetch();
-                    void userState.refetch();
-                  },
-                }
+    <AllInContext.Provider value={issues.allIn}>
+      <IssueTableFrame
+        actions={actions}
+        closedUnloaded={!whole && !wholeIn}
+        empty={
+          waitingForRows
+            ? pageStartsIn(view, rowsIn)
+              ? `Filters and sorts apply ${ISSUE_ROWS_WAIT}.`
+              : `Page ${view.page + 1} shows ${ISSUE_ROWS_WAIT}.`
+            : empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
+              ? empty
               : undefined
-          }
-          loading={loading}
-        />
-      }
-      rowActions={rowActions}
-      state={state}
-      // Its strip of every status the table holds, a press showing only that status and a second
-      // press every status.
-      strip={
-        loaded ? (
-          <IssueTableStatus
-            items={rows.allItems}
-            legend={ownLayout?.statusLegend}
-            table={state.table}
+        }
+        legionQueue={false}
+        loaded={loaded}
+        name={label ?? "Priority issues"}
+        narrowings={NO_CHIPS}
+        notices={
+          loaded ? (
+            <>
+              <ListingNotices
+                closed={closed && listingError?.data === undefined}
+                closedPending={closed && rows.whole.isPending}
+                error={listingError}
+              />
+              {loadingRest && !issues.isError ? (
+                <p aria-live="polite" className={textMutedOnCanvas}>
+                  Loading the rest of the issues… {rowsIn} of {issues.total ?? 0} in. Filters and
+                  sorts wait for every issue.
+                </p>
+              ) : null}
+            </>
+          ) : null
+        }
+        onClear={narrowed ? clearFilters : undefined}
+        own={LISTING_OWN}
+        readStates={
+          <ReadStates
+            failure={
+              failed
+                ? {
+                    text: ISSUES_NOT_LOADED,
+                    retry: () => {
+                      void issues.refetch();
+                      void userState.refetch();
+                    },
+                  }
+                : undefined
+            }
+            loading={loading}
           />
-        ) : null
-      }
-    />
+        }
+        rowActions={rowActions}
+        state={state}
+        strip={
+          loaded && !loadingRest ? (
+            <IssueTableStatus
+              items={rows.allItems}
+              legend={ownLayout?.statusLegend}
+              table={state.table}
+            />
+          ) : null
+        }
+        waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
+      />
+    </AllInContext.Provider>
   );
 }

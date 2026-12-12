@@ -2852,7 +2852,7 @@ test("the board's scroller takes tabindex -1, and a card's link keeps its Tab st
 // stop. A lane that draws none - no card at all, or only a rail's - keeps the browser's default,
 // so a reader can still reach it and scroll it by keys, since the Board's keys rove within one
 // lane and never into another.
-test("a lane's scroller takes tabindex -1 while it draws a card, and none while it draws none", async () => {
+test("a lane's scroller takes tabindex -1 while it draws a card, and is a named group with no tabindex while it draws none", async () => {
   const user = userEvent.setup();
   board(
     [
@@ -2868,6 +2868,8 @@ test("a lane's scroller takes tabindex -1 while it draws a card, and none while 
   const p0Lane = await screen.findByRole("region", { name: "P0 lane" });
   const p0 = within(p0Lane).getByTestId("board-lane-scroll-container");
   expect(p0.getAttribute("tabindex")).toBe("-1");
+  expect(p0.hasAttribute("role")).toBe(false);
+  expect(p0.hasAttribute("aria-label")).toBe(false);
   expect(
     within(p0)
       .getByRole("link", { name: /CORE-1/ })
@@ -2875,15 +2877,15 @@ test("a lane's scroller takes tabindex -1 while it draws a card, and none while 
   ).toBe(false);
   const p1Lane = screen.getByRole("region", { name: "P1 lane" });
   expect(within(p1Lane).queryAllByRole("article")).toHaveLength(0);
-  expect(within(p1Lane).getByTestId("board-lane-scroll-container").hasAttribute("tabindex")).toBe(
-    false
-  );
+  const p1 = within(p1Lane).getByRole("group", { name: "P1 lane columns" });
+  expect(p1).toBe(within(p1Lane).getByTestId("board-lane-scroll-container"));
+  expect(p1.hasAttribute("tabindex")).toBe(false);
   const p2Lane = screen.getByRole("region", { name: "P2 lane" });
   expect(within(p2Lane).getByRole("region", { name: "Icebox (collapsed)" })).toHaveTextContent("1");
   expect(within(p2Lane).queryAllByRole("article")).toHaveLength(0);
-  expect(within(p2Lane).getByTestId("board-lane-scroll-container").hasAttribute("tabindex")).toBe(
-    false
-  );
+  const p2 = within(p2Lane).getByRole("group", { name: "P2 lane columns" });
+  expect(p2).toBe(within(p2Lane).getByTestId("board-lane-scroll-container"));
+  expect(p2.hasAttribute("tabindex")).toBe(false);
 });
 
 /** A child that sets no priority of its own and works at its parent's P0. */

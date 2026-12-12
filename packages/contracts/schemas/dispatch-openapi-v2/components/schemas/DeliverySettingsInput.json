@@ -1,0 +1,82 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "deploy_repo": {
+      "type": "string"
+    },
+    "deploy_workflow_path": {
+      "type": "string"
+    },
+    "excluded_repos": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "population_authors": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "pr_checks_rollup_job_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "pr_checks_workflow_path": {
+      "type": "string"
+    },
+    "production_apply_step_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "production_job_names": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "staging_apply_job_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "staging_e2e_job_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "deploy_repo",
+    "deploy_workflow_path",
+    "production_job_names",
+    "pr_checks_workflow_path",
+    "population_authors"
+  ],
+  "type": "object"
+}

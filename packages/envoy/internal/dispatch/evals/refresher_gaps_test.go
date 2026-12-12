@@ -128,45 +128,33 @@ func (r *refresherRig) owe(t *testing.T, project, family string, day time.Time) 
 	r.exec(t, "record "+day.Format(time.DateOnly)+" owed", `insert into eval_days_owed (project_key, family, day) values ($1, $2, $3)`, project, family, day)
 }
 
-// TestARunAPullRequestLeftIsRewrittenThoughThePassFailsBeforeIt: a pull request of the deploy
-// repository, merged a day earlier, ships with another deploy run, and the run that shipped it
-// before counts it in its own day's rows until that day is written again. The pull request names an
-// issue of the main project, which it counts for through that issue (one that names none counts
-// under its repository's plain owner key, in no project's own rows): where the history's names
-// none, it is given one before the history settles. A page
-// names the days its items leave itself, in the one commit that writes the others (nameLeft), so a
-// day stays owing a rewrite (eval_days_owed) only where a write of another day moved an item off it
-// and no page named it. That is the state the test stands in: the change cursor is moved to the
-// log's head, so no change names the run's day, and the run's day is recorded owed. The pass that
-// rewrites it fails at its first write of the day, which leaves the day owed; the pass after it
-// rewrites the old run's day alone, which no longer counts the pull request, and leaves no day
-// owed.
-func TestARunAPullRequestLeftIsRewrittenThoughThePassFailsBeforeIt(t *testing.T) {
+// A failed write must leave the run's day owed even when the job verdict changed after its
+// pull requests acquired immutable deploy attribution.
+func TestARunsChangedVerdictIsRewrittenThoughThePassFailsBeforeIt(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
 	deliveries, _ := r.seedHistories(t)
 	r.leaveInputsUnread(t)
 	main := deliveries.Project
 	var picked delivery.DeliveryPullRequest
-	var oldDay, merged time.Time
-	for _, pr := range deliveries.PullRequests {
+	var oldDay time.Time
+	var shippedRun int64
+	for i, pr := range deliveries.PullRequests {
 		if pr.Repo != deliveries.DeployRepo || pr.MergedAt == nil || picked.Number != 0 {
 			continue
 		}
-		old := firstApply(*pr.MergedAt, deliveries.Applies)
-		earlier := pr.MergedAt.AddDate(0, 0, -1)
-		moved := firstApply(earlier, deliveries.Applies)
-		if old == nil || moved == nil || moved.RunID == old.RunID {
+		run, shipped := deliveries.Shipped[i]
+		if !shipped {
 			continue
 		}
-		day := runStart(t, deliveries.Runs, old.RunID)
-		if day.Equal(measures.Midnight(*pr.MergedAt)) || day.Equal(measures.Midnight(earlier)) || day.Equal(runStart(t, deliveries.Runs, moved.RunID)) {
+		day := runStart(t, deliveries.Runs, run)
+		if !day.After(measures.Midnight(deliveries.From)) {
 			continue
 		}
-		picked, oldDay, merged = pr, day, earlier
+		picked, oldDay, shippedRun = pr, day, run
 	}
 	if picked.Number == 0 {
-		t.Fatal("the history holds no pull request of the deploy repository that a day's earlier merge moves to another run starting on another day")
+		t.Fatal("the history holds no attributed pull request whose run starts after the first day")
 	}
 	if !namesIssueOf(deliveries, picked) {
 		r.exec(t, "name an issue of "+main+" on "+PullRequestMember(picked.Repo, picked.Number), `
@@ -175,9 +163,9 @@ func TestARunAPullRequestLeftIsRewrittenThoughThePassFailsBeforeIt(t *testing.T)
 	}
 	r.settle(t)
 	r.pass(t)
-	r.exec(t, "merge the pull request a day earlier", `
-		update delivery_pull_requests set merged_at = $3, created_at = least(created_at, $3::timestamptz - interval '1 hour') where repo = $1 and number = $2
-	`, picked.Repo, picked.Number, merged)
+	r.exec(t, "fail the attributed run's production job", `
+		update delivery_run_jobs set conclusion = 'failure' where repo = $1 and run_id = $2 and name = any($3)
+	`, picked.Repo, shippedRun, deliveries.Settings.ProductionJobNames)
 	r.skipChanges(t)
 	r.owe(t, main, KindDelivery, oldDay)
 	r.failOnce(t, "new.project_key = '"+main+"' and new.day = '"+oldDay.Format(time.DateOnly)+"'::date")
@@ -188,10 +176,10 @@ func TestARunAPullRequestLeftIsRewrittenThoughThePassFailsBeforeIt(t *testing.T)
 	}
 	report, _ := r.pass(t)
 	if want := line(walkDelivery, main, oldDay); !slices.Contains(report.sorted(), want) {
-		t.Errorf("the pass after the failure wrote %v, want the day of the run %s left, %s", report.sorted(), PullRequestMember(picked.Repo, picked.Number), want)
+		t.Errorf("the pass after the failure wrote %v, want the day of run %d whose job verdict changed, %s", report.sorted(), shippedRun, want)
 	}
 	if lines, _ := rewritten(before, r.dayRows(t)); !slices.Contains(lines, line(walkDelivery, main, oldDay)) {
-		t.Errorf("no row of %s changed, though it no longer counts %s: rewritten %v", oldDay.Format(time.DateOnly), PullRequestMember(picked.Repo, picked.Number), lines)
+		t.Errorf("no row of %s changed after run %d's production job failed: rewritten %v", oldDay.Format(time.DateOnly), shippedRun, lines)
 	}
 	if owed := r.count(t, `select count(*) from eval_days_owed`); owed != 0 {
 		t.Errorf("%d days are still owed a rewrite after the pass, want none", owed)

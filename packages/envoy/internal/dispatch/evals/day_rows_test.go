@@ -16,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -801,7 +801,7 @@ func largestStatement(statements []sentStatement) (int, string) {
 
 // keyOrderOf is the positions, from 0, of the n keys the arrays args hold, in the byte order
 // query (dayRowKeyOrder or dayKeyOrder) answers them in.
-func keyOrderOf(t *testing.T, q delivery.Querier, n int, query string, args ...any) []int {
+func keyOrderOf(t *testing.T, q store.Queryer, n int, query string, args ...any) []int {
 	t.Helper()
 	rows, err := q.Query(t.Context(), query, args...)
 	if err != nil {

@@ -1,7 +1,5 @@
 package textcheck
 
-//ci:reads packages/daemon/**/*.go TestEveryCreatedDatabaseRunsWithoutJIT walks every .go file under packages/daemon (../..)
-
 import (
 	"go/ast"
 	"go/parser"

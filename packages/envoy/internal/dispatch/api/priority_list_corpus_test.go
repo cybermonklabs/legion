@@ -285,6 +285,10 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the list corpus template: %w", err)
 	}
+	// As a boot does after its migrations on a table this small (store.BuildSearchIndexes).
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		return fmt.Errorf("build the search indexes on the list corpus template: %w", err)
+	}
 
 	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	corpus := listCorpus{gone: "priority-gone", start: start}

@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "days": {
+      "type": "integer"
+    },
+    "from": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "to": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "from",
+    "to",
+    "days"
+  ],
+  "type": "object"
+}

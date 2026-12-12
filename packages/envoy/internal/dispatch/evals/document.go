@@ -263,8 +263,8 @@ func canonicalMethod(method string) (string, error) {
 		return "", err
 	}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if _, held := node.Attrs[pmdoc.BlockIDAttr]; held {
-			node.Attrs[pmdoc.BlockIDAttr] = "block"
+		if node.Attrs.BlockID.Present() {
+			node.Attrs.BlockID = pmdoc.Some("block")
 		}
 		return true
 	})

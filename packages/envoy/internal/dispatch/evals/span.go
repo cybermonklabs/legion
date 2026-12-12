@@ -25,9 +25,8 @@ import (
 // production that counts no pull request before its series' first input day (dropUnshipped), and
 // the zero row of every series the day has no input of from that series' first input day on
 // (zerosFrom). So a change moves the rows of a day it does not name only through a first input day
-// or through the repositories the rows are kept for (the day of a deploy that comes to ship, or
-// ships no more, a pull request no item records the deploy of is one the page names,
-// refresh.shippedNeighbours):
+// or through the repositories the rows are kept for. A stored deploy attribution is linked to
+// its pull request's merge day and does not move when another run's verdict changes:
 //
 //   - B: a day the page names holds input of a series before the series' first input day, or of a
 //     series that had none. The days between the new first day and the old one (through the last

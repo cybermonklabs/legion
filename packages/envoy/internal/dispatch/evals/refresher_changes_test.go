@@ -62,24 +62,6 @@ func ownerKeyOf(repo string, sharers ...string) string {
 	return ":" + repo + "|" + strings.Join(slices.Compact(slices.Sorted(slices.Values(sharers))), ",")
 }
 
-// firstApply is the apply that first ships a pull request merged at merged: the earliest to
-// complete (the lower run id of two that complete together) of the applies GitHub created strictly
-// after the merge, nil where none was. It is written out, as delivery.FirstShippingApply states it,
-// so an oracle does not run the code under test.
-func firstApply(merged time.Time, applies []delivery.Apply) *delivery.Apply {
-	var first *delivery.Apply
-	for i := range applies {
-		apply := &applies[i]
-		if !apply.CreatedAt.After(merged) {
-			continue
-		}
-		if first == nil || apply.CompletedAt.Before(first.CompletedAt) || apply.CompletedAt.Equal(first.CompletedAt) && apply.RunID < first.RunID {
-			first = apply
-		}
-	}
-	return first
-}
-
 // TestEachDeliveryChangeRewritesExactlyItsDays: over the delivery history, its pull requests'
 // attribution inputs left unread so the issue each row names is its attribution
 // (leaveInputsUnread), once every day is walked,
@@ -89,14 +71,9 @@ func firstApply(merged time.Time, applies []delivery.Apply) *delivery.Apply {
 //     pull requests, and the start day of each of its PR-checks runs, in both projects, since
 //     each counts for its pull request's project;
 //   - a pull request merged again a day earlier rewrites the day it left and the day it joined,
-//     the start days of the deploy that shipped it and of the one that ships it now, and the start
-//     day of each of its PR-checks runs;
-//   - a job of a deploy run that newly reaches production rewrites the run's start day, the merge
-//     days of the pull requests it now ships (delivery.FirstShippingApply over the history's
-//     applies and the new one) and the start day of the run that shipped each until then;
-//   - a deploy run that shipped pull requests and stops reaching production (its production job
-//     fails) rewrites the run's start day, the merge days of those pull requests and the start day
-//     of the run that ships each now;
+//     without changing its recorded deploy, and names that run's day and its PR-checks days;
+//   - a production job that succeeds or fails changes the run's counts and which projects count
+//     it, but not any pull request's recorded deploy or lead time;
 //   - a session group, a version of a definition and a write of day rows rewrite no day.
 //
 // What no issue attributes counts for its repository's owner key (owners.go): a pull request
@@ -163,11 +140,21 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 		}
 		return ownerKeyOf(pr.Repo)
 	}
+	recorded := map[string]*delivery.Apply{}
+	for i, run := range deliveries.Shipped {
+		for k := range deliveries.Applies {
+			if deliveries.Applies[k].RunID == run {
+				pr := deliveries.PullRequests[i]
+				recorded[PullRequestMember(pr.Repo, pr.Number)] = &deliveries.Applies[k]
+				break
+			}
+		}
+	}
 	shipper := func(pr delivery.DeliveryPullRequest) *delivery.Apply {
 		if pr.Repo != deliveries.DeployRepo {
 			return nil
 		}
-		return firstApply(*pr.MergedAt, applies)
+		return recorded[PullRequestMember(pr.Repo, pr.Number)]
 	}
 	runRepos := map[int64]string{}
 	for _, run := range deliveries.Runs {
@@ -186,6 +173,10 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 	}
 	runCounts := func(runID int64) runCount {
 		count := runCount{projects: map[string]bool{}, reached: slices.ContainsFunc(applies, func(a delivery.Apply) bool { return a.RunID == runID })}
+		if !count.reached {
+			count.owner = ownerKeyOf(runRepos[runID])
+			return count
+		}
 		ships := false
 		var unissued []string
 		for _, pr := range prs {
@@ -206,10 +197,8 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 		}
 		return count
 	}
-	// The deployed pull request to move and the one to merge again a day earlier are two that one
-	// deploy ships: once the first counts for the other project that deploy counts for both, and
-	// the second's earlier merge moves it to an earlier deploy, so the deploy it leaves is written
-	// in the other project only because it shipped the second (eval_day_members.shipped_by).
+	// Two pull requests of one recorded deploy let an issue move change its project set, while a
+	// merge-time correction keeps that same stored deploy.
 	var moved, redated dayPR
 	var movedDay, redatedDay time.Time
 	historyStart := refresherToday.AddDate(0, 0, -5)
@@ -225,14 +214,14 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 			}
 			earlier := b
 			earlier.MergedAt = new(b.MergedAt.AddDate(0, 0, -1))
-			if moves := shipper(earlier); moves != nil && moves.RunID != deployA.RunID && !measures.Midnight(*earlier.MergedAt).Before(historyStart) {
+			if !measures.Midnight(*earlier.MergedAt).Before(historyStart) {
 				moved.member, movedDay = PullRequestMember(a.Repo, a.Number), measures.Midnight(*a.MergedAt)
 				redated.member, redatedDay = PullRequestMember(b.Repo, b.Number), measures.Midnight(*b.MergedAt)
 			}
 		}
 	}
 	if moved.member == "" {
-		t.Fatalf("no deploy of the history ships a pull request of %s through an issue and another that a day earlier ships with another deploy", main)
+		t.Fatalf("no deploy of the history ships two pull requests of %s through issues with a merge day that can move inside the history", main)
 	}
 	runDay := func(runID int64) time.Time { return runStart(t, deliveries.Runs, runID) }
 	lines := func(day time.Time, projects ...map[string]bool) []string {
@@ -366,17 +355,15 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 	}
 	before = r.expectDays(t, "a pull request moved to "+other, before, keyDays(want, before), mustMove)
 
-	// The pull request of the repository's project merged again a day earlier: the deploy that
-	// ships it now is the first apply GitHub created after the new merge, and the one that shipped
-	// it before no longer counts it among the pull requests it ships.
+	// A merge-time correction does not rerun the reconcile's stored deployment attribution.
 	redatedPR := prs[at(redated.member)]
 	oldDeploy := shipper(redatedPR)
 	shippedThen := runCounts(oldDeploy.RunID)
 	newMerge := redatedPR.MergedAt.AddDate(0, 0, -1)
 	redatedPR.MergedAt = &newMerge
 	newDeploy := shipper(redatedPR)
-	if newDeploy == nil || newDeploy.RunID == oldDeploy.RunID {
-		t.Fatalf("%s merged a day earlier ships with %v, the run that shipped it before (%d): this case would not move its deploy", redated.member, newDeploy, oldDeploy.RunID)
+	if newDeploy == nil || newDeploy.RunID != oldDeploy.RunID {
+		t.Fatalf("%s changed its recorded deploy from %d to %v after only its merge time moved", redated.member, oldDeploy.RunID, newDeploy)
 	}
 	deployedThen := runCounts(newDeploy.RunID)
 	r.exec(t, "merge "+redated.member+" a day earlier", `
@@ -393,13 +380,12 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 			want = union(want, lines(measures.Midnight(check.StartedAt), map[string]bool{main: true}))
 		}
 	}
-	t.Logf("%s moves from run %d (started %s) to run %d (started %s)", redated.member, oldDeploy.RunID, runDay(oldDeploy.RunID).Format(time.DateOnly),
-		newDeploy.RunID, runDay(newDeploy.RunID).Format(time.DateOnly))
+	t.Logf("%s keeps recorded run %d (started %s) after its merge-time correction", redated.member, oldDeploy.RunID,
+		runDay(oldDeploy.RunID).Format(time.DateOnly))
 	before = r.expectDays(t, "a pull request merged a day earlier", before, keyDays(want, before),
 		[]string{line(walkDelivery, main, redatedDay), line(walkDelivery, main, measures.Midnight(newMerge))})
 
-	// A deploy run of the outage, whose production job failed, now completes it: the run ships the
-	// pull requests merged before its creation that it completes first.
+	// Completing a failed production job alone records no new PR attribution.
 	var run delivery.DeliveryRun
 	var job delivery.DeliveryRunJob
 	for _, candidate := range deliveries.Runs {
@@ -411,18 +397,11 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 				*j.Conclusion != delivery.DeliveryJobConclusionFailure {
 				continue
 			}
-			// The first such run that ships a pull request once its job completes.
-			completed := append(slices.Clone(applies), delivery.Apply{RunID: candidate.RunID, CompletedAt: *j.CompletedAt, CreatedAt: candidate.Created()})
-			if slices.ContainsFunc(prs, func(pr delivery.DeliveryPullRequest) bool {
-				apply := firstApply(*pr.MergedAt, completed)
-				return pr.Repo == deliveries.DeployRepo && apply != nil && apply.RunID == candidate.RunID && projectOf(pr) != ""
-			}) {
-				run, job = candidate, j
-			}
+			run, job = candidate, j
 		}
 	}
 	if run.RunID == 0 {
-		t.Fatal("the history holds no deploy run whose failed production job, once completed, ships a pull request")
+		t.Fatal("the history holds no deploy run whose production job failed")
 	}
 	// What a run's change touches, read off the history before and after it: the run's day as it
 	// counted then and counts now (runLines); and for every pull request it shipped then or ships
@@ -475,9 +454,7 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 	t.Logf("run %d (started %s) now ships %d pull requests", run.RunID, runDay(run.RunID).Format(time.DateOnly), shipped)
 	before = r.expectDays(t, "a deploy run that now reaches production", before, keyDays(want, before), lines(runDay(run.RunID), after.runs[run.RunID].projects))
 
-	// A deploy run that reached production and shipped pull requests stops reaching it (its
-	// production job is run again and fails): the pull requests it shipped ship with the next
-	// apply or wait, and their merge days move with them.
+	// A later failed job verdict does not erase the deploy that already shipped a pull request.
 	var stopped delivery.Apply
 	var stoppedJob delivery.DeliveryRunJob
 	now := snapshot()
@@ -513,9 +490,15 @@ func TestEachDeliveryChangeRewritesExactlyItsDays(t *testing.T) {
 			mergeDays = append(mergeDays, line(walkDelivery, projectOf(pr), measures.Midnight(*pr.MergedAt)))
 		}
 	}
-	t.Logf("run %d (started %s) stops shipping its %d pull requests, merged on %v", stopped.RunID, runDay(stopped.RunID).Format(time.DateOnly), shipped, mergeDays)
+	t.Logf("run %d (started %s) stops counting its %d attributed pull requests, merged on %v", stopped.RunID, runDay(stopped.RunID).Format(time.DateOnly), shipped, mergeDays)
+	leadBefore := before
 	before = r.expectDays(t, "a deploy run that stops reaching production", before, keyDays(want, before),
-		append(mergeDays, lines(runDay(stopped.RunID), now.runs[stopped.RunID].projects)...))
+		lines(runDay(stopped.RunID), now.runs[stopped.RunID].projects))
+	for _, row := range movedRows(leadBefore, before) {
+		if slices.Contains(leadTimeSlugs, slugOf(row.ProjectKey, row.EvalID)) {
+			t.Errorf("a failed job verdict rewrote stored-attribution lead time %s", rowFacts(row))
+		}
+	}
 
 	for _, kind := range []string{"session_group", "eval_versions", "eval_days"} {
 		r.exec(t, "log a "+kind+" change", `select delivery_change_log($1, null, $2, $3, null, null)`, kind, main, EvalID(main, SlugDeployFrequency))

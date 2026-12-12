@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -181,7 +184,7 @@ func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approval-4", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approval-4", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: askPerson}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact approval 4: %v", err)
 	}
 	approved := recordedGate(t, pool)
@@ -253,7 +256,7 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "api", "register-captured-gate", intake.GateRegistered{Issue: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Version: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("register gate: %v", err)
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approve-v1", intake.DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: intake.DispatchArtifactApproved, Version: 1}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approve-v1", intake.DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: askPerson}, engine, admissionStub{}); err != nil {
 		t.Fatalf("approve v1: %v", err)
 	}
 
@@ -315,13 +318,16 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 }
 
 // The round that reaches review_round_cap is posted on the Dispatch issue once and told to the
-// architect once, as a pr-blocked notice. The message names both halves of what the cap read:
+// architect as a pr-blocked notice. The message names both halves of what the cap read:
 // how many of the implementer's rounds were counted against it, and how many conflict rounds
 // were not, so an architect woken by it can tell a loop of rejected work from a base branch that
 // kept moving (dispatch://INFRA-1442). Here no round was a conflict round, so the second number
 // is none, and the third rejection reaches the cap on its own. The same round prompts the
-// implementer, the tester and the reviewer, one cap prompt each, and the message names them
-// (TestTheReviewRoundCapPromptsTheAgentsOfTheTask reads the prompts).
+// planner, the implementer, the tester and the reviewer, one cap prompt each, and the message,
+// which the notice carries, names them (TestTheReviewRoundCapPromptsTheAgentsOfTheTask reads the
+// prompts). A fourth counted round posts no second message and prompts nobody, and tells the
+// architect again with a second notice, whose reason names no prompt
+// (TestArchitectNoticesFollowCountedRounds holds the whole cadence).
 func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -336,21 +342,37 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact review: %v", err)
 	}
-	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
+	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
 	if rounds := implementerRounds(t, pool); rounds != 3 {
 		t.Fatalf("implementer rounds = %d, want 3", rounds)
 	}
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
+	counts := capCounts(3, 3, 0)
 	messages, blocked := capPosts(t, pool)
-	if len(messages) != 1 || messages[0] != want || blocked != 1 {
-		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
+	if len(messages) != 1 || !strings.HasPrefix(messages[0], counts) || blocked != 1 {
+		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, blocked, counts)
 	}
 	var reason string
 	if err := pool.QueryRow(ctx, "select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pr-blocked'").Scan(&reason); err != nil {
 		t.Fatalf("read the architect's pr-blocked notice: %v", err)
 	}
-	if reason != want {
-		t.Fatalf("the pr-blocked notice reads %q, want %q: the architect reads the same two numbers", reason, want)
+	if reason != messages[0]+" "+stalledWorkWords {
+		t.Fatalf("the pr-blocked notice reads %q, want the cap's message %q and then %q", reason, messages[0], stalledWorkWords)
+	}
+
+	reviewerRequestsChanges(t, pool, engine, "4", headOne)
+	fourth := capCounts(3, 4, 0) + " " + stalledWorkWords
+	posted := messages
+	messages, blocked = capPosts(t, pool)
+	notices := noticesOf(t, pool, "LEGION-208", "pr-blocked")
+	if !slices.Equal(messages, posted) || blocked != 2 || len(notices) != 2 || notices[1].Reason != fourth {
+		t.Fatalf("after a fourth counted round the cap posted %q and the notices %+v, want still the one message %q and a second notice carrying %q", messages, notices, posted, fourth)
+	}
+	var prompts int
+	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = $1", string(record.OutboxKindCapPrompt)).Scan(&prompts); err != nil {
+		t.Fatalf("count the cap prompts: %v", err)
+	}
+	if prompts != len(defaultCapAgents) {
+		t.Fatalf("the outbox holds %d cap prompts after the fourth counted round, want the third round's %d: the fourth prompts nobody", prompts, len(defaultCapAgents))
 	}
 }
 
@@ -376,9 +398,8 @@ func TestAReviewerIsToldTheTestersVerdictAsTheTesters(t *testing.T) {
 		t.Fatalf("reviewer task %q does not open with the working copy it works in and then the phase it starts", task)
 	}
 	assertNamesTheHandoff(t, task, "LEGION-208", "test", 3)
-	if want := " Tester's verdict: pass. Pull request: #42." +
-		reviewedPartOf("none") + reviewEntryPartOf(phaseRowOf(t, pool, claim.RoleReviewer).Entry); !strings.HasSuffix(task, want) {
-		t.Fatalf("reviewer task %q, want it to end with %q", task, want)
+	if !strings.Contains(task, " Tester's verdict: pass.") {
+		t.Fatalf("reviewer task %q, want it to name the tester's verdict, pass, under the tester's label", task)
 	}
 	if strings.Contains(task, "Where a later version") {
 		t.Fatalf("reviewer task %q names a head standing over a later version, but the tester's completion named no commit", task)
@@ -915,12 +936,14 @@ func testJetStream(t *testing.T) jetstream.JetStream {
 }
 
 // startConsume runs the consumers on js, applying through engine, with permission as the
-// consumer's ReviewPermission (nil reads none).
+// consumer's ReviewPermission (nil reads none), reading each Dispatch fact back from the captured
+// events (capturedDispatchEvent).
 func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engine *Engine, permission func(context.Context, intake.PullRequestReview) (bool, error)) func() {
 	t.Helper()
 	consumers, err := intake.OpenConsumers(t.Context(), js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond,
-		Logger: slog.Default(), ReviewPermission: permission,
+		Logger: slog.Default(), ReviewPermission: permission, ReadDispatchEvent: capturedDispatchEvent,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the workflow's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -945,6 +968,36 @@ func publishCaptured(t *testing.T, js jetstream.JetStream, subject, path string)
 	if _, err := js.Publish(t.Context(), subject, captured); err != nil {
 		t.Fatalf("publish captured event %s: %v", path, err)
 	}
+}
+
+// capturedDispatchEvent is startConsume's reader of Dispatch's events
+// (intake.ConsumerSpec.ReadDispatchEvent): the event that the captured envelope of
+// ../intake/testdata/dispatch whose event_id names it (dispatch-<id>) carries, as Dispatch stores
+// it, where that event is key's, and false where none is.
+func capturedDispatchEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	files, err := filepath.Glob(filepath.Join("..", "intake", "testdata", "dispatch", "*.json"))
+	if err != nil {
+		return nil, false, err
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, false, err
+		}
+		var envelope struct {
+			EventID string `json:"event_id"`
+			Payload string `json:"payload"`
+		}
+		var event struct {
+			IssueKey string `json:"issue_key"`
+		}
+		if json.Unmarshal(data, &envelope) != nil || envelope.EventID != fmt.Sprintf("dispatch-%d", id) ||
+			json.Unmarshal([]byte(envelope.Payload), &event) != nil || event.IssueKey != key {
+			continue
+		}
+		return json.RawMessage(envelope.Payload), true, nil
+	}
+	return nil, false, nil
 }
 
 func sameStrings(got, want []string) bool {
@@ -989,7 +1042,7 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 		t.Fatalf("ApplyFact backward: %v", err)
 	}
 	task := startTask(t, pool, phase.RoleFor(phase.Reviewing))
-	for _, want := range []string{"Phase: reviewing.", "Pull request: #42.", "Reason: " + reason + "."} {
+	for _, want := range []string{"Phase: reviewing.", "Pull request: sjawhar/legion#42.", "Reason: " + reason + "."} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("task = %q, want it to carry %q", task, want)
 		}

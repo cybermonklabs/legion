@@ -12,7 +12,7 @@ var taskBranchContracts = Contracts{Daemon: 240, Floor: 230, FirstFloor: 219, Ta
 
 // A start of a step on a task's own branch waits for a live issue pod whose record of its maker is
 // below the first contract whose shim adopts a task's branch (PodLacksTaskBranch,
-// Contracts.BelowTaskBranch, the reading IssuePodContract gives the reviewer's floor): such a pod
+// Contracts.BelowTaskBranch, read through IssuePodContract): such a pod
 // answers its uid and true, and so does a pod that records no maker, which counts as made at the
 // first floor. A pod recorded at that contract answers false on the configured image and on
 // another image alike, since the image decides nothing. Each row is a fresh rig over the tester's

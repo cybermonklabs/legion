@@ -1,9 +1,10 @@
-import { hashKey, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  advancesIssuesQuery,
+  issueListingQuery,
   legionBoardQuery,
   legionItemsQuery,
+  listingFirstPageQuery,
   projectDoneIssuesQuery,
   projectDonePageQuery,
   projectIssuesQuery,
@@ -69,6 +70,74 @@ export function listsQueued(listing: IssueListing): boolean {
   return (
     !("advances" in listing) || listing.statuses === undefined || listing.statuses.includes("todo")
   );
+}
+
+/**
+ * Whether a table draws its listing's first page while the listing's whole read is out
+ * (`useListingRead`), rather than waiting for the whole read alone:
+ * - the work under one priority, a listing that names no statuses: it grows with the priority,
+ *   and its whole read answers too late for the page's first rows;
+ * - the work in flight under no priority, the priorities page's first fault list, whose whole read
+ *   is over the same bound.
+ *
+ * A project's listing is read whole alone, and so is the second fault list, the priority work
+ * parked in backlog or icebox, whose whole read answers within the bound.
+ */
+export function readsInPages(listing: IssueListing): listing is AdvancesListing {
+  return "advances" in listing && (listing.statuses === undefined || listing.advances === "none");
+}
+
+/** What a table reads of its listing (`useListingRead`). */
+export interface ListingRead {
+  /** The rows read so far, in the order the server answers them, or undefined before the first
+   *  answer: the whole read's, else the first page's. */
+  readonly data: readonly IssueSummary[] | undefined;
+  /** When the read supplying `data` last answered successfully, even with unchanged rows;
+   *  zero before its first answer. */
+  readonly dataUpdatedAt: number;
+  /** Whether the whole listing is in: the whole read answered. While a table read in pages
+   *  draws its first page alone, this is false. */
+  readonly allIn: boolean;
+  /** How many rows the listing holds: the rows of the whole read, else the count the first page
+   *  carries. Undefined before the first answer. */
+  readonly total: number | undefined;
+  readonly isPending: boolean;
+  /** Whether the whole read failed, once the client's own retries of it (`queryRetry`) are spent. */
+  readonly isError: boolean;
+  /** Reads the listing again: the whole read. */
+  readonly refetch: () => Promise<unknown>;
+}
+
+/**
+ * One read of a table's listing, its open issues alone (`open`) or every issue. It reads the
+ * listing whole (`issueListingQuery`). A listing read in pages (`readsInPages`) also reads its
+ * first page (`listingFirstPageQuery`), but only while the whole read has not answered: the table
+ * draws the first page as soon as it answers, in the server's order (lifecycle status, then rank),
+ * and swaps to the whole list when the whole read answers. Until then `allIn` is false, and what
+ * waits for it is `AllInContext`'s rule. Once the whole read holds the listing, nothing reads the
+ * first page again: a refresh reads the whole read alone.
+ *
+ * The priority page's table and its links out of the scope both take this read of the work under
+ * the priority, so the two share one set of requests. The priorities page's table of the work in
+ * flight under no priority reads its listing the same way. `enabled` false holds both reads.
+ */
+export function useListingRead(listing: IssueListing, open: boolean, enabled = true): ListingRead {
+  const whole = useQuery({ ...issueListingQuery(listing, open), enabled });
+  const first = useInfiniteQuery({
+    ...listingFirstPageQuery(listing, open),
+    enabled: enabled && readsInPages(listing) && whole.data === undefined,
+  });
+  const page = first.data?.pages[0];
+  const rows = whole.data ?? page?.issues ?? undefined;
+  return {
+    data: rows,
+    dataUpdatedAt: whole.data !== undefined ? whole.dataUpdatedAt : first.dataUpdatedAt,
+    allIn: whole.data !== undefined,
+    total: whole.data?.length ?? page?.total,
+    isPending: rows === undefined && !whole.isError,
+    isError: whole.isError,
+    refetch: () => whole.refetch(),
+  };
 }
 
 /** The name what a table keeps of its listing is held under: the action a reload interrupted.
@@ -143,12 +212,13 @@ export const CLOSE_ITEMS_AGAIN_MS = 60_000;
 /** The rows of `all` as a table draws them (`buildItems`), with the names the agents go by. A row
  *  is free where nobody holds its claim or the server would hand the claim over
  *  (`claimIsTakeable`, against `registry`). `legion` is a project's Legion reads, where it has a
- *  daemon. */
+ *  daemon. A listing's `nowMs` holds its answer clock through builds caused by registry changes. */
 function useBuiltItems(
   all: readonly IssueSummary[],
   registry: AgentRegistry,
   viewer: string | undefined,
-  legion?: LegionReads
+  legion?: LegionReads,
+  nowMs?: number
 ) {
   const text = useAgentText();
   return useMemo(
@@ -157,9 +227,9 @@ function useBuiltItems(
         all,
         text.label,
         (issue) => issue.claim === null || claimIsTakeable(issue.claim, registry),
-        { legion, viewer }
+        { legion, viewer, nowMs }
       ),
-    [all, text, registry, legion, viewer]
+    [all, text, registry, legion, viewer, nowMs]
   );
 }
 
@@ -174,7 +244,7 @@ function useBuiltItems(
  * their close days, read once the board has answered; items of rows the view does not list are
  * dropped. While the reads the hour's step of a rolling Closed window moved on to are out, and
  * after one of them failed, the answers of the read it moved on from, and of its items read, stay
- * (`steppedFrom`, `steppedFromShown`).
+ * (`steppedFrom`, `doneHeld`).
  */
 export function useProjectTableItems(
   project: string,
@@ -188,9 +258,8 @@ export function useProjectTableItems(
   const stepped = reads.steppedFrom;
   // A view that reads its done rows a page at a time.
   const paged = done?.kind === "page";
-  // The read the hour's step moved on from (`steppedFrom`), in either form: observed with no read
-  // of its own, so its answer stays at hand, and on screen, until the next hour's reads have
-  // answered, and its key, the one read whose answer a read of the next hour keeps meanwhile.
+  // Disabled observers keep the last answered window available independently of the active
+  // observers' history, which can include a newer listing whose items have never answered.
   const steppedPageRead = projectDonePageQuery(project, {
     offset: stepped?.kind === "page" ? stepped.offset : 0,
     size: stepped?.kind === "page" ? stepped.size : 0,
@@ -199,10 +268,6 @@ export function useProjectTableItems(
   const steppedEveryRead = projectDoneIssuesQuery(project, stepped?.window);
   const steppedPage = useQuery({ ...steppedPageRead, enabled: false });
   const steppedEvery = useQuery({ ...steppedEveryRead, enabled: false });
-  const steppedKey =
-    stepped === undefined
-      ? undefined
-      : hashKey(stepped.kind === "page" ? steppedPageRead.queryKey : steppedEveryRead.queryKey);
   const steppedData =
     stepped === undefined
       ? undefined
@@ -211,10 +276,6 @@ export function useProjectTableItems(
         : steppedEvery.data;
   const everyDone = useQuery({
     ...projectDoneIssuesQuery(project, done?.window),
-    placeholderData: (previous, previousQuery) =>
-      previousQuery !== undefined && hashKey(previousQuery.queryKey) === steppedKey
-        ? previous
-        : undefined,
     enabled: done?.kind === "all",
   });
   const pageRead = projectDonePageQuery(project, {
@@ -224,37 +285,16 @@ export function useProjectTableItems(
   });
   const donePage = useQuery({
     ...pageRead,
-    // A step of the pager keeps the page on screen until the next one answers: a read of the
-    // same window (`sameDoneWindow`), and so does the hour's step of a rolling window, from the
-    // read it moved on from (`steppedKey`). A read of another window keeps nothing of the last
-    // one, whose rows and `total` are not this window's: the view shows its loading state until
-    // it answers.
+    // Only a pager step within the same window keeps a placeholder. An hourly step takes both
+    // its rows and their facts from the disabled observers until the new reads have answered.
     placeholderData: (previous, previousQuery) =>
       previousQuery !== undefined &&
-      (sameDoneWindow(previousQuery.queryKey, pageRead.queryKey) ||
-        hashKey(previousQuery.queryKey) === steppedKey)
+      sameDoneWindow(previousQuery.queryKey, pageRead.queryKey)
         ? previous
         : undefined,
     enabled: paged,
   });
   const doneRead = paged ? donePage : everyDone;
-  // The done read failed with no answer of its own. A failed read of the listing keeps the rows it
-  // had, so where it is the hour's step's read, the stepped-from read's answer, if at hand, stays
-  // on screen in its place, as it did while the read was out, until a read of the next hour
-  // answers (its Retry's).
-  const doneFailed = doneRead.isError && doneRead.data === undefined;
-  // The next hour's done read is out, or failed, and what stands in for it is the stepped-from
-  // read's answer. The pager's placeholder keeps a read of the next hour's window, which a step of
-  // the pager after the step's done read answered asks for: its page of the stepped-from read was
-  // never read, so it holds no answer.
-  const doneHeld =
-    stepped !== undefined &&
-    steppedData !== undefined &&
-    (doneRead.isPlaceholderData || doneFailed);
-  // The stepped-from read's answer stands in for a next hour's done read that failed: the rows of
-  // the done read, and a page's `total`, are its own.
-  const failedHeld = doneHeld && doneFailed;
-  const doneLoaded = done !== undefined && (doneRead.data !== undefined || doneHeld);
   const openIssues = useQuery({ ...projectIssuesQuery(project, true), enabled: reads.open });
   const board = useQuery({ ...legionBoardQuery(project), enabled: reads.legion });
 
@@ -267,13 +307,11 @@ export function useProjectTableItems(
           ? undefined
           : (steppedPage.data.issues ?? NO_ISSUES)
         : steppedEvery.data;
-  const readRows = failedHeld
-    ? steppedIssues
-    : paged
-      ? donePage.data === undefined
-        ? undefined
-        : (donePage.data.issues ?? NO_ISSUES)
-      : everyDone.data;
+  const readRows = paged
+    ? donePage.data === undefined
+      ? undefined
+      : (donePage.data.issues ?? NO_ISSUES)
+    : everyDone.data;
   // Of what `done` is, only whether there is one and whether it has a window, so the rows a step
   // keeps on screen stay the same rows.
   const listsDone = done !== undefined;
@@ -287,11 +325,8 @@ export function useProjectTableItems(
     [steppedIssues, windowed]
   );
 
-  // The items: the close days of the listed done rows the board's map does not hold, from the
-  // oldest such close to the newest on a page, and to the clock of the read the rows came from for
-  // a read of every done row: the stepped-from read's while its answer stands in for the next.
-  const rowsRead = doneHeld ? stepped : done;
-  const itemsTo = rowsRead?.kind === "all" ? rowsRead.nowMs : undefined;
+  // A read of every done row runs its items to its own clock; a page reads their close days.
+  const itemsTo = done?.kind === "all" ? done.nowMs : undefined;
   const windows = useMemo(
     () =>
       !reads.legion || !listsDone || board.data === undefined
@@ -300,11 +335,8 @@ export function useProjectTableItems(
     [reads.legion, listsDone, board.data, doneRows, itemsTo]
   );
   const itemsRead = reads.legion && board.data !== undefined && windows.length > 0;
-  // The items read of the stepped-from read's rows, by its key: the one items read whose answer
-  // the items read of the next hour's rows keeps on screen, with those rows, until its own comes.
-  // It is observed with no read of its own, so its answer stays at hand, and on screen, if the
-  // next one fails. A step past UTC midnight moves a read of every done row's items on, as their
-  // days run to its clock.
+  // The held listing and its items are observed together, including across UTC midnight,
+  // when a read of every done row's items moves on to a new set of days.
   const stepping = stepped !== undefined;
   const steppedTo = stepped?.kind === "all" ? stepped.nowMs : undefined;
   const steppedWindows = useMemo(
@@ -316,29 +348,40 @@ export function useProjectTableItems(
   );
   const steppedItemsRead = legionItemsQuery(project, steppedWindows);
   const steppedItems = useQuery({ ...steppedItemsRead, enabled: false });
-  const steppedItemsKey =
-    steppedWindows.length === 0 ? undefined : hashKey(steppedItemsRead.queryKey);
   const items = useQuery({
     ...legionItemsQuery(project, windows),
-    placeholderData: (previous, previousQuery) =>
-      previousQuery !== undefined && hashKey(previousQuery.queryKey) === steppedItemsKey
-        ? previous
-        : undefined,
     enabled: itemsRead,
   });
-  // The next hour's done read has answered and the items read of its rows is out, or failed with
-  // no answer of its own: the stepped-from read's rows stay on screen with the facts of their own
-  // items read, as a failed read keeps the rows it had, until a read of the next hour's answers.
-  const itemsFailed = items.isError && items.data === undefined;
-  const itemsHeld =
-    stepping &&
-    !doneHeld &&
-    itemsRead &&
-    (items.isPlaceholderData || (itemsFailed && steppedItems.data !== undefined));
-  const steppedFromShown = doneHeld || itemsHeld;
-  const shownRows = itemsHeld ? steppedRows : doneRows;
-  // The facts of the rows on screen: the stepped-from items read's where the next one failed.
-  const itemsData = itemsHeld && itemsFailed ? steppedItems.data : items.data;
+  // A later failed read with data keeps the answer it had. A first read without an answer
+  // keeps the entire stepped-from answer, not the new listing with the old listing's facts.
+  let itemsStatus: ReadStatus = "success";
+  if (itemsRead) {
+    if (items.data === undefined) itemsStatus = items.status;
+  } else if (board.data === undefined && reads.legion && done !== undefined) {
+    itemsStatus = board.status === "error" ? "error" : "pending";
+  }
+  const shown =
+    stepped !== undefined &&
+    steppedData !== undefined &&
+    (doneRead.data === undefined || doneRead.isPlaceholderData || itemsStatus !== "success") &&
+    (!reads.legion ||
+      (board.data !== undefined &&
+        (steppedWindows.length === 0 || steppedItems.data !== undefined)))
+      ? {
+          held: true,
+          rows: steppedRows,
+          facts: steppedItems.data,
+          total: stepped.kind === "page" ? steppedPage.data?.total : undefined,
+          itemsStatus: "success" as const,
+        }
+      : {
+          held: false,
+          rows: doneRows,
+          facts: items.data,
+          total: paged ? donePage.data?.total : undefined,
+          itemsStatus,
+        };
+  const { rows: shownRows, facts: itemsData } = shown;
   const all = useMemo(() => {
     const open = openRows ?? NO_ISSUES;
     if (shownRows.length === 0) return open;
@@ -351,20 +394,17 @@ export function useProjectTableItems(
     const kept = Object.entries(itemsData).filter(([key]) => listed.has(key));
     return kept.length === 0 ? NO_FACTS : Object.fromEntries(kept);
   }, [itemsData, shownRows]);
-  // A read the view does not make is answered: only a read that is out, or failed, holds a done
-  // row's facts back. A later failed read keeps the facts it had.
-  let itemsStatus: ReadStatus = "success";
-  if (itemsRead) {
-    if (itemsData === undefined) itemsStatus = items.status;
-  } else if (board.data === undefined && reads.legion && done !== undefined) {
-    itemsStatus = board.status === "error" ? "error" : "pending";
-  }
   const legionReads = useMemo<LegionReads | undefined>(
     () =>
       reads.legion
-        ? { board: board.data, boardStatus: board.status, items: listedItems, itemsStatus }
+        ? {
+            board: board.data,
+            boardStatus: board.status,
+            items: listedItems,
+            itemsStatus: shown.itemsStatus,
+          }
         : undefined,
-    [reads.legion, board.data, board.status, listedItems, itemsStatus]
+    [reads.legion, board.data, board.status, listedItems, shown.itemsStatus]
   );
   useDoneFactsCurrent({
     board: board.data,
@@ -387,35 +427,26 @@ export function useProjectTableItems(
   return {
     allItems,
     board,
-    /** The done rows on screen are the stepped-from read's answer, which stands in for the next
-     *  hour's done read while that read is out or after it failed (`steppedFromShown`). */
-    doneHeld,
-    doneLoaded,
+    /** The whole stepped-from answer stays on screen until the next listing and items answer. */
+    doneHeld: shown.held,
+    doneLoaded: done !== undefined && (doneRead.data !== undefined || shown.held),
     doneRead,
-    /** Every done issue the paged read's window holds, where the view reads a page: the
-     *  stepped-from read's while its rows are on screen. */
-    doneTotal: paged
-      ? (itemsHeld || failedHeld ? steppedPage.data : donePage.data)?.total
-      : undefined,
+    /** Every done issue the paged read's window holds, from the answer on screen. */
+    doneTotal: shown.total,
     issues: openIssues,
     items,
-    itemsStatus,
+    itemsStatus: shown.itemsStatus,
     listingError,
-    /** The done rows on screen, the page's `total` and the facts of those rows are still those
-     *  of the read the hour's step moved on from (`steppedFrom`) and of its items read, whose
-     *  clock the view's Closed window is read against until the next hour's done read and the
-     *  items read of its rows have answered: through a failed read of either, whose error and
-     *  Retry stand over those rows, too. */
-    steppedFromShown,
   };
 }
 
 /**
  * The issues of a listing that advances a priority, as its table shows them: its open read, and
- * its whole listing once the reader lets `closed` issues through. Two reads, never three: the
- * open read stops once the whole one has answered, so a live event refetches one listing. A
- * listing its open read answers whole never asks for the whole one (`answeredWhole`, which its
- * table reads). A priority belongs to no project, so the listing is the work of every project.
+ * its whole listing once the reader lets `closed` issues through. A large listing starts its
+ * first page beside each whole read (`useListingRead`), so its first rows need not wait for all
+ * of them. Once the read including closed rows has an answer, the open read stops, so a live
+ * event refreshes one listing. A listing its open read answers whole never asks for the other
+ * one (`answeredWhole`). A priority belongs to no project, so this is every project's work.
  */
 export function useAdvancesTableItems(
   listing: AdvancesListing,
@@ -425,13 +456,13 @@ export function useAdvancesTableItems(
     viewer,
   }: { closed: boolean; registry: AgentRegistry; viewer?: string | undefined }
 ) {
-  const whole = useQuery({ ...advancesIssuesQuery(listing), enabled: closed });
+  const whole = useListingRead(listing, false, closed);
   const wholeIn = closed && whole.data !== undefined;
-  const open = useQuery({ ...advancesIssuesQuery(listing, true), enabled: !wholeIn });
+  const open = useListingRead(listing, true, !wholeIn);
   // The whole listing once it has answered; else the open read.
   const issues = wholeIn ? whole : open;
   const all = issues.data ?? NO_ISSUES;
-  const allItems = useBuiltItems(all, registry, viewer);
+  const allItems = useBuiltItems(all, registry, viewer, undefined, issues.dataUpdatedAt);
   const listingError = closed && whole.isError ? whole : open.isError ? open : undefined;
   return { allItems, issues, whole, wholeIn, listingError };
 }

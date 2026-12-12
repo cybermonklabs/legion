@@ -79,7 +79,7 @@ func Read(markdown string) []Block {
 		if !pmdoc.IsTypedBlock(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if id != "" {
 			if _, repeated := held[id]; repeated {
 				return true

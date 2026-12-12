@@ -9,10 +9,12 @@ export const PRIORITY_WRITE_ROUTES = [
   ["POST", "/api/v2/issues"],
   ["PATCH", "/api/v2/issues/{key}"],
 ] as const;
-// These two inbox operations use priority as a filter; neither writes an issue's priority.
+// These inbox operations use priority as a filter; none writes an issue's priority.
 export const PRIORITY_FILTER_ROUTES = [
   ["POST", "/api/v1/me/inbox/read"],
+  ["POST", "/api/v1/me/inbox/read-by-type"],
   ["POST", "/api/v1/me/inbox/dismiss"],
+  ["POST", "/api/v1/me/inbox/dismiss-by-type"],
 ] as const;
 
 export const CREDENTIAL_ROUTES = [
@@ -66,6 +68,7 @@ export const TEXT_ROUTES = [
   ["PATCH", "/api/v2/asks/{id}", "text", ASK],
   ["POST", "/api/v2/broadcasts", "none", BODY],
   ["PATCH", "/api/v2/comments/{id}", "text", BODY],
+  ["PUT", "/api/v2/comments/{id}/body", "text", BODY],
   ["POST", "/api/v2/comments/{id}/replies", "text", REPLY],
   ["POST", "/api/v2/issues/{key}/asks", "issue", ASK],
   ["POST", "/api/v2/issues/{key}/comments", "issue", COMMENT],
@@ -83,6 +86,7 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/artifacts/{id}/versions", ["summary"]],
   ["POST", "/issues", ["spec", "title", "components.reason", "labels"]],
   ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add"]],
+  ["POST", "/issues/{key}/lenses", ["findings.[]", "verdict"]],
   ["POST", "/issues/{key}/results", ["negative_control", "observed", "run", "surface"]],
   ["PUT", "/issues/{key}/steps/{id}", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/experiment", ["report"]],
@@ -105,7 +109,21 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v1/delivery/session-groups", "none", ["name"]],
   ["PATCH", "/api/v1/delivery/session-groups/{id}", "none", ["name"]],
   ["POST", "/api/v1/going/requests", "none", ["words"]],
+  [
+    "POST",
+    "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+    "none",
+    ["prevented_by.[].reason"],
+  ],
   ["POST", "/api/v1/issues/{key}/artifacts/{slug}/versions", "none", ["summary"]],
+  [
+    "POST",
+    "/api/v1/issues/{key}/constraints",
+    "none",
+    ["measurement", "reference", "standard", "taken_where", "value"],
+  ],
+  ["POST", "/api/v1/issues/{key}/nodes/{id}/findings", "none", ["text"]],
+  ["POST", "/api/v1/issues/{key}/risks", "none", ["early_warning", "heading", "prevention"]],
   ["POST", "/api/v1/projects/{key}/artifacts/{slug}/versions", "none", ["summary"]],
   ["POST", "/api/v1/projects/{key}/results", "none", ["observed"]],
   ["POST", "/api/v1/results/{id}/retract", "none", ["reason"]],

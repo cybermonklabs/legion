@@ -20,6 +20,7 @@ import { readFileSync } from "node:fs";
 import { PRIORITY_ID_MAX } from "@legion/contracts";
 import { devices } from "@playwright/test";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { issueStatusScale } from "../web/src/theme/classes";
@@ -37,15 +38,18 @@ import {
   patchIssue,
   patchPriority,
 } from "./api";
-import { actionBar, placeCaretAtEnd } from "./editor";
+import { actionBar, expectParagraphReadings, placeCaretAtEnd, placeCaretIn } from "./editor";
 import { barAction, controlRow, displayTrigger, shutMore } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { boxLines } from "./issues-views-shared";
+import { onBody } from "./keyboard-issue";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
+import { spendPageClock } from "./round-trips";
 import { settledValue } from "./settled";
 import { expectControlSizes, readBar } from "./table-controls";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
 const PRIORITIES_PATH = "/priorities";
@@ -143,6 +147,26 @@ const FIRST_DESCRIPTION =
 /** A description that nests emphasis 4,000 deep, 24,001 characters: the text #4835 measured at
  *  about 55 s of the browser's parser, which the server reads as its own characters. */
 const NESTED = `${"*a ".repeat(4_000)}b${" c*".repeat(4_000)}`;
+
+/** A description of the one markdown corpus (`pmdoc/testdata/corpus/`): the text `x`, a hard break
+ *  and the inline HTML `<i>a</i>` in its first paragraph, then a second paragraph of plain words. */
+const BREAK_BEFORE_HTML = fixture("hard-break-before-inline-html-then-a-paragraph");
+
+/** The text a paragraph of the editor draws on each side of its hard break's `<br>`, which the
+ *  commonmark preset's `hardbreakSchema` draws as `br[data-type="hardbreak"]`, or null where the
+ *  paragraph draws no hard break. ProseMirror's own nodes after an atom that ends a paragraph, an
+ *  `img` and a `br` of no type, hold no text. */
+function aroundBreak(paragraph: Locator): Promise<readonly string[] | null> {
+  return paragraph.evaluate((drawn) => {
+    const nodes = [...drawn.childNodes];
+    const at = nodes.findIndex(
+      (node) => node instanceof HTMLBRElement && node.dataset.type === "hardbreak"
+    );
+    if (at < 0) return null;
+    const text = (some: readonly ChildNode[]) => some.map((node) => node.textContent).join("");
+    return [text(nodes.slice(0, at)), text(nodes.slice(at + 1))];
+  });
+}
 
 async function seedPriorities(): Promise<Seeded> {
   await Promise.all([
@@ -550,7 +574,7 @@ test("the priorities page opens on the order, and each fault list is a tab of it
     await expect.poll(() => documentOverflow(page)).toBeLessThanOrEqual(0);
     await expect.poll(() => pagerBelowWindow(page)).toBeLessThanOrEqual(0);
 
-    // The display menu reads "Group by", the one section it holds (INFRA-3221, R13).
+    // The display menu reads "Group by", the one section it holds (R13).
     await priorities.getByRole("button", { exact: true, name: "Group by" }).click();
     await expect(
       page.getByRole("dialog", { name: "Group by" }).getByRole("radio", { name: "Nothing" })
@@ -567,7 +591,7 @@ test("the priorities page opens on the order, and each fault list is a tab of it
       .check();
     await expect(closed).toBeVisible();
     await page.keyboard.press("Escape");
-    // Each column reads in at most 16 characters (INFRA-3221, R13): the counts read "Active",
+    // Each column reads in at most 16 characters (R13): the counts read "Active",
     // "Triage, Todo" and "Backlog, icebox".
     // Each header's words are its text less its filter control's word ("Filter") and its sort
     // arrow.
@@ -845,7 +869,7 @@ test("a fault tab of more than one page counts every row, keeps its status strip
     // row the first left over, the fifty-first. The rows of a page are drawn as they scroll into
     // the box, so the second page's one row is what this reads.
     const pager = page.getByTestId("issues-table-pager");
-    // The pager draws the range of rows, the page and its steps, and no total (INFRA-3221, R13):
+    // The pager draws the range of rows, the page and its steps, and no total (R13):
     // the tab's own count, 51, is on its tab.
     await expect(pager).toContainText("Rows 1–50");
     await expect(pager).toContainText("Page 1 of 2");
@@ -1508,8 +1532,8 @@ test("a priority's own page writes its title and description and lists only its 
   }
 });
 
-// INFRA-2947 R7 (spec v76, its third point; spec v85, v89) and check 138e9e4d (Verification v62,
-// v66): at 1280 by 800 the work under a priority takes the whole of its box. Title takes all the
+// INFRA-2947 R7 (the spec's third point) and check 138e9e4d: at 1280 by 800 the work under a
+// priority takes the whole of its box. Title takes all the
 // width the key, the project and the status leave, so no space stands empty at the table's
 // right: the last column that draws anything ends at the box's right edge, less the room a
 // filling column leaves there for the box's borders and a scrollbar (`EDGE_ROOM`, 20 px,
@@ -1682,7 +1706,7 @@ test("at 1280 by 800 a priority's work table leaves no empty room at its right, 
   }
 });
 
-// INFRA-2947 R7 (spec v82, v85) and check 138e9e4d (Verification v62), read at 1280 by 800 on
+// INFRA-2947 R7 and check 138e9e4d, read at 1280 by 800 on
 // data shaped as production's: an owner of 43 characters, drawn whole; a description of several
 // paragraphs whose first line is short and names an issue by its Dispatch reference, which a
 // closed row draws as its start, the paragraphs run together, in at most two lines ending in '…',
@@ -2050,14 +2074,72 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
   }
 });
 
-// INFRA-2947 R7 (spec v83 to v85) and check 138e9e4d (Verification v60 to v62), read on a phone,
+// The priorities bar hands the focus to More as it narrows only where the focus is on the action
+// that moves there (`ControlRow`). Here the focus left New priority for the second
+// priority's title in the table, and bob's delete of that priority over the API, which the page
+// reads from its live feed as it reads any other session's change, took the row and its title
+// away and left the focus on the page's body. The window then narrows to 600 px, which narrows
+// the bar below 640 px and moves New priority into More: the focus stays on the body, and nothing
+// scrolls.
+// SLOW(>=2s): two priorities written, the page loaded, a delete read from the live feed, and the
+// window narrowed.
+test("a focus a live update left on the page's body stays there as a narrower window moves the priorities bar's New priority into More", async ({
+  browser,
+}) => {
+  const first = await createPriority({ owner: "alice", title: "Ship the daemon everywhere" });
+  const second = await createPriority({ owner: "bob", title: "Cut the review queue" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize(WIDE);
+    await page.goto(PRIORITIES_PATH);
+    const table = page.getByRole("table", { exact: true, name: "Priorities table" });
+    await expectRowOrder(table, [`#1 ${first.title}`, `#2 ${second.title}`]);
+    const bar = controlRow(section(page, "Priorities"));
+    const newPriority = bar.getByRole("button", { exact: true, name: "New priority" });
+    const more = bar.getByRole("button", { exact: true, name: "More" });
+    // The wide bar draws New priority in its line, and no More.
+    await expect(newPriority).toBeVisible();
+    await expect(more).toHaveCount(0);
+
+    // The reader is on New priority, then on the second priority's title, outside the bar.
+    await newPriority.focus();
+    await expect(newPriority).toBeFocused();
+    const title = table.getByRole("link", { exact: true, name: second.title });
+    await title.focus();
+    await expect(title).toBeFocused();
+    // Bob deletes that priority. The page reads the delete from its live feed, and the row leaves
+    // the table with the title, which leaves the focus on the page's body.
+    await endPriority(second.id, { login: "bob" });
+    await expectRowOrder(table, [`#1 ${first.title}`]);
+    await expect(title).toHaveCount(0);
+    await expect
+      .poll(() => onBody(page), "the title went and the focus did not fall to the body")
+      .toBe(true);
+
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    await page.setViewportSize({ height: WIDE.height, width: 600 });
+    // The bar narrowed below 640 px: New priority left its line, and More is drawn.
+    await expect(more).toBeVisible();
+    await expect(newPriority).toHaveCount(0);
+    await expectStillOnBody(page, offsets, before, "the bar narrowed");
+    // New priority is an item of More now.
+    await more.click();
+    await expect(page.getByRole("menuitem", { exact: true, name: "New priority" })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// INFRA-2947 R7 and check 138e9e4d, read on a phone,
 // 390 by 844: the priorities tab draws each priority as its place beside one cell, which holds
 // its title, the start of its description, its owner, its three counts under their column names
 // and its newest event, and no other column, so the table does not scroll sideways. So each
 // column's header label and its controls stand on one line; the cell of the grip, the place and
 // the disclosure is no wider than 80 px; each row's owner, counts and newest event are drawn
-// inside the box; and the table's scroll width is its client width. And (spec v84, Verification
-// v61) no two controls of the header row have 44 px touch targets that overlap, and the `#`
+// inside the box; and the table's scroll width is its client width. And no two controls of the
+// header row have 44 px touch targets that overlap, and the `#`
 // column offers its sort and no other control.
 // SLOW(>=2s): the seed and one page read at a phone's size.
 test("on a phone the priorities tab keeps each place and title together as wide as the box, under headers on one line", async ({
@@ -2189,7 +2271,7 @@ test("on a phone the priorities tab keeps each place and title together as wide 
       await settledValue("the box's scroll width", sideways),
       "the table's scroll width is its client width"
     ).toBe(0);
-    // Verification v64: the tab offers no Columns control on a phone, where it draws no column
+    // The tab offers no Columns control on a phone, where it draws no column
     // to choose; and the box's right border is the one line at the table's right, so no cell of
     // the last column draws a right border of its own beside it.
     await soft(
@@ -2289,7 +2371,7 @@ test("on a phone the priorities tab keeps each place and title together as wide 
   }
 });
 
-// INFRA-2947 R7 (spec v86 to v98) and check 138e9e4d (Verification v64 to v73), read on data
+// INFRA-2947 R7 and check 138e9e4d, read on data
 // shaped as production's: a holder's claim chip on each fault tab drawn whole at 1280, its words
 // no wider than its box, for a holder named by a long session title, by a session title of 55
 // characters led by an emoji, and by a bare session id; at 1280 Title at least 260 px wide on
@@ -2533,7 +2615,7 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
       return header;
     };
     // Title's floor on each fault tab at 1280: unsorted, and then sorted by each column that
-    // sorts, in turn (Verification v73).
+    // sorts, in turn.
     const readFloors = async (least: { backlog: number; none: number }, keys: string) => {
       await page.goto(PRIORITIES_PATH);
       for (const [tab, name] of [
@@ -2668,7 +2750,7 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
           { cut: read.cut, insideCell: read.insideCell },
           `the ${tab} tab draws the claim chip of ${one.holder} whole`
         ).toEqual({ cut: [], insideCell: true });
-        // Verification v67: a chip that takes more than one line has a corner radius of at most
+        // A chip that takes more than one line has a corner radius of at most
         // 8 px, so its fill holds its words; a pill's full radius draws an oval that leaves them
         // outside it.
         if (read.lines > 1) {
@@ -2687,7 +2769,7 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
           "at least one claim chip of the backlog-or-icebox tab takes more than one line"
         ).toBeGreaterThan(0);
       }
-      // Verification v72: each column header's sort arrow, with that column sorted, clear of its
+      // Each column header's sort arrow, with that column sorted, clear of its
       // filter and not cut by its own button.
       soft(
         await arrowsOverFilters(table),
@@ -2741,7 +2823,7 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
   }
 });
 
-// dispatch://INFRA-3221 (the architect's decision of comment 8b253417, item 5): a claim chip that
+// A claim chip that
 // wraps starts no line with its separator. At 1440 by 900, on each fault tab, the chip of a claim
 // held by a session whose title takes the chip onto three lines or more, and which the registry
 // does not list, so its state, "not running", holds a separator of its own: read off the
@@ -2824,9 +2906,8 @@ test("a claim chip that wraps on a fault tab at 1440 starts no line with its sep
   }
 });
 
-// dispatch://INFRA-3221 (the architect's decision of comment 8b253417, item 5: "A line that opens
-// with '·' is a defect in a component this change draws (`ClaimChip`)"), found by INFRA-3221's
-// tester. Each Legion session's title names its role and its issue with a "·" of its own
+// "A line that opens with '·' is a defect in a component this change draws (`ClaimChip`)."
+// Each Legion session's title names its role and its issue with a "·" of its own
 // ("Legion planner · INFRA-455"), and on a fault tab the claim chip wraps the holder's whole
 // title. At 1440 by 900, on the none tab, the chip of each such holder breaks no line before a
 // "·": read off the characters it draws, each chip takes two lines or more, and no line of it
@@ -2890,9 +2971,8 @@ test("a claim chip whose holder's title holds a separator starts no line with it
   }
 });
 
-// dispatch://INFRA-3221 (the architect's decision of comment 8b253417, item 5: "A line that opens
-// with '·' is a defect in a component this change draws (`ClaimChip`)"), found by INFRA-3221's
-// tester. The chip's tooltip is drawn by this change, 288 px wide at most, and its first sentence
+// "A line that opens with '·' is a defect in a component this change draws (`ClaimChip`)."
+// The chip's tooltip is drawn by this change, 288 px wide at most, and its first sentence
 // reads "Claimed by <the holder's title> · since <the moment>.": a holder whose title takes
 // the sentence near the end of the tooltip's first line must not push the "·" to the start of
 // the next. At 1440 by 900, on the none tab, each chip's tooltip is read off the characters it
@@ -2975,7 +3055,7 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
   // holds, and which the Issues tab's bar holds among More's items below 640 px of its width
   // (`narrowDisplayInMore`), drawing More in its place; Needs you and Unread are in the row's
   // filter panel, so their control is that panel's trigger, `Filters` (dispatch://INFRA-3135,
-  // R2; dispatch://INFRA-3221, R13).
+  // R2).
   const toolbar = (page: Page) =>
     page.getByRole("searchbox", { exact: true, name: "Search issues" }).evaluate((box) =>
       [
@@ -3078,7 +3158,7 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
   }
 });
 
-// INFRA-2947 check 8c968bed (Verification v71): what a person reads holds none of the word the
+// INFRA-2947 check 8c968bed: what a person reads holds none of the word the
 // person refused for work in backlog or icebox. Each of the three tabs, a priority's own page and
 // an issue's header, at 1280 by 800 and at 390 by 844: the page's text, every `title` and
 // `aria-label` on it, and its address match that word in no case.
@@ -3281,6 +3361,8 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await page.keyboard.press("Tab");
     };
 
+    await page.clock.install();
+
     // A description Parse takes: one word at its end, and the rest read back as it was written,
     // its blocks of the same kinds and no character of it escaped.
     await page.goto(`/priorities/${kept.id}`);
@@ -3303,6 +3385,17 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       "Ship **every** host, *then* check. Done."
     );
 
+    // Every write of a priority the page sends from here on, from its request until it ends: the
+    // server is read for what a keystroke wrote (`stored`) only once no such write is still out.
+    const writesOut = new Set<Request>();
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() !== "GET" && pathname.startsWith("/api/v1/priorities/")) {
+        writesOut.add(request);
+      }
+    });
+    page.on("requestfinished", (request) => writesOut.delete(request));
+    page.on("requestfailed", (request) => writesOut.delete(request));
     for (const [priority, text, words, where] of [
       // Drawn as the server reads it, its own characters, stars and all.
       [deep, NESTED, "*a *a *a", "a description nested 4,000 deep"],
@@ -3311,11 +3404,83 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await page.goto(`/priorities/${priority.id}`);
       await readOnly(words, where);
       await typeInto(words);
-      // A save starts on the blur at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await page.waitForTimeout(5_000);
+      // A save starts on the blur at once, and the editor's timed write leaves half a second
+      // after the last key (the rows below hold it with `pauseClock`), so five seconds of the
+      // page's clock cover both.
+      await spendPageClock(
+        page,
+        5_000,
+        () => writesOut.size,
+        0,
+        `a write after a keystroke in ${where} never ended`
+      );
       soft(await stored(priority.id), `a keystroke in ${where} writes nothing`).toBe(text);
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// A person's save keeps a hard break that stands right before inline HTML: the editor writes it
+// as Go's writer writes it, a backslash, a line ending and the HTML
+// (`packages/proof-editor/src/hard-break-before-html.ts`). The store and the page are read with
+// soft assertions, so a run against a writer that drops the break shows what each holds.
+// SLOW(>=2s): a priority written, its page read twice, and a write awaited.
+test("a person's edit of a description keeps a hard break before inline HTML, stored and drawn as a line break", async ({
+  browser,
+}) => {
+  const { markdown, reading } = BREAK_BEFORE_HTML;
+  // The corpus file's first paragraph: `x` and the break's backslash, a line ending, the HTML.
+  // Its two lines without that backslash are what the page draws on each side of the break.
+  const breakParagraph = markdown.split("\n\n")[0];
+  const sides = breakParagraph.split("\\\n");
+  // The one word of the second paragraph the person rewrites, and what they type in its place.
+  const [word, typed] = ["here", "changed"];
+  const priority = await createPriority({
+    description: markdown,
+    owner: "alice",
+    title: "Hard break before HTML",
+  });
+  const stored = async () =>
+    (await listPriorities()).priorities?.find((one) => one.id === priority.id)?.description ?? "";
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const soft = expect.configure({ soft: true });
+    await priorityPage(page);
+    await page.goto(`/priorities/${priority.id}`);
+
+    // The editor draws the description as the engine reads it: two paragraphs, the first holding
+    // `x`, the break and the HTML as its own characters.
+    const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+    const paragraphs = editor.locator("p");
+    await expectParagraphReadings(editor, reading.paragraphs);
+    expect(await aroundBreak(paragraphs.first()), "the break as the page opens").toEqual(sides);
+
+    // One word of the second paragraph rewritten with the editor's own keys, then left: leaving
+    // writes the description at once.
+    await placeCaretIn(editor, "after", word);
+    for (let at = 0; at < word.length; at += 1) await page.keyboard.press("Backspace");
+    await page.keyboard.type(typed);
+    const edited = reading.paragraphs[1].text.replace(word, typed);
+    await expect(paragraphs.last()).toHaveText(edited);
+    await editor.blur();
+
+    // The store holds the break before the HTML as the corpus file spells it, not a space where
+    // its line ending stood.
+    await expect.poll(stored).toContain(typed);
+    const written = await stored();
+    soft(written, "the break stored before the HTML").toContain(breakParagraph);
+    soft(written, "a space stored for the break's line ending").not.toContain(
+      breakParagraph.replace("\n", " ")
+    );
+
+    // Loaded again from the store, the page draws a line break between `x` and the HTML, and no
+    // backslash.
+    await page.reload();
+    await expect(paragraphs.last()).toHaveText(edited);
+    soft(await aroundBreak(paragraphs.first()), "the break drawn after a reload").toEqual(sides);
+    await soft(paragraphs.first(), "a backslash drawn after a reload").not.toContainText("\\");
   } finally {
     await context.close();
   }
@@ -3854,7 +4019,7 @@ test("a priority's page offers no versions and no delete, and carries no line ab
     await expect(main.getByRole("link", { name: /delete/i })).toHaveCount(0);
 
     // Its place in the order and the counts of its work are the priorities list's to show
-    // (INFRA-3221, R13): this page carries no line about either, and no `#N`. Its way out to the
+    // (R13): this page carries no line about either, and no `#N`. Its way out to the
     // work is one link per project, which reads "Open in" and the project's key.
     await expect(main.getByText(/in the order/)).toHaveCount(0);
     await expect(main.getByText(/^#\d+$/)).toHaveCount(0);
@@ -3870,7 +4035,7 @@ test("a priority's page offers no versions and no delete, and carries no line ab
   }
 });
 
-// The priority pages with less text (dispatch://INFRA-3221, Verification k17), read on the pages
+// The priority pages with less text (Verification k17), read on the pages
 // #4316 gave them. Their tabs, headings, column names and widths are the base's, and the rows
 // above read them. What this change adds there is read below, at 1280 and at 390 px: no text
 // uses the word the person refused, each table's display menu reads Group by, each pager draws
@@ -4722,6 +4887,19 @@ async function lateThenStop(cell: TableCell, tried: () => number): Promise<void>
   await stop.first().click();
 }
 
+/** Five seconds of the cell's page's clock after she leaves the field, and then every write of
+ *  the field the page had sent by then answered (`spendPageClock`): a write starts on the leave
+ *  at once, and one a page timer made later would fall due within those five seconds. */
+async function spendFiveSecondsAfterLeave(cell: TableCell): Promise<void> {
+  await spendPageClock(
+    cell.page,
+    5_000,
+    () => cell.writes.every((write) => write.status !== undefined),
+    true,
+    "a write of the field the page sent was never answered"
+  );
+}
+
 /** Holds each read of the priorities the page sends, `GET /api/v1/priorities` with no query,
  *  from her first write of the field until her next one leaves after `stopped`: the first write
  *  of the field the page sends once the row has said her write stopped. It stands for a live feed
@@ -4826,9 +5004,7 @@ const tableCells: {
       await cell.page.getByText("first host").first().click();
       await cell.page.keyboard.type("x");
       await cell.page.keyboard.press("Tab");
-      // A write starts on the leave at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await cell.page.waitForTimeout(5_000);
+      await spendFiveSecondsAfterLeave(cell);
       expect(await tableStored(cell)).toBe(BOB_HTML);
       expect(cell.writes).toEqual([]);
     },
@@ -4975,9 +5151,7 @@ const tableCells: {
       await cell.page.getByText("first host").first().click();
       await cell.page.keyboard.type("x");
       await cell.page.keyboard.press("Tab");
-      // A write starts on the leave at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await cell.page.waitForTimeout(5_000);
+      await spendFiveSecondsAfterLeave(cell);
       expect(await tableStored(cell)).toBe(BOB_HTML);
       expect(cell.writes.length).toBe(before);
     },

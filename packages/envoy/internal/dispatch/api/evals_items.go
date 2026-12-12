@@ -711,11 +711,8 @@ func (s *server) counted(ctx context.Context, read evalItemsRead, family string,
 	return keys, nil
 }
 
-// pullRequestItemRows is the pull requests a delivery eval's day rows of the range counted: those
-// merged in it (delivery.ReadMergedRows, as the day builder reads them), each with the deploy
-// that ships it (delivery.ContainingRun) and its four lead times, each built by its eval's day
-// builder over the one pull request (measures.MergeToProductionDay and the rest), so a row's
-// minutes are its part of that eval's day.
+// The item and its aggregate use the same stored deploy attribution, including whether its
+// repository has enough deployment history to count a lead time (PullRequestDeploy.LeadTimed).
 func (s *server) pullRequestItemRows(ctx context.Context, read evalItemsRead) ([]evalItemRow, error) {
 	if read.settings == nil {
 		return nil, nil
@@ -729,13 +726,15 @@ func (s *server) pullRequestItemRows(ctx context.Context, read evalItemsRead) ([
 	if err != nil {
 		return nil, err
 	}
-	applies := delivery.ProductionApplies(merged.ApplyRuns, merged.ApplyJobs, settings.Production()).Applies
 	var rows []evalItemRow
 	for _, pr := range merged.PullRequests {
 		if pr.CreatedAt == nil || pr.MergedAt == nil || !members[evals.PullRequestMember(pr.Repo, pr.Number)] {
 			continue
 		}
-		measured := measures.PROf(pr, delivery.ContainingRun(pr, settings.DeployRepo, applies))
+		if pr.Repo != settings.DeployRepo {
+			pr.Deploy = nil
+		}
+		measured := measures.PROf(pr)
 		day, one := measures.Midnight(*pr.MergedAt), []measures.PR{measured}
 		rows = append(rows, evalItemRow{
 			RowKey:  measured.ID,
@@ -790,7 +789,7 @@ func (s *server) deployItemRows(ctx context.Context, read evalItemsRead) ([]eval
 	if err != nil {
 		return nil, err
 	}
-	shipped := deploys.ShippedBy(merged, settings)
+	shipped := deploys.ShippedBy(merged.PullRequests)
 	reached := map[int64]bool{}
 	for _, apply := range deploys.Applies {
 		reached[apply.RunID] = true
@@ -801,7 +800,8 @@ func (s *server) deployItemRows(ctx context.Context, read evalItemsRead) ([]eval
 			continue
 		}
 		rows = append(rows, runItemRow(run, evalRowDeploy, "delivery.ReadDeploys", read.rng.label, map[string]any{
-			"reached_production": reached[run.RunID], "shipped_prs": len(shipped[run.RunID]),
+			"reached_production": reached[run.RunID], "shipped_prs": len(slices.DeleteFunc(shipped[run.RunID],
+				func(pr *delivery.DeliveryPullRequest) bool { return pr.Repo != settings.DeployRepo })),
 		}))
 	}
 	return rows, nil

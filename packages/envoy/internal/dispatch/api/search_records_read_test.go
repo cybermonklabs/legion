@@ -18,8 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -432,16 +433,14 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
 		t.Fatalf("make HIDDEN private: %v", err)
 	}
-	// No route reserves a node for its author yet, so the store's own writer does, as a route that
-	// asked for it would (graphstoretest.VisibilityFor, as the node visibility test writes one).
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(by))
-	if err != nil {
-		t.Fatalf("reserve the comment for its author: %v", err)
-	}
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
+	// The store's writers take no comment reserved for its author
+	// (graphstore.ErrVisibilityNotAdmitted), so the rows a route that asked for `author` would
+	// store are seeded straight into the store (graphseedtest.SeedAuthorOnly), as the node
+	// visibility test seeds its own.
+	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
 		Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
-		Visibility: visibility, State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
+		State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
+	}); err != nil {
 		t.Fatalf("keep alice's comment to herself: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -452,7 +451,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	response := serveSearch(handler, searchAs("/api/v1/search?q=marrowquill", "alice", client))
 	search := searchIDOf(t, "alice's search for marrowquill", response)
 	rank := map[string]int{}
-	for index, hit := range decodeBody[model.SearchResponse](t, response).Results {
+	for index, hit := range decodeBody[displaymodel.SearchResponse](t, response).Results {
 		rank[hit.Kind+" "+hit.ID] = index + 1
 	}
 	seenHit, hiddenHit := "issue "+seen.Key, "issue "+hidden.Key
@@ -462,7 +461,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			t.Fatalf("alice's search answered %v, want %s among its hits", rank, hit)
 		}
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	for _, hit := range []string{hiddenHit, seenHit} {
 		kind, id, _ := strings.Cut(hit, " ")
 		if opened := openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), map[string]any{"kind": kind, "id": id, "rank": rank[hit]}); opened.Code != http.StatusCreated {
@@ -677,7 +676,7 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	ofTen := searchIDOf(t, "alice's search of the ten ROSTER projects",
 		serveSearch(handler, searchAs("/api/v2/search-results?"+ten.Encode(), "alice", "")))
 	ofVault := searchIDOf(t, "alice's search of VAULT", serveSearch(handler, searchAs("/api/v2/search-results?q=vaultkeeper&project=VAULT", "alice", "")))
-	served.detached.wait()
+	served.detached.Wait()
 	now := time.Now().UTC()
 	window := "/api/v2/search-records?" + url.Values{
 		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
@@ -731,7 +730,7 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	throughToken := httptest.NewRequest(http.MethodGet, target, nil)
 	throughToken.Header.Set("Authorization", "Bearer "+token.Token)
 	ofToken := searchIDOf(t, "dave's search through his agent token", serveSearch(handler, throughToken))
-	served.detached.wait()
+	served.detached.Wait()
 	if record := oneSearchRecord(t, database, "id = $1::uuid", ofToken); record.CallerKind != accesslog.KindToken || record.CallerID != dave {
 		t.Fatalf("dave's search through his agent token is recorded as caller %s %q, want %s %q", record.CallerKind, record.CallerID, accesslog.KindToken, dave)
 	}
@@ -783,7 +782,7 @@ func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *test
 	const target = "/api/v1/search?q=fennelgate&project=ROSTER"
 	ofDave := searchIDOf(t, "dave's search through a broker token", serveSearch(rig.handler, davesMachine.presenting(t, http.MethodGet, target, davesToken, nil)))
 	ofFleet := searchIDOf(t, "the fleet's search through its service token", serveSearch(rig.handler, fleet.presenting(t, http.MethodGet, target, fleetsToken, nil)))
-	rig.served.detached.wait()
+	rig.served.detached.Wait()
 	for id, want := range map[string]string{ofDave: dave, ofFleet: serviceLoginPrefix + brokerTestService} {
 		if record := oneSearchRecord(t, rig.database, "id = $1::uuid", id); record.CallerKind != accesslog.KindBrokerToken || record.CallerID != want {
 			t.Fatalf("search %s is recorded as caller %s %q, want %s %q", id, record.CallerKind, record.CallerID, accesslog.KindBrokerToken, want)

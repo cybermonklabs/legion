@@ -1,4 +1,5 @@
 -- 20261117100021_eval_days_refresher.up.sql
+-- replaces: 20261117100021_eval_days_refresher.up.sql sha256:8e1edfdd1b17e98104b8c6c1b32dea1b9d49ae60207e42600d5cbdd0dc1fab54
 --
 -- The day-row refresher's own state (dispatch://INFRA-2916, R12; evals.Store.RunRefresher), which
 -- keeps every project's eval_days true to its inputs: where it stands in the two feeds it reads,
@@ -137,6 +138,12 @@
 -- neither undoes a write in the open nor writes it twice. The flip's own statements, which move
 -- the rebuild off building first, record nothing.
 --
+-- The items route reads eval_days_serving through evals.BuiltIn and eval_days_settings through
+-- DeployRepoIn and BuiltSettingsIn in the same snapshot as the day rows, so it never labels
+-- those rows with settings a later refresher commit published. This build's refresher writes
+-- the state and rebuild tables other than eval_rebuild_range_figures and eval_rebuild_day_figures,
+-- which have no writer in this build.
+--
 -- Twelve new tables, all empty, and seven statement-level triggers on eval_days and
 -- eval_day_members whose functions write a row only while a rebuild is building, which no
 -- database is at this schema: nothing existing is read or rewritten, and the release before this
@@ -145,7 +152,9 @@
 -- eval_rebuilds_building where no rebuild is building, which is every write of a day row but a
 -- rebuild's. None of the tables holds a foreign key, as issue_facts_computed holds none: the
 -- delivery walk's project_key is '' and names no project, and a rebuild's rows are deleted by its
--- own chunks. The census answers 0, and rolling back past it is an image rollback alone.
+-- own chunks. Each create trigger takes SHARE ROW EXCLUSIVE on its table for this short
+-- transaction, which holds writes to eval_days and eval_day_members but no read. Rolling back
+-- past it is an image rollback alone.
 create table eval_days_cursor (
     name text primary key,
     position bigint not null default 0,

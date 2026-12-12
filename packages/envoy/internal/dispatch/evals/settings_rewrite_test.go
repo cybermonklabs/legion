@@ -1334,19 +1334,9 @@ func TestASeededSeriesOfProductionRuleChangesRewritesWhatAWholeWalkWrites(t *tes
 	}
 }
 
-// TestAProductionRuleThatShipsAnEarlierPullRequestFirstRewritesTheDaysUpToTheOldFirstDay: two
-// databases load one history, its pull requests' attribution inputs left unread so the issue each
-// row names is its attribution (leaveInputsUnread), under a production rule whose one job no run
-// holds, and walk it whole: no deploy reaches production and no pull request ships, so the deploy
-// repository's lead times hold no row and no first day. The rule then names the history's
-// production job, under which
-// the repository's first pull request ships first: containment ships every pull request merged
-// before an apply's creation, so a rule that ships any ships the first, and the first shipped pull
-// request moves earlier only from none. One pass of the first rewrites the change, and the lead
-// times' rows of every day from the new first day up to the old one, which is none, so through
-// today, are the second's whole walk's: today's zero rows among them, which no input of today moves
-// (movedDeliveryDays' first days). The first then holds what the second's whole walk holds.
-func TestAProductionRuleThatShipsAnEarlierPullRequestFirstRewritesTheDaysUpToTheOldFirstDay(t *testing.T) {
+// A production-rule edit changes run verdicts, not the first actual deploy already attributed
+// to a pull request. Its stored lead times must agree with a fresh walk under either rule.
+func TestAProductionRuleChangeKeepsRecordedLeadTimesAndMatchesAWholeWalk(t *testing.T) {
 	t.Parallel()
 	rigs := make([]*refresherRig, 2)
 	var deliveries deliveryseed.Fixture
@@ -1369,8 +1359,9 @@ func TestAProductionRuleThatShipsAnEarlierPullRequestFirstRewritesTheDaysUpToThe
 		}
 		return rows
 	}
-	if held := leadTimes(rewriting); len(held) > 0 {
-		t.Fatalf("under a rule no run holds the lead times of %s hold %d rows, and the check needs none", deliveries.DeployRepo, len(held))
+	held := leadTimes(rewriting)
+	if len(held) == 0 {
+		t.Fatalf("the stored deploys of %s yield no lead-time rows, so their stability would prove nothing", deliveries.DeployRepo)
 	}
 	for _, r := range rigs {
 		r.putSettings(t, deliveries.Settings, alice)
@@ -1380,6 +1371,9 @@ func TestAProductionRuleThatShipsAnEarlierPullRequestFirstRewritesTheDaysUpToThe
 	walking.settle(t)
 
 	shipped := leadTimes(rewriting)
+	if differ := sameValues(shipped, held, rowFacts); len(differ) > 0 {
+		t.Errorf("a production-rule change moved recorded lead times, first ones:\n\t%s", strings.Join(differ, "\n\t"))
+	}
 	if differ := sameValues(shipped, leadTimes(walking), rowFacts); len(differ) > 0 {
 		t.Errorf("the lead times' rows differ from the whole walk's, first ones:\n\t%s", strings.Join(differ, "\n\t"))
 	}
@@ -2268,21 +2262,20 @@ func (r *refresherRig) earlyDeploys(t *testing.T, deliveries deliveryseed.Fixtur
 	return deliveries.From.AddDate(0, 0, -2)
 }
 
-// mergeBeforeHistory merges a population pull request of the deploy repository that names no
-// issue at noon three days before early, the start of the repository's history, and answers the
-// pull request as the history holds it. Merged then, it is an item of no day of the repository,
-// and the first of the repository's deploys to complete ships it, which then counts, as every
-// early deploy does, for the repository's owner key (owners.go): the main project reads its
-// rows, the deploy repository being its default, and the deploys' move between days moves no
-// owner's first input day, as one through an issue would move the project's own.
+// The merge-time correction leaves the stored deploy untouched, including when the corrected
+// merge precedes the days whose repository-keyed members are retained.
 func (r *refresherRig) mergeBeforeHistory(t *testing.T, deliveries deliveryseed.Fixture, early time.Time) delivery.DeliveryPullRequest {
 	t.Helper()
-	index := slices.IndexFunc(deliveries.PullRequests, func(pr delivery.DeliveryPullRequest) bool {
-		return pr.Repo == deliveries.DeployRepo && pr.IssueKey == nil && pr.MergedAt != nil && pr.CreatedAt != nil && !pr.Partial &&
-			slices.Contains(deliveries.Settings.PopulationAuthors, pr.Author)
-	})
+	index := -1
+	for i, pr := range deliveries.PullRequests {
+		if _, shipped := deliveries.Shipped[i]; shipped && pr.Repo == deliveries.DeployRepo && pr.IssueKey == nil &&
+			pr.MergedAt != nil && pr.CreatedAt != nil && !pr.Partial && slices.Contains(deliveries.Settings.PopulationAuthors, pr.Author) {
+			index = i
+			break
+		}
+	}
 	if index < 0 {
-		t.Fatal("the history holds no merged pull request of the deploy repository that names no issue")
+		t.Fatal("the history holds no attributed pull request of the deploy repository that names no issue")
 	}
 	moved := deliveries.PullRequests[index]
 	r.exec(t, "merge a pull request before the deploy repository's history", `
@@ -2303,41 +2296,29 @@ func (r *refresherRig) deploysWithPRs(t *testing.T, project, repo string, day ti
 	`, project, SlugDeployFrequency, repo, measures.SeriesDeploys, day)
 }
 
-// TestARunsRemovalRewritesTheDayOfTheDeployThatShipsItsPullRequestsNext: a deploy ships every pull
-// request whose first shipping apply it is, whatever day the pull request merged, and a pull
-// request merged before the deploy repository's history began is an item of no day, so no item
-// names the deploy that ships it. Over a history whose deploy repository holds, two days before
-// the rest, a deploy that reached production and one that failed, and the day after them a deploy
-// that reached production (earlyDeploys), a pull request merged before them all ships with the
-// first: that deploy is one with pull requests, and the one of the day after ships none, each
-// counted, as the pull request names no issue, for the deploy repository's owner key, which the
-// main project reads (mergeBeforeHistory, deploysWithPRs). The first deploy's run is then deleted.
-// Its day still holds a deploy run of that key, so no series' first input day moves and the page
-// builds no span; the pull request ships with the deploy of the day after, and the one pass writes
-// that deploy's day too (refresh.shippedNeighbours), which no change names: it counts a deploy
-// with pull requests, as a second database holds it whose run was deleted before its first walk
-// (expectSameAsWalk). Red where that day keeps counting none.
-func TestARunsRemovalRewritesTheDayOfTheDeployThatShipsItsPullRequestsNext(t *testing.T) {
+// Removing a run row does not erase the deploy recorded from it or reassign any pull request.
+// The early runs were added after the fixture had already attributed its pull requests.
+func TestARunsRemovalKeepsStoredShippingAttribution(t *testing.T) {
 	t.Parallel()
-	remove := func(t *testing.T, r *refresherRig, deliveries deliveryseed.Fixture) {
+	remove := func(t *testing.T, r *refresherRig, deliveries deliveryseed.Fixture, runID int64) {
 		t.Helper()
-		r.exec(t, "delete the first deploy's jobs", `delete from delivery_run_jobs where repo = $1 and run_id = $2`, deliveries.DeployRepo, earlyFirstRun)
-		r.exec(t, "delete the first deploy's run", `delete from delivery_runs where repo = $1 and run_id = $2`, deliveries.DeployRepo, earlyFirstRun)
+		r.exec(t, fmt.Sprintf("delete run %d's jobs", runID), `delete from delivery_run_jobs where repo = $1 and run_id = $2`, deliveries.DeployRepo, runID)
+		r.exec(t, fmt.Sprintf("delete run %d", runID), `delete from delivery_runs where repo = $1 and run_id = $2`, deliveries.DeployRepo, runID)
 	}
 	live, deliveries := newSettingsHistory(t, walkBatch)
 	early := live.earlyDeploys(t, deliveries)
 	live.mergeBeforeHistory(t, deliveries, early)
 	live.settle(t)
 	main, repo := deliveries.Project, deliveries.DeployRepo
-	if on, after := live.deploysWithPRs(t, main, repo, early), live.deploysWithPRs(t, main, repo, early.AddDate(0, 0, 1)); on != 1 || after != 0 {
-		t.Fatalf("%s counts %d deploys with pull requests on %s and %d the day after, and the check needs 1 and 0: the first deploy ships the pull request merged before the history",
+	if on, after := live.deploysWithPRs(t, main, repo, early), live.deploysWithPRs(t, main, repo, early.AddDate(0, 0, 1)); on != 0 || after != 0 {
+		t.Fatalf("%s counts %d deploys with pull requests on %s and %d the day after, want 0 and 0: adding earlier runs does not replace stored attribution",
 			main, on, early.Format(time.DateOnly), after)
 	}
 	if _, err := delivery.DrainPending(t.Context(), live.database.Pool); err != nil {
 		t.Fatalf("drain the change log's outbox: %v", err)
 	}
 	seq := live.latestSeq(t)
-	remove(t, live, deliveries)
+	remove(t, live, deliveries, earlyFirstRun)
 	report, _ := live.pass(t)
 	if report.walksLeft {
 		t.Errorf("the pass left a walk with days to build")
@@ -2354,37 +2335,124 @@ func TestARunsRemovalRewritesTheDayOfTheDeployThatShipsItsPullRequestsNext(t *te
 			t.Errorf("the pass built a span (the eval_days change of %s carries the rebuild's mark), and the check needs a page that builds none", change.Ref)
 		}
 	}
-	if on, after := live.deploysWithPRs(t, main, repo, early), live.deploysWithPRs(t, main, repo, early.AddDate(0, 0, 1)); on != 0 || after != 1 {
-		t.Errorf("%s counts %d deploys with pull requests on %s and %d the day after, want 0 and 1: the deploy of the day after ships the pull request now",
+	if on, after := live.deploysWithPRs(t, main, repo, early), live.deploysWithPRs(t, main, repo, early.AddDate(0, 0, 1)); on != 0 || after != 0 {
+		t.Errorf("%s counts %d deploys with pull requests on %s and %d the day after, want 0 and 0: deleting a run does not reassign stored attribution",
 			main, on, early.Format(time.DateOnly), after)
 	}
 	walk, _ := newSettingsHistory(t, walkBatch)
 	walk.mergeBeforeHistory(t, deliveries, walk.earlyDeploys(t, deliveries))
-	remove(t, walk, deliveries)
+	remove(t, walk, deliveries, earlyFirstRun)
 	walk.settle(t)
 	live.expectSameAsWalk(t, "the first deploy's run deleted", walk)
 	t.Logf("the pass wrote %v", report.sorted())
+
+	readPRs := func() []delivery.DeliveryPullRequest {
+		t.Helper()
+		prs, err := delivery.ReadPullRequestsMergedBefore(t.Context(), live.database.Pool, deliveries.To)
+		if err != nil {
+			t.Fatalf("read the stored PR attributions: %v", err)
+		}
+		return prs
+	}
+	beforePRs := readPRs()
+	var picked delivery.DeliveryPullRequest
+	var runDay time.Time
+	for _, pr := range beforePRs {
+		if pr.Repo != repo || pr.CreatedAt == nil || pr.MergedAt == nil || pr.MergedAt.Before(deliveries.From) ||
+			pr.IssueKey == nil || !strings.HasPrefix(*pr.IssueKey, main+"-") ||
+			pr.Deploy == nil || pr.Deploy.RunID == nil || !pr.Deploy.LeadTimed {
+			continue
+		}
+		day := runStart(t, deliveries.Runs, *pr.Deploy.RunID)
+		if day.After(deliveries.From) {
+			picked, runDay = pr, day
+			break
+		}
+	}
+	if picked.Deploy == nil {
+		t.Fatal("the history holds no lead-timed PR of the main project attributed to an in-history run after the first day")
+	}
+	runID := *picked.Deploy.RunID
+	shipped := map[string]*delivery.PullRequestDeploy{}
+	for _, pr := range beforePRs {
+		if pr.Repo == repo && pr.Deploy != nil && pr.Deploy.RunID != nil && *pr.Deploy.RunID == runID {
+			shipped[PullRequestMember(pr.Repo, pr.Number)] = pr.Deploy
+		}
+	}
+	leadTimes := func() map[string]DayRow {
+		t.Helper()
+		rows := live.valuesOf(t, deliveryCut)
+		for key, row := range rows {
+			if !slices.Contains(leadTimeSlugs, slugOf(row.ProjectKey, row.EvalID)) {
+				delete(rows, key)
+			}
+		}
+		return rows
+	}
+	beforeLeadTimes := leadTimes()
+	beforeWithPRs := live.deploysWithPRs(t, main, repo, runDay)
+	if len(beforeLeadTimes) == 0 || beforeWithPRs < 1 {
+		t.Fatalf("the attributed run's removal would compare %d lead-time rows and %d deploys with PRs, want recorded lead times and a counted deploy",
+			len(beforeLeadTimes), beforeWithPRs)
+	}
+	remove(t, live, deliveries, runID)
+	report, _ = live.pass(t)
+	if report.walksLeft {
+		t.Error("the pass left a walk with days to build after the attributed run was removed")
+	}
+	seen := map[string]bool{}
+	for _, pr := range readPRs() {
+		member := PullRequestMember(pr.Repo, pr.Number)
+		if before, held := shipped[member]; held {
+			seen[member] = true
+			if !reflect.DeepEqual(pr.Deploy, before) {
+				t.Errorf("%s's recorded deploy after run %d was removed is %+v, want %+v", member, runID, pr.Deploy, before)
+			}
+		}
+	}
+	if len(seen) != len(shipped) {
+		t.Errorf("the read retained %d of the removed run's %d attributed PRs", len(seen), len(shipped))
+	}
+	if differ := sameValues(leadTimes(), beforeLeadTimes, rowFacts); len(differ) > 0 {
+		t.Errorf("removing an attributed run moved recorded lead times, first ones:\n\t%s", strings.Join(differ, "\n\t"))
+	}
+	if after := live.deploysWithPRs(t, main, repo, runDay); after != beforeWithPRs-1 {
+		t.Errorf("%s counts %d deploys with PRs on %s after run %d was removed, want %d", main, after, runDay.Format(time.DateOnly),
+			runID, beforeWithPRs-1)
+	}
+	for _, day := range live.deliveryDays(t) {
+		for _, deploy := range day.deploys {
+			if deploy.run.ID == runID {
+				t.Errorf("the deleted run %d remains in the delivery population", runID)
+			}
+			for _, pr := range deploy.ships {
+				if _, held := shipped[pr.member]; held {
+					t.Errorf("run %d acquired %s after its attributed run %d was removed", deploy.run.ID, pr.member, runID)
+				}
+			}
+		}
+	}
+	remove(t, walk, deliveries, runID)
+	walk.exec(t, "rebuild the deleted run's history with a whole walk", `delete from eval_days_settings`)
+	walk.settle(t)
+	live.expectSameAsWalk(t, "the attributed deploy's run deleted", walk)
+	t.Logf("run %d removed; its %d PRs kept their recorded deploys and lead times; the pass wrote %v", runID, len(shipped), report.sorted())
 }
 
-// TestAPullRequestLeavingTheDaysBeforeItsRepositorysHistoryRewritesTheDeployThatShippedIt: over
-// the same history (earlyDeploys), whose first deploy ships a pull request merged before the
-// repository's history began, the pull request's merge moves to the moment the history holds it
-// at, inside the repository's history. The deploy that ships it there is named by the pull
-// request's new merge day; the first deploy, which shipped it and ships none now, was recorded
-// with no item, so it is the pull request's merge before the change that names it
-// (refresh.shippedNeighbours): its day counts no deploy with pull requests, as a second database
-// holds it that never moved the merge (expectSameAsWalk).
-func TestAPullRequestLeavingTheDaysBeforeItsRepositorysHistoryRewritesTheDeployThatShippedIt(t *testing.T) {
+// A merge-time correction changes the pull request's measurement day, not its recorded deploy.
+func TestAPullRequestsMergeTimeCorrectionKeepsItsStoredDeploy(t *testing.T) {
 	t.Parallel()
 	live, deliveries := newSettingsHistory(t, walkBatch)
 	early := live.earlyDeploys(t, deliveries)
 	moved := live.mergeBeforeHistory(t, deliveries, early)
 	live.settle(t)
 	main, repo := deliveries.Project, deliveries.DeployRepo
-	if on := live.deploysWithPRs(t, main, repo, early); on != 1 {
-		t.Fatalf("%s counts %d deploys with pull requests on %s, and the check needs 1: the first deploy ships the pull request merged before the history",
+	if on := live.deploysWithPRs(t, main, repo, early); on != 0 {
+		t.Fatalf("%s counts %d deploys with pull requests on %s, want 0: the pull request keeps its original stored deploy",
 			main, on, early.Format(time.DateOnly))
 	}
+	storedRun := live.count(t, `select deploy.run_id from pull_request_deploys ship join deploys deploy on deploy.id = ship.deploy_id
+		where ship.repo = lower($1) and ship.number = $2`, moved.Repo, moved.Number)
 	live.exec(t, "merge the pull request when the history merges it", `
 		update delivery_pull_requests set merged_at = $3, created_at = $4 where repo = $1 and number = $2
 	`, moved.Repo, moved.Number, moved.MergedAt, moved.CreatedAt)
@@ -2393,7 +2461,11 @@ func TestAPullRequestLeavingTheDaysBeforeItsRepositorysHistoryRewritesTheDeployT
 		t.Errorf("the pass left a walk with days to build")
 	}
 	if on := live.deploysWithPRs(t, main, repo, early); on != 0 {
-		t.Errorf("%s counts %d deploys with pull requests on %s, want 0: the first deploy ships no pull request now", main, on, early.Format(time.DateOnly))
+		t.Errorf("%s counts %d deploys with pull requests on %s, want 0: no new shipping attribution was recorded", main, on, early.Format(time.DateOnly))
+	}
+	if after := live.count(t, `select deploy.run_id from pull_request_deploys ship join deploys deploy on deploy.id = ship.deploy_id
+		where ship.repo = lower($1) and ship.number = $2`, moved.Repo, moved.Number); after != storedRun {
+		t.Errorf("the merge-time correction moved the recorded deploy from run %d to %d", storedRun, after)
 	}
 	walk, _ := newSettingsHistory(t, walkBatch)
 	walk.earlyDeploys(t, deliveries)

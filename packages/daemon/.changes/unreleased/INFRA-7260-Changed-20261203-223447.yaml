@@ -1,0 +1,38 @@
+kind: Changed
+body: |-
+    The worker image pins the shared public leak check at `leak-check-v40` (`ARG LEAK_CHECK_TAG`),
+    in place of `leak-check-v39`, and `legion gh`'s list of reads is proven against `leak-check-v40`
+    (`ghroute.ReadsProvenCheckTag`, `ghroute.ReadsProvenCheckSHA256`), so calls that write nothing
+    still skip the visibility read and the private-name pass in a pod on the new pin.
+
+    A pod on `leak-check-v40` counts the commits of a public fork parent as held at a push: before
+    it scans a push to a fork, the check reads the destination's parent with one `gh api` lookup,
+    reads the parent's branches and tags with an anonymous `git ls-remote --heads --tags`, and
+    fetches the branch tips the clone lacks, as commits with no trees or blobs, into a scratch
+    repository in a `leakrun-*` directory under `TMPDIR`, outside the clone, so the commits the
+    parent already holds are not scanned as new. A failed read of the parent refuses nothing: the
+    check prints one `LEAK CHECK:` line naming the read that failed, and counts as held no more of
+    the parent than the reads before it showed (after a failed lookup, nothing of it). Legion drops
+    the check's output on exit 0 and carries every line on exit 3, and the call forms, exit
+    statuses and install Legion depends on are unchanged.
+
+    `legion gh` answers that lookup itself, as it answers the check's own visibility read: a call
+    that is exactly `gh api --hostname github.com repos/<owner>/<name> --jq '[.full_name, .fork,
+    .parent.full_name, .parent.visibility] | @tsv'`, with `GH_HOST=github.com` and no
+    `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` or `PUBLIC_LEAK_CHECK_VISIBILITY_READ`, runs
+    the real gh once with the token of the repository's owner (or the caller's `GH_TOKEN` or
+    `GITHUB_TOKEN`), through the same relay and session REST budget as the guard's own reads, with
+    no shared check, visibility read or private-name pass, passes gh's output and exit status on
+    unchanged, and stops gh 15 seconds after the call started. Where the session's budget refuses
+    the lookup's request, gh gets the relay's refusal, `legion gh` also prints the budget's own
+    line, and the exit is gh's 1. Every other call is guarded as before. Where the bundle holds no
+    gh directory for the owner and the caller sets no `GH_TOKEN` or `GITHUB_TOKEN`, it exits 1 and
+    starts no gh. The check reads each exit 1 as a failed lookup.
+
+    A deployment that names the check's manifest digest (`leak_check.manifest_sha256` in
+    `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v40`'s
+    manifest digest, `11f3c4239253b65e85ba6610f4c93aa7b486bdd85e600c9f9e1ab9fe7873f11d`, in the
+    same change as the image. Under the old digest, a pod on this image starts no role agent.
+time: 2026-12-03T22:34:47Z
+custom:
+    Issue: INFRA-7260

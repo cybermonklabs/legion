@@ -31,19 +31,13 @@ import (
 //     counted (eval_day_members.shipped_by), each of which counts it among the pull requests it
 //     ships and counts for its projects, in the run's projects now and before; the start day
 //     of each of its PR-checks runs, each of which counts for its project (delivery_days.go's
-//     attribution), in the run's projects now and before; and, where its merge moved from before
-//     its repository's history began, where it was an item of no day of the repository, the start
-//     day of the deploy that shipped it there (shippedNeighbours).
+//     attribution), in the run's projects now and before.
 //   - run and run_job: the run's start day, its delivery rows (a deploy) and its CI rows (every
 //     run on main of the deploy workflow and every PR-checks run), in each project that day counts
 //     it for and the projects eval_day_members holds it under; then the merge day of each pull
-//     request the run ships now (delivery/containment.go's rule, DeliveryDay.linked) and of each
-//     it shipped when that pull request was last counted (shipped_by), whose rows hold the
-//     completion of the run that ships it as their deploy time; and, where the run is or can
-//     have been the first deploy of its repository to complete, the start day of the deploy
-//     that is the first to complete without it, which ships the pull requests merged before the
-//     repository's history began when the run does not (shippedNeighbours: no item records the
-//     deploy of such a pull request).
+//     request attributed to the run now (DeliveryDay.linked) or when last counted (shipped_by).
+//     A job verdict changes which runs count, not a pull request's stored deploy; shipping
+//     attribution arrives as a pull_request change from delivery's reconcile.
 //   - settings: a change of the delivery settings rewrites, in one transaction, the days of the
 //     delivery and CI evals it moves whose rows it can move, from their first input day on, and
 //     begins no walk (settings_rewrite.go: settingsMoves names what each setting moves and
@@ -250,8 +244,7 @@ func (r *refresh) loadSettings(ctx context.Context) error {
 }
 
 // pageWork is what one page of the feeds names: the pull requests and runs whose rows changed, by
-// row key; the merge times its changes moved a pull request from and the earliest start they name
-// of a deploy run, by repository; the Legion days the facts and filing changes name, by project;
+// row key; the Legion days the facts and filing changes name, by project;
 // the issues whose repository or parent moved; the projects whose count of unowned P0 issues may
 // have moved; the walks to begin again; the rebuild to begin; whether a change of the delivery
 // settings row is among its changes; the delivery settings to record with the page's cursors as
@@ -259,16 +252,8 @@ func (r *refresh) loadSettings(ctx context.Context) error {
 // repository a read of the evals takes; the repositories to record as the ones they stand built
 // for, with those they stood built for before; and the projects' default repositories to publish.
 type pageWork struct {
-	prs  map[string]pullRequestRef
-	runs map[string]runRef
-	// left is, for each repository, the merge time of each pull request of it before a change of
-	// the page that moved that merge or removed it (the change's t_old), and ran the earliest
-	// time a change of the page names of a deploy run of it (t_old and t_new, the run's start
-	// before the change and after it): the deploy that ships a pull request merged before its
-	// repository's history began is found by them, since no item records that deploy
-	// (shippedNeighbours).
-	left       map[string][]time.Time
-	ran        map[string]time.Time
+	prs        map[string]pullRequestRef
+	runs       map[string]runRef
 	legion     map[string]map[time.Time]bool
 	reparented map[string]bool
 	unowned    map[string]bool
@@ -313,7 +298,7 @@ type runRef struct {
 
 func newPageWork() *pageWork {
 	return &pageWork{
-		prs: map[string]pullRequestRef{}, runs: map[string]runRef{}, left: map[string][]time.Time{}, ran: map[string]time.Time{},
+		prs: map[string]pullRequestRef{}, runs: map[string]runRef{},
 		legion: map[string]map[time.Time]bool{}, reparented: map[string]bool{}, unowned: map[string]bool{},
 		restart: map[string]bool{},
 	}
@@ -336,20 +321,10 @@ func (w *pageWork) addChange(change delivery.Change) {
 		if parsed, err := strconv.ParseInt(change.Ref, 10, 32); err == nil {
 			number := int(parsed)
 			w.prs[PullRequestMember(change.Repo, number)] = pullRequestRef{repo: change.Repo, number: number}
-			if change.TOld != nil && (change.TNew == nil || !change.TNew.Equal(*change.TOld)) {
-				w.left[change.Repo] = append(w.left[change.Repo], *change.TOld)
-			}
 		}
 	case delivery.ChangeKindRun, delivery.ChangeKindRunJob:
 		if id, err := strconv.ParseInt(change.Ref, 10, 64); err == nil {
 			w.runs[RunMember(change.Repo, id)] = runRef{repo: change.Repo, id: id}
-			if change.RunKind == string(delivery.DeliveryRunKindDeploy) {
-				for _, at := range []*time.Time{change.TOld, change.TNew} {
-					if earliest, known := w.ran[change.Repo]; at != nil && (!known || at.Before(earliest)) {
-						w.ran[change.Repo] = *at
-					}
-				}
-			}
 		}
 	case delivery.ChangeKindSettings:
 		// The page reads the settings again and rewrites what they moved (syncSettings).
@@ -621,12 +596,9 @@ type deliveryItem struct {
 // applyDelivery writes the delivery and CI days of the pull requests and runs w names, then the
 // days those items are linked to: the deploy run that ships a pull request now (DeliveryDay.linked)
 // and the one that shipped it when it was last counted (eval_day_members.shipped_by), and the pull
-// requests a run ships now and shipped before. A pull request a changed run ships now may have
-// shipped with another run before, which counts it among its pull requests until its day is
-// written, so the runs that shipped the linked pull requests are written last, and with them the
-// deploys that ship now, or shipped, the pull requests no item records the deploy of
-// (shippedNeighbours). No link beyond those is followed: the rows of the items behind them did
-// not move. With them it writes each delivery day of owed, and, where the page read another set of
+// requests a run ships now and shipped before. Shipping attribution is stored independently of
+// job verdicts, so no neighbouring deploy is inferred from the times of unchanged runs.
+// With them it writes each delivery day of owed, and, where the page read another set of
 // repositories that hold a delivery run (w.kept), the days of each that differs. It names the days
 // first, each read once and every day of each round of naming in one read (readDeliveries), and
 // then writes them as writeNamed says, which answers the span write the page's commit holds, nil
@@ -684,10 +656,6 @@ func (r *refresh) applyDelivery(ctx context.Context, w *pageWork, owed []owedDay
 		if err != nil {
 			return nil, err
 		}
-		neighbours, err := r.shippedNeighbours(ctx, w, held, linked)
-		if err != nil {
-			return nil, err
-		}
 		next, err := r.followUp(ctx, linked, held, seen)
 		if err != nil {
 			return nil, err
@@ -699,7 +667,7 @@ func (r *refresh) applyDelivery(ctx context.Context, w *pageWork, owed []owedDay
 		if err != nil {
 			return nil, err
 		}
-		if _, _, err = r.nameDeliveryItems(ctx, days, slices.Concat(last, neighbours), false); err != nil {
+		if _, _, err = r.nameDeliveryItems(ctx, days, last, false); err != nil {
 			return nil, err
 		}
 	}
@@ -732,151 +700,6 @@ func (r *refresh) applyDelivery(ctx context.Context, w *pageWork, owed []owedDay
 		return nil, nil
 	}
 	return r.writeNamed(ctx, days, kept, w.defaults != nil)
-}
-
-// shippedNeighbours is the deploy runs, each with its start day, whose shipped pull requests the
-// page's changes can have moved without any item recording it. A deploy ships every pull request
-// whose first shipping apply it is, whenever the pull request merged (delivery.FirstShippingApply),
-// and a pull request merged before its repository's history began (keptRepo.since) is an item of
-// no day of that repository (DeliveryDay.Rows), so eval_day_members holds no deploy for it: the
-// first deploy to complete ships each of them, and another does once that deploy's run goes,
-// once another completes before it, or once the pull request's merge moves.
-//
-// Such a pull request moves between two deploys, through a change of a run, only where one of
-// the two is the changed run: the first shipping apply among the runs no change names is the same
-// before the page's changes and after them. A changed run's own days are named already (its start
-// day, and the day eval_day_members holds it under), so what is left to name is that unchanged
-// deploy, where a changed run ships such a pull request now (linked holds it with a merge day
-// before the repository's start) or can have shipped one before. It can have only where no deploy
-// of the repository's history succeeded before the changed run started, by the earliest start
-// the page's changes name of a deploy run of the repository (w.ran) and the earliest day
-// eval_day_members holds one of them under (held): a run completes no earlier than it starts, so
-// a deploy that succeeded before then ships those pull requests before the changed run could,
-// then and now (delivery.ReadLatestShipBefore, one read of an index for each repository a deploy
-// run of which the page's changes name). So the page of a run that is not the first of its
-// repository to complete, which is nearly every page, reads nothing more. Where either holds, the
-// answer is each run other than the changed ones that ships first a pull request merged before
-// the repository's start: the one that ships what merged before every run was created, and,
-// where GitHub created a run before the UTC day its history starts on, the one that ships what
-// merged from that creation on.
-//
-// A pull request whose own merge moved from before the repository's start (w.left) left the
-// deploy that shipped it there: the first shipping apply, among the runs no change names, of that
-// merge. The deploy that ships it now is linked to its merge day, as any pull request's is.
-//
-// The start is the one the stored rows stand built for: where the page found the set of
-// repositories changed (w.kept), the one recorded until then (w.keptWas), and a repository that
-// set did not hold has no row to move. Either answer reads the repository's deploy runs whole.
-func (r *refresh) shippedNeighbours(ctx context.Context, w *pageWork, held []heldMember, linked []deliveryItem) ([]deliveryItem, error) {
-	if len(w.runs) == 0 && len(w.left) == 0 {
-		return nil, nil
-	}
-	changed := map[string]map[int64]bool{}
-	for _, run := range w.runs {
-		if changed[run.repo] == nil {
-			changed[run.repo] = map[int64]bool{}
-		}
-		changed[run.repo][run.id] = true
-	}
-	kept, err := r.keptRepos(ctx)
-	if err != nil {
-		return nil, err
-	}
-	pool, production := r.store.database.Pool, r.settings.Production()
-	var neighbours []deliveryItem
-	for _, repo := range kept {
-		if !repo.deploys {
-			continue
-		}
-		since := repo.since
-		if w.kept != nil {
-			at := slices.IndexFunc(w.keptWas, func(was keptRepo) bool { return was.name == repo.name })
-			if at < 0 {
-				continue
-			}
-			since = w.keptWas[at].since
-		}
-		var moments []time.Time
-		for _, merged := range w.left[repo.name] {
-			if merged.Before(since) {
-				moments = append(moments, merged)
-			}
-		}
-		var ran *time.Time
-		if at, known := w.ran[repo.name]; known {
-			ran = &at
-		}
-		first, err := r.firstToComplete(ctx, repo.name, since, changed[repo.name], ran, held, linked)
-		if err != nil {
-			return nil, err
-		}
-		if len(moments) == 0 && !first {
-			continue
-		}
-		settings := *r.settings
-		settings.DeployRepo = repo.name
-		rows, err := delivery.ReadApplyRows(ctx, pool, settings, time.Time{})
-		if err != nil {
-			return nil, fmt.Errorf("read the deploy runs of %s: %w", repo.name, err)
-		}
-		applies := slices.DeleteFunc(delivery.ProductionApplies(rows.Runs, rows.Jobs, production).Applies, func(apply delivery.Apply) bool {
-			return changed[repo.name][apply.RunID]
-		})
-		if first {
-			// What merged before every run was created, then what merged from the creation of each
-			// run created before the repository's start on.
-			moments = append(moments, time.Time{})
-			for _, apply := range applies {
-				if apply.CreatedAt.Before(since) {
-					moments = append(moments, apply.CreatedAt)
-				}
-			}
-		}
-		ships := map[int64]bool{}
-		for _, merged := range moments {
-			if apply := delivery.FirstShippingApply(merged, applies); apply != nil {
-				ships[apply.RunID] = true
-			}
-		}
-		for _, run := range rows.Runs {
-			if ships[run.RunID] {
-				day := measures.Midnight(run.StartedAt)
-				neighbours = append(neighbours, deliveryItem{member: RunMember(repo.name, run.RunID), day: &day})
-			}
-		}
-	}
-	return neighbours, nil
-}
-
-// firstToComplete reports whether one of the changed runs of repo ships now, or can have shipped
-// before the page's changes, a pull request merged before since, the start of repo's history
-// (shippedNeighbours' rule): linked holds such a pull request, or no deploy of repo succeeded
-// before the earlier of ran, the earliest start the page's changes name of a deploy run of repo
-// (nil where they name none), and the earliest day held holds a run of repo under.
-func (r *refresh) firstToComplete(ctx context.Context, repo string, since time.Time, changed map[int64]bool, ran *time.Time, held []heldMember, linked []deliveryItem) (bool, error) {
-	if len(changed) == 0 {
-		return false, nil
-	}
-	if slices.ContainsFunc(linked, func(item deliveryItem) bool {
-		name, ok := pullRequestMemberRepo(item.member)
-		return ok && name == repo && item.day != nil && item.day.Before(since)
-	}) {
-		return true, nil
-	}
-	earliest := ran
-	for _, member := range held {
-		if run, ok := parseRunMember(member.member); ok && run.repo == repo && (earliest == nil || member.day.Before(*earliest)) {
-			earliest = &member.day
-		}
-	}
-	if earliest == nil {
-		return false, nil
-	}
-	latest, err := delivery.ReadLatestShipBefore(ctx, r.store.database.Pool, repo, r.settings.Production(), *earliest)
-	if err != nil {
-		return false, fmt.Errorf("read the last deploy of %s to succeed before %s: %w", repo, earliest.Format(time.RFC3339), err)
-	}
-	return latest.Before(since), nil
 }
 
 // followUp is the items of linked and the deploy runs that shipped the items of held when they
@@ -919,17 +742,6 @@ func parseRunMember(member string) (runRef, bool) {
 		return runRef{}, false
 	}
 	return runRef{repo: rest[:slash], id: id}, true
-}
-
-// pullRequestMemberRepo is the repository of the pull request a pull request's row key names
-// (PullRequestMember), false for a key that names none.
-func pullRequestMemberRepo(member string) (string, bool) {
-	rest, ok := strings.CutPrefix(member, "pull_request:")
-	hash := strings.LastIndex(rest, "#")
-	if !ok || hash < 0 {
-		return "", false
-	}
-	return rest[:hash], true
 }
 
 // nameDeliveryItems names, in days, for each item, its day in every project that day counts it

@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "cards": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "cards"
+  ],
+  "type": "object"
+}

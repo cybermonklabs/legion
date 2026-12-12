@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lostRequestWait is the deadline the rows below give the request whose connection is cut: the
@@ -568,6 +569,29 @@ func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBou
 	}
 }
 
+// A read of a role's keep-time lanes (Client.KeptRoleForLaneSubjects) fails with
+// ErrRequestLostWithConnection at the reconnect when its connection is cut under its STREAM.INFO,
+// as the read of the takeover records above does. Without the connection bound, a read whose
+// answer died with the old socket would hold the role's guard for roleKeepDrainWindow without
+// walking any keep-time lane. The reconnect takes at most a quarter of the read's bound, and the
+// read fails before half of it.
+func TestAKeepTimeLanesReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
+	relay, client := streamInfoThroughRelay(t)
+	role := fmt.Sprintf("lost-keep-time-lanes-%d", time.Now().UnixNano())
+	requireLostBeforeHalfItsBound(t, relay, client.Connection(), "a read of a role's keep-time lanes", lostReadBound, func(ctx context.Context) error {
+		_, err := client.KeptRoleForLaneSubjects(ctx, role)
+		return err
+	})
+
+	// The read made again on the connection that came back is answered.
+	ctx, cancel := context.WithTimeout(context.Background(), lostReadBound)
+	defer cancel()
+	if _, err := client.KeptRoleForLaneSubjects(ctx, role); err != nil {
+		t.Fatalf("the read of the keep-time lanes again after the reconnect = %v, want an answer", err)
+	}
+}
+
 // A read of a kept copy (Client.NextStoredMessage on the kept role lanes), the read the listener's
 // kept-role sweep walks the copies with (cmd/listener's walkKeptCopies), fails with
 // ErrRequestLostWithConnection at the reconnect when its connection is cut before the answer
@@ -801,5 +825,123 @@ func TestAPullWhoseWatchReadTheDisconnectEndsAtTheReconnectThatFollows(t *testin
 	if after := answer.at.Sub(reconnected); !errors.Is(answer.err, ErrSessionPullReconnected) || after > lostRequestAfterReconnect {
 		t.Fatalf("the pull whose connection was cut under it answered %v, %s after the reconnect; want %v within %s of it",
 			answer.err, after.Round(time.Millisecond), ErrSessionPullReconnected, lostRequestAfterReconnect)
+	}
+}
+
+// A read made under a consumer lease must return its native reconnect refusal without admission
+// or a resend, so the caller can release the lease before waiting for the connection.
+func TestARequestWithoutAdmissionReturnsItsReconnectRefusalWithoutWaitingOrSending(t *testing.T) {
+	t.Parallel()
+	const durable = "without-admission"
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("INFO", durable))
+	proxy := testnats.StartProxy(t, relay.URL())
+	client, err := Connect([]string{proxy.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour))...)
+	if err != nil {
+		t.Fatalf("connect the read's client: %v", err)
+	}
+	t.Cleanup(client.Close)
+	conn := client.Connection()
+	relay.Arm(0)
+	reconnecting := conn.StatusChanged(nats.RECONNECTING)
+	proxy.Cut()
+	if conn.Status() != nats.RECONNECTING {
+		testwait.Receive(t, "the read's connection to report RECONNECTING", reconnecting)
+	}
+	conn.RemoveStatusListener(reconnecting)
+
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	t.Cleanup(cancel)
+	waited := client.reconnectWaits.Load()
+	var calls atomic.Int64
+	var native error
+	returned := make(chan error, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		proxy.Restore()
+		testwait.Receive(t, "the no-admission read's goroutine to finish", done)
+	})
+	go func() {
+		defer close(done)
+		_, err := RequestOnConnectionWithoutWait(ctx, client, func(call context.Context) (*nats.ConsumerInfo, error) {
+			calls.Add(1)
+			info, err := client.JS().ConsumerInfo(Stream, durable, nats.Context(call))
+			native = err
+			return info, err
+		})
+		returned <- err
+	}()
+	err = testwait.Receive(t, "the no-admission read to refuse while its connection is still down", returned)
+	if !errors.Is(err, ErrReconnecting) || err != native || errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("the no-admission read answered %v, native %v; want the unchanged reconnect refusal, not an in-flight loss", err, native)
+	}
+	if ctx.Err() != nil || conn.Status() != nats.RECONNECTING {
+		t.Fatalf("control: the caller ended (%v) or the connection returned (%s) before the read refused", ctx.Err(), conn.Status())
+	}
+	if got := client.reconnectWaits.Load(); got != waited {
+		t.Fatalf("the no-admission read entered the reconnect wait: count %d, was %d", got, waited)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("the no-admission read invoked its request %d times, want one native refusal", got)
+	}
+	if got := relay.Sent(); got != 0 {
+		t.Fatalf("the disconnected no-admission read sent %d requests, want none", got)
+	}
+}
+
+// The watch must be taken before the send hook: a reconnect completed inside that hook has
+// already dropped the watched connection's requests before the read begins waiting for its reply.
+func TestARequestWithoutAdmissionKeepsItsWatchAcrossAReconnectBeforeSend(t *testing.T) {
+	t.Parallel()
+	const durable = "without-admission-watch"
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("INFO", durable))
+	// The caller must outlive testwait.Receive's GiveUpAt alarm.
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	var hookConn atomic.Pointer[nats.Conn]
+	var cut sync.Once
+	client, err := Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour),
+		withBeforeRequestSend(func() {
+			conn := hookConn.Load()
+			if conn == nil {
+				return
+			}
+			cut.Do(func() {
+				connected := conn.StatusChanged(nats.CONNECTED)
+				defer conn.RemoveStatusListener(connected)
+				relay.Drop()
+				select {
+				case <-connected:
+				case <-ctx.Done():
+				}
+			})
+		}))...)
+	if err != nil {
+		t.Fatalf("connect the watched read's client: %v", err)
+	}
+	t.Cleanup(client.Close)
+	conn := client.Connection()
+	before := conn.Stats().Reconnects
+	hookConn.Store(conn)
+	relay.Arm(1)
+	returned := make(chan error, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the watched no-admission read's goroutine to finish", done)
+	})
+	go func() {
+		defer close(done)
+		_, err := RequestOnConnectionWithoutWait(ctx, client, func(call context.Context) (*nats.ConsumerInfo, error) {
+			return client.JS().ConsumerInfo(Stream, durable, nats.Context(call))
+		})
+		returned <- err
+	}()
+	err = testwait.Receive(t, "the no-admission read to report the reconnect completed inside its pre-send hook", returned)
+	if !errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting) {
+		t.Fatalf("the no-admission read answered %v after its pre-send reconnect, want the watched in-flight loss", err)
+	}
+	if ctx.Err() != nil || conn.Stats().Reconnects == before {
+		t.Fatalf("control: the caller ended (%v) or the pre-send reconnect never completed", ctx.Err())
 	}
 }

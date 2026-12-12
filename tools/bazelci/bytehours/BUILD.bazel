@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "bytehours",
+    srcs = [
+        "bytehours.go",
+        "lifecycle.go",
+    ],
+    embedsrcs = ["lifecycle.json"],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/bytehours",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "bytehours_test",
+    srcs = [
+        "bytehours_test.go",
+        "lifecycle_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":bytehours",
+        "//tools/bazelci/bucket",
+    ],
+)

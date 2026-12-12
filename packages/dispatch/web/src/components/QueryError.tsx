@@ -8,14 +8,18 @@ export interface QueryErrorProps {
   /** The small line under a control row, as the Issues tab's alerts under its view tabs are
    *  drawn: the message and a semibold Retry one space after it, in one line of text. */
   compact?: boolean;
+  /** Whether the line is a live alert (`role="alert"`). `true` by default; `false` for a kept note
+   *  drawn at load, which is not a change in this page. */
+  alert?: boolean;
   /** The failure itself. An agent list that is refilling (`isAgentListRefilling`) is not a
    *  failure to report: the shared refilling notice replaces `message`, as status, not alert. */
   error?: unknown;
   message: string;
   /** Omitted for a failure a retry cannot get past; no Retry is offered then. */
   onRetry?: () => void;
-  /** Retry's accessible name where Retry alone does not say what it reads again: a place that
-   *  holds more than one Retry, as the alert line under the Issues tab's view tabs does. */
+  /** Distinguishes retries where the page holds more than one. */
+  retryAriaLabel?: string;
+  /** What Retry says, where it does something other than send the failed request again. */
   retryLabel?: string;
   /** Holds Retry while the retried request is in flight (`heldPress`): it keeps the focus and its
    *  Tab stop, and a press of it sends nothing then. */
@@ -41,10 +45,12 @@ export function AgentListRefilling({ className }: { className?: string }): React
  */
 export function QueryError({
   compact = false,
+  alert = true,
   error,
   message,
   onRetry,
-  retryLabel,
+  retryAriaLabel,
+  retryLabel = "Retry",
   retrying = false,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
@@ -53,17 +59,17 @@ export function QueryError({
   const retry =
     onRetry === undefined ? null : (
       <button
-        aria-label={retryLabel}
+        aria-label={retryAriaLabel}
         className={`${line ? "font-semibold" : "font-medium"} underline refused:cursor-not-allowed refused:opacity-50`}
         {...heldPress(retrying, onRetry)}
         type="button"
       >
-        Retry
+        {retryLabel}
       </button>
     );
   if (line)
     return (
-      <p className={`min-w-0 break-words text-xs ${dangerText}`} role="alert">
+      <p className={`min-w-0 break-words text-xs ${dangerText}`} role={alert ? "alert" : undefined}>
         {message}
         {retry === null ? null : <> {retry}</>}
       </p>
@@ -71,7 +77,7 @@ export function QueryError({
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${refilling ? textSecondaryOnSurface : dangerText}`}
-      role={refilling ? undefined : "alert"}
+      role={refilling || !alert ? undefined : "alert"}
     >
       {/* A refusal that lists its findings one per line (`SPEC_FORM`) keeps those lines. */}
       {refilling ? (

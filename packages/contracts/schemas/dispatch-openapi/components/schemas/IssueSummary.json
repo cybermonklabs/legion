@@ -1,0 +1,209 @@
+{
+  "properties": {
+    "advances": {
+      "items": {
+        "$ref": "#/components/schemas/IssueAdvance"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "advances_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "assignee": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "blocked_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "claim": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueClaim"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "closed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "components": {
+      "$ref": "#/components/schemas/IssueComponents"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "created_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "due_date": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "labels": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "last_seq": {
+      "type": "integer"
+    },
+    "moved_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "moved_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "open_asks": {
+      "type": "integer"
+    },
+    "parent": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "primary_artifact_id": {
+      "type": "string"
+    },
+    "priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "priority_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "progress": {
+      "$ref": "#/components/schemas/IssueProgress"
+    },
+    "rank": {
+      "type": "string"
+    },
+    "repo": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolved_priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "resolved_repo": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_holder": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_status": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_status_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "status": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "status",
+    "priority",
+    "resolved_priority",
+    "priority_from",
+    "rank",
+    "labels",
+    "parent",
+    "blocked_by",
+    "advances",
+    "advances_revision",
+    "assignee",
+    "claim",
+    "components",
+    "route",
+    "repo",
+    "resolved_repo",
+    "due_date",
+    "route_status",
+    "route_holder",
+    "route_status_reason",
+    "created_by",
+    "created_at",
+    "updated_at",
+    "closed_at",
+    "last_seq",
+    "primary_artifact_id",
+    "open_asks",
+    "progress"
+  ],
+  "type": "object"
+}

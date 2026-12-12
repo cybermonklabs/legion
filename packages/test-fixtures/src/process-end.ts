@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { until } from "./wait";
 
 // Whether a process is still running, and the wait for it to end, for a process the test did not
 // spawn itself (a command's child, a helper a script left running), which has no `exited` to
@@ -52,15 +53,13 @@ export function processRunning(pid: number): boolean {
 
 /**
  * Resolves once the process with this pid has ended: it is gone, a zombie, or its pid names a
- * process started since this call. It sets no bound of its own: the test's own timeout is the only
- * hang guard, so the wait says the process ended, however long a loaded machine takes to schedule
- * its end and its reap, and a process that never ends fails the test at that timeout. Rejects for a
- * pid that names no process.
+ * process started since this call. An already-ended process starts no wait. Otherwise `until`
+ * waits for that same process to end at the row's deadline, naming the pid on failure.
+ * Rejects for a pid that is not a positive integer.
  */
 export async function processEnded(pid: number): Promise<void> {
   oneProcess(pid);
   const start = PROC ? procStat(pid)?.start : undefined;
-  // The pace of the poll, not a bound: nothing announces the end of a process this one did not
-  // spawn.
-  while (running(pid, start)) await Bun.sleep(20);
+  if (!running(pid, start)) return;
+  await until(`process ${pid} to end`, () => !running(pid, start));
 }

@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -129,7 +131,140 @@ func seedAttribution(t *testing.T, r rig) delivery.DeliverySettings {
 			t.Fatalf("write the jobs of run %d: %v", run.id, err)
 		}
 	}
+	shipEvalHistory(t, r, stored, attributionDay.AddDate(0, 0, -1))
 	return stored
+}
+
+// These fixtures measure lead times, rather than bootstrap attribution: an earlier recorded
+// deploy establishes the history required by PullRequestDeploy.LeadTimed without adding a run
+// to the population being measured.
+func shipEvalHistory(t *testing.T, r rig, settings delivery.DeliverySettings, before time.Time) {
+	t.Helper()
+	if _, err := linearhistory.ShipLinearly(t.Context(), r.database.Pool, settings); err != nil {
+		t.Fatalf("attribute the fixture's linear history: %v", err)
+	}
+	if _, created, err := delivery.RecordDeploy(t.Context(), r.database.Pool, displaymodel.Deploy{
+		Repo: settings.DeployRepo, Program: "earlier", Commit: fmt.Sprintf("%040x", 0xea), DeployedAt: before,
+		Source: "route", RecordedBy: model.Actor{Kind: "system", ID: "eval-history-test"},
+	}); err != nil || !created {
+		t.Fatalf("record the fixture's earlier deploy: %v, created %t", err, created)
+	}
+}
+
+func TestDeliveryDaysAndHistoryUseStoredShippingAndLeadTimeEligibility(t *testing.T) {
+	t.Parallel()
+	day := attributionDay
+	settings := delivery.DeliverySettings{DeployRepo: alphaRepo}
+	runs := []delivery.DeliveryRun{
+		{Repo: alphaRepo, RunID: 101, StartedAt: day.Add(10 * time.Hour)},
+		{Repo: alphaRepo, RunID: 102, StartedAt: day.Add(12 * time.Hour)},
+	}
+	applies := []delivery.Apply{
+		{RunID: 101, CreatedAt: runs[0].StartedAt, CompletedAt: day.Add(11 * time.Hour)},
+		{RunID: 102, CreatedAt: runs[1].StartedAt, CompletedAt: day.Add(13 * time.Hour)},
+	}
+	prs := []delivery.DeliveryPullRequest{
+		{Repo: alphaRepo, Number: 1, CreatedAt: new(day.Add(8 * time.Hour)), MergedAt: new(day.Add(9 * time.Hour)),
+			FirstCommitAt: new(day.Add(7 * time.Hour)), Deploy: &delivery.PullRequestDeploy{
+				DeployID: 1, RunID: new(int64(102)), DeployedAt: day.Add(13 * time.Hour), LeadTimed: true,
+			}},
+		{Repo: alphaRepo, Number: 2, CreatedAt: new(day.Add(8 * time.Hour)), MergedAt: new(day.Add(9 * time.Hour)),
+			Deploy: &delivery.PullRequestDeploy{DeployID: 1, RunID: new(int64(102)), DeployedAt: day.Add(13 * time.Hour)}},
+		{Repo: betaRepo, Number: 3, CreatedAt: new(day.Add(8 * time.Hour)), MergedAt: new(day.Add(9 * time.Hour)),
+			Deploy: &delivery.PullRequestDeploy{DeployID: 2, RunID: new(int64(102)), DeployedAt: day.Add(14 * time.Hour), LeadTimed: true}},
+		{Repo: alphaRepo, Number: 4, CreatedAt: new(day.Add(8 * time.Hour)), MergedAt: new(day.Add(9 * time.Hour)),
+			FirstCommitAt: new(day.Add(7 * time.Hour)),
+			Deploy:        &delivery.PullRequestDeploy{DeployID: 3, DeployedAt: day.Add(15 * time.Hour), LeadTimed: true}},
+	}
+	attribute := attribution{lists: map[string]attributionList{}}
+	for _, pr := range prs {
+		attribute.lists[PullRequestMember(pr.Repo, pr.Number)] = attributionList{terminal: "EVAL"}
+	}
+	jobs := map[int64][]delivery.DeliveryRunJob{}
+	for i, run := range runs {
+		jobs[run.RunID] = []delivery.DeliveryRunJob{{Name: "production / apply",
+			CompletedAt: new(applies[i].CompletedAt), Conclusion: new(delivery.DeliveryJobConclusionSuccess)}}
+	}
+	settings.ProductionJobNames = []string{"production / apply"}
+	history := historyOf(keptRepo{name: alphaRepo}, delivery.RunsWithJobs{Runs: runs, Jobs: jobs}, prs, settings.Production())
+	for _, read := range []struct {
+		name string
+		day  DeliveryDay
+	}{
+		{"day", attribute.dayAs(day, nil, prs, repoReads{settings: settings,
+			deploys:  delivery.Deploys{Started: delivery.RunsWithJobs{Runs: runs}, Applies: applies},
+			shipping: map[int64]delivery.DeliveryRun{101: runs[0], 102: runs[1]}})},
+		{"history", history.deliveryDay(day, nil, prs, prsByMergeDay(prs), attribute)},
+	} {
+		for slug, minutes := range map[string][]float64{
+			SlugMergeToProduction: {240, 360}, SlugFirstCommitToProduction: {360, 480}, SlugOpenToProduction: {300, 420},
+		} {
+			found := false
+			for _, row := range read.day.Rows("EVAL").Rows {
+				if row.EvalID == EvalID("EVAL", slug) && row.Repo == "" {
+					found = true
+					if row.N != 2 || !slices.Equal(row.Samples, minutes) {
+						t.Errorf("%s: %s, want the eligible run and route deploys' samples %v", read.name, rowFacts(row), minutes)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("%s: no all-repositories row of %s", read.name, slug)
+			}
+		}
+		if got := read.day.linked(PullRequestMember(alphaRepo, 1)); len(got) != 1 || got[0].member != RunMember(alphaRepo, 102) {
+			t.Errorf("%s: stored shipping links are %v, want run 102 rather than the earlier successful run", read.name, got)
+		}
+		if got := read.day.linked(PullRequestMember(alphaRepo, 4)); len(got) != 0 {
+			t.Errorf("%s: a route deploy with no run links to %v", read.name, got)
+		}
+		foundRun := false
+		for _, deploy := range read.day.deploys {
+			if deploy.run.ID == 102 {
+				foundRun = true
+				if deploy.run.ShippedPRs != 2 {
+					t.Errorf("%s: run 102 ships %d pull requests, want both attributed pull requests, including the one with no lead time", read.name, deploy.run.ShippedPRs)
+				}
+			}
+		}
+		if !foundRun {
+			t.Errorf("%s: the attributed run is missing", read.name)
+		}
+	}
+}
+
+func TestADeliveryDayLinksItsStoredDeployOutsideTheApplyWindow(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	settings := seedAttribution(t, r)
+	ctx := t.Context()
+	if _, err := r.database.Pool.Exec(ctx, `
+		update delivery_runs set started_at = started_at - interval '1 day', created_at = created_at - interval '1 day'
+		where repo = $1 and run_id = 101
+	`, alphaRepo); err != nil {
+		t.Fatalf("move the attributed run before the merge day's apply window: %v", err)
+	}
+	reads, err := r.registry.readDeliveryDays(ctx, settings, []keptRepo{{name: alphaRepo, deploys: true}},
+		[]time.Time{attributionDay}, nil)
+	if err != nil {
+		t.Fatalf("read the merge day: %v", err)
+	}
+	linked := reads[0].linked(PullRequestMember(alphaRepo, 1))
+	if len(linked) != 1 || linked[0].member != RunMember(alphaRepo, 101) || !linked[0].day.Equal(attributionDay.AddDate(0, 0, -1)) {
+		t.Errorf("the stored deploy outside the apply window links to %v, want run 101 on the previous day", linked)
+	}
+	found := false
+	for _, row := range reads[0].Rows("BETA").Rows {
+		if row.EvalID == EvalID("BETA", SlugMergeToProduction) && row.Repo == "" {
+			found = true
+			if row.N != 1 || !slices.Equal(row.Samples, []float64{49}) {
+				t.Errorf("%s, want the recorded deploy's 49-minute lead time", rowFacts(row))
+			}
+		}
+	}
+	if !found {
+		t.Error("the stored deploy outside the apply window lost its lead-time row")
+	}
 }
 
 // stored reads every eval_days row of project, every series and repository, in key order.
@@ -606,6 +741,11 @@ func TestARepositoryHoldsNoZeroRowAndARewriteThatEmptiesItsPartDeletesItsRow(t *
 			t.Fatalf("write the jobs of run %d: %v", run.id, err)
 		}
 	}
+	settings, err := delivery.GetSettings(ctx, pool)
+	if err != nil {
+		t.Fatalf("read the delivery settings: %v", err)
+	}
+	shipEvalHistory(t, r, settings, first.AddDate(0, 0, -1))
 	t.Logf("wrote %v", r.refreshDays(t, nil, first, second))
 
 	owner := OwnerKey(alphaRepo, nil, nil)

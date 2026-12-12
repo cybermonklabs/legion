@@ -4,13 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// Queryer is the query surface ViewBacklinkCounts reads through: a pool's or a transaction's.
-type Queryer interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}
 
 // viewBacklinkCount is the first arm of the count a release before refs.BacklinkCounts read
 // graph_edges arm by arm ran over the whole view, the reading the arms of that count must add up
@@ -89,7 +84,7 @@ func ViewBacklinkCountSQL(view, toKind string, excluded bool) string {
 // ViewBacklinkCountSQL, binding nodeKinds as the node kinds an edge may come from and, when there
 // are any, excludeKinds as the edge kinds left out. A node with no inbound edge is absent from the
 // answer, as it is from refs.BacklinkCounts'.
-func ViewBacklinkCounts(t testing.TB, q Queryer, view, toKind string, ids, nodeKinds, excludeKinds []string) map[string]int {
+func ViewBacklinkCounts(t testing.TB, q store.Queryer, view, toKind string, ids, nodeKinds, excludeKinds []string) map[string]int {
 	t.Helper()
 	args := []any{toKind, ids, nodeKinds}
 	if len(excludeKinds) > 0 {

@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "href": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "rel": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "rel",
+    "href",
+    "label",
+    "recorded_at"
+  ],
+  "type": "object"
+}

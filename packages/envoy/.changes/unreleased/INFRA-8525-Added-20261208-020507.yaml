@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Add generated `DispatchTools` metadata for `dispatch_delivery_rank`, including its description,
+  project argument, JSON body fields and example call. This describes the client command for the
+  existing read-only delivery-rank route. It adds no server route.
+time: 2026-12-08T02:05:07Z
+custom:
+  Issue: INFRA-8525

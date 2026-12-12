@@ -140,6 +140,11 @@ func TestADeployCountsOnceInEachProjectWhoseIssueOrDefaultRepositoryItReaches(t 
 			t.Fatalf("write the job of deploy run %d: %v", deploy.id, err)
 		}
 	}
+	settings, err := delivery.GetSettings(ctx, pool)
+	if err != nil {
+		t.Fatalf("read the delivery settings: %v", err)
+	}
+	shipEvalHistory(t, r.rig, settings, day.AddDate(0, 0, -1))
 	r.settle(t)
 
 	series := map[string]string{SlugDeployFrequency: "deploys", SlugProductionDeploy: "minutes"}

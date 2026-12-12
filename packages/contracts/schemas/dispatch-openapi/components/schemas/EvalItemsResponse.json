@@ -1,0 +1,44 @@
+{
+  "properties": {
+    "compare": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EvalRange"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/EvalItemRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    },
+    "window": {
+      "$ref": "#/components/schemas/EvalRange"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "limit",
+    "offset",
+    "window",
+    "compare"
+  ],
+  "type": "object"
+}

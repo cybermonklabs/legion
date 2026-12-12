@@ -8,8 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // owners.go is where what a repository attributes is kept (dispatch://INFRA-2916, R15 and plan
@@ -93,7 +93,7 @@ func parseOwner(key string) (string, []string, []string, bool) {
 }
 
 // readOwners reads every owner key eval_days has held a row of (eval_day_owners), in key order.
-func readOwners(ctx context.Context, q delivery.Querier) ([]string, error) {
+func readOwners(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, `select owner from eval_day_owners order by owner collate "C"`)
 	if err != nil {
 		return nil, fmt.Errorf("read the owner keys of the day rows: %w", err)
@@ -145,7 +145,7 @@ func recordOwners(ctx context.Context, tx pgx.Tx, keys []string) error {
 // published default is its repository, less its sharers; for a key that carries lists, the
 // projects eval_owner_readers picks. One read for every owner, in statements of at most
 // statementBytes; an owner no project reads has none. No code of this build calls it.
-func readersOf(ctx context.Context, q delivery.Querier, owners []string) (map[string][]string, error) {
+func readersOf(ctx context.Context, q store.Queryer, owners []string) (map[string][]string, error) {
 	readers := map[string][]string{}
 	for chunk := range statementChunks(owners, paramBytes(1), textBytes) {
 		rows, err := q.Query(ctx, `
@@ -169,7 +169,7 @@ func readersOf(ctx context.Context, q delivery.Querier, owners []string) (map[st
 // (eval_project_repos, the one seam a read takes its repositories from), "" where it publishes
 // none yet. A Legion row stored under legionfacts.DefaultRepo is a row of that repository, which a
 // read of an eval's day rows answers and filters by (EvalDaysIn).
-func PublishedDefaultIn(ctx context.Context, q delivery.Querier, project string) (string, error) {
+func PublishedDefaultIn(ctx context.Context, q store.Queryer, project string) (string, error) {
 	var repo string
 	if err := q.QueryRow(ctx, `select coalesce(max(repo), '') from eval_project_repos where project_key = $1`, project).Scan(&repo); err != nil {
 		return "", fmt.Errorf("read the published default repository of %s: %w", project, err)

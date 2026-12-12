@@ -15,6 +15,7 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { drawnSize } from "../../__tests__/control-size";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -52,14 +53,14 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendExpiredError, SendStoppedError } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable, useLegionPhases } from "./IssuesTable";
 import { LEGION_PHASES } from "./issues-legion";
 import { tableStorageKey } from "./issues-table-action-storage";
 import { issueTableLayout } from "./issues-table-columns";
 import { type AdvancesListing, CLOSE_ITEMS_AGAIN_MS } from "./issues-table-data";
-import { ALL_ROWS, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
+import { ALL_ROWS, ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
 import { ListingTable } from "./ListingTable";
 import { InProjectHeader } from "./view-header-fixture";
 
@@ -177,6 +178,7 @@ function table(
     }),
     full,
     open,
+    whole,
     inMain = false,
     sortApplied = () => true,
   }: {
@@ -184,6 +186,9 @@ function table(
     client?: QueryClient;
     full?: Promise<IssueSummary[]>;
     open?: Promise<IssueSummary[]>;
+    /** What every whole read of a priority's work (`advances`) answers, as a table read in pages
+     *  reads it beside its first page: a promise the row settles when it lets the read through. */
+    whole?: Promise<IssueSummary[]>;
     inMain?: boolean;
     retries?: boolean;
     sortApplied?: () => boolean;
@@ -208,11 +213,18 @@ function table(
       (options.status === undefined || options.status.includes(issue.status)) &&
       (options.advances === undefined ||
         (issue.advances ?? []).some((relation) => options.advances?.includes(relation.id)));
-  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
-    if (!options.open && full) return (await full).filter(answers(options));
+  const answered = (
+    options: Parameters<typeof api.listIssues>[0] = {}
+  ): IssueSummary[] | Promise<IssueSummary[]> => {
+    if (!options.open && full) return full.then((rows) => rows.filter(answers(options)));
     if (options.open && open) return open;
     return issues.filter(answers(options));
-  });
+  };
+  const listing = spyOn(api, "listIssues").mockImplementation((options = {}) =>
+    whole !== undefined && options.advances !== undefined
+      ? whole
+      : Promise.resolve(answered(options))
+  );
   // One page of it, as `limit` and `offset` ask, newest close first for `sort=-closed_at`, with
   // the sort it applied named in the answer.
   const page = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
@@ -288,6 +300,39 @@ function table(
     else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
   });
   return { client, listing, page, registry, setting, view };
+}
+
+function closedWindowRoute(
+  rows: readonly IssueSummary[],
+  gate?: (options: NonNullable<Parameters<typeof api.listIssues>[0]>) => unknown
+) {
+  const list = async (options: NonNullable<Parameters<typeof api.listIssues>[0]> = {}) => {
+    await gate?.(options);
+    const since = Date.parse(options.closed_since ?? "");
+    return rows.filter(
+      (row) =>
+        (!options.open || row.status !== "done") &&
+        (options.status === undefined || options.status.includes(row.status)) &&
+        (Number.isNaN(since) || Date.parse(row.closed_at ?? "") >= since)
+    );
+  };
+  return {
+    list,
+    page: async (options: Parameters<typeof api.listIssuePage>[0]) => {
+      const listed = await list(options);
+      if (options.sort === "-closed_at")
+        listed.sort((a, b) => (b.closed_at ?? "").localeCompare(a.closed_at ?? ""));
+      const offset = options.offset ?? 0;
+      const limit = options.limit ?? listed.length;
+      return {
+        issues: listed.slice(offset, offset + limit),
+        limit,
+        offset,
+        sort: options.sort,
+        total: listed.length,
+      };
+    },
+  };
 }
 
 /** Picks a grouping in the row's display menu, which is where **Group by** lives and which the
@@ -558,11 +603,7 @@ test("the List's bar offers Clear filters only while something it sets back diff
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
 });
 
-// R2: each control takes its size from the page, comfortable or compact, as a value the page
-// passes. The project List is compact, as its row's controls and its bar's steps are, so the
-// chips of its Filters panel and its bar's Start next draw the compact size's room
-// (`controlPadding.compact`), rather than the comfortable size or room of their own.
-test("R2: the Filters panel's chips and the bar's Start next draw the List's compact size", async () => {
+test("the Filters panel's chips and the bar's Start next draw the List's compact size", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1"), issue("CORE-2")]);
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
@@ -749,35 +790,43 @@ test("Start next stops at a refused predecessor and names every issue that did n
   expect(writesOf(client).rows()).toHaveLength(1);
 });
 
-/** What the table says of a step to `key` the reader stopped in Pending changes: Dispatch may
- *  have saved it, and its Retry there asks again under its key. */
-const stoppedStep = (key: string) =>
-  stoppedWriteNote(`the change to ${key}`, "saved", {
-    method: "PATCH",
-    stopped: new SendStoppedError(),
-  });
-
-// A step the reader stopped may have moved its issue up: the table does not list it among those
-// that did not, and says of it what a stopped write is, rather than the stopped write's own
-// words, which are a composer's, of a message.
-test("Start next names a stopped step as unconfirmed, not as an issue that did not move up", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockRejectedValue(new SendStoppedError());
-  restores.push(() => send.mockRestore());
-  table([
-    issue("CORE-1", { labels: ["legion"], rank: "A" }),
-    issue("CORE-2", { labels: ["legion"], rank: "B" }),
-    issue("CORE-3", { labels: ["legion"], rank: "C" }),
-  ]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
-  await user.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" }));
-  const said = (await screen.findByRole("alert")).textContent;
-  expect(said).toContain(
-    `Did not move up: CORE-2. 0 of 1 changes saved. ${stoppedStep("CORE-3")} Retry each failed change in Pending changes.`
-  );
-  expect(said).not.toContain("CORE-3, CORE-2");
-});
+test.each([
+  [
+    "stopped",
+    () => new SendStoppedError(),
+    "Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it " +
+      "only once. After 24 hours, a Retry is a new write, and it can be saved twice.",
+  ],
+  [
+    "expired",
+    () => new SendExpiredError(),
+    "The first try is 24 hours old or more, so a Retry is a new write. It can be saved a " +
+      "second time if the first try was.",
+  ],
+] as const)(
+  "Start next names a %s step as unconfirmed, not as an issue that did not move up",
+  async (_kind, failure, retry) => {
+    const user = userEvent.setup();
+    const send = spyOn(api, "send").mockRejectedValue(failure());
+    restores.push(() => send.mockRestore());
+    table([
+      issue("CORE-1", { labels: ["legion"], rank: "A" }),
+      issue("CORE-2", { labels: ["legion"], rank: "B" }),
+      issue("CORE-3", { labels: ["legion"], rank: "C" }),
+    ]);
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
+    await user.click(
+      within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" })
+    );
+    const said = (await screen.findByRole("alert")).textContent;
+    expect(said).toContain(
+      "Did not move up: CORE-2. 0 of 1 changes saved. Dispatch has not confirmed the change " +
+        `to CORE-3: it may have been saved. ${retry} Retry each failed change in Pending changes.`
+    );
+    expect(said).not.toContain("CORE-3, CORE-2");
+  }
+);
 
 test("x selects the focused issue and the bar is told, in the order the table lists them", async () => {
   const user = userEvent.setup();
@@ -1221,16 +1270,8 @@ test("Clear selection hands the focus to the checkbox of the issue marked last u
   expect(moves.scrolled).toEqual([]);
 });
 
-// INFRA-3135, round 29 (the architect's ruling of 2026-11-26 07:53Z): the List's box is at least
-// its head and its first three drawn rows tall (`table-layout.ts`'s `measure`), so rows whose
-// height the action's settle changes change the box. At 390x664 the box went from 434 to 414 px a
-// frame after the bar's going, and a landing shown whole in the old box stood below the new one
-// (builds Jobs `infra-3135-infra-3135-r30q-frames` and `-r30r-frames`). So the List makes its box
-// current in the commit that lets the bar go, in its `returnFocus`, before the bar's hand-off
-// reads it. Here the pager
-// stands far below the window, so the box is its floor: 492 px while the action's rows are 150 px
-// tall, 432 once they are 130. The row now at the marked rows' place has its checkbox at 480 to
-// 500 then: partly in the old box, and out of the new one.
+// An action can change row heights and resize the List's box before its focus hand-off lands.
+// The landing must fit the new box, not the geometry measured while the action was out.
 test("Start next lands its focus wholly in the box the List draws once the action settles", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(
@@ -1518,16 +1559,15 @@ test("Start next from the bar, whose issues stay listed, keeps the bar held unti
  *  waits turn off while they let the page's tasks run. */
 const reactGlobals = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 
-// INFRA-3135 round 24 (the tester's, measured offline in builds Jobs infra-3135-d-h and -d-b at
-// 1440x900): the action's last step runs outside any event of the reader's - the turn a write's
-// answer takes, or the read's own bound - so React committed the bar's going at normal priority
-// and ran the bar's hand-off, a passive effect, in a later task: the bar went with the focus on
-// the page's body, and the next frame still showed the body. The going and the hand-off are one
-// render instead, committed in the turn the action ends in, so the focus is on the checkbox of
-// the issue marked last the moment the bar goes. Read in that turn alone: the read's answer is
-// let through and only the turns it takes are awaited, with no animation frame and no task of
-// React's scheduler, which is where a commit at normal priority and its passive effects would
-// run. React's own act queue is off for it, so these turns are the page's own.
+// Measured offline at 1440x900: the action's last step runs outside any event of the reader's - the
+// turn a write's answer takes, or the read's own bound - so React committed the bar's going at
+// normal priority and ran the bar's hand-off, a passive effect, in a later task: the bar went with
+// the focus on the page's body, and the next frame still showed the body. The going and the
+// hand-off are one render instead, committed in the turn the action ends in, so the focus is on the
+// checkbox of the issue marked last the moment the bar goes. Read in that turn alone: the read's
+// answer is let through and only the turns it takes are awaited, with no animation frame and no
+// task of React's scheduler, which is where a commit at normal priority and its passive effects
+// would run. React's own act queue is off for it, so these turns are the page's own.
 test("the bar's going and its hand-off are one render when the action ends outside the reader's event", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(
@@ -1762,8 +1802,8 @@ test("Claimed by picks the issues nobody is working, and ?unclaimed=1 still open
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
 });
 
-// R3: a narrowing that is no column of the table sits behind the row's one filter trigger.
-// Unclaimed is `?unclaimed=1` there, which is the Claimed by column's "Nobody or lapsed".
+// A narrowing that is no column of the table sits behind the row's one filter trigger. Unclaimed is
+// `?unclaimed=1` there, which is the Claimed by column's "Nobody or lapsed".
 test("the row's filter panel turns Unclaimed on and the table narrows to it", async () => {
   const user = userEvent.setup();
   const held: IssueSummary["claim"] = {
@@ -1845,11 +1885,10 @@ test("with the agent registry refused, the header filters draw every count it do
   expect(claims.filter((name) => /, \d+ issues?$/.test(name))).toEqual(["Nobody, 2 issues"]);
 });
 
-// INFRA-3135, round 28 (the tester's red row `f8722500`): the counts the registry does not decide
-// are drawn once its first read has settled on its error, and a later read of that list takes none
-// of them away. The rows are the same while that read is out - every claim counts as held until a
-// read answers - so nothing the counts stand on has changed, and the page goes on saying it could
-// not check which claims have lapsed.
+// The counts the registry does not decide are drawn once its first read has settled on its error,
+// and a later read of that list takes none of them away. The rows are the same while that read is
+// out - every claim counts as held until a read answers - so nothing the counts stand on has
+// changed, and the page goes on saying it could not check which claims have lapsed.
 test("a later read of a refused agent list keeps the counts it does not decide, and the notice", async () => {
   const user = userEvent.setup();
   const refused = Promise.reject(new Error("agent list refused"));
@@ -2358,11 +2397,10 @@ test("an embedded table pins Select, Key and Title on a 390 px phone", async () 
   ]);
 });
 
-// dispatch://INFRA-3221/comment/141bbad2-b75e-4bb4-b0a7-b5b1af541a3c, with R13's leave to widen a
-// width that cuts its header: on a phone the embedded tables' Key holds its header whole, sorted
-// by it and not. Measured in Chromium: its sort button is a 44 px touch target, which holds Key
-// with its mark (38 px), its filter button 44 px, and the cell's padding 12 px below `md`; 88 px
-// left the filter 12 px past the cell.
+// A width that cuts its header may widen: on a phone the embedded tables' Key holds its header
+// whole, sorted by it and not. Measured in Chromium: its sort button is a 44 px touch target,
+// which holds Key with its mark (38 px), its filter button 44 px, and the cell's padding 12 px
+// below `md`; 88 px left the filter 12 px past the cell.
 test("on a phone an embedded table's Key holds its header whole, sorted by it and not", async () => {
   const needs = 44 + 44 + 12;
   const unsorted = await headerLayout(390);
@@ -2409,9 +2447,8 @@ test("an embedded table narrows a Title the reader widened to keep its pins with
   ]);
 });
 
-// dispatch://INFRA-3221/comment/141bbad2-b75e-4bb4-b0a7-b5b1af541a3c: today's minimums of the
-// priority pages' tables hold each header with its sort mark (Open asks' 148 px its 83 px label
-// and mark, measured), so a sort by Open asks widens it not at all.
+// Today's minimums of the priority pages' tables hold each header with its sort mark. Open asks'
+// 148 px holds its 83 px label and mark, measured, so a sort by Open asks widens it not at all.
 test("an embedded table's Open asks is 148 px sorted by it and not", async () => {
   expect(await headerLayout(1400)).toContain("Open asks 148px -");
   for (const restore of restores.splice(0)) restore();
@@ -2436,8 +2473,8 @@ const widthOf = (cells: readonly string[], name: string): number =>
       .at(-2) ?? ""
   );
 
-// dispatch://INFRA-3221/comment/141bbad2-b75e-4bb4-b0a7-b5b1af541a3c: in a 1000 px box every
-// column of Open is at its minimum. Open asks' 140 px holds its header and its 44 px filter
+// In a 1000 px box every column of Open is at its minimum. Open asks' 140 px holds its header and
+// its 44 px filter
 // button, and while Open is sorted by it the sort mark too, at least 148 px (its 83 px label with
 // the mark, measured). A sort by another column gives the mark's width back, and Created by,
 // whose minimum already holds its own mark, keeps it.
@@ -2649,8 +2686,8 @@ test("a write retried after its action was dismissed reports in the ordinary wor
   expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
 });
 
-// B1: a status the bundle does not know — a bookmark in another casing, a deploy window — is a
-// filter that matches nothing, not a page the reader loses.
+// A status the bundle does not know — a bookmark in another casing, a deploy window — is a filter
+// that matches nothing, not a page the reader loses.
 test.each(["bogus", "Done", "in-progress"])(
   "an unknown ?status=%s leaves the table standing, with the value in the filter",
   async (status) => {
@@ -2665,7 +2702,7 @@ test.each(["bogus", "Done", "in-progress"])(
   }
 );
 
-// B2: Start next over a selection the reader cannot see all of says how many it will move.
+// Start next over a selection the reader cannot see all of says how many it will move.
 test("Start next on a selection larger than the page asks first", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
@@ -2744,8 +2781,7 @@ test("Start next on a mixed selection names how many selected issues stay where 
   await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
 });
 
-// F1: the button named Clear filters goes back to the view the table opens with, which is not
-// "every closed issue in the project".
+// Clear filters returns to the open statuses, not every closed issue in the project.
 test("Clear filters restores the default view rather than loading every closed issue", async () => {
   const user = userEvent.setup();
   const { listing } = table([issue("CORE-1")], "?q=rank&status=done");
@@ -2816,6 +2852,112 @@ test("a column filter press that sends the List off to read its issues leaves th
   open.resolve([issue("CORE-1")]);
   expect(await screen.findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   expect(groupBy).toHaveFocus();
+});
+
+/** The 200 queued issues of ship-it's first page, CORE-1 at the head of their queue, and
+ *  CORE-201, which the whole read adds: last in the server's rank collation, which can order "a"
+ *  before "B", but first in Legion's queue, which compares ranks by byte order. The table shows
+ *  pages of 25 rows, so its window draws every row of its page, CORE-1 among them. The whole read
+ *  is held until `later` resolves; `sent` collects the writes Start next sends. */
+function firstPageBehindQueueHead() {
+  const sent: { path: string; body: unknown }[] = [];
+  const send = spyOn(api, "send").mockImplementation(async (request) => {
+    sent.push({ path: request.path, body: request.body });
+    return savedIssue(request.path.slice(request.path.lastIndexOf("/") + 1)) as never;
+  });
+  restores.push(() => send.mockRestore());
+  const advances = [{ id: "ship-it", inherited: false }];
+  const rows = Array.from({ length: 200 }, (_, index) =>
+    issue(`CORE-${index + 1}`, {
+      advances,
+      labels: ["legion"],
+      priority: 1,
+      rank: `a${String(index + 1).padStart(3, "0")}`,
+    })
+  );
+  rows.push(issue("CORE-201", { advances, labels: ["legion"], priority: 1, rank: "B" }));
+  const later = Promise.withResolvers<void>();
+  table(
+    rows,
+    "?w.size=25",
+    { whole: later.promise.then(() => rows) },
+    { listing: { advances: "ship-it" }, stateKey: "w" }
+  );
+  return { later, sent };
+}
+
+/** The row of `key` the table draws now, found by its attribute, since a role query over two
+ *  hundred rows is slow; it throws where none is drawn. */
+function drawnRow(key: string): HTMLElement {
+  const row = document.querySelector<HTMLElement>(`[${ISSUE_ROW_ATTRIBUTE}="${key}"]`);
+  if (row === null) throw new Error(`No row of ${key} is drawn`);
+  return row;
+}
+
+/** The row of `key`, once the table draws it. */
+const issueRowOf = (key: string) => waitFor(() => drawnRow(key));
+
+/** The Start next buttons the drawn rows hold. */
+const rowStartNexts = () =>
+  [...document.querySelectorAll(`[${ISSUE_ROW_ATTRIBUTE}] button`)].filter((button) =>
+    button.textContent?.startsWith("Start next")
+  );
+
+// Neither a row nor the selection bar may choose a predecessor from the first page's partial
+// queue, whose head is not the whole queue's. No row draws Start next until every issue is in -
+// not the head of the partial queue, nor any row behind it - and then the rows draw it from the
+// whole queue: CORE-1 draws it, and starts before CORE-201.
+test("no row draws Start next until every issue is in, and then the first page's head starts before the whole queue's head", async () => {
+  const user = userEvent.setup();
+  const { later, sent } = firstPageBehindQueueHead();
+  try {
+    await screen.findByText(/Loading the rest of the issues… 200 of 201 in/);
+    await issueRowOf("CORE-1");
+    expect(rowStartNexts()).toEqual([]);
+    await act(async () => later.resolve());
+    const start = await waitFor(() =>
+      within(drawnRow("CORE-1")).getByRole("button", { name: "Start next" })
+    );
+    await user.click(start);
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { path: "/api/v1/issues/CORE-1", body: { rank: { before: "CORE-201" } } },
+      ])
+    );
+  } finally {
+    await act(async () => later.resolve());
+  }
+});
+
+// The selection bar's Start next waits for the whole read and says so: pressed over the head of
+// the first page's queue before then, it writes nothing; once every issue is in, it places that
+// issue before the whole queue's head.
+test("Start next from the selection bar waits for the whole read before placing the first page's head in the queue", async () => {
+  const user = userEvent.setup();
+  const { later, sent } = firstPageBehindQueueHead();
+  try {
+    await screen.findByText(/Loading the rest of the issues… 200 of 201 in/);
+    const head = await issueRowOf("CORE-1");
+    await user.click(within(head).getByRole("checkbox", { name: "Select CORE-1" }));
+    const start = within(screen.getByRole("toolbar", { name: "Selected issues" })).getByRole(
+      "button",
+      { name: /^Start next/ }
+    );
+    await user.click(start);
+    expect(sent).toEqual([]);
+    expect(start).toHaveAttribute("aria-disabled", "true");
+    expect(start).toHaveTextContent("once every issue is in");
+    await act(async () => later.resolve());
+    await waitFor(() => expect(start).not.toHaveAttribute("aria-disabled"));
+    await user.click(start);
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { path: "/api/v1/issues/CORE-1", body: { rank: { before: "CORE-201" } } },
+      ])
+    );
+  } finally {
+    await act(async () => later.resolve());
+  }
 });
 
 // A row's own Start next is held (`aria-disabled`, `heldPress`) from its press until the list
@@ -3019,13 +3161,8 @@ test("offline, Start next from the bar whose list read never settles hands the f
   }
 });
 
-// INFRA-3135, round 29 (the architect's red team of 2026-11-26 07:3xZ, F1): the List names the
-// rows its action changed as leaving while the action or the read after it is out
-// (`useIssueTableActions`'s `leaving`), and its bar's hand-off reads that name. Offline, the read
-// after Start next outlives its bound, so the bar goes at the request deadline while the issue
-// moved is still listed: the landing is owed then, and the commit of the read that drops that
-// issue makes it, on the row now at its place. A landing made at the deadline would stand on the
-// issue the read drops, and its going would drop the focus onto the page's body.
+// A read that outlives its bound leaves the changed row listed when the bar goes. Landing waits
+// until that row leaves, so the read cannot remove the newly focused checkbox a second time.
 test("offline, Start next from the bar whose list read outlives its bound lands on the row at the issue's place once the read drops it", async () => {
   const online = onlineManager.isOnline();
   const answer = Promise.withResolvers<Issue>();
@@ -3096,10 +3233,12 @@ function scrollListBoxTo(box: HTMLElement, top: number): void {
   });
 }
 
-// INFRA-3135, round 29 (F3): when the table's landing on a listed, undrawn row is pending
-// (`DataTableModel.focusRow`), a wheel of the reader's own cancels it before the row is drawn,
-// so drawing the row later never pulls the focus back to it.
-test("a wheel while the List's table is drawing an undrawn row cancels its pending landing", async () => {
+/** Draws a List of 50 issues, marks CORE-1, scrolls the box until the virtualizer no longer draws
+ *  CORE-1, and presses Clear selection with Enter: CORE-1 is still listed, so the bar's going has
+ *  the table draw it and land on its mark (`drawRow`) while the table's own stop holds the focus.
+ *  The box holds `scrollTo` as a browser's smooth scroll does, so CORE-1 is drawn only once the
+ *  case scrolls the box to the last top it was asked for. Answers the box and those tops. */
+async function clearSelectionWithMarkUndrawn() {
   sizeVirtualRows();
   const user = userEvent.setup();
   const rows = Array.from({ length: 50 }, (_, index) => issue(`CORE-${index + 1}`));
@@ -3108,7 +3247,7 @@ test("a wheel while the List's table is drawing an undrawn row cancels its pendi
   const box = tableBox();
   if (box === null) throw new Error("The List drew no box for its rows");
   // Hold `scrollTo` as a browser's smooth/async scroll: the virtualizer asks to scroll back to
-  // CORE-1, and the scroll event that draws CORE-1 comes only after the reader's wheel.
+  // CORE-1, and the scroll event that draws CORE-1 comes only when the case sends it.
   const scrolledTo: number[] = [];
   const scrollToSpy = spyOn(box, "scrollTo").mockImplementation(
     (options?: ScrollToOptions | number, y?: number) => {
@@ -3135,6 +3274,14 @@ test("a wheel while the List's table is drawing an undrawn row cancels its pendi
   expect(scrolledTo.length).toBeGreaterThan(0);
   expect(screen.queryByRole("checkbox", { name: "Select CORE-1" })).toBeNull();
   expect(focusedName()).toBe("Project issues table");
+  return { box, scrolledTo };
+}
+
+// When the table's landing on a listed, undrawn row is pending (`DataTableModel.focusRow`), a wheel
+// of the reader's own cancels it before the row is drawn, so drawing the row later never pulls the
+// focus back to it.
+test("a wheel while the List's table is drawing an undrawn row cancels its pending landing", async () => {
+  const { box, scrolledTo } = await clearSelectionWithMarkUndrawn();
 
   // The reader's own wheel arrives before CORE-1 is drawn and cancels the pending landing.
   document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
@@ -3146,11 +3293,24 @@ test("a wheel while the List's table is drawing an undrawn row cancels its pendi
   expect(focusedName()).toBe("Project issues table");
 });
 
-// INFRA-3135, round 29 (N1): offline, a table action whose list read outlives its bound drops the
-// bar while the changed rows are still named as leaving (state Owed). When the read settles with
-// the row marked last still listed but outside the virtualizer's drawn window, the delayed landing
-// asks the table to draw that row and lands on its checkbox, never staying on the table's stop or
-// dropping to the body.
+// Clear selection is the reader's own act, so its hand-off to the row marked last stays while that
+// row is listed but undrawn: the table's pending landing on it (`DataTableModel.focusRow`) starts
+// with the focus already on the table's stop, outlives the bar's own hold there, and lands on the
+// row's checkbox once the box scrolls back and draws it. Only an act of the reader's after the
+// press ends that landing, as the wheel's case above shows.
+test("Clear selection lands on the checkbox of the undrawn row marked last once the List's table draws it", async () => {
+  const { box, scrolledTo } = await clearSelectionWithMarkUndrawn();
+
+  // With no act of the reader's since the press, the box scrolls back and draws CORE-1.
+  scrollListBoxTo(box, scrolledTo.at(-1) ?? 0);
+  expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeInTheDocument();
+  expect(focusedName()).toBe("Select CORE-1");
+});
+
+// Offline, a table action whose list read outlives its bound drops the bar while the changed rows
+// are still named as leaving (state Owed). When the read settles with the row marked last still
+// listed but outside the virtualizer's drawn window, the delayed landing asks the table to draw
+// that row and lands on its checkbox, never staying on the table's stop or dropping to the body.
 test("offline, Start next from the bar whose list read outlives its bound lands on an undrawn marked row once the read settles", async () => {
   sizeVirtualRows();
   const online = onlineManager.isOnline();
@@ -3219,9 +3379,8 @@ test("offline, Start next from the bar whose list read outlives its bound lands 
   }
 });
 
-// INFRA-3135, round 29 (the architect's ruling of 2026-11-26 07:42Z, and the red team's (iv)): a
-// table action that saved one of its changes and was refused the other keeps its selection, so its
-// bar stays and no hand-off runs then. It changed the list all the same, so the List names the
+// A table action that saved one of its changes and was refused the other keeps its selection, so
+// its bar stays and no hand-off runs then. It changed the list all the same, so the List names the
 // issue it saved as leaving, but only while the action and the read after it are out
 // (`useIssueTableActions`'s `leaving`): the issue is still listed once they are over, and is
 // staying. So when the reader then clears the selection, nothing is leaving: the landing is made
@@ -4131,8 +4290,8 @@ test.each(["Finish", "Dismiss"])(
   }
 );
 
-// F6: a page never ends with a heading whose rows all start on the next one, and a heading
-// that shows part of its group says how much of it is here.
+// A page never ends with a heading whose rows all start on the next one, and a heading that shows
+// part of its group says how much of it is here.
 test.each([
   ["a heading with no rows left on the page is dropped", 24, "bob"],
   ["a heading showing part of its group counts what is here", 20, "3 of 20 issues"],
@@ -4160,8 +4319,8 @@ test.each([
   else expect(headings().join(" | ")).toContain(expected);
 });
 
-// F7: the steps of a start-next are known before the first write, so the store is written once.
-// Three issues move up, because with one a record written once per issue is the same two writes.
+// The steps of a start-next are known before the first write, so the store is written once. Three
+// issues move up, because with one a record written once per issue is the same two writes.
 test("Start next writes the store once for the whole batch", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
@@ -4242,7 +4401,7 @@ test("a press on Done while Start next writes does not stop it, and every select
   );
 });
 
-// O8: a record a tab left behind a day ago is not this reader's unfinished work.
+// A record a tab left behind a day ago is not this reader's unfinished work.
 test("an action record older than a day is gone, and a new action may begin", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
@@ -4273,8 +4432,8 @@ test("an action record older than a day is gone, and a new action may begin", as
   await waitFor(() => expect(send).toHaveBeenCalled());
 });
 
-// I5: a refused write the reader retried in Pending changes answers no second retry, and Finish
-// must not sit waiting for an outcome that will never come.
+// A refused write the reader retried in Pending changes answers no second retry, and Finish must
+// not sit waiting for an outcome that will never come.
 test("Finish completes when a refused write was retried from Pending changes", async () => {
   const user = userEvent.setup();
   let refuse = true;
@@ -4408,15 +4567,16 @@ function listedKeys(): string[] {
     .map((row) => row.getAttribute("data-issue-row") ?? "");
 }
 
-test("a scoped table lists the issues the server answers for the priority, over every project", async () => {
-  const { listing } = table(
+test("a scoped table lists the issues the server answers for the priority, over every project, its first page while its whole read is out", async () => {
+  const { listing, page } = table(
     [
       issue("CORE-1"),
       issue("CORE-2", { advances: [{ id: "PRI-7", inherited: false }] }),
       issue("OPS-3", { advances: [{ id: "PRI-7", inherited: true }] }),
     ],
     "",
-    undefined,
+    // The app's own query client, so the reads counted below are the ones the page sends.
+    { client: appQueryClient() },
     // A scoped table that names no layout, the fallback: the priority's own listing, no project
     // and the priorities' titles. `PriorityPage` passes the same with a layout and key of its own
     // (`priority-page-work`).
@@ -4429,9 +4589,15 @@ test("a scoped table lists the issues the server answers for the priority, over 
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(listedKeys().sort()).toEqual(["CORE-2", "OPS-3"]);
   expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
-  // The narrowing is the server's, and it names no project: a priority belongs to none.
-  expect(listing).toHaveBeenCalledWith({ advances: ["PRI-7"], open: true });
-  expect(listing.mock.calls.every(([options]) => options?.project === undefined)).toBe(true);
+  // The narrowing is the server's, and it names no project: a priority belongs to none. The
+  // priority's work is read as its first page, in the server's order, and exactly one whole read
+  // of the same open listing beside it.
+  expect(page.mock.calls.map(([options]) => options)).toEqual([
+    { advances: ["PRI-7"], open: true, limit: 200, offset: 0 },
+  ]);
+  expect(listing.mock.calls.map(([options]) => options)).toEqual([
+    { advances: ["PRI-7"], open: true },
+  ]);
   // The table is named for what it lists rather than for a project it does not stand on.
   expect(screen.getByRole("table", { name: "Priority issues table" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
@@ -4443,6 +4609,58 @@ test("a scoped table lists the issues the server answers for the priority, over 
     '{"sizing":{},"order":[],"visibility":{"updated":false,"closed":false,"project":false,"advances":false}}'
   );
   expect(localStorage.getItem("dispatch.project-table.priority:PRI-7")).toBeNull();
+});
+
+test("a listing table holds the Closed clock of its rows through selection and menu renders, then moves it with the next read", async () => {
+  const user = userEvent.setup();
+  setSystemTime(new Date("2026-11-17T12:30:00Z"));
+  restores.push(() => setSystemTime());
+  const advances = [{ id: "PRI-7", inherited: false }];
+  const rows = [
+    issue("CORE-1", {
+      advances,
+      status: "done",
+      priority: 1,
+      closed_at: "2026-11-10T12:40:00Z",
+    }),
+    issue("CORE-2", {
+      advances,
+      status: "done",
+      priority: 2,
+      closed_at: "2026-11-17T11:30:00Z",
+    }),
+  ];
+  const { client } = table(
+    rows,
+    "?w.status=done&w.f.closed=7d",
+    undefined,
+    { listing: { advances: "PRI-7" }, stateKey: "w" }
+  );
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  expect(listedKeys()).toEqual(["CORE-1", "CORE-2"]);
+  expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
+
+  setSystemTime(new Date("2026-11-17T12:50:00Z"));
+  await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
+  expect(listedKeys()).toEqual(["CORE-1", "CORE-2"]);
+  expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
+
+  await act(() => client.invalidateQueries({ queryKey: ["issues", "advances", "PRI-7"] }));
+  await waitFor(() => expect(listedKeys()).toEqual(["CORE-2"]));
+  expect(await headerOptions(user, "Priority")).toEqual(["P2, 1 issue"]);
+
+  rows.push(
+    issue("CORE-3", {
+      advances,
+      status: "done",
+      priority: 2,
+      closed_at: "2026-11-17T12:45:00Z",
+    })
+  );
+
+  await act(() => client.invalidateQueries({ queryKey: ["issues", "advances", "PRI-7"] }));
+  await waitFor(() => expect(listedKeys()).toEqual(["CORE-2", "CORE-3"]));
+  expect(await headerOptions(user, "Priority")).toEqual(["P2, 2 issues"]);
 });
 
 // A priority's table opens on the open statuses, which its Clear filters goes back to, so it
@@ -4545,10 +4763,10 @@ test("the narrowing chip counts the picked issues only once the table has loaded
   expect(count()).toBeUndefined();
 });
 
-// R1, the architect's chip rule: every narrowing that is on is visible and removable from the
-// control row, whatever set it. A column filter is set on that column's header, and the reader
-// may hide the column with the columns menu - which leaves the filter narrowing the list with no
-// header to show it - so the row draws a chip for it either way.
+// Every narrowing that is on is visible and removable from the control row, whatever set it. A
+// column filter is set on that column's header, and the reader may hide the column with the columns
+// menu - which leaves the filter narrowing the list with no header to show it - so the row draws a
+// chip for it either way.
 test("a column filter is a chip of the row, counted by the trigger, while its column is hidden", async () => {
   const user = userEvent.setup();
   table(
@@ -5019,9 +5237,8 @@ test("a rolling Closed window's held clock moves at the next hour boundary with 
   }
 });
 
-// R11 and the architect's ruling on INFRA-3221's test round 10
-// (dispatch://INFRA-3221/comment/2da1f7b0-8cbe-45e9-846f-bd2c84e2c64e): a read that only moves a
-// rolling Closed window on by an hour takes no reader's place. While the next hour's read is out,
+// A read that only moves a rolling Closed window on by an hour takes no reader's place.
+// While the next hour's read is out,
 // Done keeps the previous hour's rows, its count and the same table on screen, and its Closed
 // filter still reads the clock of the read those rows came from, so a row at that read's edge
 // stays with them; once the read answers, the rows and the count move to it together. A change of
@@ -5065,31 +5282,11 @@ test.each([
       // newest first with the count of them all. A read of a window waits for `held` while the row
       // sets it. Each read is sent after a turn of the query's own, so these answer the first too.
       let held: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
-      const answers = async (options: Parameters<typeof api.listIssues>[0] = {}) => {
+      const route = closedWindowRoute(rows, async (options) => {
         if (options.closed_since !== undefined) await held?.promise;
-        const since = Date.parse(options.closed_since ?? "");
-        return rows.filter(
-          (row) =>
-            (!options.open || row.status !== "done") &&
-            (options.status === undefined || options.status.includes(row.status)) &&
-            (Number.isNaN(since) || Date.parse(row.closed_at ?? "") >= since)
-        );
-      };
-      listing.mockImplementation(answers);
-      page.mockImplementation(async (options) => {
-        const listed = (await answers(options)).sort((a, b) =>
-          (b.closed_at ?? "").localeCompare(a.closed_at ?? "")
-        );
-        const offset = options.offset ?? 0;
-        const limit = options.limit ?? listed.length;
-        return {
-          issues: listed.slice(offset, offset + limit),
-          limit,
-          offset,
-          sort: options.sort,
-          total: listed.length,
-        };
       });
+      listing.mockImplementation(route.list);
+      page.mockImplementation(route.page);
       await screen.findByRole("row", { name: "CORE-5 Needle edge" });
       expect(listedKeys()).toEqual(["CORE-1", "CORE-3", "CORE-5"]);
       expect(screen.getByRole("tab", { name: "Done, 3 issues, changed" })).toBeDefined();
@@ -5139,9 +5336,7 @@ test.each([
   }
 );
 
-// The Design's Loading part (a failed read of the listing keeps the rows it had), R11 and the
-// architect's decision on INFRA-3221's round 11
-// (dispatch://INFRA-3221/comment/5059c655-abb3-4927-b65e-05d77a815e49): a rolling Closed window's
+// A failed read of the listing keeps the rows it had: a rolling Closed window's
 // hourly step whose next read fails takes no reader's place either. Done keeps the rows of the
 // read the step moved on from and their clock, so its Closed filter keeps the row at that read's
 // edge, the same table and the reader's scroll, and each tab keeps the count its last answered
@@ -5189,7 +5384,7 @@ test.each([
       // window that starts in the hour of 13:00, seven days back: the next hour's read.
       let failing = false;
       let refused = 0;
-      const answers = async (options: Parameters<typeof api.listIssues>[0] = {}) => {
+      const route = closedWindowRoute(rows, (options) => {
         if (failing && options.closed_since?.startsWith("2026-11-10T13:")) {
           refused += 1;
           throw new ApiError(500, {
@@ -5197,29 +5392,9 @@ test.each([
             error: "The next hour's listing did not answer.",
           });
         }
-        const since = Date.parse(options.closed_since ?? "");
-        return rows.filter(
-          (row) =>
-            (!options.open || row.status !== "done") &&
-            (options.status === undefined || options.status.includes(row.status)) &&
-            (Number.isNaN(since) || Date.parse(row.closed_at ?? "") >= since)
-        );
-      };
-      listing.mockImplementation(answers);
-      page.mockImplementation(async (options) => {
-        const listed = (await answers(options)).sort((a, b) =>
-          (b.closed_at ?? "").localeCompare(a.closed_at ?? "")
-        );
-        const offset = options.offset ?? 0;
-        const limit = options.limit ?? listed.length;
-        return {
-          issues: listed.slice(offset, offset + limit),
-          limit,
-          offset,
-          sort: options.sort,
-          total: listed.length,
-        };
       });
+      listing.mockImplementation(route.list);
+      page.mockImplementation(route.page);
       await screen.findByRole("row", { name: "CORE-5 Needle edge" });
       expect(listedKeys()).toEqual(["CORE-1", "CORE-3", "CORE-5"]);
       expect(screen.getByRole("tab", { name: "Done, 3 issues, changed" })).toBeDefined();
@@ -5828,9 +6003,8 @@ test("a view that filters by a fact waits for the facts, and a failed read of th
   expect(screen.getByRole("tab", { name: "Done, 1 issue, changed" })).toBeDefined();
 });
 
-// R11 and the architect's ruling on INFRA-3221's test round 10
-// (dispatch://INFRA-3221/comment/2da1f7b0-8cbe-45e9-846f-bd2c84e2c64e), across UTC midnight: a
-// view that reads every done row of a rolling window and waits for their facts reads its items
+// Across UTC midnight, a view that reads every done row of a rolling window and waits for their
+// facts reads its items
 // over the UTC days from the oldest close to the read's clock, so the hour's step past midnight
 // moves that items read on too. While it is out, the view keeps the previous hour's rows with the
 // facts of their own items read, its count and the same table, and no loading state; once it
@@ -5859,14 +6033,7 @@ test("in a daemon project, a rolling window's step past UTC midnight keeps the p
   );
   // The list route as it answers a Closed window: the rows closed in it. Each read is sent after a
   // turn of the query's own, so this answers the first too.
-  listing.mockImplementation(async (options = {}) => {
-    const since = Date.parse(options.closed_since ?? "");
-    return rows.filter(
-      (row) =>
-        (options.status === undefined || options.status.includes(row.status)) &&
-        (Number.isNaN(since) || Date.parse(row.closed_at ?? "") >= since)
-    );
-  });
+  listing.mockImplementation(closedWindowRoute(rows).list);
   await answerBoard(sockets, legionBoard());
   await screen.findByRole("row", { name: "CORE-5 Work CORE-5" });
   expect(listedKeys()).toEqual(["CORE-1", "CORE-5"]);
@@ -5894,21 +6061,20 @@ test("in a daemon project, a rolling window's step past UTC midnight keeps the p
   expect(screen.getByRole("table", { name: "Project issues table" })).toBe(drawn);
 });
 
-// The same for a daemon project's items read of the step (the Design's Loading part, R11, and
-// dispatch://INFRA-3221/comment/5059c655-abb3-4927-b65e-05d77a815e49): where the next hour's done
-// read has answered and the items read of its rows fails, the view keeps the previous hour's rows
+// Where the next hour's done read has answered and the items read of its rows fails, the view
+// keeps the previous hour's rows
 // with the facts of their own items read, their clock, its count and the same table, with the
 // error and its Retry under the tabs, and draws no failure state in their place; a Retry that
 // answers moves the rows and the count to the new hour's reads together.
-test("in a daemon project, a rolling window's step whose next items read fails keeps the previous hour's rows, their facts, the count and the table, with the error and Retry under the tabs", async () => {
+test("in a daemon project, a rolling window's steps through two hour boundaries keep the last answered rows, their facts, clock, count and table while newer items reads fail, until Retry answers", async () => {
   const user = userEvent.setup();
   setSystemTime(new Date("2026-11-17T23:50:00Z"));
   restores.push(() => setSystemTime());
   const sockets = liveSockets(restores);
   const rows = [
-    issue("CORE-1", { status: "done", closed_at: "2026-11-17T20:00:00Z" }),
+    issue("CORE-1", { status: "done", priority: 2, closed_at: "2026-11-17T20:00:00Z" }),
     // Inside 7d until 23:55, and outside the window of the hour that starts at 00:00.
-    issue("CORE-5", { status: "done", closed_at: "2026-11-10T23:55:00Z" }),
+    issue("CORE-5", { status: "done", priority: 1, closed_at: "2026-11-10T23:55:00Z" }),
   ];
   let facts = async (): Promise<readonly EvalItemRow[]> => [
     factsRow("CORE-1", "2026-11-17T20:00:00Z", 200),
@@ -5924,14 +6090,7 @@ test("in a daemon project, a rolling window's step whose next items read fails k
   );
   // The list route as it answers a Closed window: the rows closed in it. Each read is sent after a
   // turn of the query's own, so this answers the first too.
-  listing.mockImplementation(async (options = {}) => {
-    const since = Date.parse(options.closed_since ?? "");
-    return rows.filter(
-      (row) =>
-        (options.status === undefined || options.status.includes(row.status)) &&
-        (Number.isNaN(since) || Date.parse(row.closed_at ?? "") >= since)
-    );
-  });
+  listing.mockImplementation(closedWindowRoute(rows).list);
   await answerBoard(sockets, legionBoard());
   await screen.findByRole("row", { name: "CORE-5 Work CORE-5" });
   expect(listedKeys()).toEqual(["CORE-1", "CORE-5"]);
@@ -5959,8 +6118,30 @@ test("in a daemon project, a rolling window's step whose next items read fails k
   ).toBeNull();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBe(drawn);
   expect(listedKeys()).toEqual(["CORE-1", "CORE-5"]);
-  expect(drawn.querySelectorAll("[data-facts-read]")).toHaveLength(0);
+  expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
   expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
+  expect(screen.queryByRole("status", { name: "Loading issues" })).toBeNull();
+
+  const firstFailedReads = items.mock.calls.length;
+  setSystemTime(new Date("2026-11-18T01:10:00Z"));
+  await act(() => client.invalidateQueries({ queryKey: ["issues", "project", "CORE"] }));
+  await waitFor(() =>
+    expect(listing.mock.calls.at(-1)?.[0]?.closed_since).toBe("2026-11-11T01:00:00.000Z")
+  );
+  await waitFor(() => expect(items.mock.calls.length).toBeGreaterThan(firstFailedReads));
+  expect(
+    await screen.findByText(
+      "Could not read the Legion columns of the closed issues: The facts store did not answer."
+    )
+  ).toBeDefined();
+  expect(screen.queryByRole("row", { name: "CORE-5 Work CORE-5" })).not.toBeNull();
+  expect(screen.queryByRole("table", { name: "Project issues table" })).toBe(drawn);
+  expect(listedKeys()).toEqual(["CORE-1", "CORE-5"]);
+  expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
+  expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 1 issue"]);
+  expect(
+    screen.queryByText("Could not read the Legion columns, which this view needs.")
+  ).toBeNull();
   expect(screen.queryByRole("status", { name: "Loading issues" })).toBeNull();
 
   // A Retry that answers moves the rows and the count to the new hour together, in the same table.
@@ -5969,6 +6150,7 @@ test("in a daemon project, a rolling window's step whose next items read fails k
   await waitFor(() => expect(listedKeys()).toEqual(["CORE-1"]));
   expect(screen.getByRole("tab", { name: "Done, 1 issue, changed" })).toBeDefined();
   expect(screen.getByRole("table", { name: "Project issues table" })).toBe(drawn);
+  expect(await headerOptions(user, "Priority")).toEqual(["P2, 1 issue"]);
   expect(
     screen.queryByText(
       "Could not read the Legion columns of the closed issues: The facts store did not answer."
@@ -6817,9 +6999,9 @@ function phaseCard(key: string, since: string): LegionBoardCard {
 // `useDraggable` once, and on the Board nothing else does either, so their calls name the bodies
 // and the shells a change drew. Of the 100 cards with Legion facts, 50 have been in their phase
 // under a day, which reads anew each minute, and 50 between one and two days, ten minutes past
-// an hour, which reads the same 61 s on. Those 50 are at work too (k13, found by INFRA-3221's
-// goal red team): their Work time grows an hour an hour from 30 h 10 m, which reads 1 d 6 h at
-// the start and 61 s on, so no text those cards draw changes and none of them draws again. One
+// an hour, which reads the same 61 s on. Those 50 are at work too: their Work time grows an hour
+// an hour from 30 h 10 m, which reads 1 d 6 h at the start and 61 s on, so no text those cards draw
+// changes and none of them draws again. One
 // more card, CORE-1102, has no phase_since and has worked 2 h 30 m 30 s at the start, an hour an
 // hour, which reads 2 h 31 m 61 s on: only its Work time can draw it again (k13).
 test("a live read that moves one card of 600 draws at most 5 card bodies and 5 card shells", async () => {
@@ -7185,10 +7367,10 @@ const REGISTRY_OPENS = [
 const ticked = (name: string) =>
   (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
 
-// A fault list of the priorities page opens with R6's columns alone (the backlog-or-icebox list's
-// set here: the issue, its project, its status, who holds it, how long it has stood, and the move),
-// so it fits a desktop window. Every other column is one tick away under Columns, and no table
-// offers a Reason column until a reason is recorded (dispatch://INFRA-2934).
+// A fault list of the priorities page opens with only the columns it is given (the
+// backlog-or-icebox list's set here: the issue, its project, its status, who holds it, how long it
+// has stood, and the move), so it fits a desktop window. Every other column is one tick away under
+// Columns, and no table offers a Reason column until a reason is recorded.
 test("a table given the columns it opens with shows those alone, with the row's checkbox, and offers every other one unticked", async () => {
   const user = userEvent.setup();
   table(
@@ -8226,4 +8408,43 @@ describe("selection bar line pointer focus and List keymap", () => {
       unregisterHelp();
     }
   });
+});
+
+test("Queue places stay hidden while the whole read is held and then show the complete queue order", async () => {
+  const advances = [{ id: "ship-it", inherited: false }];
+  const rows = Array.from({ length: 200 }, (_, index) =>
+    issue(`CORE-${index + 1}`, {
+      advances,
+      labels: ["legion"],
+      rank: `a${String(index + 1).padStart(3, "0")}`,
+    })
+  );
+  rows.push(issue("CORE-201", { advances, labels: ["legion"], rank: "B" }));
+  const release = Promise.withResolvers<void>();
+  table(
+    rows,
+    "",
+    { whole: release.promise.then(() => rows) },
+    {
+      listing: { advances: "ship-it" },
+      stateKey: "w",
+      layout: { key: "held-queue-places", opens: ["key", "title", "queue"] },
+    }
+  );
+  try {
+    await screen.findByText(/Loading the rest of the issues… 200 of 201 in/);
+    const drawn = await waitFor(() => {
+      const row = document.querySelector<HTMLElement>("[data-issue-row]");
+      if (row === null) throw new Error("No issue row is drawn");
+      return row;
+    });
+    const number = Number(drawn.dataset.issueRow?.slice("CORE-".length));
+    expect(document.querySelectorAll("[data-queue-place]")).toHaveLength(0);
+    await act(async () => release.resolve());
+    await waitFor(() =>
+      expect(drawn.querySelector("[data-queue-place]")).toHaveTextContent(`#${number + 1}`)
+    );
+  } finally {
+    await act(async () => release.resolve());
+  }
 });

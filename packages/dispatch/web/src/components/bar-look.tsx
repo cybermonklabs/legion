@@ -19,8 +19,7 @@ import { type ControlSize, controlPadding, toolbarHeight } from "./control-names
  * How the control bar (`ControlRow`) asks a shared control to draw itself in the bar: with no
  * border and no fill at rest, on a tint while a count it carries is above zero, and with a glyph
  * alone in place of its words where `icon` is given. A control drawn outside any bar is given no
- * look and keeps its own, so `ColumnFilter`'s funnel and a table row's epic actions draw as they
- * always have.
+ * look and keeps its own, so `ColumnFilter`'s funnel keeps its standalone appearance.
  */
 export interface BarLook {
   /** Drawn filled: the page's one main action, the one filled button of the bar (`BarAction`). */

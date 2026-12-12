@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // What R3 of dispatch://INFRA-5609 holds a listing request to: no more than twice the shared
@@ -42,9 +43,9 @@ const (
 // ask (a project named twice, updated_to), and the first page of a project's done issues, newest
 // close first, as the Issues tab's Done reads it (`status=done&sort=-closed_at&limit=50`), which
 // runs the paged walking text of that order (issueListTextsBySort). The /api/v2 two run the texts
-// of GET /api/v2/issues a request with no route_status sends (listIssuesV2PageQuery,
-// listPinnedIssuesV2PageQuery), which no /api/v1 request sends. The test writes nothing to the
-// seeded database but what a test server writes when it starts: its two people.
+// of GET /api/v2/issues a request with no route_status sends (listingTextsV2.walk.paged and
+// .pinnedPaged), which no /api/v1 request sends. The test writes nothing to the seeded database
+// but what a test server writes when it starts: its two people.
 //
 // Each request goes through a server whose pool holds one connection under the plan named
 // (newForcedPlan), warmed (forcedPlan.warm, within planStableWarmBudget), and then the statement it
@@ -66,7 +67,7 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open %s: %v", benchtime.DatabaseURLEnv, err)
 		}
-		t.Cleanup(bench.Pool.Close)
+		testcleanup.Add(t, bench.Pool.Close)
 		var project string
 		var issues, open int
 		if err := bench.Pool.QueryRow(context.Background(), `

@@ -11,9 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Entry is one eval as the registry read answers it: its newest definition and the newest
@@ -42,7 +42,7 @@ func (s *Store) Projects(ctx context.Context) ([]string, error) {
 
 // ProjectsIn is every project's key, in key order, read in q: the projects a cross-project read
 // reads where its caller names none, in that read's one snapshot.
-func ProjectsIn(ctx context.Context, q delivery.Querier) ([]string, error) {
+func ProjectsIn(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, `select key from projects order by key`)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects: %w", err)
@@ -106,7 +106,7 @@ func CurrentIn(ctx context.Context, tx pgx.Tx, projects []string, kind string, l
 // primary series first and then by name, read in q (eval_series_current): the part of a read of
 // evals that reads their series (CurrentIn). what names the evals in an error.
 // The series read sends eval IDs in chunks at the statement byte bound.
-func entriesOf(ctx context.Context, q delivery.Querier, definitions []Definition, what string) ([]Entry, error) {
+func entriesOf(ctx context.Context, q store.Queryer, definitions []Definition, what string) ([]Entry, error) {
 	entries := make([]Entry, len(definitions))
 	ids := make([]string, len(definitions))
 	position := make(map[string]int, len(definitions))
@@ -223,7 +223,7 @@ func EvalIn(ctx context.Context, tx pgx.Tx, evalID string) (Entry, bool, error) 
 // series with no row of its own. A repository's day that holds no row of the eval reads no data,
 // not zero, and one that holds a row of it reads each such series it holds no row of as its zero
 // part (cutZeros).
-func FirstDaysIn(ctx context.Context, q delivery.Querier, entries []Entry, deployRepo string) (map[string]map[string]time.Time, error) {
+func FirstDaysIn(ctx context.Context, q store.Queryer, entries []Entry, deployRepo string) (map[string]map[string]time.Time, error) {
 	firsts := map[string]map[string]time.Time{}
 	if len(entries) == 0 {
 		return firsts, nil
@@ -324,7 +324,7 @@ func builtWalk(definition Definition) (walkKey, bool) {
 // project's, in one statement by the table's key; and none where no entry is such an eval. It runs
 // in the snapshot the answer's rows are read in (BeginSnapshot), so the records and the rows are
 // one moment.
-func BuiltIn(ctx context.Context, q delivery.Querier, entries []Entry, now time.Time) (Built, error) {
+func BuiltIn(ctx context.Context, q store.Queryer, entries []Entry, now time.Time) (Built, error) {
 	built := Built{today: measures.Midnight(now), next: map[walkKey]time.Time{}}
 	walked := false
 	var legion []string
@@ -375,7 +375,7 @@ func (b Built) unbuilt(key walkKey, of Range) bool {
 // no match stays as given. It returns a sorted list, without duplicates. Call it once in the read's
 // snapshot before selecting the cut: the window, day and item reads can then compare keys exactly.
 // With no repository filter there is nothing to resolve.
-func StoredRepos(ctx context.Context, q delivery.Querier, projects, repos []string) ([]string, error) {
+func StoredRepos(ctx context.Context, q store.Queryer, projects, repos []string) ([]string, error) {
 	if len(repos) == 0 {
 		return nil, nil
 	}
@@ -460,7 +460,7 @@ func cutOf(alias, project string) string {
 // including a Legion row read through the published default. Only the computed pr-ci job rows
 // send samples, which a fold of job timings reads (measures.FoldSlowestJobs); no other row's are.
 // Each owner's read is a range of eval_days' primary key, bounded by the owner keys (ownedKeys).
-func EvalDaysIn(ctx context.Context, q delivery.Querier, definition Definition, deployRepo, series string, repos []string, window Range) ([]DayRow, error) {
+func EvalDaysIn(ctx context.Context, q store.Queryer, definition Definition, deployRepo, series string, repos []string, window Range) ([]DayRow, error) {
 	cut := `d.repo = any($5)`
 	repo, samples := `d.repo`, `null::double precision[]`
 	if len(repos) == 0 {
@@ -507,7 +507,7 @@ type Counted struct {
 // the pull requests and deploy runs the delivery evals' rows of those days count, or the runs the
 // CI evals' rows do, the project's own and those of the owner keys it reads under the published
 // defaults (eval_project_owners, owners.go): the items the window's numbers fold.
-func CountedIn(ctx context.Context, q delivery.Querier, project, family, deployRepo string, repos []string, window Range) ([]Counted, error) {
+func CountedIn(ctx context.Context, q store.Queryer, project, family, deployRepo string, repos []string, window Range) ([]Counted, error) {
 	filter := ownedKeys("m", "= $1") + ` and m.family = $2 and m.deploy_repo = $3 and m.day >= $4::date and m.day < $5::date`
 	args := []any{project, family, deployRepo, window.From.UTC(), window.To.UTC()}
 	if len(repos) > 0 {
@@ -597,7 +597,7 @@ func CountedIn(ctx context.Context, q delivery.Querier, project, family, deployR
 // statement reads q's snapshot: in a snapshot of BeginSnapshot, as in any transaction at repeatable
 // read, every run reads the one moment the answer's other reads read, as one statement would; on
 // the pool, or in a transaction at read committed, each reads the rows that stand when it runs.
-func DayWindowIn(ctx context.Context, q delivery.Querier, projects []string, entries []Entry, deployRepo string, repos []string, window Range, compare *Range) ([]WindowRow, error) {
+func DayWindowIn(ctx context.Context, q store.Queryer, projects []string, entries []Entry, deployRepo string, repos []string, window Range, compare *Range) ([]WindowRow, error) {
 	cut, storedRepo, ownedRepo, scan := `d.repo = any($2)`, "", "", scanWindowRow
 	if len(repos) == 0 {
 		repos = []string{""}
@@ -704,7 +704,7 @@ func windowEntryBytes(entry *Entry, lastPairs bool) int {
 // A filter left "" is left out of the statement rather than written as a test that the parameter
 // is empty, so the plan Postgres caches for the statement keeps the row index's columns that the
 // read names. Its count and its page are two statements, so an answer reads them in one snapshot.
-func ItemsIn(ctx context.Context, q delivery.Querier, evalID, series, rowKind, row string, repos []string, window Range, limit, offset int) (Page[Reading], error) {
+func ItemsIn(ctx context.Context, q store.Queryer, evalID, series, rowKind, row string, repos []string, window Range, limit, offset int) (Page[Reading], error) {
 	if err := checkPage(limit, offset); err != nil {
 		return Page[Reading]{}, err
 	}

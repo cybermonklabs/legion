@@ -7,7 +7,7 @@ import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import { inboxSearchBox } from "./inbox-filter";
 import { modKey, openIssue } from "./keyboard-palette";
-import { searchPath } from "./search";
+import { searchable, searchPath } from "./search";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -169,6 +169,8 @@ test("/ opens the same bar, and a query that is no action's start lists the hits
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Astrolabes lose their calibration" });
+  // The first query must find this issue rather than an index still catching up with its create.
+  await searchable("astrolabe", "issue", issue.key);
   const context = await asUser(browser, "alice");
 
   try {
@@ -481,6 +483,8 @@ test("hits that arrive after the reader has arrowed keep the highlight on the ro
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Go held search" });
+  // The issue is the hit `go to` finds, so it is searchable before the row types it.
+  await searchable("go to", "issue", issue.key);
   const context = await asUser(browser, "alice");
 
   try {
@@ -538,6 +542,8 @@ test("an arrow pressed before the search answers reaches no action the query fin
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Arrows lose to a held search" });
   await patchIssue(issue.key, { status: "in_progress" });
+  // The held search must have an indexed issue to return when released.
+  await searchable("lose", "issue", issue.key);
   const context = await asUser(browser, "alice");
 
   try {
@@ -596,6 +602,8 @@ test("a stale answer refreshing for the same query keeps the arrows off the acti
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Stale answers lose to a refetch" });
   await patchIssue(issue.key, { status: "in_progress" });
+  // The first search must cache a hit before its refetch is held.
+  await searchable("lose", "issue", issue.key);
   const context = await asUser(browser, "alice");
 
   try {

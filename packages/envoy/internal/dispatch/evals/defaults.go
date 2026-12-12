@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // defaults.go publishes the projects' default repositories (eval_days_defaults, migration
@@ -225,7 +226,7 @@ func (p movePublished) log(began, committed time.Time) {
 // project that publishes none is in none. It reads them for update, in the byte order of their
 // keys, so in a transaction it holds the lock of every published row from then on, before the
 // transaction writes one: publishDefaults' place for them in the eval tables' lock order.
-func readPublishedDefaults(ctx context.Context, q delivery.Querier) (map[string]string, error) {
+func readPublishedDefaults(ctx context.Context, q store.Queryer) (map[string]string, error) {
 	rows, err := q.Query(ctx, `select project_key, repo from eval_days_defaults order by project_key collate "C" for update`)
 	if err != nil {
 		return nil, fmt.Errorf("read the published default repositories: %w", err)
@@ -244,7 +245,7 @@ func readPublishedDefaults(ctx context.Context, q delivery.Querier) (map[string]
 // readOwnerPairs reads in q the owner keys each project reads under the published defaults, with
 // whether it reads each through the repository (eval_project_owners, less each project's own key),
 // by project: a project that reads none is in none.
-func readOwnerPairs(ctx context.Context, q delivery.Querier) (map[string]map[string]bool, error) {
+func readOwnerPairs(ctx context.Context, q store.Queryer) (map[string]map[string]bool, error) {
 	rows, err := q.Query(ctx, `select project_key, owner, via from eval_project_owners where owner <> project_key`)
 	if err != nil {
 		return nil, fmt.Errorf("read the owner keys each project reads: %w", err)

@@ -584,10 +584,15 @@ const BoardLineView = memo(function BoardLineView({
   const lone = line.lane === undefined;
   const drawsCard = line.cells.some((cell) => !cell.column.rail && cell.items.length > 0);
   return (
+    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label is present only with role="group" on a lane that keeps its native Tab stop.
     <div
+      aria-label={
+        line.lane === undefined || drawsCard ? undefined : `${laneLabel(line.lane)} lane columns`
+      }
       className={`relative overflow-x-auto pb-3 [overflow-anchor:none] ${dragging ? "" : "snap-x snap-mandatory"}`}
       data-layout-scroll="board"
       data-testid={lone ? "board-scroll-container" : "board-lane-scroll-container"}
+      role={lone || drawsCard ? undefined : "group"}
       tabIndex={lone || drawsCard ? -1 : undefined}
     >
       <div className="flex w-max items-stretch gap-4 overflow-x-clip">

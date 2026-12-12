@@ -858,7 +858,7 @@ func (r *refresh) recordWalkIn(ctx context.Context, q executor, key walkKey, nex
 // reads as old as its last read of the whole log. It is not how long ago the last change arrived.
 // Only tests call it in this build. A caller whose clock stands behind the writing process's reads
 // a negative age, as it would of any moment another process stamped.
-func RefresherAgeIn(ctx context.Context, q delivery.Querier, now time.Time) (time.Duration, bool, error) {
+func RefresherAgeIn(ctx context.Context, q store.Queryer, now time.Time) (time.Duration, bool, error) {
 	var oldest *time.Time
 	if err := q.QueryRow(ctx, `select min(updated_at) from eval_days_cursor where name = any($1)`, refresherCursors).Scan(&oldest); err != nil {
 		return 0, false, fmt.Errorf("read the age of the eval day-row refresher's cursors: %w", err)

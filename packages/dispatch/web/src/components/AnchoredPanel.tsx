@@ -219,10 +219,10 @@ export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";
  * on the roomier side where it has room on neither, so it never covers its anchor - and kept
  * there while the page resizes or scrolls, and dismissed by the same rules everywhere — a
  * pointer press outside it or its anchor, Escape, or Tab or Shift+Tab past its last or first
- * control, the last three of which also return focus to the anchor, or a dialog opening over it.
- * Opening moves focus to the panel's first control that takes it, by the rule its edges and every
- * dialog's trap follow (`focusableIn`), else to the panel itself, unless the host opens it
- * without (`focusOnOpen`).
+ * control, the last three of which also return focus to the anchor (or `returnFocusRef`, where
+ * set), or a dialog opening over it. Opening moves focus to the panel's first control that takes
+ * it, by the rule its edges and every dialog's trap follow (`focusableIn`), else to the panel
+ * itself, unless the host opens it without (`focusOnOpen`).
  *
  * A cut panel is never cut below its least height (`leastHeight`): the shared list's text box,
  * one option and its Clear foot. Where the roomier side has less room than that, the panel takes
@@ -281,6 +281,7 @@ export function AnchoredPanel({
   label,
   onDismiss,
   overflowAnchor,
+  returnFocusRef,
   role,
   tooltip = false,
 }: {
@@ -297,7 +298,9 @@ export function AnchoredPanel({
   onDismiss: (how: PanelDismissal) => void;
   /** The browser's scroll anchoring of the panel box itself. Defaults to the browser's own. */
   overflowAnchor?: CSSProperties["overflowAnchor"];
-  role?: "dialog";
+  /** Defaults to the anchor when a panel's positioning element is also its focus target. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
+  role?: "dialog" | "menu";
   /** The panel is a tooltip's: placed as every panel is, and outside the focus, with no Tab stop
    *  of its own and no focus taken as it opens or from a press on it. Read once, as the panel
    *  opens. */
@@ -505,9 +508,9 @@ export function AnchoredPanel({
       }
       if (open === null) return;
       // From the panel, by Tab past its last control or Shift+Tab past its first, the reader is
-      // leaving it: it closes, and they are back on the anchor.
+      // leaving it: it closes, and they are back on the focus target.
       if (inside.current) {
-        anchorRef.current?.focus();
+        (returnFocusRef ?? anchorRef).current?.focus();
         dismiss.current("tab");
         return;
       }
@@ -542,15 +545,16 @@ export function AnchoredPanel({
       // cancels what the reader was composing in the panel's text box, and the panel stays open.
       if (event.key !== "Escape" || inputMethodKey(event)) return;
       // Escape belongs to whatever the reader is in. This panel takes it only while the press
-      // comes from inside the panel or from its anchor; a press in any other layer - the dialog
-      // the panel was opened from, a panel opened from inside this one - travels on to whoever
-      // owns that layer. The listener is still at the document's capture phase, so a panel inside
-      // a dialog closes itself and leaves the dialog open.
+      // comes from inside the panel, from its anchor or from `returnFocusRef`; a press in any
+      // other layer - the dialog the panel was opened from, a panel opened from inside this one -
+      // travels on to whoever owns that layer. The listener is still at the document's capture
+      // phase, so a panel inside a dialog closes itself and leaves the dialog open.
       const target = event.target;
       const mine =
         target instanceof Node &&
         (panelRef.current?.contains(target) === true ||
-          anchorRef.current?.contains(target) === true);
+          anchorRef.current?.contains(target) === true ||
+          returnFocusRef?.current?.contains(target) === true);
       if (!mine) return;
       // A dialog drawn inside the panel was opened from it and stands in front of it while it is
       // open: its Escape is its own (`dialogOpenWithin`), and the panel stays open behind it.
@@ -558,7 +562,7 @@ export function AnchoredPanel({
       event.preventDefault();
       event.stopPropagation();
       // A tooltip's focus never left the anchor, or a link inside it, so it stays there.
-      if (!asTooltip) anchorRef.current?.focus();
+      if (!asTooltip) (returnFocusRef ?? anchorRef).current?.focus();
       dismiss.current("escape");
     };
     document.addEventListener("focusin", followFocus, true);
@@ -580,7 +584,7 @@ export function AnchoredPanel({
       stopPresses();
       document.removeEventListener("keydown", dismissOnEscape, true);
     };
-  }, [anchorRef, inner, asTooltip]);
+  }, [anchorRef, inner, returnFocusRef, asTooltip]);
 
   const named = role === undefined ? {} : { role, "aria-label": label };
   return createPortal(

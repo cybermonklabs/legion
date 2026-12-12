@@ -28,9 +28,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -95,21 +98,15 @@ func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) b
 	return true
 }
 
-// priorityFrom is one node row as a route answers it. The four attributes a person writes are
-// read off the row's own JSON (prioritystore.Node.Attribute) rather than walked out of the
-// tuple log, which answers the same value at the cost of a read per attribute, and an attribute
-// never written reads as the empty string.
-func priorityFrom(node prioritystore.Node) model.Priority {
-	title, _ := node.Attribute(prioritystore.AttributeTitle)
-	description, _ := node.Attribute(prioritystore.AttributeDescription)
-	owner, _ := node.Attribute(prioritystore.AttributeOwner)
-	order, _ := node.Attribute(prioritystore.AttributeRank)
-	return model.Priority{
+// priorityFrom reads the current values from the node rather than walking its tuple log.
+// An attribute never written reads as the empty string.
+func priorityFrom(node prioritystore.Node) displaymodel.Priority {
+	return displaymodel.Priority{
 		ID:          node.ID,
-		Title:       title,
-		Description: description,
-		Owner:       owner,
-		Rank:        order,
+		Title:       node.Attributes.Title,
+		Description: node.Attributes.Description,
+		Owner:       node.Attributes.Owner,
+		Rank:        node.Attributes.Rank,
 		State:       node.State,
 		MadeAt:      node.MadeAt,
 		MadeBy:      node.MadeBy,
@@ -121,7 +118,7 @@ func priorityFrom(node prioritystore.Node) model.Priority {
 // where it stands (shapeBuilt) as a comment's write answers the tree of its body. The handler
 // builds it before it stores the description's tree, so the store finds that reading in the
 // process's cache rather than reading the description again.
-func priorityAnswer(priority model.Priority, trees bool) model.Priority {
+func priorityAnswer(priority displaymodel.Priority, trees bool) displaymodel.Priority {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		reader.textExact(&priority.DescriptionTree, &priority.DescriptionTreeExact, priority.Description)
 	})
@@ -129,11 +126,11 @@ func priorityAnswer(priority model.Priority, trees bool) model.Priority {
 }
 
 // readPriorityTrees gives each listed row the tree of its description, and whether Parse takes
-// that description whole (model.Priority.DescriptionTreeExact), for a caller that sent
+// that description whole (displaymodel.Priority.DescriptionTreeExact), for a caller that sent
 // `Dispatch-Trees: 1`, read as a comment list reads its bodies' (displayTreeReader), so the page
 // parses no description: the listing of either version calls it on the rows it answers. The rows
 // must be final, since resolve fills each field registered where it stands.
-func (s *server) readPriorityTrees(r *http.Request, rows []model.PriorityRow) {
+func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.PriorityRow) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	for index := range rows {
 		row := &rows[index]
@@ -192,7 +189,7 @@ type createPriorityInput struct {
 	Title string `json:"title" required:"true"`
 	// Description is markdown of any length: nothing bounds it, as nothing bounds the text of
 	// any other node, and a reader who wants a sentence reads its first line. A reader is shown
-	// the tree the server reads it into (model.Priority.DescriptionTree), which holds marks
+	// the tree the server reads it into (displaymodel.Priority.DescriptionTree), which holds marks
 	// nested past pmdoc's bound as text, so no reader's browser parses the markdown itself.
 	Description string `json:"description"`
 	// Owner is who holds the priority, written as the person who wrote it wrote it.
@@ -216,7 +213,12 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 	if !ok {
 		return
 	}
-	input.Title = strings.TrimSpace(input.Title)
+	// The description is markdown every reader is shown as the tree the server reads it into, so
+	// it is stored with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+	input.Description = pmdoc.LineFeeds(input.Description)
+	// The title and the owner are stored with line feeds alone too, as every text a write stores
+	// is, each read so before it is trimmed.
+	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
 	if input.Title == "" {
 		writeError(w, r, apicode.PriorityInput, "title is required")
 		return
@@ -224,7 +226,7 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 	if refusePriorityTitle(w, r, input.Title) {
 		return
 	}
-	input.Owner = strings.TrimSpace(input.Owner)
+	input.Owner = strings.TrimSpace(pmdoc.LineFeeds(input.Owner))
 	id := strings.TrimSpace(input.ID)
 	if id == "" {
 		id = priorityIDFromTitle(input.Title)
@@ -247,11 +249,11 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		return
 	}
 	at := s.clock().Now().UTC()
-	values := map[string]string{
-		prioritystore.AttributeTitle:       input.Title,
-		prioritystore.AttributeDescription: input.Description,
-		prioritystore.AttributeOwner:       input.Owner,
-		prioritystore.AttributeRank:        order,
+	values := prioritystore.Attributes{
+		Title:       input.Title,
+		Description: input.Description,
+		Owner:       input.Owner,
+		Rank:        order,
 	}
 	if err := prioritystore.Create(r.Context(), tx, id, values, actor, at); err != nil {
 		if errors.Is(err, prioritystore.ErrPriorityExists) {
@@ -275,7 +277,7 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 	// The row the create wrote, built from what it wrote rather than read back: Create writes
 	// the state live, the time and the writer this handler handed it, and nothing else touches
 	// the row inside that transaction.
-	answer := priorityAnswer(model.Priority{
+	answer := priorityAnswer(displaymodel.Priority{
 		ID:          id,
 		Title:       input.Title,
 		Description: input.Description,
@@ -394,9 +396,11 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	if !ok {
 		return
 	}
-	values := make(map[string]string, 3)
+	// The title, the description and the owner are stored with line feeds alone (pmdoc.LineFeeds),
+	// as a create stores them.
+	patch := prioritystore.AttributesPatch{Description: input.Description}
 	if input.Title != nil {
-		title := strings.TrimSpace(*input.Title)
+		title := strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
 		if title == "" {
 			writeError(w, r, apicode.PriorityInput,
 				"title is required: a write renames a priority or leaves its name alone")
@@ -405,20 +409,23 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		if refusePriorityTitle(w, r, title) {
 			return
 		}
-		values[prioritystore.AttributeTitle] = title
+		patch.Title = &title
 	}
 	if input.Description != nil {
-		values[prioritystore.AttributeDescription] = *input.Description
+		description := pmdoc.LineFeeds(*input.Description)
+		input.Description = &description
+		patch.Description = &description
 	}
 	if input.Owner != nil {
-		values[prioritystore.AttributeOwner] = strings.TrimSpace(*input.Owner)
+		owner := strings.TrimSpace(pmdoc.LineFeeds(*input.Owner))
+		patch.Owner = &owner
 	}
 	expected, refusal := patchExpected(input)
 	if refusal != "" {
 		writeError(w, r, apicode.PriorityInput, refusal)
 		return
 	}
-	if len(values) == 0 && input.Rank == nil {
+	if patch == (prioritystore.AttributesPatch{}) && input.Rank == nil {
 		writeError(w, r, apicode.PriorityInput,
 			"a write names at least one of title, description, owner and rank")
 		return
@@ -456,7 +463,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 			return
 		}
 	}
-	if err := prioritystore.SetAttributes(r.Context(), tx, id, values, actor, at); err != nil {
+	if err := prioritystore.SetAttributes(r.Context(), tx, id, patch, actor, at); err != nil {
 		s.refusePriorityWrite(w, r, id, err)
 		return
 	}
@@ -519,6 +526,12 @@ func patchExpected(input patchPriorityInput) (map[string][]string, string) {
 			refusals = append(refusals, fmt.Sprintf("expected.%s is the %s an edit started from, and this write writes no %s",
 				attribute.name, attribute.name, attribute.name))
 		default:
+			// A title and a description are stored with line feeds alone (patchPriorityFrom), so
+			// each value either may go over is read the same way: a writer's own earlier write of a
+			// lone carriage return, which the store holds as a line feed, still matches.
+			for index, value := range values {
+				values[index] = pmdoc.LineFeeds(value)
+			}
 			expected[attribute.name] = values
 		}
 	}
@@ -533,19 +546,24 @@ const priorityChangedQuoteMax = 200
 // priorityChangedRefusal answers why a patch's expected refuses it, or "" when the value stored
 // now of each attribute it names is one of the values it names. Each attribute stored as none of
 // them is named with its value now, quoted and cut past priorityChangedQuoteMax characters with a
-// trailing "…", so the writer reads what the write would have gone over. The title is compared
-// with the stored title exactly: the route stores a title trimmed, and every read answers it as
-// stored, so a writer sends the title it read. The description is stored as written and compared
-// exactly too.
+// trailing "…", so the writer reads what the write would have gone over. The title and the
+// description are each compared with line feeds alone on both sides (pmdoc.LineFeeds;
+// patchExpected reads the expected values so), and otherwise exactly. The route stores a title
+// trimmed, and every read answers it as stored, so a writer sends the title it read; a title or a
+// description stored before the route wrote line feeds may hold a CR LF or a lone carriage return,
+// and a writer who read it and names it is going over that same text.
 func priorityChangedRefusal(id string, stored prioritystore.Node, expected map[string][]string) string {
 	var changed []string
-	for _, name := range []string{prioritystore.AttributeTitle, prioritystore.AttributeDescription} {
-		values, named := expected[name]
+	for _, field := range [...]struct{ name, value string }{
+		{prioritystore.AttributeTitle, stored.Attributes.Title},
+		{prioritystore.AttributeDescription, stored.Attributes.Description},
+	} {
+		values, named := expected[field.name]
 		if !named {
 			continue
 		}
-		if now, _ := stored.Attribute(name); !slices.Contains(values, now) {
-			changed = append(changed, fmt.Sprintf("its %s is now %s", name, priorityChangedQuote(now)))
+		if !slices.Contains(values, pmdoc.LineFeeds(field.value)) {
+			changed = append(changed, fmt.Sprintf("its %s is now %s", field.name, priorityChangedQuote(field.value)))
 		}
 	}
 	if len(changed) == 0 {
@@ -664,7 +682,7 @@ func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 
 // priorityActsOf is every act stated about the priority id, newest first (prioritystore.Timeline),
 // as both versions' history of one priority answers it.
-func priorityActsOf(ctx context.Context, q prioritystore.Queryer, id string) ([]model.PriorityAct, error) {
+func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.PriorityAct, error) {
 	tuples, err := prioritystore.Timeline(ctx, q, id)
 	if err != nil {
 		return nil, err
