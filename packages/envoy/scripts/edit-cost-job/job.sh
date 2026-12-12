@@ -58,6 +58,13 @@ readonly short=${head:0:12}
 # than measure it.
 readonly testTimeout=60m
 
+# The two benchmark commands outlast testTimeout: each runs its benchmark six times, six iterations
+# a run (runOne's -benchtime=6x -count=6), and each compacts its edited document after every edit,
+# outside the timer. Measured at 4f72435334d1, the head's BenchmarkAgentEdit ran 4,647 s and its
+# BenchmarkAgentEditRoute 3,863 s, and an earlier base run of bench-docs ran 6,091 s. Those two
+# commands take this bound instead; every other command keeps testTimeout.
+readonly benchTimeout=480m
+
 # The names of internal/dispatch/pmdoc/testdata/corpus that the write corpus driver accepts, by
 # its own rule (docs/write_corpus_test.go, chooseWriteCorpusQuotes at :196-205 and
 # writeCorpusPhrase at :222-226): the driver needs three phrases, each found exactly once in the
@@ -386,8 +393,8 @@ runTree() {
     exit 1
   }
 
-  runOne "$tree" bench-docs ./internal/dispatch/docs/ '^$' '^BenchmarkAgentEdit$' base,head both -timeout "$testTimeout"
-  runOne "$tree" bench-route ./internal/dispatch/api/ '^$' '^BenchmarkAgentEditRoute$' base,head both -timeout "$testTimeout"
+  runOne "$tree" bench-docs ./internal/dispatch/docs/ '^$' '^BenchmarkAgentEdit$' base,head both -timeout "$benchTimeout"
+  runOne "$tree" bench-route ./internal/dispatch/api/ '^$' '^BenchmarkAgentEditRoute$' base,head both -timeout "$benchTimeout"
   runOne "$tree" docs-new ./internal/dispatch/docs/ "^($docs_new)\$" '' base,head both -timeout "$testTimeout"
   runEnv=("AGENT_EDIT_REPLAY_OUT=$OUT/replay-$tree.jsonl")
   runOne "$tree" docs-replay ./internal/dispatch/docs/ '^TestAgentEditsStoreTheBasesVersions$' '' base,head both -timeout "$testTimeout"
