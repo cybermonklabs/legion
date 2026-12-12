@@ -127,6 +127,12 @@ export async function createParityEngine(
     readOnly: await headless({ blockSchema, readOnly: true, blockId }),
     none: await headless({ blockId }),
   };
+  // A document to write is built as the editor and the host build one from JSON
+  // (documentFromJSON, node by node with each type's create), not with Node.fromJSON, which also
+  // checks each attribute's declared type and refuses the null image title the engine's own
+  // parse holds.
+  const documentFromJSON = (await import(join(root, "packages/proof-editor/src/document-json.ts")))
+    .documentFromJSON as (schema: Schema, json: JSONNode) => ProseMirrorNode;
   return {
     kind: "headless",
     schema: strict.schema,
@@ -146,7 +152,7 @@ export async function createParityEngine(
     },
     write(doc) {
       try {
-        return { markdown: strict.serializeMarkdown(strict.schema.nodeFromJSON(doc)) };
+        return { markdown: strict.serializeMarkdown(documentFromJSON(strict.schema, doc)) };
       } catch (error) {
         return { refusal: error instanceof Error ? error.message : String(error) };
       }
