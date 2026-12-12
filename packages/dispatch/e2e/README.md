@@ -395,6 +395,9 @@ It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromiu
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
 A spec pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page` and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the other).
 It reads which process served what from the proxy's `/_proxy/requests` and `/_proxy/sockets`; `e2e/harness-processes.ts` and `e2e/round-robin-proxy.ts` hold the whole contract.
+Each relayed HTTP response also carries `X-Dispatch-E2E-Response`: JSON containing its `process`, upstream `origin` and unique request `id`.
+That id appears on the matching `/_proxy/requests` entry.
+The proxy sets this test-only header after the upstream answers; neither a proxy-owned response nor an unreachable upstream gets one.
 A row stops, kills and starts one process through its stack's control: `stopProcess`, `killProcess`, `startProcess` and `restoreProcesses` (`e2e/process-control.ts`) call the control server the harness pool runs beside each stack (`e2e/harness-pool.ts`).
 While a process is stopped, the proxy sends every request and websocket meant for it to the one still serving, as a load balancer does for a pod that has gone.
 `startProcess` can start a process on another web dist, and the reset before each row (`resetDatabase`, `e2e/seed.ts`) restores both processes with the builds the run gave them, so a row that failed leaves the next row the run's own pair.
@@ -450,6 +453,121 @@ A direction with no witness cannot show that the survivor answered the outgoing 
 It prints the pair's verdict, and where a retention pair is needed it builds the release tags newest first with `build-dispatch-build.sh` until one qualifies.
 Its last line is that build's directory, or empty where none is needed, and its header holds the rest of its contract.
 `DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
+
+### Served browser component records
+
+`e2e/browser-consumption.ts` measures the first document and entry-chunk responses of each tested page/build side in the cross-build and two-build specs.
+It installs its response waits before navigation and hashes `Response.body()`, not a second fetch, a DOM filename or bytes read from the dist.
+Each response must answer 200, match the expected dist's component digest, and carry a fresh proxy request id for its URL and answering process.
+A missing body, wrong bytes under the right filename, old request id, missing attribution or service-worker response fails the row.
+`readDist` supplies the existing index and asset digests, and `entryChunkIn` reads the entry named by the actual document.
+The legacy `/ws/live` cutover row still uses `routeLegacyDist`'s locally fulfilled historical bytes and its existing byte comparisons.
+Those bytes are not a response from the Dispatch server and produce no served-component claim.
+
+Every measurement writes `browser-consumption-<uuid>.json` and attaches that file to its Playwright row.
+Under Bazel it lives in `$TEST_UNDECLARED_OUTPUTS_DIR/browser-consumption/`; elsewhere it uses that row's `testInfo.outputPath()`, like the suite's other retained evidence.
+Unique filenames keep separate Playwright calls in one Bazel action from overwriting one another.
+The schema is `dispatch-browser-consumption/v1`:
+
+| Field | Contents |
+| --- | --- |
+| `id`, `measured_at` | Measurement UUID and timestamp. |
+| `invocation` | Worker-invocation UUID, PID, working directory, the base directory for envoy-relative inputs, and an allowlisted `environment` object preserving original variable names and values, including `null` for unset values. |
+| `test` | Playwright `id`, `file`, `title_path`, `project`, `retry`, `repeat_each_index`, `worker_index`, `parallel_index` and `output_directory`. |
+| `page` | Browser-page UUID, named `side`, proxy `origin`, and the requested `page_process`, `asset_process` and `api_process`. Actual document and entry answerers are recorded separately below. |
+| `artifact` | Original and resolved web-dist directory, absolute index and entry paths, and the requirement to bind source identity through native build/test-spawn and preserved build/cache evidence. |
+| `document`, `entry` | Response `url`, `status`, `body_bytes`, raw `sha256`, `component_sha256`, `expected_component_sha256`, receipt-relative `receipt_component_path`, proxy `attribution` (`id`, `origin`, `process`) and the matching `proxy_request`. The document also retains `body_base64` and `named_entry`. These document-only fields are `null` on the entry. |
+| `document.runtime_insertion` | `null`, or the exact RUM insertion's `format`, byte `offset` and `bytes_base64`, as described below. The entry's insertion is always `null`. |
+| `valid`, `problems` | Whether every required measurement passed, and each refusal. A failed or absent response remains visible in an invalid record; a missing response object is `null`. |
+
+The environment object keeps `DISPATCH_PREVIOUS_BUILD`, `DISPATCH_FIRST_ROLLOUT_BUILD`, `FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_BINARY_B`, `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_WEB_DIST_B` and `DISPATCH_E2E_RETENTION_BUILD`.
+It also keeps the available Bazel test target/run/attempt/shard/output identifiers and GitHub run/attempt/job/SHA.
+It never copies the stack manifest, which contains database credentials.
+Directory and component paths are join keys for the native expectation, not permission for a downstream reader to open them.
+Receipt component paths are `web/index.html` and `web/assets/<entry>.js`.
+
+The two-build harness enables fixture RUM when B runs this tree's server.
+Dispatch then inserts one inert `<script id="dispatch-rum-config" type="application/json">` element into the served document.
+Its generated application id and public client token make the raw document differ from the compiled index.
+The record keeps the raw bytes and their hash unchanged.
+For this case alone, the helper checks the fixture's exact fields and JSON encoding, removes that one insertion at the last `</head>` or at the document's end when no closer exists, and hashes the remaining compiled bytes for the receipt comparison.
+Its format is `dispatch-rum-config/application-json-v1`.
+It refuses duplicate, missing or unexpected insertion forms and any other document edit.
+A native reader can decode `document.body_base64`, verify `sha256`, check the insertion's exact bytes at its byte offset, remove only those bytes, and recompute `component_sha256` before comparing it to the receipt's `web/index.html` digest.
+Without an insertion, `component_sha256` equals the raw response hash.
+The entry chunk always uses its raw response hash.
+
+The recording points cover the following browser sides.
+Every existing compatibility, migration, first-rollout, roll and rollback assertion still runs.
+
+| Row | First served-body measurement |
+| --- | --- |
+| Cross-build main direction, both directions | Initial project-list page on its page/API split, then the opposite build's read-back context on its first spec page. |
+| Kept write, both directions | Initial page and the first reload into the other build in the same tab. |
+| Retired tab | Initial B tab and the notice's reload into A. |
+| Newer-content hook | First spec page on each process when that row is applicable; it still skips with a historical B binary. |
+| Comment edit (a) | A's page against B's API. No B browser is opened by this row. |
+| Comment edits (b), (c) | First B page and first reload into A. Row (b)'s later rollback keeps its original B-body measurement and its existing rollback assertions. |
+| Comment edit (d) | First A page and first rollback into B against A's API. Its final roll back to A keeps the original A-body measurement and its existing save/ETag assertions. |
+| Two-build route walks, both directions | First visit: document from the page process, entry bytes of that document's build from the asset process. |
+| Both focus rows | First page of the focused A or B tab. |
+| Given-pair rolls and applicable retention-pair rolls, both directions | Outgoing tab before the stop, plus a fresh survivor tab after it. The outgoing tab stays in its original document for every lazy-file and route assertion. |
+
+Later same-side navigations do not replace a first served measurement with a cached entry.
+The measured same-tab switches already install HTTP routes for their fault scenarios, including the retired tab's held label save before its reload.
+[Playwright's existing routing behavior disables HTTP cache](https://playwright.dev/docs/api/class-page#page-route); the measurement helper adds no route or cache override.
+The missing-asset row remains a negative routing control: it opens a JSON 404, not an app document with an entry chunk.
+Skipped rows produce no required measurement.
+A downstream proof must require the expected row/side coverage from a freshly executed, passing native test invocation; records from a failed, skipped or cached test result cannot fill that requirement.
+
+These records identify consumed component bytes, not a source commit or equivalence to a fresh build.
+The native consumer must still match the original test-spawn input names/directories to the captured build spawn and its receipt, preserve the existing build/cache source-identity evidence, and check each component hash.
+A role label, `GITHUB_SHA`, a sibling `COMMIT` file or equal hashes alone supplies no such source binding.
+This measurement adds no cache rule, restore change or fresh-compilation requirement.
+
+With dependencies, dashboard builds, browsers and the isolated Postgres provider already prepared, these are the narrow checks from `packages/dispatch`:
+
+```bash
+bun run test:harness e2e/__tests__/browser-consumption.test.ts e2e/__tests__/round-robin-proxy.test.ts
+
+DISPATCH_E2E_BINARY_B="$DISPATCH_PREVIOUS_BUILD/envoy-dispatch" \
+DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
+  bun run e2e:multiprocess:run -- --workers=1 \
+  --output e2e/test-results/consumption-previous cross-build.multiprocess
+
+DISPATCH_E2E_BINARY_B="$DISPATCH_FIRST_ROLLOUT_BUILD/envoy-dispatch" \
+DISPATCH_E2E_WEB_DIST_B="$DISPATCH_FIRST_ROLLOUT_BUILD/web" \
+DISPATCH_E2E_FIRST_ROLLOUT_COMMIT="$FIRST_ROLLOUT_COMMIT" \
+  bun run e2e:multiprocess:run -- --workers=1 \
+  --output e2e/test-results/consumption-first-rollout cross-build.multiprocess
+
+env -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_FIRST_ROLLOUT_COMMIT \
+  DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
+  bun run e2e:multiprocess:run -- --workers=1 \
+  --output e2e/test-results/consumption-two-builds two-builds.multiprocess
+```
+
+The last command takes an existing `DISPATCH_E2E_RETENTION_BUILD` when the pair needs one; without it, the unchanged retention tool may build its candidates.
+The helper controls include wrong entry bytes under the same filename, missing expectation or attribution, stale response ids, the wrong process, service workers, exact runtime-document reconstruction and an extra document edit outside the insertion.
+They do not replace the real browser checks.
+
+To run only the same-filename mismatch and extra-document-edit controls:
+
+```bash
+bun run test:harness e2e/__tests__/browser-consumption.test.ts \
+  -t 'an entry with the right filename|a runtime insertion never hides'
+```
+
+For a Bazel run, inspect each retained row/side without following a path from the record:
+
+```bash
+find "$TEST_UNDECLARED_OUTPUTS_DIR/browser-consumption" -name '*.json' -exec \
+  jq -c '{test: .test.title_path, retry: .test.retry, side: .page.side,
+          document: .document.attribution, entry: .entry.attribution,
+          index: .document.component_sha256, chunk: .entry.sha256,
+          valid, problems}' {} +
+```
+
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.

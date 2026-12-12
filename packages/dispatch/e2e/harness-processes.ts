@@ -31,6 +31,10 @@ export function isDispatchProcess(value: string): value is DispatchProcess {
 /** The request header that sends one request to one process, whatever the cookie says. */
 export const processPinHeader = "X-Dispatch-E2E-Process";
 
+/** The test proxy's attribution of a relayed response: process, upstream origin and request id.
+ *  Production servers do not set it; its id also appears in `/_proxy/requests`. */
+export const responseAttributionHeader = "X-Dispatch-E2E-Response";
+
 /** The cookie that sends every request of a browser context to one process, websocket upgrades
  *  included, which carry no header a page can set. */
 export const processPinCookie = "dispatch-e2e-process";
