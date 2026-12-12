@@ -78,6 +78,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -222,12 +223,11 @@ type relaySockets struct {
 	repositories *edgeRepositories
 	upgrader     websocket.Upgrader
 	// relaySocketCheckEvery is how often an open socket pings its client and asks the broker
-	// about its token: relaySocketCheckDefault, which only a test lowers.
+	// about its token: relaySocketCheckDefault, which only a test changes.
 	relaySocketCheckEvery time.Duration
 	// closeGrace is how long a socket the server closed waits for its close frame to be written
 	// and its client's answer before it drops the connection: relaySocketCloseGrace, which only a
-	// test raises, so a row can read the order of a close and a data frame on the wire with no
-	// deadline deciding it.
+	// test changes.
 	closeGrace time.Duration
 	// writeWait bounds one data frame's write and one ping's: relaySocketWriteWait, which only a
 	// test raises, so a row that holds its client's reads decides nothing by this deadline.
@@ -246,6 +246,18 @@ type relaySockets struct {
 	// now is the clock a socket judges its token's expiry by; a test moves it with the
 	// verifier's.
 	now func() time.Time
+	// clock is what the watch's check ticker runs on (watch), and nothing else: clock.Real(),
+	// which only a test changes, so a row makes each check by moving its fake. Every network
+	// deadline stays on the real clock (a data frame's write, a ping's and the close's, the
+	// close's grace and the reader's pong wait), as does the token's expiry timer. The now
+	// reading is independent: a test moves it with the verifier's clock.
+	clock clock.Clock
+	// checkContext gives each check's ask of the broker its context (verdict): one that ends
+	// relaySocketCheckWait from now (relaySocketCheckContext), which only a test changes.
+	checkContext func() (context.Context, context.CancelFunc)
+	// writeControl writes a close (end) or a ping (ping) to a socket's client: gorilla/websocket's
+	// own WriteControl, which only a test wraps, so a row reads each control write as it is made.
+	writeControl func(conn *websocket.Conn, messageType int, data []byte, deadline time.Time) error
 
 	mu   sync.Mutex
 	open map[string]map[*relaySocket]struct{}
@@ -281,6 +293,9 @@ func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.
 		budget:                relaySocketReplicaPendingBytes,
 		callerBudget:          relaySocketCallerPendingBytes,
 		now:                   time.Now,
+		clock:                 clock.Real(),
+		checkContext:          relaySocketCheckContext,
+		writeControl:          (*websocket.Conn).WriteControl,
 		open:                  map[string]map[*relaySocket]struct{}{},
 		callers:               map[string]*relayCaller{},
 	}
@@ -383,10 +398,10 @@ func (s *relaySockets) attach(socket *relaySocket, conn *websocket.Conn) bool {
 }
 
 // stop closes every open socket with 1012, so each client opens it again at once on another
-// replica, refuses every upgrade after it 503, and then closes the sockets' own NATS connection.
-// It waits for each close frame to be written or its connection to be dropped (end).
-// Each socket's close-write grace starts after its unsubscribes, drop and logging.
-// It is safe to call more than once.
+// replica, and refuses every later upgrade with 503. It waits for each end call to return, once
+// its close frame is written or its connection dropped, then closes the sockets' own NATS
+// connection. Each socket's close-write grace starts after its unsubscribes, drop and logging
+// (end). It is safe to call more than once.
 func (s *relaySockets) stop() {
 	if s == nil {
 		return
@@ -900,9 +915,11 @@ func (socket *relaySocket) endNATS(step string, err error) {
 // end ends the socket once: it forwards nothing more, drops every subscription and the frames it
 // held and had not begun to write (drop; the pump settles the one it is writing once its write
 // returns).
-// With code 0 - a read or a write that failed - it then drops the connection. Otherwise, after the
-// unsubscribes, drop and logging, the close frame's write and the client's answer share
-// relaySockets.closeGrace from then, whatever the client reads.
+// With code 0 - a read or a write that failed - it then drops the connection.
+// Otherwise, after the unsubscribes, drop and logging, it sets the close-write deadline to
+// relaySockets.closeGrace from then, whatever the client reads. A failed write drops the
+// connection at once. A successful write schedules the connection to close at the same deadline,
+// leaving only the remaining grace for the client's answer (read).
 func (socket *relaySocket) end(code int, reason string) {
 	socket.endOnce.Do(func() {
 		socket.ended.Store(true)
@@ -931,7 +948,7 @@ func (socket *relaySocket) end(code int, reason string) {
 		// write by the deadline (the client read too little of the fragment, or of the close
 		// itself, in the grace) is not sent, and the connection is dropped at once.
 		deadline := time.Now().Add(socket.sockets.closeGrace)
-		if err := socket.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), deadline); err != nil {
+		if err := socket.sockets.writeControl(socket.conn, websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), deadline); err != nil {
 			_ = socket.conn.Close()
 			return
 		}
@@ -942,14 +959,15 @@ func (socket *relaySocket) end(code int, reason string) {
 // watch is the socket's tick: every relaySocketCheckEvery, and once at the token's expiry, it asks
 // the broker about the socket's token and closes it on the verdict; it closes it 1013
 // nats_unavailable once a subscription has ended under it (its connection closed and was
-// replaced); and otherwise pings the client (ping). It writes nothing itself, so a write blocked on
-// a client that reads nothing never holds back a check. One ask is in flight at a time: a tick's
-// ask that is still waiting on the broker when the token's expiry passes holds the expiry's check
-// back until it returns, up to relaySocketCheckWait, so the 4401 can come that much after the
-// expiry.
+// replaced); and otherwise pings the client (ping). The ping is asynchronous, so a blocked data
+// writer does not hold back the next check. Closing branches call end synchronously. Each tick is
+// armed on the sockets' clock once the work of the tick before it is done (clock.Ticker), so a test
+// that sees it armed knows that work has returned. One ask is in flight at a time: a tick's ask
+// that is still waiting on the broker when the token's expiry passes holds the expiry's check back
+// until it returns, up to relaySocketCheckWait, so the 4401 can come that much after the expiry.
 func (socket *relaySocket) watch() {
-	ticker := time.NewTicker(socket.sockets.relaySocketCheckEvery)
-	defer ticker.Stop()
+	ticks := clock.NewTicker(socket.sockets.clock, socket.sockets.relaySocketCheckEvery, false)
+	defer ticks.Stop()
 	// A token closes at its expiry, not at the next tick after it, so its client trades for a
 	// fresh one at once.
 	var expiry <-chan time.Time
@@ -959,10 +977,13 @@ func (socket *relaySocket) watch() {
 		expiry = timer.C
 	}
 	for {
+		ticked := false
 		select {
 		case <-socket.done:
 			return
-		case <-ticker.C:
+		case <-ticks.C():
+			ticks.Took()
+			ticked = true
 		case <-expiry:
 			expiry = nil
 		}
@@ -975,6 +996,9 @@ func (socket *relaySocket) watch() {
 			return
 		}
 		socket.ping()
+		if ticked {
+			ticks.Next()
+		}
 	}
 }
 
@@ -989,7 +1013,7 @@ func (socket *relaySocket) ping() {
 	}
 	go func() {
 		defer socket.pinging.Store(false)
-		if err := socket.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !socket.ended.Load() {
+		if err := socket.sockets.writeControl(socket.conn, websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !socket.ended.Load() {
 			socket.end(0, "")
 		}
 	}()
@@ -1034,7 +1058,7 @@ func (socket *relaySocket) subscribed() bool {
 //     check apiAuth makes of the broker's answer;
 //   - the broker could not be asked: 1013, and every upgrade meanwhile is refused 503 by apiAuth.
 func (socket *relaySocket) verdict() (int, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), relaySocketCheckWait)
+	ctx, cancel := socket.sockets.checkContext()
 	defer cancel()
 	verifier := socket.sockets.brokers.verifier.Load()
 	caller, until, err := verifier.LiveUntil(ctx, socket.check)
@@ -1072,6 +1096,12 @@ func (socket *relaySocket) verdict() (int, string) {
 	socket.sockets.logger.Warn("listener: the relay socket's token no longer admits it; it is closed",
 		slog.String("session_id", socket.session), slog.String("why", why))
 	return relaySocketCloseRefused, relaySocketReasonRefused
+}
+
+// relaySocketCheckContext is relaySockets.checkContext outside tests: the context of one ask of
+// the broker (verdict), which ends relaySocketCheckWait from now.
+func relaySocketCheckContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), relaySocketCheckWait)
 }
 
 // sameRelayCaller reports whether a later answer names the caller the socket was admitted as.
