@@ -9,12 +9,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -25,7 +24,7 @@ import (
 func TestSnapshotReusesTheTransactionsRenderedDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 
 	ctx := context.Background()
@@ -71,7 +70,7 @@ func TestSnapshotReusesTheTransactionsRenderedDocument(t *testing.T) {
 func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 
 	ctx := context.Background()
@@ -122,28 +121,21 @@ func (c *anchorQueryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 
 func (c *anchorQueryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// countedService is newTestService on a pool whose anchor reads are counted.
+// countedService is newTestService on a pool whose anchor reads are counted: a store of its own
+// on the test's database (storetest.TracedStore), closed through the shared wait once the service
+// has shut down. The service's shutdown runs through the shared wait too (docstest.Shutdown). The
+// service's sends run on a fake clock nothing moves. Its shutdown drain ends at the test's
+// give-up on the wall clock (newSeamService), so a slow append is not cut short by a product timer.
 func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	config := database.Pool.Config().Copy()
 	counter := &anchorQueryCounter{}
-	config.ConnConfig.Tracer = counter
-	counted, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		t.Fatalf("open counted pool: %v", err)
-	}
-	testcleanup.Add(t, counted.Close)
-	service := New(Deps{
-		Store:  &store.Store{Pool: store.NewPool(counted)},
+	service := newSeamService(t, Deps{
+		Store:  storetest.TracedStore(t, database, counter),
 		Events: events.NewBroker(),
-		Settle: time.Hour,
-	})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
+		Settle: stagedAhead,
+		Clock:  clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)),
 	})
 	return service, artifactID, counter
 }
@@ -363,7 +355,7 @@ func boldBlock(t *testing.T, text string) func(*pmdoc.Node) *pmdoc.Node {
 func TestFormattingTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before\n\nplain paragraph")
 
 	ctx := context.Background()

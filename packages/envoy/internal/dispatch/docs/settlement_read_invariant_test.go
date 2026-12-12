@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -94,7 +93,7 @@ func (i *readInvariant) requireCounts(t *testing.T, room string, reuses, renders
 func TestSettlementReusesTheRenderOnlyOfAnUntouchedRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n\n- Yes: Monday.\n- No: Later.\n:::\n\nThe quick brown fox.\n")
 	// The first settlement stamps the blocks' ids and indexes the ask block's row.
 	settleCurrentGeneration(t, service, artifactID)

@@ -9,11 +9,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,14 +22,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func newSchemaRepairService(database *store.Store) *Service {
+func newSchemaRepairService(t *testing.T, database *store.Store) *Service {
+	t.Helper()
 	return New(Deps{
-		Store:   database,
-		Events:  events.NewBroker(),
-		Origins: testOrigins,
-		Settle:  20 * time.Millisecond,
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Origins:               testOrigins,
+		Settle:                stagedAhead,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 }
 
@@ -46,7 +49,7 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First\n")
-	first := newSchemaRepairService(database)
+	first := newSchemaRepairService(t, database)
 	seedServiceText(t, first, artifactID, "before\n")
 	writeSchemaInvalidElement(t, first, artifactID)
 	if _, err := first.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
@@ -56,7 +59,7 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
-	second := newSchemaRepairService(database)
+	second := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
@@ -75,7 +78,7 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 		t.Fatalf("shutdown repaired service: %v", err)
 	}
 
-	third := newSchemaRepairService(database)
+	third := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), third); err != nil {
 			t.Errorf("shutdown third service: %v", err)
@@ -95,14 +98,14 @@ func TestSchemaRepairRefusesAReplacementThatNamesAToken(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First\n")
-	first := newSchemaRepairService(database)
+	first := newSchemaRepairService(t, database)
 	seedServiceText(t, first, artifactID, "before\n")
 	writeSchemaInvalidElement(t, first, artifactID)
 	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
-	second := newSchemaRepairService(database)
+	second := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
@@ -130,7 +133,7 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
-	first := newSchemaRepairService(database)
+	first := newSchemaRepairService(t, database)
 	const ask = ":::ask{#keep urgency=\"med\" multiple=\"false\" state=\"open\"}\nKeep this decision?\n:::\n"
 	seedServiceText(t, first, artifactID, ask)
 	first.settleRoom(artifactID, 0)
@@ -145,7 +148,7 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
-	second := newSchemaRepairService(database)
+	second := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
@@ -178,7 +181,7 @@ func TestAnAgentsRepairIsRefusedOnlyForTheAnsweredAsksTheDocumentStillHeld(t *te
 	t.Parallel()
 	const head = "# Spec\n\nThe corpus is written once.\n\n"
 	kept := removedRestoreAsk("q-kept", "Which build writes the corpus?")
-	issue := newRestoreIssue(t, head+removedRestoreAsk("q-gone", "Which store holds the corpus?")+kept)
+	issue := newRestoreIssue(t, nil, head+removedRestoreAsk("q-gone", "Which store holds the corpus?")+kept)
 	issue.answer(issue.spec, "q-gone", "The database we run.")
 	issue.answer(issue.spec, "q-kept", "The base release.")
 	issue.replaceAsPerson(issue.spec, head+kept)
@@ -219,7 +222,7 @@ func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "")
-			service := newSchemaRepairService(database)
+			service := newSchemaRepairService(t, database)
 			testcleanup.Add(t, func() {
 				if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 					t.Errorf("shutdown document service: %v", err)
@@ -256,10 +259,9 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 	if err := AppendRenderOnlySchemaViolationForTest(context.Background(), database, artifactID); err != nil {
 		t.Fatal(err)
 	}
-	service := newSchemaRepairService(database)
-	// A settlement stamps the id the callout lacks, which repairs the tree, and the warmed room
-	// would arm one: it waits an hour, past the reads below that need the tree refused.
-	service.settle = time.Hour
+	service := newSchemaRepairService(t, database)
+	// A settlement stamps the callout's missing id and repairs the tree; newSchemaRepairService's
+	// stagedAhead settle keeps it from firing before the refusal reads below.
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown render-only service: %v", err)
@@ -336,7 +338,7 @@ func TestAStoredRefusalOfAnAttributesValueIsLoggedWithoutTheValue(t *testing.T) 
 		t.Fatalf("store the ask answered at an address: %v", err)
 	}
 	service := newTestServiceOnTo(t, database, logger)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocOutsideSchema) || !strings.Contains(err.Error(), address) {
 		t.Fatalf("read the ask answered at an address: %v, want ErrDocOutsideSchema quoting the value", err)
 	}

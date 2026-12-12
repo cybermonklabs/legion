@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,10 +23,10 @@ func TestAnIssueCloseReachesTheRoomsWhileAnotherRoomSyncLaneHoldsAConnection(t *
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	task, server := newTestServiceInstance(t, database)
+	task, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	seedServiceText(t, task, artifactID, "before")
 	waitForLandedAppends(t, task, artifactID)
-	runRoomSync(t, newRoomSync(task))
+	runRoomSyncOnClock(t, newRoomSync(task), clocktest.Held())
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 
 	task.catchUps.mu.Lock()

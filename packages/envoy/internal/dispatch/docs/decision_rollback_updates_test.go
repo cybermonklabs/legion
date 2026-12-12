@@ -14,7 +14,7 @@ import (
 
 func newRetiredDecisionsDocument(t *testing.T) (*restoreIssue, string) {
 	t.Helper()
-	issue := newRestoreIssue(t, "# Spec\n\nThe store holds the corpus.\n")
+	issue := newRestoreIssue(t, nil, "# Spec\n\nThe store holds the corpus.\n")
 	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions",
 		"# Decisions\n\n## Store the corpus in Postgres\n\nWe write the corpus in one transaction.\n")
 	if result := issue.run(true); result.Decisions != 1 || !result.Retired {
@@ -423,7 +423,7 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 		t.Parallel()
 		ctx := context.Background()
 		const block = ":::ask{#q-store urgency=\"med\" multiple=\"false\"}\nWhich store holds the corpus?\n:::\n"
-		issue := newRestoreIssue(t, "# Spec\n\nThe store holds the corpus.\n\n"+block)
+		issue := newRestoreIssue(t, nil, "# Spec\n\nThe store holds the corpus.\n\n"+block)
 		moved := issue.answer(issue.spec, "q-store", "The seeded database.")
 		decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions",
 			"# Decisions\n\n## Store the corpus in Postgres\n\nWe write the corpus in one transaction.\n")

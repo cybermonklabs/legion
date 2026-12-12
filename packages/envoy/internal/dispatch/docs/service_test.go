@@ -24,9 +24,11 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -61,7 +63,6 @@ func testServiceDeps(database *store.Store) Deps {
 		Events:   events.NewBroker(),
 		Identity: headerIdentity(database),
 		Origins:  testOrigins,
-		Settle:   20 * time.Millisecond,
 	}
 }
 
@@ -97,19 +98,31 @@ func newTestServiceOn(t *testing.T, database *store.Store) *Service {
 	return newTestServiceOnTo(t, database, nil)
 }
 
-// newTestServiceOnTo is newTestServiceOn with the service writing its lines to logger
-// (Deps.Logger); nil writes them where the default logger points as each is written.
+// newTestServiceOnTo is newTestServiceOnDatabaseOnClock on the real clock.
 func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
 	t.Helper()
+	return newTestServiceOnDatabaseOnClock(t, database, logger, nil)
+}
+
+// newTestServiceOnDatabaseOnClock is newTestServiceOn with the service writing its lines to logger
+// (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
+// default logger points as each is written, and a nil clock is the real clock. Every bound and
+// timer that runs on the service's clock runs on serviceClock. Its shutdown drain ends at the
+// test's give-up on the wall clock (newSeamService), and docstest.Shutdown bounds the entire
+// shutdown join.
+func newTestServiceOnDatabaseOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) *Service {
+	t.Helper()
 	deps := testServiceDeps(database)
-	deps.Logger = logger
-	service := New(deps)
+	deps.Logger, deps.Clock = logger, serviceClock
+	return newTestServiceWith(t, deps)
+}
+
+// newTestServiceWith builds a test service with caller-supplied dependencies, including its clock,
+// through newSeamService and sets its formKept gate.
+func newTestServiceWith(t *testing.T, deps Deps) *Service {
+	t.Helper()
+	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
 	return service
 }
 
@@ -118,19 +131,39 @@ func newTestService(t *testing.T) (*Service, string) {
 	return newTestServiceTo(t, nil)
 }
 
-// newTestServiceTo is newTestService with the service writing its lines to logger
-// (newTestServiceOnTo).
+// newTestServiceTo is newTestServiceOnClock on the real clock.
 func newTestServiceTo(t *testing.T, logger *slog.Logger) (*Service, string) {
+	t.Helper()
+	return newTestServiceOnClock(t, logger, nil)
+}
+
+// newTestServiceOnClock is newTestService with the service writing its lines to logger and
+// running on serviceClock (newTestServiceOnDatabaseOnClock).
+func newTestServiceOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock) (*Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	return newTestServiceOnTo(t, database, logger), artifactID
+	return newTestServiceOnDatabaseOnClock(t, database, logger, serviceClock), artifactID
+}
+
+// socketGiveUp is the span New gives a socket deadline that ends at the test's give-up
+// (socketWriteTimeout of the moment testwait's waits give up): what a test sets as a service's
+// srv.PeerWriteTimeout, srv.HandshakeTimeout or srv.CloseFrameTimeout once New has run and before
+// a socket connects, so no wall-clock span of ygo's or of a refused close ends a write the test
+// reads, or a socket whose first frame ygo has not read yet (ygo's handshake deadline). Each field
+// is read only on a goroutine that serves a socket's request (ygo's at each write, at the socket's
+// first read and at its close, ServeHTTP's at a refusal, closeRefusedSocket), and that goroutine
+// starts after the test's dial, so a value set before the test's first connection is the one every
+// read sees.
+func socketGiveUp(t *testing.T) time.Duration {
+	t.Helper()
+	return socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
 }
 
 func TestRepairingAnUnreadableAskBlockCountsTheAskItOpens(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
 	// A browser leaves the first option without a label: settlement flags the block invalid.
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -163,7 +196,7 @@ func TestRepairingAnUnreadableAskBlockCountsTheAskItOpens(t *testing.T) {
 func TestEditNamesTheAddedAskBlocksInDocumentOrder(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#held urgency=\"med\"}\nWhich region?\n:::\n")
 	outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{{
 		Op: "insert", After: "end",
@@ -180,7 +213,7 @@ func TestEditNamesTheAddedAskBlocksInDocumentOrder(t *testing.T) {
 func TestEditingBesideAnUnreadableAskBlockAddsNoAsk(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children[0].Children[1].Children[0].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: ": 60 seconds"}}
@@ -207,7 +240,7 @@ func TestEditingBesideAnUnreadableAskBlockAddsNoAsk(t *testing.T) {
 func TestSettlementIndexesRetractsAndRestoresTypedAskBlocks(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	const askMarkdown = ":::ask{#ask-block multiple=\"false\" state=\"open\" urgency=\"high\"}\nWhich transport should we expose?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n"
 	seedServiceText(t, service, artifactID, askMarkdown)
 
@@ -269,7 +302,7 @@ func TestSettlementIndexesRetractsAndRestoresTypedAskBlocks(t *testing.T) {
 func TestAnAskWhoseTextHoldsWebAddressesSettlesAsWritten(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#hosts urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich host?\n\n- A: First\n:::\n")
 	settleCurrentGeneration(t, service, artifactID)
 	question := "Which host, see https://x.test\n\nx;https://x.test\n\nor see http://x.test"
@@ -316,7 +349,7 @@ func TestAnAskWhoseTextHoldsWebAddressesSettlesAsWritten(t *testing.T) {
 func TestSettlementIndexingAnAskBlockTheEditVersionedWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	seedServiceText(t, service, artifactID, "# Spec\n\nContext\n")
 	snapshotAndCommitVersion(t, service, artifactID, agent)
@@ -390,12 +423,7 @@ func TestSettlementStampingBlockIDsWritesNoVersion(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 
 	settleCurrentGeneration(t, service, artifactID)
 
@@ -424,12 +452,7 @@ func TestSettlementRepairThatRendersTheSameMarkdownRecordsNoContentChange(t *tes
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "snake_case here")
 	seedUnidentifiedProofDocument(t, database, artifactID, "snake_case here")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	alignLatestVersionWithUpdates(t, service, artifactID)
 
 	settleCurrentGeneration(t, service, artifactID)
@@ -511,8 +534,8 @@ func typeAndUndo(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	editLiveTree(t, service, artifactID, replaceRun("first", "first typed"))
 	editLiveTree(t, service, artifactID, replaceRun("first typed", "first"))
-	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
-	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
+	awaitRoomAppends(t, artifactID, "reach persistence", service.waitForPendingUpdates)
+	awaitRoomAppends(t, artifactID, "become durable", service.waitForDurableAppends)
 	if rows := contentRowsPastLatestVersion(t, service.store, artifactID); rows == 0 {
 		t.Fatal("the typed and undone edit left no content-class row past the latest version's cursor")
 	}
@@ -541,7 +564,7 @@ func requireApprovedAt(t *testing.T, service *Service, artifactID string, number
 func TestSettlementWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTree(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, looseList)
 	settleCurrentGeneration(t, service, artifactID)
 	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion-1)
@@ -571,7 +594,7 @@ func TestSettlementWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTre
 func TestSettlementWritingNoVersionNamesTheOneItLeavesTheDocumentAt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n")
 	service.settleRoom(artifactID, 0)
 	waitForDocumentVersion(t, service.store, artifactID, 2)
@@ -613,7 +636,7 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	serveTwoBuilds(t, service.store)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	service.settleRoom(artifactID, 0)
 	var askID string
@@ -622,7 +645,7 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 	`, artifactID).Scan(&askID); err != nil {
 		t.Fatalf("read indexed ask: %v", err)
 	}
-	answer := model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
+	answer := model.AskAnswer{User: "alice", Selected: []string{}, At: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	answerJSON, err := json.Marshal(answer)
 	if err != nil {
 		t.Fatalf("encode answer: %v", err)
@@ -658,8 +681,8 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 
 func TestSettlementRecordsMalformedAskAndRepairsIt(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = 10 * time.Millisecond
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n")
 	service.settleRoom(artifactID, 0)
 	waitForDocumentVersion(t, service.store, artifactID, 2)
@@ -681,6 +704,8 @@ func TestSettlementRecordsMalformedAskAndRepairsIt(t *testing.T) {
 	if updates := storedUpdateCount(t, service.store, artifactID); updates <= 1 {
 		t.Fatalf("the malformed edit left %d stored updates, want more than the seed's one", updates)
 	}
+	requireDueAt(t, fake, "the malformed ask's settlement", fake.Now().Add(service.settle))
+	fake.Advance(time.Nanosecond)
 	waitForDocumentVersion(t, service.store, artifactID, 3)
 	state := service.room(artifactID)
 	state.mu.Lock()
@@ -742,6 +767,8 @@ func TestSettlementRecordsMalformedAskAndRepairsIt(t *testing.T) {
 	if updates := storedUpdateCount(t, service.store, artifactID); updates <= updatesBeforeRepair {
 		t.Fatalf("the repairing edit left %d stored updates, want more than the %d before it", updates, updatesBeforeRepair)
 	}
+	requireDueAt(t, fake, "the repaired ask's settlement", fake.Now().Add(service.settle))
+	fake.Advance(time.Nanosecond)
 	waitForDocumentVersion(t, service.store, artifactID, 4)
 	if _, exists := liveTree(t, service, artifactID).Children[0].Attrs.Block["invalid"]; exists {
 		t.Fatal("repaired ask still has an invalid attribute")
@@ -780,7 +807,7 @@ func TestSettlementMarksUnsupportedAskBodyInvalid(t *testing.T) {
 	service, artifactID := newTestService(t)
 	// The edit lands before any settlement: one that ran first would index the seeded ask while its
 	// body still allows it.
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ask-heading urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship?\n:::\n")
 	editLiveTree(t, service, artifactID, appendToAsk(&pmdoc.Node{Type: "heading", Attrs: pmdoc.Attrs{Core: pmdoc.HeadingAttrs{Level: pmdoc.Some(2.0)}}, Children: []*pmdoc.Node{{Type: "text", Text: "Not an option"}}}))
 	settleCurrentGeneration(t, service, artifactID)
@@ -846,6 +873,7 @@ func TestSetAskBlockTextRefusesEveryEditOfAnAskBreakingItsContentRule(t *testing
 		"paragraph after the list": {"Stray words after the list\n", `"Stray words after the list"`, "paragraph"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 			editLiveTree(t, service, artifactID, appendToAsk(parsedBlock(t, test.block)))
 			settleCurrentGeneration(t, service, artifactID)
@@ -1079,6 +1107,7 @@ func TestSetAskBlockTextRefusalNamesADeleteThatAppliesWhateverTheShape(t *testin
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 				ask := firstAsk(tree)
@@ -1100,6 +1129,7 @@ func TestSetAskBlockTextRefusalNamesADeleteThatAppliesWhateverTheShape(t *testin
 func TestEditAskRepairsAnEmptyQuestion(t *testing.T) {
 	t.Parallel()
 	t.Run("the decision keeps its content rule", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			firstAsk(tree).Children[0].Children = nil
@@ -1142,6 +1172,7 @@ func TestEditAskRepairsAnEmptyQuestion(t *testing.T) {
 	// one before it, deleting a person's options unseen, so both lists are the very nodes the
 	// document held, and the row the edit reports holds the options of both.
 	t.Run("the decision holds a second bullet list", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			ask := firstAsk(tree)
@@ -1215,6 +1246,7 @@ func TestEditAskRepairsAnEmptyQuestion(t *testing.T) {
 func TestEditAskOfAnEmptyQuestionNamesTheStep(t *testing.T) {
 	t.Parallel()
 	t.Run("the decision keeps its content rule", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			firstAsk(tree).Children[0].Children = nil
@@ -1231,6 +1263,7 @@ func TestEditAskOfAnEmptyQuestionNamesTheStep(t *testing.T) {
 		assertAskEditWroteNothing(t, service, artifactID, before, err)
 	})
 	t.Run("the decision breaks its content rule too", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			ask := firstAsk(tree)
@@ -1261,6 +1294,7 @@ func TestEditAskOfAnEmptyQuestionNamesTheStep(t *testing.T) {
 	// the document editor, where a person writes it. The insert it names then repairs the block,
 	// image and all.
 	t.Run("a paragraph the question would replace holds an image", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			ask := firstAsk(tree)
@@ -1553,7 +1587,7 @@ func askRowCount(t *testing.T, service *Service, artifactID, blockID string) int
 func TestSetAskBlockTextRefusalOfEveryBrokenBodyLeadsToAValidDecision(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	bodies := askBodies([]string{"P", "E", "L", "N"}, 5)
 	if len(bodies) != 4+16+64+256+1024 {
 		t.Fatalf("enumerated %d bodies, want every one of 1364", len(bodies))
@@ -1817,7 +1851,7 @@ func TestSetAskBlockTextRefusalOfAnAskHoldingABrokenDecisionNamesTheNestedDelete
 func TestSetAskBlockTextRefusalOfEveryBrokenBodyHoldingADecisionLeadsToAValidDecision(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	nested := askBodies([]string{"P", "E", "L", "N"}, 3)
 	bodies := askBodies([]string{"P", "E", "L", "N", "D"}, 4)
 	if len(nested) != 4+16+64 || len(bodies) != 5+25+125+625 {
@@ -1887,12 +1921,17 @@ func TestSetAskBlockTextRefusalOfEveryBrokenBodyHoldingADecisionLeadsToAValidDec
 				id := decision.ID()
 				whys = append(whys, followAskRefusal(t, service, artifactID, id))
 			}
+			settledByFollow := false
 			if readAskBlockStrictly(firstAsk(liveTree(t, service, artifactID))) != nil {
-				whys = append(whys, followAskRefusal(t, service, artifactID, "ask-lists"))
+				why := followAskRefusal(t, service, artifactID, "ask-lists")
+				whys = append(whys, why)
+				settledByFollow = why == "" // A successful follow settles before it reads back the repair.
 			} else if err := editAskUrgency(service, artifactID, "ask-lists"); err != nil {
 				t.Fatalf("ask edit of the decision the nested repair left reading as one: %v", err)
 			}
-			settleCurrentGeneration(t, service, artifactID)
+			if !settledByFollow {
+				settleCurrentGeneration(t, service, artifactID)
+			}
 			// No follow left a decision worse than it found it: every decision that still does
 			// not read as one did not read as one before any of them either, each refusal having
 			// named either a delete that repaired the decision it was sent to, or no delete at
@@ -1940,6 +1979,7 @@ func TestSetAskBlockTextRefusalOfEveryBrokenBodyHoldingADecisionLeadsToAValidDec
 func TestSetAskBlockTextRefusalOfNestedDecisionsNamesOnlyWhatBreaksTheRule(t *testing.T) {
 	t.Parallel()
 	t.Run("the decision and the one it holds both broken", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			ask := firstAsk(tree)
@@ -1992,6 +2032,7 @@ func TestSetAskBlockTextRefusalOfNestedDecisionsNamesOnlyWhatBreaksTheRule(t *te
 		}
 	})
 	t.Run("an unreadable decision before the broken one", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			list := firstAsk(tree).Children[1]
@@ -2039,6 +2080,7 @@ func TestSetAskBlockTextRefusalOfNestedDecisionsNamesOnlyWhatBreaksTheRule(t *te
 	// The one edit that repairs the two decisions holding it deletes that decision itself, by its
 	// own block id, and never the blocks inside it.
 	t.Run("the decision nested three deep holds no question", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			middle := parsedBlock(t, ":::ask{#ask-middle urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich day?\n\n- Monday\n:::\n")
@@ -2096,6 +2138,7 @@ func TestSetAskBlockTextRefusalOfNestedDecisionsNamesOnlyWhatBreaksTheRule(t *te
 	// in the document editor, this same ask edit, sent again, names this decision's deletes, and
 	// following them leaves both decisions reading as decisions.
 	t.Run("the decision holding it has no question", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			ask := firstAsk(tree)
@@ -2148,6 +2191,7 @@ func TestSetAskBlockTextRefusalOfNestedDecisionsNamesOnlyWhatBreaksTheRule(t *te
 	// decision's deletes, which leaves both reading as decisions, for a holder no ask edit of its
 	// own reaches.
 	t.Run("the decision holding it is decided and broken too", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		answerIndexedAsk(t, service, artifactID, "ask-lists")
 		settleCurrentGeneration(t, service, artifactID)
@@ -2754,6 +2798,7 @@ func TestSetAskBlockTextRefusalBeforeBlockIDsSettleNamesNoDelete(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 			editLiveTree(t, service, artifactID, edit(t))
 			before := liveTree(t, service, artifactID)
@@ -2828,7 +2873,7 @@ const richHoldAsk = ":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=
 func seedIndexedRichAsk(t *testing.T) (*Service, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, richHoldAsk)
 	settleCurrentGeneration(t, service, artifactID)
 	assertShipAskRow(t, service, artifactID, "ask-lists")
@@ -2984,6 +3029,7 @@ func TestAskOptionsEditRefusesDroppingAnItemHoldingContent(t *testing.T) {
 		{name: "an item holding nothing but its plain line", options: []model.AskOption{hold}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := seedIndexedRichAsk(t)
 			before := liveTree(t, service, artifactID)
 			list := askOptionList(t, service, artifactID)
@@ -3087,6 +3133,7 @@ func TestAskOptionsEditOfALineHoldingTypedWhitespace(t *testing.T) {
 	ship := model.AskOption{Label: "Ship", Description: "Release it"}
 	for _, line := range []string{"Hold: Wait for review ", "Hold : Wait for review"} {
 		t.Run("the drop of "+strconv.Quote(line), func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := seedTypedOptionLine(t, line)
 			held := askOptionList(t, service, artifactID).Children[0]
 
@@ -3103,6 +3150,7 @@ func TestAskOptionsEditOfALineHoldingTypedWhitespace(t *testing.T) {
 			assertAskRepaired(t, service, artifactID, "ask-lists", "Should we ship?", options)
 		})
 		t.Run("the rewrite of "+strconv.Quote(line), func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := seedTypedOptionLine(t, line)
 
 			options := []model.AskOption{ship, {Label: "Hold", Description: "Wait for the sign-off"}}
@@ -3154,26 +3202,31 @@ func TestAskOptionsEditOfALineHoldingATypedBreak(t *testing.T) {
 	ship := model.AskOption{Label: "Ship", Description: "Release it"}
 	for _, test := range []struct {
 		name   string
-		inline []*pmdoc.Node
+		inline func() []*pmdoc.Node
 		text   string
 	}{
 		{
 			name: "a soft break",
-			inline: []*pmdoc.Node{
-				{Type: "text", Text: "Hold: Wait"},
-				{Type: "hardbreak", Attrs: pmdoc.Attrs{Core: pmdoc.HardbreakAttrs{IsInline: pmdoc.Some(true)}}},
-				{Type: "text", Text: "for review"},
+			inline: func() []*pmdoc.Node {
+				return []*pmdoc.Node{
+					{Type: "text", Text: "Hold: Wait"},
+					{Type: "hardbreak", Attrs: pmdoc.Attrs{Core: pmdoc.HardbreakAttrs{IsInline: pmdoc.Some(true)}}},
+					{Type: "text", Text: "for review"},
+				}
 			},
 			text: "Hold: Wait\nfor review",
 		},
 		{
-			name:   "a line feed its text ends with",
-			inline: []*pmdoc.Node{{Type: "text", Text: "Hold: Wait for review\n"}},
-			text:   "Hold: Wait for review\n",
+			name: "a line feed its text ends with",
+			inline: func() []*pmdoc.Node {
+				return []*pmdoc.Node{{Type: "text", Text: "Hold: Wait for review\n"}}
+			},
+			text: "Hold: Wait for review\n",
 		},
 	} {
 		t.Run("the drop of "+test.name, func(t *testing.T) {
-			service, artifactID := seedOptionLineHolding(t, test.inline, test.text)
+			t.Parallel()
+			service, artifactID := seedOptionLineHolding(t, test.inline(), test.text)
 			held := askOptionList(t, service, artifactID).Children[0]
 
 			options := []model.AskOption{ship}
@@ -3189,7 +3242,8 @@ func TestAskOptionsEditOfALineHoldingATypedBreak(t *testing.T) {
 			assertAskRepaired(t, service, artifactID, "ask-lists", "Should we ship?", options)
 		})
 		t.Run("the rewrite of "+test.name, func(t *testing.T) {
-			service, artifactID := seedOptionLineHolding(t, test.inline, test.text)
+			t.Parallel()
+			service, artifactID := seedOptionLineHolding(t, test.inline(), test.text)
 
 			options := []model.AskOption{ship, {Label: "Hold", Description: "Wait for the sign-off"}}
 			if err := sendAskOptions(service, artifactID, AskBlockEdit{Options: &options}); err != nil {
@@ -3284,8 +3338,9 @@ func TestAskOptionsEditRefusesRewritingALineHoldingMarkup(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, ":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+
 				"Should we ship?\n\n- Ship: Release it\n"+test.line+":::\n")
 			settleCurrentGeneration(t, service, artifactID)
@@ -3328,7 +3383,7 @@ func TestAskOptionsEditRefusesRewritingALineHoldingMarkup(t *testing.T) {
 func TestAskOptionsEditRefusesDroppingALineHoldingMarkup(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+
 		"Should we ship?\n\n- Ship: Release it\n- Hold: wait for **finance**, see [the memo](https://memo.test)\n:::\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -3383,8 +3438,9 @@ func TestAskOptionsEditRefusesDroppingATaskOption(t *testing.T) {
 		{name: "an unticked option", box: "[ ]"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, ":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+
 				"Should we ship?\n\n- "+test.box+" Ship: Release it\n- Hold: Wait for review\n:::\n")
 			settleCurrentGeneration(t, service, artifactID)
@@ -3442,7 +3498,7 @@ func TestAskOptionsEditRefusesDroppingATaskOption(t *testing.T) {
 func TestAskOptionsEditPairsOnTheWholeOptionBeforeTheLabel(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+
 		"Should we ship?\n\n- Hold: Wait for review\n\n- Hold: Wait for the memo\n\n  - only if **finance** agrees\n:::\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -3576,6 +3632,7 @@ func TestAskOptionsEditChargesTheItemsItSendsToTheWritesBudget(t *testing.T) {
 	count := pmdoc.MaxDocumentElements/2/itemElements + 50
 
 	t.Run("the new items it sends are charged to the write", func(t *testing.T) {
+		t.Parallel()
 		block, err := parseAskBlock(parsedBlock(t, ":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+
 			"Should we ship?\n\n- Ship: Release it\n:::\n"))
 		if err != nil {
@@ -3592,14 +3649,18 @@ func TestAskOptionsEditChargesTheItemsItSendsToTheWritesBudget(t *testing.T) {
 	})
 
 	t.Run("the content it preserves is not", func(t *testing.T) {
-		var markdown strings.Builder
-		markdown.WriteString(":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
-			"Should we ship?\n\n- Ship: Release it\n- Hold: Wait for review\n\n")
+		t.Parallel()
+		ask := parsedBlock(t, ":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+
+			"Should we ship?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n")
+		notes := &pmdoc.Node{Type: "bullet_list", Children: make([]*pmdoc.Node, 0, count)}
 		for index := range count {
-			fmt.Fprintf(&markdown, "  - note %d\n", index)
+			notes.Children = append(notes.Children, &pmdoc.Node{Type: "list_item", Children: []*pmdoc.Node{{
+				Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: fmt.Sprintf("note %d", index)}},
+			}}})
 		}
-		markdown.WriteString(":::\n")
-		block, err := parseAskBlock(parsedBlock(t, markdown.String()))
+		hold := ask.Children[1].Children[1]
+		hold.Children = append(hold.Children, notes)
+		block, err := parseAskBlock(ask)
 		if err != nil {
 			t.Fatalf("parse the ask holding a sub-list of %d items: %v", count, err)
 		}
@@ -3662,7 +3723,7 @@ func assertBrokenAskEditRefused(t *testing.T, service *Service, artifactID strin
 // the next settlement projects that back into its block.
 func answerIndexedAsk(t *testing.T, service *Service, artifactID, blockID string) {
 	t.Helper()
-	answerJSON, err := json.Marshal(model.AskAnswer{User: "alice", Selected: []string{"Ship"}, At: time.Now().UTC()})
+	answerJSON, err := json.Marshal(model.AskAnswer{User: "alice", Selected: []string{"Ship"}, At: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatalf("encode answer: %v", err)
 	}
@@ -3798,7 +3859,7 @@ func TestSettlementMarksADecisionOverTheWordingBoundInvalid(t *testing.T) {
 func seedIndexedShipAsk(t *testing.T, blockID string) (*Service, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#"+blockID+" urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n")
 	settleCurrentGeneration(t, service, artifactID)
 	assertShipAskRow(t, service, artifactID, blockID)
@@ -3969,8 +4030,9 @@ func TestReplaceCarriesAnUnreadableAskWithWhatNoRenderingWrites(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, ask)
 			test.setup(t, service, artifactID)
 			current, err := service.Text(context.Background(), artifactID)
@@ -3994,6 +4056,7 @@ func TestARefusedSeedLeavesNoRoom(t *testing.T) {
 		{"markdown outside the schema", "<div>\nblock html\n</div>\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			tx, err := service.store.Pool.Begin(context.Background())
 			if err != nil {
@@ -4046,7 +4109,7 @@ func TestSeedAndReplaceRefuseAnAskBodyTheSchemaDoesNotAllow(t *testing.T) {
 func TestReplaceCarriesAnAskTheBrowserLeftUnreadable(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship?\n:::\n")
 	editLiveTree(t, service, artifactID, appendToAsk(codeBlockNode("code")))
 	current, err := service.Text(context.Background(), artifactID)
@@ -4117,7 +4180,7 @@ func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.
 func TestEditsBesideAnAskTheBrowserLeftUnreadableAreAccepted(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship?\n:::\n\nAfter.\n")
 	editLiveTree(t, service, artifactID, appendToAsk(codeBlockNode("code")))
 	actor := model.Actor{Kind: "user", ID: "alice"}
@@ -4144,9 +4207,11 @@ func TestEditsBesideAnAskTheBrowserLeftUnreadableAreAccepted(t *testing.T) {
 func TestSettleRendersTreeAndWritesVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	alignLatestVersionWithUpdates(t, service, artifactID)
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	settleCurrentGeneration(t, service, artifactID)
 	version := waitForDocumentVersion(t, service.store, artifactID, 2)
 	var markdown string
 	if err := service.store.Pool.QueryRow(context.Background(), `select markdown from artifact_versions where artifact_id = $1 and number = 2`, artifactID).Scan(&markdown); err != nil {
@@ -4177,7 +4242,8 @@ func TestAttributesTheEditorDerivesSettleWithoutAVersion(t *testing.T) {
 		{name: "ordered list inside bullets", markdown: "- Outer\n  1. Inner one.\n  2. Inner two.", edit: labelOrderedListItems},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			t.Parallel()
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.markdown)
 			alignLatestVersionWithUpdates(t, service, artifactID)
@@ -4234,8 +4300,9 @@ func TestAMarkInsideAWordWritesNoVersion(t *testing.T) {
 				name = string(kind) + ", in a transaction that snapshots"
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				service, artifactID := newTestService(t)
-				service.settle = time.Hour
+				service.settle = stagedAhead
 				seedServiceText(t, service, artifactID, "Use snake_case here.")
 				// Version 2 is the seeded text, so the latest version and the document agree.
 				if baseline := snapshot(t, service, artifactID, nil); baseline.Version.Number != 2 {
@@ -4266,7 +4333,7 @@ func TestAMarkInsideAWordWritesNoVersion(t *testing.T) {
 // edit, versioned and credited to the reader connected when it happened.
 func TestRenamingAHeadingIsVersionedAndCredited(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "## Database\n\nUse SQLite")
 	alignLatestVersionWithUpdates(t, service, artifactID)
@@ -4305,7 +4372,8 @@ func TestAReaderIsNoAuthorOfAnAgentsVersion(t *testing.T) {
 		{name: "reader connected, transactional edit", joined: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			t.Parallel()
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
 			alignLatestVersionWithUpdates(t, service, artifactID)
@@ -4402,12 +4470,7 @@ func TestSettleStampsPersistedLegacyProofDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 
 	service.settleRoom(artifactID, 0)
 
@@ -4437,16 +4500,11 @@ func TestSettleCapturesOnlyItsOwnIdentityUpdate(t *testing.T) {
 		t.Fatalf("load legacy document: %v", err)
 	}
 	captured := make(chan []byte, 1)
-	service := New(Deps{
+	service := newSeamService(t, Deps{
 		Store:       database,
 		Persistence: captureAppendUpdateTxStore{VersionedStore: NewPgVersioned(database), captured: captured},
 		Events:      events.NewBroker(),
-		Settle:      time.Hour,
-	})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
+		Settle:      stagedAhead,
 	})
 
 	var injected atomic.Bool
@@ -4482,11 +4540,11 @@ func TestSettleCapturesOnlyItsOwnIdentityUpdate(t *testing.T) {
 	armed := state.roomGeneration
 	state.mu.Unlock()
 	service.settleRoom(artifactID, armed)
-	<-foreignApplied
+	testwait.Receive(t, "the foreign update to apply", foreignApplied)
 	if foreignErr != nil {
 		t.Fatalf("apply foreign update during identity settlement: %v", foreignErr)
 	}
-	identityUpdate := <-captured
+	identityUpdate := testwait.Receive(t, "settlement to append its identity update", captured)
 	doc := crdt.New()
 	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
 		t.Fatalf("decode legacy document: %v", err)
@@ -4524,12 +4582,7 @@ func TestSettleStampsLegacyChangeInExactlyOneVersion(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	waitForPersistedProofText(t, database, artifactID, "after\n")
@@ -4559,12 +4612,7 @@ func TestSettleDiscardsIdentityUpdateWhenVersionTransactionFails(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function dispatch_test_reject_identity_settlement() returns trigger language plpgsql as $$
 		begin
@@ -4616,7 +4664,7 @@ func TestSettleDiscardsIdentityUpdateWhenVersionTransactionFails(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `drop function dispatch_test_reject_identity_settlement()`); err != nil {
 		t.Fatalf("drop identity settlement failure function: %v", err)
 	}
-	if err := service.awaitRoomRecovery(context.Background(), artifactID); err != nil {
+	if err := service.awaitRoomRecovery(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("await room recovery: %v", err)
 	}
 	service.settleRoom(artifactID, 0)
@@ -4639,20 +4687,15 @@ func TestFailedSettlementDoesNotDiscardSuccessorRoomUpdate(t *testing.T) {
 		entered:        entered,
 		release:        release,
 	}
-	service := New(Deps{
+	service := newSeamService(t, Deps{
 		Store:       database,
 		Persistence: persistence,
 		Events:      events.NewBroker(),
-		Settle:      time.Hour,
+		Settle:      stagedAhead,
 	})
 	testcleanup.Add(t, func() {
 		if persistence.released.CompareAndSwap(false, true) {
 			close(release)
-		}
-	})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
 		}
 	})
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -4680,7 +4723,7 @@ func TestFailedSettlementDoesNotDiscardSuccessorRoomUpdate(t *testing.T) {
 	})
 
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-	<-entered
+	testwait.Receive(t, "the first append to reach the held store", entered)
 	state := service.room(artifactID)
 	state.mu.Lock()
 	generation := state.roomGeneration
@@ -4690,7 +4733,7 @@ func TestFailedSettlementDoesNotDiscardSuccessorRoomUpdate(t *testing.T) {
 		close(release)
 	}
 	waitForRoomFailure(t, service, artifactID)
-	if err := service.awaitRoomRecovery(context.Background(), artifactID); err != nil {
+	if err := service.awaitRoomRecovery(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("evict failed room: %v", err)
 	}
 
@@ -4703,12 +4746,7 @@ func TestBackfillStampsClosedIssueDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close document issue: %v", err)
 	}
@@ -4736,12 +4774,7 @@ func TestAClosedIssuesDocumentReadsItsBlocksWithoutFailingItsRoom(t *testing.T) 
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	seedServiceText(t, service, artifactID, "before")
 	liveTree(t, service, artifactID)
 	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
@@ -4766,12 +4799,7 @@ func TestBackfillDoesNotBypassClosedIssueForConcurrentApplyOps(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close document issue: %v", err)
 	}
@@ -4801,7 +4829,7 @@ func TestBackfillDoesNotBypassClosedIssueForConcurrentApplyOps(t *testing.T) {
 		_, err := service.BackfillBlockIDs(context.Background())
 		backfill <- result{err: err}
 	}()
-	<-entered
+	testwait.Receive(t, "closed-document backfill to reach the injection hook", entered)
 	_, applyErr := joinedApplyOps(service, artifactID, []model.EditOp{{
 		Op:   "replace",
 		Find: "before",
@@ -4811,7 +4839,7 @@ func TestBackfillDoesNotBypassClosedIssueForConcurrentApplyOps(t *testing.T) {
 	if released.CompareAndSwap(false, true) {
 		close(release)
 	}
-	backfillResult := <-backfill
+	backfillResult := testwait.Receive(t, "closed-document backfill to return", backfill)
 	if backfillResult.err != nil {
 		t.Fatalf("backfill document: %v", backfillResult.err)
 	}
@@ -4824,12 +4852,7 @@ func TestBackfillReportsStoppingDocumentAsSkipped(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	service.stopping.Store(true)
 
 	reports, err := service.BackfillBlockIDs(context.Background())
@@ -4852,19 +4875,14 @@ func TestBackfillReportsDocumentPersistenceFailure(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{
+	service := newSeamService(t, Deps{
 		Store: database,
 		Persistence: failingBackfillVersionedStore{
 			VersionedStore: NewPgVersioned(database),
 			err:            errors.New("persist identity update"),
 		},
 		Events: events.NewBroker(),
-		Settle: time.Hour,
-	})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
+		Settle: stagedAhead,
 	})
 
 	reports, err := service.BackfillBlockIDs(context.Background())
@@ -4887,14 +4905,10 @@ func TestSettleWritesArtifactOwnedEventForUnlinkedDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createProjectDocument(t, database, "before")
 	broker := events.NewBroker()
-	service := New(Deps{Store: database, Events: broker, Settle: 20 * time.Millisecond})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: broker, Settle: stagedAhead})
 	seedServiceText(t, service, artifactID, "before")
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentVersion(t, database, artifactID, 2)
 
 	var eventArtifactID string
@@ -4916,12 +4930,7 @@ func TestUnlinkedDocumentIsAlwaysOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createProjectDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	seedServiceText(t, service, artifactID, "before")
 	open, err := service.issueOpen(context.Background(), service.queryFrom(context.Background()), artifactID)
 	if err != nil {
@@ -4943,7 +4952,7 @@ func TestUnlinkedDocumentIsAlwaysOpen(t *testing.T) {
 func TestSettleSkipsVersionWhenTreeLeavesTheSchema(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = 20 * time.Millisecond
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	if err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
@@ -4953,7 +4962,7 @@ func TestSettleSkipsVersionWhenTreeLeavesTheSchema(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	settleCurrentGeneration(t, service, artifactID)
 	var versions int
 	if err := service.store.Pool.QueryRow(context.Background(), `select count(*) from artifact_versions where artifact_id = $1`, artifactID).Scan(&versions); err != nil {
 		t.Fatal(err)
@@ -4971,8 +4980,7 @@ func TestSettleSkipsVersionWhenTreeLeavesTheSchema(t *testing.T) {
 func TestRolledBackWriteNeverReachesTheRoom(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	const settleInterval = 50 * time.Millisecond
-	service.settle = settleInterval
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	// The seed owes a settlement, which versions it (the fixture's first version is another
 	// text); settled here, it is not what a load during the transaction arms below.
@@ -4996,7 +5004,7 @@ func TestRolledBackWriteNeverReachesTheRoom(t *testing.T) {
 		t.Fatalf("roll back document mutation: %v", err)
 	}
 	ledger.Discard()
-	time.Sleep(3 * settleInterval)
+	settleCurrentGeneration(t, service, artifactID)
 	if got, err := service.Text(ctx, artifactID); err != nil || got != "before\n" {
 		t.Fatalf("live document after rollback = %q (%v), want before", got, err)
 	}
@@ -5013,7 +5021,7 @@ func TestRolledBackWriteNeverReachesTheRoom(t *testing.T) {
 
 func TestSettlePersistsPendingAuthorAfterDisconnect(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before")
 	alignLatestVersionWithUpdates(t, service, artifactID)
 	actor := model.Actor{Kind: "user", ID: "alice"}
@@ -5022,6 +5030,7 @@ func TestSettlePersistsPendingAuthorAfterDisconnect(t *testing.T) {
 
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	service.removeConnection(artifactID, connectionID)
+	settleCurrentGeneration(t, service, artifactID)
 
 	version := waitForDocumentVersion(t, service.store, artifactID, 2)
 	if len(version.Authors) != 1 || version.Authors[0] != actor {
@@ -5032,9 +5041,11 @@ func TestSettlePersistsPendingAuthorAfterDisconnect(t *testing.T) {
 func TestSettleWritesDirtyVersionWithoutPendingAuthors(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	settleCurrentGeneration(t, service, artifactID)
 
 	version := waitForDocumentVersion(t, service.store, artifactID, 2)
 	if len(version.Authors) != 0 {
@@ -5044,7 +5055,7 @@ func TestSettleWritesDirtyVersionWithoutPendingAuthors(t *testing.T) {
 
 func TestConnectedActorIsPendingAfterEachDocumentUpdate(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before")
 	alignLatestVersionWithUpdates(t, service, artifactID)
 	actor := model.Actor{Kind: "user", ID: "alice"}
@@ -5055,6 +5066,7 @@ func TestConnectedActorIsPendingAfterEachDocumentUpdate(t *testing.T) {
 	for number, markdown := range []string{"after first update", "after second update"} {
 		editLiveTree(t, service, artifactID, replaceRun(current, markdown))
 		current = markdown
+		settleCurrentGeneration(t, service, artifactID)
 		version := waitForDocumentVersion(t, service.store, artifactID, number+2)
 		if len(version.Authors) != 1 || version.Authors[0] != actor {
 			t.Fatalf("version %d authors = %#v, want %v", number+2, version.Authors, actor)
@@ -5069,7 +5081,7 @@ func TestConnectedActorIsPendingAfterEachDocumentUpdate(t *testing.T) {
 func TestSettleAttributesBrowserWrittenAskBlockToTheConnectedPeer(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, agent, nil); err != nil {
@@ -5094,7 +5106,7 @@ func TestSettleAttributesBrowserWrittenAskBlockToTheConnectedPeer(t *testing.T) 
 // pending authors before settlement.
 func TestSettleAttributesServiceWrittenAskBlockToTheAPIActorWhilePeerConnected(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	human := model.Actor{Kind: "user", ID: "alice"}
@@ -5123,7 +5135,7 @@ func TestSettleAttributesServiceWrittenAskBlockToTheAPIActorWhilePeerConnected(t
 func TestSettleAttributesAServiceWrittenAskBlockToItsWriterAfterBrowserEdits(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -5165,7 +5177,7 @@ func TestSettleAttributesAServiceWrittenAskBlockToItsWriterAfterBrowserEdits(t *
 func TestSettleAttributesAnUploadedAskBlockToItsUploaderAfterBrowserEdits(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -5192,7 +5204,7 @@ func TestSettleAttributesAnUploadedAskBlockToItsUploaderAfterBrowserEdits(t *tes
 func TestSettlementsAskOpenedOfANewQuestionBlockNamesItsDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -5226,7 +5238,7 @@ func TestSettlementsAskOpenedOfANewQuestionBlockNamesItsDocument(t *testing.T) {
 func TestSettleAttributesAnAskBlockToItsLatestEditorOverAnEarlierPendingAuthor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	typed := model.Actor{Kind: "user", ID: "bob"}
@@ -5273,85 +5285,18 @@ func snapshotAndCommitVersion(t *testing.T, service *Service, artifactID string,
 // settlement after a quiet settle delay does; settleNow settles the room as it stands.
 func settleCurrentGeneration(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
-	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
+	awaitRoomAppends(t, artifactID, "reach persistence", service.waitForPendingUpdates)
+	awaitRoomAppends(t, artifactID, "become durable", service.waitForDurableAppends)
 	settleNow(service, artifactID)
 }
 
-// appendStall is how long awaitRoomAppends lets the service land no append at all, while the room
-// it waits for still counts one, before it fails: three times the longest such stall measured, as
-// docs/testing.md asks of a bound. With this bound lifted to 10 min, the package as CI runs it, on
-// a 288-CPU machine at a load of 230 when it began (2026-11-16), had 927 of these waits go more
-// than 1 s with no append landing and the room's counts unchanged, 231 more than 3 s and 22 5 s
-// or more; the longest went 5.363 s.
-const appendStall = 16 * time.Second
-
-// awaitRoomAppends waits until room's live updates have reached its persistence or landed, by
-// wait - the service's waitForPendingUpdates or waitForDurableAppends, which the room's idle
-// signal wakes - and fails the test if they do not. It puts no span on the wait: a room's appends
-// queue behind every other room's on the service's room-appends pool, so how long they take grows
-// with how many rooms the test drives at once, one per CPU for a test whose subtests run in
-// parallel, and with the machine's load. It fails on appends that have stopped instead: no append
-// landed anywhere in the service and the room's own counts unchanged for appendStall, or the run's
-// deadline 30 s away, so that the failure names this wait rather than the binary's timeout.
-func awaitRoomAppends(t *testing.T, service *Service, room, what string, wait func(context.Context, string) error) {
+// awaitRoomAppends waits on the room's idle signal until its live updates reach persistence or
+// become durable. The shared test deadline bounds the wait, not a span on the appends queue.
+func awaitRoomAppends(t *testing.T, room, what string, wait func(context.Context, string) error) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	waited := make(chan error, 1)
-	go func() { waited <- wait(ctx, room) }()
-	type progress struct {
-		landed  uint64
-		pending int
-		durable int64
+	if err := wait(testwait.Context(t), room); err != nil {
+		t.Fatalf("wait for live updates to %s: %v", what, err)
 	}
-	read := func() progress {
-		pending, durable := roomAppendCounts(service, room)
-		return progress{landed: service.appendFigures.batches.Load(), pending: pending, durable: durable}
-	}
-	last, movedAt := read(), time.Now()
-	deadline, bounded := t.Deadline()
-	check := time.NewTicker(100 * time.Millisecond)
-	defer check.Stop()
-	for {
-		select {
-		case err := <-waited:
-			if err != nil {
-				t.Fatalf("wait for live updates to %s: %v", what, err)
-			}
-			return
-		case now := <-check.C:
-			if current := read(); current != last {
-				last, movedAt = current, now
-			}
-			var why string
-			switch {
-			case now.Sub(movedAt) >= appendStall:
-				why = fmt.Sprintf("no append landed in the service for %s", appendStall)
-			case bounded && deadline.Sub(now) < 30*time.Second:
-				why = "the run's deadline is 30 s away"
-			default:
-				continue
-			}
-			cancel()
-			<-waited
-			t.Fatalf("wait for live updates to %s: %s, and the room counts %d updates its persistence has not taken and %d appends that have not landed",
-				what, why, last.pending, last.durable)
-		}
-	}
-}
-
-// roomAppendCounts is what room's record counts: updates its persistence has not taken, and
-// durable appends that have not landed. A room with no record counts neither.
-func roomAppendCounts(service *Service, room string) (pending int, durable int64) {
-	value, ok := service.rooms.Load(room)
-	if !ok {
-		return 0, 0
-	}
-	state := value.(*roomState)
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.pendingUpdates, state.durableAppends.Load()
 }
 
 // settleNow runs the room's settlement at its current generation at once, whatever the room has not
@@ -5431,7 +5376,7 @@ func blockAskFollows(t *testing.T, service *Service, artifactID, blockID, sessio
 func TestSupersededSettleGenerationDoesNotWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
@@ -5458,8 +5403,8 @@ func TestSupersededSettleGenerationDoesNotWrite(t *testing.T) {
 
 func TestSettleRetriesTransientVersionWriteFailure(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = 10 * time.Millisecond
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	seedServiceText(t, service, artifactID, "before")
 	if _, err := service.store.Pool.Exec(context.Background(), `create sequence dispatch_test_settle_failure`); err != nil {
 		t.Fatalf("create settlement failure sequence: %v", err)
@@ -5492,13 +5437,17 @@ func TestSettleRetriesTransientVersionWriteFailure(t *testing.T) {
 	if _, err := joinedReplaceText(service, artifactID, "after", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("change document before transient settle failure: %v", err)
 	}
+	requireDueAt(t, fake, "the first settlement before the transient write failure", fake.Now().Add(service.settle))
+	fake.Advance(time.Nanosecond)
+	requireDueAt(t, fake, "the settlement retry after the transient write failure", fake.Now().Add(service.settle))
+	fake.Advance(time.Nanosecond)
 	waitForDocumentVersion(t, service.store, artifactID, 2)
 }
 
 func TestSettleFailsRoomAfterPersistentVersionWriteFailure(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = 10 * time.Millisecond
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	seedServiceText(t, service, artifactID, "before")
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		create function dispatch_test_fail_every_settlement() returns trigger language plpgsql as $$
@@ -5526,13 +5475,17 @@ func TestSettleFailsRoomAfterPersistentVersionWriteFailure(t *testing.T) {
 	if _, err := joinedReplaceText(service, artifactID, "after", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("change document before persistent settlement failure: %v", err)
 	}
+	for attempt := 1; attempt <= maxSettleFailures; attempt++ {
+		requireDueAt(t, fake, fmt.Sprintf("settlement attempt %d after persistent write failures", attempt), fake.Now().Add(service.settle))
+		fake.Advance(time.Nanosecond)
+	}
 	waitForRoomFailure(t, service, artifactID)
 }
 
 func TestShutdownDrainsPendingUpdateBeforeSettling(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	if _, err := namedVersion(t, service, artifactID, "checkpoint", model.Actor{Kind: "user", ID: "alice"}); err != nil {
@@ -5544,8 +5497,8 @@ func TestShutdownDrainsPendingUpdateBeforeSettling(t *testing.T) {
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with pending document update: %v", err)
 	}
-	reloaded := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: time.Hour})
-	defer reloaded.Shutdown(context.Background())
+	reloaded := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), reloaded) })
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after shutdown = %q (%v), want after", got, err)
 	}
@@ -5555,9 +5508,7 @@ func TestShutdownSkipsColdDocumentSettlement(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "before")
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
-	if err := service.Shutdown(ctx); err != nil {
+	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("shutdown cold document: %v", err)
 	}
 	state := service.room(artifactID)
@@ -5571,22 +5522,22 @@ func TestShutdownSkipsColdDocumentSettlement(t *testing.T) {
 func TestShutdownStopsTimerForEvictedRoom(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	service.scheduleSettle(artifactID)
 	if err := service.Evict(context.Background(), artifactID); err != nil {
 		t.Fatalf("evict scheduled room: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
-	if err := service.Shutdown(ctx); err != nil {
+	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("shutdown after eviction: %v", err)
 	}
 }
 
 func TestImmediateSettlementTimerUnregistersAfterFiring(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// A zero-delay fake AfterFunc starts on its own goroutine before arming returns, preserving
+	// the callback/registration interleaving this test checks.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = 0
 	seedServiceText(t, service, artifactID, "before")
 
@@ -5639,9 +5590,9 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 		compactionAfterClose: make(chan struct{}, 1),
 	}
 	serviceClock := clocktest.New(time.Now())
-	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour, Clock: serviceClock})
+	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour, Clock: serviceClock, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	service.settle = 0
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 
 	seedServiceText(t, service, artifactID, "before")
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
@@ -5679,18 +5630,15 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 	if armed := serviceClock.Armed(); len(armed) > 0 {
 		serviceClock.Set(armed[len(armed)-1])
 	}
-	select {
-	case <-persistence.compactionAfterClose:
-		t.Fatal("document compaction ran after the test store closed")
-	default:
-	}
-	database.Pool.Close()
+	testwait.Returns(t, "every database connection to come back so the pool closes", database.Pool.Close)
+	testwait.Quiet(t, "a document compaction after the test store closed", persistence.compactionAfterClose, 100*time.Millisecond,
+		"a compaction left running by a defective Shutdown has no service state to inspect or later service action to join, and synctest cannot reach the real database")
 }
 
 func TestShutdownBoundsAdvisoryLockedAppendAndPreservesUpdate(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	locker, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
@@ -5707,17 +5655,23 @@ func TestShutdownBoundsAdvisoryLockedAppendAndPreservesUpdate(t *testing.T) {
 	if !service.hasDurableAppend(artifactID) {
 		t.Fatal("durable append finished while its advisory lock was held")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	callerClock := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	const budget = 400 * time.Millisecond
+	ctx, cancel := callerClock.WithTimeout(context.Background(), budget)
 	defer cancel()
-	if err := service.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- service.Shutdown(ctx) }()
+	awaitShutdownScanned(t, service, artifactID)
+	callerClock.Advance(budget)
+	if err := testwait.Receive(t, "Shutdown to return at its caller's deadline", shutdown); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("shutdown while append lock held = %v, want deadline exceeded", err)
 	}
 	if err := locker.Commit(context.Background()); err != nil {
 		t.Fatalf("release append lock: %v", err)
 	}
 	waitForPersistedUpdates(t, service, artifactID, 2)
-	reloaded := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: time.Hour})
-	defer reloaded.Shutdown(context.Background())
+	reloaded := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), reloaded) })
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after delayed shutdown = %q (%v), want after", got, err)
 	}
@@ -5733,16 +5687,16 @@ func TestAdversarialSettlementDoesNotMissAppendAfterClassConsume(t *testing.T) {
 		entered:        entered,
 		release:        release,
 	}
-	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: DefaultSettle, Clock: clocktest.Held(), ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() {
 		if persistence.released.CompareAndSwap(false, true) {
 			close(release)
 		}
-		_ = service.Shutdown(context.Background())
+		_ = docstest.Shutdown(t, context.Background(), service)
 	})
 	seedServiceText(t, service, artifactID, "before")
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-	<-entered
+	testwait.Receive(t, "the first append to reach the held store", entered)
 	state := service.room(artifactID)
 	state.mu.Lock()
 	if state.settle == nil || !service.stopSettleTimer(state.settle) {
@@ -5750,7 +5704,6 @@ func TestAdversarialSettlementDoesNotMissAppendAfterClassConsume(t *testing.T) {
 		t.Fatal("stop armed settlement")
 	}
 	generation := state.roomGeneration
-	service.settle = 10 * time.Millisecond
 	state.mu.Unlock()
 	service.settleRoom(artifactID, generation)
 	if persistence.released.CompareAndSwap(false, true) {
@@ -5762,8 +5715,8 @@ func TestAdversarialSettlementDoesNotMissAppendAfterClassConsume(t *testing.T) {
 
 func TestShutdownContextDoesNotWaitForBlockedSettlement(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = 5 * time.Millisecond
+	callerClock := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	service, artifactID, recorder := newSettlementLockService(t, callerClock)
 	seedServiceText(t, service, artifactID, "before")
 
 	blocker, err := service.store.Pool.Begin(context.Background())
@@ -5775,15 +5728,36 @@ func TestShutdownContextDoesNotWaitForBlockedSettlement(t *testing.T) {
 		t.Fatalf("lock document issue: %v", err)
 	}
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-	waitForDatabaseLock(t, service.store)
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	// Let the append schedule any settlement it needs before taking the timer out of the register.
+	waitForLandedAppends(t, service, artifactID)
+	// Take the timer's settles count, not just its generation: Shutdown will join this
+	// settlement exactly as it would join the callback. The stagedAhead timer never needs to fire.
+	state := service.room(artifactID)
+	state.mu.Lock()
+	generation := state.roomGeneration
+	taken := service.takeSettleTimer(state.settle)
+	state.mu.Unlock()
+	if !taken {
+		t.Fatal("the edit did not arm a settlement to take over")
+	}
+	recorder.reset()
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		defer service.settles.Done()
+		service.settleRoom(artifactID, generation)
+	}()
+	// Defers run first: the blocker rolls back before this join and the fixture's shutdown.
+	testcleanup.Add(t, func() { testwait.Receive(t, "the settlement to return after releasing its blocker", settled) })
+	awaitSettlementQueued(t, recorder, blocker, artifactID, settled)
+	const budget = 50 * time.Millisecond
+	ctx, cancel := callerClock.WithTimeout(context.Background(), budget)
 	defer cancel()
 	result := make(chan error, 1)
 	go func() { result <- service.Shutdown(ctx) }()
-	// A Shutdown that waited on the blocked settlement would return only when this test's
-	// blocker rolls back, after the test body: the wait for its answer ends on the answer, with
-	// the test binary's deadline as its only bound.
-	if err := testwait.Receive(t, "Shutdown to answer at its own 50 ms deadline", result); !errors.Is(err, context.DeadlineExceeded) {
+	awaitShutdownScanned(t, service, artifactID)
+	callerClock.Advance(budget)
+	if err := testwait.Receive(t, "Shutdown to return at the caller's deadline while settlement is blocked", result); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("shutdown error = %v, want deadline exceeded", err)
 	}
 }
@@ -5797,7 +5771,7 @@ func TestShutdownContextDoesNotWaitForBlockedSettlement(t *testing.T) {
 func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID,
 		":::ask{#ask-block urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -5807,43 +5781,46 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 	// past the shutdown budget, as a settlement that renders 1 MiB under load does.
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	letSettle := letGoOnCleanup(t, release)
 	var enteredOnce sync.Once
 	service.afterSettleLock = func(string) {
 		enteredOnce.Do(func() { close(entered) })
 		<-release
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	callerClock := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	const budget = 300 * time.Millisecond
+	ctx, cancel := callerClock.WithTimeout(context.Background(), budget)
 	defer cancel()
-	err := service.Shutdown(ctx)
-	close(release)
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- service.Shutdown(ctx) }()
+	testwait.Receive(t, "Shutdown's settlement to hold the document's locks", entered)
+	callerClock.Advance(budget)
+	err := testwait.Receive(t, "Shutdown to return at the caller's deadline", shutdown)
+	letSettle()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("shutdown past its budget = %v, want deadline exceeded", err)
-	}
-	select {
-	case <-entered:
-	default:
-		t.Fatal("shutdown never ran the document's settlement")
 	}
 	if asks := indexedAsks(t, service, artifactID); asks != 0 {
 		t.Fatalf("the settlement shutdown cut short indexed %d asks", asks)
 	}
 
-	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 10 * time.Millisecond})
+	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() {
-		if err := restarted.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), restarted); err != nil {
 			t.Errorf("shutdown restarted document service: %v", err)
 		}
 	})
 	if err := restarted.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document on the restarted server: %v", err)
 	}
-	deadline := time.Now().Add(recoveryBound)
-	for indexedAsks(t, restarted, artifactID) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the restarted server never ran the settlement the shutdown left: its ask block is unindexed")
-		}
-		time.Sleep(5 * time.Millisecond)
+	if armed := armedSettleTimers(restarted); armed != 1 {
+		t.Fatalf("loading the owed document armed %d settlements, want one", armed)
 	}
+	settleCurrentGeneration(t, restarted, artifactID)
+	testwait.Until(t, "the restarted service to index the ask the interrupted settlement left", func() (int, bool) {
+		asks := indexedAsks(t, restarted, artifactID)
+		return asks, asks != 0
+	})
 	if !strings.Contains(err.Error(), artifactID) {
 		t.Fatalf("shutdown error %q does not name the document whose settlement it left", err)
 	}
@@ -5855,27 +5832,46 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 // resumption's age belongs to a settlement its writer is about to run, and is left to it.
 func TestResumptionSettlesAnOwedDocumentNobodyOpens(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID,
 		":::ask{#ask-block urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n")
-	if err := service.resumeOwedSettlements(context.Background(), time.Hour); err != nil {
+	if armed := armedSettleTimers(service); armed != 0 {
+		t.Fatalf("before resumption, %d settlements are armed, want none", armed)
+	}
+	if err := service.resumeOwedSettlements(testwait.Context(t), time.Hour); err != nil {
 		t.Fatalf("resume settlements owed for an hour: %v", err)
 	}
-	// Ten times the test service's settle delay.
-	time.Sleep(200 * time.Millisecond)
+	if armed := armedSettleTimers(service); armed != 0 {
+		t.Fatalf("resumption armed %d settlements for a document owing one for less than an hour", armed)
+	}
 	if asks := indexedAsks(t, service, artifactID); asks != 0 {
 		t.Fatalf("the resumption settled a document owing one for less than its age: %d asks indexed", asks)
 	}
-	if err := service.resumeOwedSettlements(context.Background(), 0); err != nil {
+	// This resumption should run the settlement without any room open. Arm it for an
+	// immediate callback now that the absence check no longer needs to observe its timer.
+	service.settle = 0
+	if err := service.resumeOwedSettlements(testwait.Context(t), 0); err != nil {
 		t.Fatalf("resume every owed settlement: %v", err)
 	}
-	deadline := time.Now().Add(recoveryBound)
-	for indexedAsks(t, service, artifactID) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the resumption never settled the owed document: its ask block is unindexed")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.Until(t, "resumption to index the ask of the unopened document", func() (int, bool) {
+		asks := indexedAsks(t, service, artifactID)
+		return asks, asks != 0
+	})
+}
+
+func armedSettleTimers(service *Service) int {
+	service.timerMu.Lock()
+	defer service.timerMu.Unlock()
+	return len(service.timers)
+}
+
+func awaitShutdownScanned(t *testing.T, service *Service, room string) {
+	t.Helper()
+	testwait.Until(t, "Shutdown to scan the room "+room, func() (bool, bool) {
+		scanned := service.shuttingDown(room)
+		return scanned, scanned
+	})
 }
 
 func TestIssueReopenRestoresLiveWrites(t *testing.T) {
@@ -5911,11 +5907,12 @@ func TestCancelledTextLoadDoesNotQuarantineRoom(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
-		Store:       database,
-		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), respectContext: true},
-		Events:      events.NewBroker(),
+		Store:                 database,
+		Persistence:           failingVersionedStore{VersionedStore: NewPgVersioned(database), respectContext: true},
+		Events:                events.NewBroker(),
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := service.Text(ctx, artifactID); !errors.Is(err, context.Canceled) {
@@ -5928,8 +5925,7 @@ func TestCancelledTextLoadDoesNotQuarantineRoom(t *testing.T) {
 
 func TestSettleCapturesAuthorsAtSnapshotTime(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service, artifactID, recorder := newSettlementLockService(t, nil)
 	seedServiceText(t, service, artifactID, "before")
 	first := model.Actor{Kind: "user", ID: "alice"}
 	second := model.Actor{Kind: "user", ID: "bob"}
@@ -5944,15 +5940,17 @@ func TestSettleCapturesAuthorsAtSnapshotTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin blocker transaction: %v", err)
 	}
+	defer blocker.Rollback(context.Background())
 	if _, _, err := lockArtifactOwner(context.Background(), blocker, artifactID); err != nil {
 		t.Fatalf("lock document issue: %v", err)
 	}
+	recorder.reset()
 	settled := make(chan struct{})
 	go func() {
 		service.settleRoom(artifactID, generation)
 		close(settled)
 	}()
-	waitForDatabaseLock(t, service.store)
+	awaitSettlementQueued(t, recorder, blocker, artifactID, settled)
 	service.recordActor(t, artifactID, second)
 	if err := blocker.Commit(context.Background()); err != nil {
 		t.Fatalf("release document lock: %v", err)
@@ -5964,29 +5962,40 @@ func TestSettleCapturesAuthorsAtSnapshotTime(t *testing.T) {
 	}
 }
 
-// waitForDatabaseLock waits until a backend of this test's own database waits on a lock, which
-// is how a settlement held behind another transaction's document lock shows itself. The
-// settlement must warm the room and reach that lock first, which takes as long as the machine
-// takes, so the wait sets no span of its own and the test binary's deadline bounds it.
-func waitForDatabaseLock(t *testing.T, database *store.Store) {
+// Trace the service's pool, not the append store's, so a room append cannot supply the PID.
+func newSettlementLockService(t *testing.T, serviceClock clock.Clock) (*Service, string, *roundTripRecorder) {
 	t.Helper()
-	testwait.Until(t, "a transaction of the test's database to wait on a lock", func() (string, bool) {
-		return databaseLockWaiters(t, database)
-	})
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	recorder := &roundTripRecorder{}
+	traced := storetest.TracedStore(t, database, recorder)
+	deps := testServiceDeps(traced)
+	deps.Persistence = NewPgVersioned(database)
+	deps.Settle = stagedAhead
+	deps.Clock = serviceClock
+	return newTestServiceWith(t, deps), artifactID, recorder
 }
 
-// databaseLockWaiters reads how many backends of database's own database wait on a lock, as the
-// reading of a wait for one: the tests beside this one hold the same tables and lock keys in
-// databases cloned from one template, so the predicate names this database (docs/testing.md). It
-// reads the wait through lockwaittest (storetest.CountLockWaits), as every lock wait of the three
-// modules is read.
-func databaseLockWaiters(t *testing.T, database *store.Store) (string, bool) {
+func awaitSettlementQueued(t *testing.T, recorder *roundTripRecorder, blocker pgx.Tx, artifactID string, settled <-chan struct{}) {
 	t.Helper()
-	waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
-	if err != nil {
-		t.Fatalf("inspect database locks: %v", err)
+	// lockArtifactOwner first reads the owner on the very connection that takes its lock.
+	pid := testwait.Until(t, "the settlement to read the document's owner on its own backend", func() (uint32, bool) {
+		select {
+		case <-settled:
+			t.Fatal("settlement returned before it queued behind the blocker's owner lock")
+		default:
+		}
+		for _, trip := range recorder.recorded() {
+			if !trip.batch && !trip.prepare && trip.names(artifactID) &&
+				strings.Contains(trip.sql[0], "select issue_key, coalesce(project_key, ''), slug, name") {
+				return trip.conn.PgConn().PID(), true
+			}
+		}
+		return 0, false
+	})
+	if _, early := storetest.WaitForQueuedBehind(t, blocker, pid, settled); early {
+		t.Fatal("settlement returned before it queued behind the blocker's owner lock")
 	}
-	return fmt.Sprintf("%d transactions wait on a lock", waiting), waiting > 0
 }
 
 // failingOnceVersionedStore fails the first load of the stored document, of either kind: a room's
@@ -6143,46 +6152,67 @@ func (s *Service) room(name string) *roomState {
 	return state
 }
 
-// recordActor makes actor a pending author of room's next version, and its latest editor, as a
-// landed browser edit does. Under the document's advisory lock (AppendUpdatesWithCredit) it makes
-// the writes such an append makes: a durable pending author, and a pending-settlement row saying
-// the document owes a settlement from that edit and naming actor as its latest edit source
-// (updateOwedStatement). It then names actor on the room's record, where a
-// settlement on this process reads the source while that row stands. A test staging a document
-// that owes no settlement deletes the row after this call (clearPendingSettlementRow).
+// recordActor records an actor's edit credit for one room through recordActorIn.
 func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 	t.Helper()
-	ctx := context.Background()
+	s.recordActorIn(t, []string{room}, actor)
+}
+
+// recordActorIn records the same edit credit in each room in one transaction. Under the
+// documents' advisory locks (AppendUpdatesWithCredit), it writes a durable pending author
+// and a pending-settlement row for each room. The row says the document owes a settlement
+// from that edit and names actor as its latest edit source (updateOwedStatement).
+// It then names actor on each room's record, where a settlement on this process reads the
+// source while that row stands. A test staging a document that owes no settlement deletes
+// the row after this call (clearPendingSettlementRow).
+func (s *Service) recordActorIn(t *testing.T, rooms []string, actor model.Actor) {
+	t.Helper()
+	if len(rooms) > 1 {
+		rooms = slices.Clone(rooms)
+		slices.Sort(rooms)
+	}
+	ctx := testwait.Context(t)
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin recording %s: %v", actor.ID, err)
 	}
-	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
-		t.Fatalf("lock the document to record %s: %v", actor.ID, err)
+	defer tx.Rollback(context.Background())
+	for _, room := range rooms {
+		if err := lockDocumentRoom(ctx, tx, room); err != nil {
+			t.Fatalf("lock document %s to record %s: %v", room, actor.ID, err)
+		}
 	}
-	if err := upsertPendingAuthors(ctx, tx, room, pendingAuthorsAt(map[string]model.Actor{actorKey(actor): actor}, 0)); err != nil {
-		t.Fatalf("record %s as a pending author: %v", actor.ID, err)
+	var plan appendPlan
+	authors := pendingAuthorsAt(map[string]model.Actor{actorKey(actor): actor}, 0)
+	for _, room := range rooms {
+		if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
+			t.Fatalf("queue %s as a pending author for %s: %v", actor.ID, room, err)
+		}
 	}
 	var owed owedUpdates
 	owed.credit(&actor, actor.Kind == "user")
-	statement, err := updateOwedStatement(room, owed)
-	if err != nil {
-		t.Fatalf("the statement recording %s's edit as owed: %v", actor.ID, err)
+	for _, room := range rooms {
+		statement, err := updateOwedStatement(room, owed)
+		if err != nil {
+			t.Fatalf("the statement recording %s's edit for %s as owed: %v", actor.ID, room, err)
+		}
+		plan.add(statement)
 	}
-	if err := statement.exec(ctx, tx); err != nil {
-		t.Fatalf("record the document as owing a settlement from %s's edit: %v", actor.ID, err)
+	if err := plan.send(ctx, tx); err != nil {
+		t.Fatalf("record %s's pending authorship and settlement credit: %v", actor.ID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %s's recorded edit: %v", actor.ID, err)
 	}
-	state := s.lockState(room)
-	// Every recorder of an edit source moves creditSeq (creditContentChange, Ledger.creditRooms),
-	// which a room's load reads to tell a source recorded after its row read (editSourceMark).
-	state.creditSeq.Add(1)
-	state.lastActor = new(actor)
-	state.unsettled = true
-	s.unlockState(room, state)
+	for _, room := range rooms {
+		state := s.lockState(room)
+		// Every recorder of an edit source moves creditSeq (creditContentChange, Ledger.creditRooms),
+		// which a room's load reads to tell a source recorded after its row read (editSourceMark).
+		state.creditSeq.Add(1)
+		state.lastActor = new(actor)
+		state.unsettled = true
+		s.unlockState(room, state)
+	}
 }
 
 func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {
@@ -6202,17 +6232,23 @@ func seedServiceText(t *testing.T, service *Service, artifactID, markdown string
 	}
 }
 
-// joinedWrite runs write inside a transaction joined with Service.Join, as every caller of a
+// joinedWrite is joinedWriteOn on context.Background().
+func joinedWrite(service *Service, write func(ctx context.Context) error) error {
+	return joinedWriteOn(context.Background(), service, write)
+}
+
+// joinedWriteOn runs write inside a transaction joined with Service.Join, as every caller of a
 // document write does, and commits it when write succeeds. It returns write's own error, which
 // tests assert on, or the transaction's, and never fails the test itself, so a goroutine may call
-// it.
-func joinedWrite(service *Service, write func(ctx context.Context) error) error {
-	ctx := context.Background()
+// it. The transaction, the write and the commit run on ctx, so a write that waits on another
+// process's answer ends with ctx; the rollback does not, so the connection goes back to the pool
+// once ctx has ended.
+func joinedWriteOn(ctx context.Context, service *Service, write func(ctx context.Context) error) error {
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the write's transaction: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(context.WithoutCancel(ctx))
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if err := write(joined); err != nil {
@@ -6299,8 +6335,13 @@ func joinedReplaceTextNaming(service *Service, artifactID, markdown string, acto
 }
 
 func joinedApplyOps(service *Service, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
+	return joinedApplyOpsOn(context.Background(), service, artifactID, ops, actor, precondition)
+}
+
+// joinedApplyOpsOn is joinedApplyOps on ctx (joinedWriteOn).
+func joinedApplyOpsOn(ctx context.Context, service *Service, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
 	var outcome EditOutcome
-	err := joinedWrite(service, func(ctx context.Context) (err error) {
+	err := joinedWriteOn(ctx, service, func(ctx context.Context) (err error) {
 		outcome, err = service.ApplyOps(ctx, artifactID, ops, actor, precondition)
 		return err
 	})
@@ -6571,20 +6612,12 @@ func waitForDocumentText(t *testing.T, service *Service, artifactID, want string
 // asks the lines of its asks member (askLines).
 func waitForAgentText(t *testing.T, service *Service, artifactID, markdown, asks string) {
 	t.Helper()
-	read := func() (string, error) {
-		text, err := service.TextWithAsks(context.Background(), artifactID, false)
-		return text.Markdown + "\nasks:\n" + askLines(text.Asks), err
-	}
 	want := markdown + "\nasks:\n" + asks
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if got, err := read(); err == nil && got == want {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	got, err := read()
-	t.Fatalf("document text with its asks = %q (%v), want %q", got, err, want)
+	testwait.Until(t, fmt.Sprintf("the document text with its asks to be %q", want), func() (string, bool) {
+		text, err := service.TextWithAsks(context.Background(), artifactID, false)
+		got := text.Markdown + "\nasks:\n" + askLines(text.Asks)
+		return fmt.Sprintf("%q (%v)", got, err), err == nil && got == want
+	})
 }
 
 // waitForDocumentVersion waits for version number of the document to settle and answers it. A
@@ -6645,13 +6678,16 @@ func TestTreeOfRefusesAnUnloadedDocument(t *testing.T) {
 // on its own.
 func TestSettleSurvivesEvictionBetweenWarmAndTreeRead(t *testing.T) {
 	t.Parallel()
-	service, artifactID := evictMidSettle(t)
+	service, artifactID, fake := evictMidSettle(t)
 	// The next write settles on its own. The eviction left the document owing the settlement it
 	// cut short, and this write's reload of the room arms that owed settlement (onLoadDocument), so
 	// a settlement that reads the room before the write lands versions "after" first: the version
 	// that carries the write is the latest to come, whatever its number
 	// (TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit holds that order).
 	editLiveTree(t, service, artifactID, replaceRun("after", "later"))
+	waitForLandedAppends(t, service, artifactID)
+	requireDueAt(t, fake, "the next write's settlement after eviction", fake.Now().Add(service.settle))
+	fake.Advance(time.Nanosecond)
 	testwait.Until(t, `the document's latest version to read "later\n"`, func() (string, bool) {
 		markdown := latestVersionMarkdown(t, service, artifactID)
 		return markdown, markdown == "later\n"
@@ -6666,11 +6702,20 @@ func TestSettleSurvivesEvictionBetweenWarmAndTreeRead(t *testing.T) {
 // own settlement's, holds the write, "later".
 func TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit(t *testing.T) {
 	t.Parallel()
-	service, artifactID := evictMidSettle(t)
+	service, artifactID, fake := evictMidSettle(t)
+	var join func(testing.TB)
+	testcleanup.Add(t, func() {
+		if join != nil {
+			join(t)
+		}
+	})
 	var owed int
 	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		// This Apply loaded the room, and the load armed the owed settlement: the write commits
 		// once that settlement has versioned what the store holds.
+		due := fake.Now().Add(service.settle)
+		requireDueAt(t, fake, "the eviction's owed settlement before the next write commits", due)
+		join = fake.StartMove("the owed settlement while the next write is inside Apply", due)
 		testwait.Until(t, `the owed settlement's version to read "after\n"`, func() (string, bool) {
 			markdown := latestVersionMarkdown(t, service, artifactID)
 			return markdown, markdown == "after\n"
@@ -6691,6 +6736,10 @@ func TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit(t *testin
 	if err != nil {
 		t.Fatalf("apply the write after the owed settlement: %v", err)
 	}
+	join(t)
+	waitForLandedAppends(t, service, artifactID)
+	requireDueAt(t, fake, "the next write's own settlement", fake.Now().Add(service.settle))
+	fake.Advance(time.Nanosecond)
 	testwait.Until(t, `the document's latest version to read "later\n"`, func() (string, bool) {
 		markdown := latestVersionMarkdown(t, service, artifactID)
 		return markdown, markdown == "later\n"
@@ -6706,9 +6755,10 @@ func TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit(t *testin
 // evictMidSettle is a service whose document's room was evicted after its settlement's warm-up
 // and before that settlement read the room, so the settlement stopped short and the document owes
 // it: the document reads "after", the evicted room's edit, and no room holds it.
-func evictMidSettle(t *testing.T) (*Service, string) {
+func evictMidSettle(t *testing.T) (*Service, string, *clocktest.Fake) {
 	t.Helper()
-	service, artifactID := newTestService(t)
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	var evicted atomic.Int32
@@ -6723,8 +6773,8 @@ func evictMidSettle(t *testing.T) (*Service, string) {
 		close(reached)
 	}
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-	// The settlement runs on a timer of its own, so this waits for the hook itself rather than
-	// polling a clock.
+	requireDueAt(t, fake, "the settlement whose warm room is evicted", fake.Now().Add(service.settle))
+	fake.Advance(time.Nanosecond)
 	testwait.Receive(t, "the settlement to reach the hook", reached)
 	// The hook is one-shot through the CAS above; leaving it in place avoids racing the settle
 	// goroutine that reads it.
@@ -6734,7 +6784,7 @@ func evictMidSettle(t *testing.T) (*Service, string) {
 	if got, err := service.Text(ctx, artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after mid-settle eviction = %q (%v), want the persisted live text", got, err)
 	}
-	return service, artifactID
+	return service, artifactID, fake
 }
 
 // A settlement whose room a close retires between its warm-up and its read of the room, a close
@@ -6747,8 +6797,8 @@ func evictMidSettle(t *testing.T) (*Service, string) {
 // (TestSettleSurvivesEvictionBetweenWarmAndTreeRead).
 func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	versions := latestVersionNumber(t, service, artifactID)
@@ -6759,17 +6809,21 @@ func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T
 		if room != artifactID || !closed.CompareAndSwap(false, true) {
 			return
 		}
-		if err := service.srv.CloseRoom(room, true); err != nil {
+		if err := closeRoomInHelper("afterSettleWarm", service, room, true); err != nil {
 			t.Errorf("close the room between the settlement's warm-up and its read: %v", err)
 		}
 	}
 	// The hook stays in place, one-shot through the CAS, so nothing races the settlement that
-	// reads it. The delay is written once, before the settlement it arms.
-	service.settle = 20 * time.Millisecond
+	// reads it. Both the first timer and its retry run only when the test moves the fake.
 	service.scheduleSettle(artifactID)
-	waitFor(t, roomWait(t), "the document whose room closed under its settlement to settle", func() bool {
-		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
-		return err == nil && !owed
+	requireDueAt(t, fake, "the settlement whose room closes before its read", fake.Now().Add(service.settle))
+	fake.Advance(time.Nanosecond)
+	requireDueAt(t, fake, "the settlement retry after its room closed before its read", fake.Now().Add(service.settle))
+	fake.Advance(time.Nanosecond)
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the document whose room closed under its settlement to settle", func() (string, bool) {
+		owed, err := settlementPending(ctx, service.store.Pool, artifactID)
+		return fmt.Sprintf("settlement owed: %t, error: %v", owed, err), err == nil && !owed
 	})
 	if !closed.Load() {
 		t.Fatal("no settlement reached the window between its warm-up and its read of the room")
@@ -6781,6 +6835,13 @@ func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T
 	if err := service.roomFailure(artifactID); err != nil {
 		t.Fatalf("the document's room failed: %v", err)
 	}
+}
+
+func closeRoomInHelper(helper string, service *Service, room string, flush bool) error {
+	closed := make(chan error, 1)
+	go func() { closed <- service.srv.CloseRoom(room, flush) }()
+	err, waitErr := testwait.ReceiveInHelper(helper, "the document room to close", closed)
+	return errors.Join(err, waitErr)
 }
 
 // A read that loads its room and then reads it takes what it reads from the room it holds: a
@@ -6828,8 +6889,9 @@ func TestAWarmedReadSurvivesItsRoomsEviction(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, "The quick brown fox")
 			browserMark(t, service, artifactID, "proofComment", "b1", "brown")
 			var evicted atomic.Int32
@@ -6852,7 +6914,7 @@ func TestAWarmedReadSurvivesItsRoomsEviction(t *testing.T) {
 func TestEditedLegacyTableCellPipeDocumentSettlesOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "| header |\n| :--- |\n| `one\\|two` |\n")
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1
@@ -6878,7 +6940,7 @@ func TestEditedLegacyTableCellPipeDocumentSettlesOnce(t *testing.T) {
 func TestDurableContentEditSurvivesEvictionThenSettles(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	if got, err := joinedReplaceText(service, artifactID, "after", model.Actor{Kind: "user", ID: "alice"}); err != nil || got != "after\n" {
 		t.Fatalf("replace text = %q (%v), want after", got, err)
@@ -6897,7 +6959,7 @@ func TestDurableContentEditSurvivesEvictionThenSettles(t *testing.T) {
 func TestOpeningLegacyTableCellPipeDocumentDoesNotSettle(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "| header |\n| :--- |\n| `one\\|two` |\n")
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1
@@ -6919,7 +6981,7 @@ func TestOpeningLegacyTableCellPipeDocumentDoesNotSettle(t *testing.T) {
 func TestProjectMarkSettlesLegacyTableWithoutCanonicalizing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "| header |\n| :--- |\n| `one\\|two` |\n")
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1
@@ -6928,7 +6990,7 @@ func TestProjectMarkSettlesLegacyTableWithoutCanonicalizing(t *testing.T) {
 	}
 	alignLatestVersionWithUpdates(t, service, artifactID)
 	if err := joinedProjectMark(service, artifactID, "mark-1", MarkRecord{
-		Kind: "comment", By: "alice", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "note",
+		Kind: "comment", By: "alice", CreatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339Nano), Text: "note",
 	}, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("project mark: %v", err)
 	}
@@ -6938,9 +7000,10 @@ func TestProjectMarkSettlesLegacyTableWithoutCanonicalizing(t *testing.T) {
 
 func TestQuoteMarkSettlesLegacyTableWithoutCanonicalizing(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	service.unrecordedMarkTTL = 10 * time.Millisecond
+	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
+	service.settle = stagedAhead
+	service.now = fake.Now
 	seedServiceText(t, service, artifactID, "| header |\n| :--- |\n| `one\\|two` |\n")
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1
@@ -6954,13 +7017,17 @@ func TestQuoteMarkSettlesLegacyTableWithoutCanonicalizing(t *testing.T) {
 		t.Fatalf("mark quote: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	// The first settlement records the unrecorded mark and re-arms itself for the mark's TTL;
-	// the settlement that timer runs sweeps it, behind the room's appends, so the wait ends on
-	// the swept mark and the test binary's deadline bounds it alone.
-	testwait.Until(t, "the settlement after the mark's TTL to sweep the quote mark", func() (string, bool) {
-		_, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), "proofComment", "mark-1")
-		return fmt.Sprintf("the live document holds the mark: %t", found), !found
-	})
+	// The service's timers and the sweep's reading of a mark's age both run on a fake that only the
+	// test moves (newTestServiceOnClock, service.now), so the mark ages by production's TTL
+	// (unrecordedMarkTTL) only when the test moves the fake that far. The first settlement records
+	// the unrecorded mark and re-arms the room's settlement for the mark's TTL; moving the fake to
+	// that deadline fires the settlement, in which the mark is a TTL old and swept. The move
+	// returns once that settlement has returned (settleOnClock), so one read of the live document
+	// finds what it did.
+	settleOnClock(t, fake, "the settlement the sweep re-armed for the mark's TTL", service.unrecordedMarkTTL)
+	if _, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), "proofComment", "mark-1"); found {
+		t.Fatal("the settlement after the mark's TTL did not sweep the quote mark")
+	}
 	assertTableCellPipeVersionAndEventCounts(t, service.store, artifactID, 1, 0)
 }
 func assertTableCellPipeVersionAndEventCounts(t *testing.T, database *store.Store, artifactID string, wantVersions, wantEvents int) {
@@ -6990,7 +7057,7 @@ func assertTableCellPipeVersionAndEventCounts(t *testing.T, database *store.Stor
 func TestQuiesceFlushesEveryLiveDocumentAndLeavesTheServiceUsable(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 

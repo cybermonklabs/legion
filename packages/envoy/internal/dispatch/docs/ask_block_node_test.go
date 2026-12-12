@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -34,7 +33,7 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 	t.Parallel()
 	service, document := newTestService(t)
 	serveTwoBuilds(t, service.store)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	database := service.store
 	ctx := context.Background()
 	seedServiceText(t, service, document, ":::ask{#decision urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+

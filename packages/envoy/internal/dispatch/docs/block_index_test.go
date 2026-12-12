@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -22,20 +24,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// blockIndexService is a document service whose settle delay is an hour, so no timer settles a
-// document during a test, on a database of its own (blockIndexServiceOn).
+// blockIndexService is blockIndexServiceOnClock on the real clock.
 func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
-	database := storetest.Open(t)
-	return database, blockIndexServiceOn(t, database)
+	return blockIndexServiceOnClock(t, nil)
 }
 
-// blockIndexServiceOn is a document service whose settle delay is an hour, so no timer settles a
+// blockIndexServiceOnClock is a document service whose settle delay is stagedAhead, so no timer
+// settles a document during a test, on a database of its own (blockIndexServiceOn). It runs on
+// serviceClock (blockIndexProcessOnClock).
+func blockIndexServiceOnClock(t *testing.T, serviceClock clock.Clock) (*store.Store, *Service) {
+	t.Helper()
+	database := storetest.Open(t)
+	return database, blockIndexServiceOn(t, database, serviceClock)
+}
+
+// blockIndexServiceOn is a document service whose settle delay is stagedAhead so no timer settles a
 // document during a test, on database, which it seeds with project CORE and its issues CORE-1,
-// where the documents live unless a test puts one on CORE-2, and CORE-2, which they cite.
-func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
+// where the documents live unless a test puts one on CORE-2, and CORE-2, which they cite. It runs
+// on serviceClock (blockIndexProcessOnClock).
+func blockIndexServiceOn(t *testing.T, database *store.Store, serviceClock clock.Clock) *Service {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
@@ -45,21 +56,25 @@ func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
-	return blockIndexProcess(t, database, "")
+	return blockIndexProcessOnClock(t, database, "", serviceClock)
 }
 
-// blockIndexProcess is one process's document service on database, serving the build of commit
-// (the empty string: an unstamped build's), whose settle delay is an hour, so no timer settles a
-// document during a test. A test that builds a second one on the same database has a second
-// process of that build start beside the first, or after it.
+// blockIndexProcess is blockIndexProcessOnClock on the real clock.
 func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit})
-	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = service.Shutdown(stop)
-	})
+	return blockIndexProcessOnClock(t, database, commit, nil)
+}
+
+// blockIndexProcessOnClock is one process's document service on database, serving the build of
+// commit (the empty string: an unstamped build's), whose settle delay is stagedAhead, so no timer
+// settles a document during a test. It runs on serviceClock (Deps.Clock): a nil clock is the real
+// clock. Every bound and timer that runs on the service's clock runs on serviceClock. A test that
+// builds a second one on the same database has a second process of that build start beside the
+// first, or after it.
+func blockIndexProcessOnClock(t *testing.T, database *store.Store, commit string, serviceClock clock.Clock) *Service {
+	t.Helper()
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: stagedAhead, BuildCommit: commit, Clock: serviceClock, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	return service
 }
 
@@ -548,9 +563,36 @@ func TestBlockIndexIsNotHeldByDocumentsItSkips(t *testing.T) {
 	database, service := blockIndexService(t)
 	skipped := make([]string, 25)
 	for index := range skipped {
-		id := fmt.Sprintf("00000000-0000-0000-0000-0000000000%02d", index+1)
-		skipped[index] = createOwedDocument(t, database, service, "CORE-1", id, fmt.Sprintf("draft-%02d", index+1),
-			fmt.Sprintf("Live text %d.\n", index+1), fmt.Sprintf("Earlier text %d.\n", index+1))
+		skipped[index] = fmt.Sprintf("00000000-0000-0000-0000-0000000000%02d", index+1)
+	}
+	source := createOwedDocument(t, database, service, "CORE-1", skipped[0], "draft-01", "Live text.\n", "Earlier text.\n")
+	// Give each copy the same live history and pending settlement. Inserting version 1
+	// fires the ordinary trigger that leaves the block index owed.
+	copied, err := database.Pool.Exec(testwait.Context(t), `
+		with created as (
+			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select target.id::uuid, a.issue_key, a.project_key, target.slug, target.slug || '.md',
+			       a.kind, a.is_primary, a.created_by
+			from (
+				select id, 'draft-' || right(id, 2) as slug from unnest($1::text[]) as ids(id)
+			) target
+			cross join artifacts a where a.id = $2
+			returning id
+		), history as (
+			insert into doc_updates (artifact_id, version, update, content_changed)
+			select c.id, u.version, u.update, u.content_changed
+			from created c cross join doc_updates u where u.artifact_id = $2
+		), pending as (
+			insert into doc_settlements_pending (artifact_id, marked_at, last_actor, last_person, tried_at)
+			select c.id, p.marked_at, p.last_actor, p.last_person, p.tried_at
+			from created c cross join doc_settlements_pending p where p.artifact_id = $2
+		)
+		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
+		select c.id, v.number, v.markdown, v.authors, v.doc_update_version
+		from created c cross join artifact_versions v where v.artifact_id = $2 and v.number = 1
+	`, skipped[1:], source)
+	if err != nil || copied.RowsAffected() != int64(len(skipped)-1) {
+		t.Fatalf("copy the live-ahead document to %d drafts: %d versions, %v", len(skipped)-1, copied.RowsAffected(), err)
 	}
 	last := createOwedDocument(t, database, service, "CORE-1", "ffffffff-ffff-ffff-ffff-ffffffffffff", "spec", shipItSpec, "")
 	settle(t, database, last)
@@ -584,6 +626,7 @@ func TestBlockIndexIsNotHeldByDocumentsItSkips(t *testing.T) {
 func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	holdRoomsResident(t, service)
 	ctx := context.Background()
 	edited := createOwedDocument(t, database, service, "CORE-1", "", "edited", "Live text one.\n", "Earlier text one.\n")
 	versioned := createOwedDocument(t, database, service, "CORE-1", "", "versioned", "Live text two.\n", "Earlier text two.\n")
@@ -878,8 +921,7 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into comments (issue_key, author, body)
@@ -910,17 +952,14 @@ func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 		tick, err = service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
 		ticked <- err
 	}()
-	waitForLockWait(t, ctx, database, "%owner_lock%", ticked)
+	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the block-index tick", ticked); early {
+		t.Fatalf("the tick returned (%v) before it waited on the comment's owner lock", err)
+	}
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
-	select {
-	case err := <-ticked:
-		if err != nil {
-			t.Fatalf("tick beside the edit: %v", err)
-		}
-	case <-ctx.Done():
-		t.Fatal("the tick never finished after the edit committed")
+	if err := testwait.Receive(t, "the tick to finish once the edit committed", ticked); err != nil {
+		t.Fatalf("tick beside the edit: %v", err)
 	}
 	if tick.Items != 0 || tick.OwedItems != 1 {
 		t.Fatalf("tick beside the edit = %#v, want nothing written and the comment still owed", tick)
@@ -1481,6 +1520,7 @@ func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *
 		},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
 			database, service := blockIndexService(t)
 			ctx := context.Background()
 			document := createOwedDocument(t, database, service, "CORE-1", "", "notes", "# Notes\n\nA paragraph.\n", "")
@@ -1520,15 +1560,11 @@ func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("release the owner lock: %v", err)
 			}
-			select {
-			case got := <-ticked:
-				if got.err != nil {
-					t.Fatalf("the tick: %v", got.err)
-				}
-				arm.wrote(t, got.tick)
-			case <-time.After(30 * time.Second):
-				t.Fatal("the tick never finished once the owner lock was released")
+			got := testwait.Receive(t, "the tick to finish once the owner lock was released", ticked)
+			if got.err != nil {
+				t.Fatalf("the tick: %v", got.err)
 			}
+			arm.wrote(t, got.tick)
 		})
 	}
 }
@@ -1701,6 +1737,7 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 		ownerPrefix  string
 		retires      bool
 	}
+	// These subtests stay serial because they share a database and each analyzes embeddings.
 	for _, owner := range wholeTextOwners {
 		t.Run(owner.kind, func(t *testing.T) {
 			exec := func(statement string, args ...any) {

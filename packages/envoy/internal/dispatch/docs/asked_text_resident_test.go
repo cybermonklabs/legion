@@ -254,7 +254,7 @@ func (room askedTextRoom) run(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	service := newTestServiceOn(t, database)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	storeFixture(t, database, artifactID, identifiedFixture(t, askedTextFixture))
 	if room.twoBuilds {

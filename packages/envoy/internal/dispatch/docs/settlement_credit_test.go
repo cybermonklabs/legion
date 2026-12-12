@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,7 +35,8 @@ import (
 // settles: the asking session can reword it, and readers can tell who asked.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	fake := clocktest.Held()
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	service.settle = time.Hour // the issue closes before the edit's own settlement runs
 	actor := model.Actor{Kind: "session", ID: "asking-session"}
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -43,8 +44,10 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 	writeAskBeforeClose(t, service, artifactID, actor)
 	closeTestIssue(t, service)
 	reopenTestIssue(t, service)
-	service.settle = 20 * time.Millisecond
+	service.settle = DefaultSettle
 	service.ScheduleSettlement(artifactID)
+	// ScheduleSettlement arms the timer synchronously via scheduleSettle.
+	fake.Advance(service.settle)
 	waitForAskAuthor(t, service, artifactID, actor)
 }
 
@@ -58,7 +61,9 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 // credited to that recorded author.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+	holdRoomsResident(t, service)
 	service.settle = time.Hour // the issue closes before the edit's own settlement runs
 	ctx := context.Background()
 	actor := model.Actor{Kind: "session", ID: "restarted-asking-session"}
@@ -66,22 +71,17 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 
 	writeAskBeforeClose(t, service, artifactID, actor)
 	closeTestIssue(t, service)
-	if err := service.Shutdown(ctx); err != nil {
+	if err := docstest.Shutdown(t, ctx, service); err != nil {
 		t.Fatalf("stop the service between close and reopen: %v", err)
 	}
-	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
-	testcleanup.Add(t, func() {
-		if err := restarted.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown restarted document service: %v", err)
-		}
-	})
+	restarted, fake := newRestartedService(t, service.store)
+	holdRoomsResident(t, restarted)
 	if err := restarted.resumeOwedSettlements(ctx, 0); err != nil {
 		t.Fatalf("resume the closed issue's owed settlement: %v", err)
 	}
-	waitFor(t, roomWait(t), "the closed issue's document to settle on the restarted service", func() bool {
-		owed, err := settlementPending(ctx, restarted.store.Pool, artifactID)
-		return err == nil && !owed
-	})
+	// resumeOwedSettlements arms each selected room's timer before returning.
+	fake.Advance(restarted.settle)
+	waitForSettlementToClear(t, restarted, artifactID, "the closed issue's document to settle on the restarted service")
 	if asks := asksOn(t, restarted, artifactID); asks != 0 {
 		t.Fatalf("the closed issue's settlement left %d asks on the document, want none while the issue is closed", asks)
 	}
@@ -97,7 +97,38 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 	if err := restarted.resumeOwedSettlements(ctx, 0); err != nil {
 		t.Fatalf("resume the reopened document's settlement: %v", err)
 	}
+	// resumeOwedSettlements arms each selected room's timer before returning.
+	fake.Advance(restarted.settle)
 	waitForAskAuthor(t, restarted, artifactID, actor)
+}
+
+// newRestartedService builds a service on the previous process's database, with production's
+// settle on a fake the test moves. Its shutdown drain ends where the shared wait for shutdown does.
+func newRestartedService(t *testing.T, database *store.Store) (*Service, *clocktest.Fake) {
+	t.Helper()
+	fake := clocktest.Held()
+	service := New(Deps{
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Settle:                DefaultSettle,
+		Clock:                 fake,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+	})
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+			t.Errorf("shutdown restarted document service: %v", err)
+		}
+	})
+	return service, fake
+}
+
+func waitForSettlementToClear(t *testing.T, service *Service, artifactID, what string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, what, func() (string, bool) {
+		owed, err := settlementPending(ctx, service.store.Pool, artifactID)
+		return fmt.Sprintf("settlement owed: %t, read error: %v", owed, err), err == nil && !owed
+	})
 }
 
 // A request can be canceled immediately after its transaction commits. That must not leave the
@@ -106,7 +137,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 func TestCommittedLedgerWritePersistsSettlementCreditWhenCallerContextCancelsAfterCommit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -143,17 +174,16 @@ func TestCommittedLedgerWritePersistsSettlementCreditWhenCallerContextCancelsAft
 // pending settlement from the already-consumed last actor.
 func TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastActor(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = 20 * time.Millisecond
+	fake := clocktest.Held()
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	actor := model.Actor{Kind: "session", ID: "settled-before-close-session"}
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 
 	writeAskBeforeClose(t, service, artifactID, actor)
+	// writeAskBeforeClose ends with ScheduleSettlement, which arms the timer synchronously.
+	fake.Advance(service.settle)
 	waitForAskAuthor(t, service, artifactID, actor)
-	waitFor(t, 30*time.Second, "the ask settlement to clear its pending row", func() bool {
-		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
-		return err == nil && !owed
-	})
+	waitForSettlementToClear(t, service, artifactID, "the ask settlement to clear its pending row")
 
 	closeTestIssue(t, service)
 	owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
@@ -172,7 +202,8 @@ func TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastAct
 // (LEGION-503).
 func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	fake := clocktest.Held()
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	service.settle = time.Hour // the seed's own settlement never runs
 	ctx := context.Background()
 	seed := model.Actor{Kind: "user", ID: "seed"}
@@ -183,15 +214,19 @@ func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T)
 	`, artifactID, writer); err != nil {
 		t.Fatalf("store the pending-settlement row: %v", err)
 	}
-	service.settle = 20 * time.Millisecond
+	service.settle = DefaultSettle
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
+	// warmLiveDocument waits for onLoadDocument, which arms the owed settlement before returning.
+	fake.Advance(service.settle)
 	var author model.Actor
-	waitFor(t, 30*time.Second, "the loaded document's settlement to index its ask", func() bool {
-		return service.store.Pool.QueryRow(ctx, `
+	waitCtx := testwait.Context(t)
+	testwait.Until(t, "the loaded document's settlement to index its ask", func() (error, bool) {
+		err := service.store.Pool.QueryRow(waitCtx, `
 			select author from asks where block_artifact_id = $1 and block_id = 'null-pending-ask'
-		`, artifactID).Scan(&author) == nil
+		`, artifactID).Scan(&author)
+		return err, err == nil
 	})
 	if author != seed {
 		t.Fatalf("the ask settled from a row naming another last actor is %+v's, want %+v's, its seed", author, seed)
@@ -203,7 +238,7 @@ func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T)
 func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // the writing process never settles them
+	service.settle = stagedAhead // the writing process never settles them
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	first := model.Actor{Kind: "session", ID: "first-writer-session"}
@@ -211,19 +246,13 @@ func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
 	writeThroughLedger(t, service, artifactID, first, "First writer's paragraph.\n", withoutVersion)
 	writeThroughLedger(t, service, artifactID, second, "Second writer's paragraph.\n", withoutVersion)
 
-	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
-	testcleanup.Add(t, func() {
-		if err := restarted.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown restarted document service: %v", err)
-		}
-	})
+	restarted, fake := newRestartedService(t, service.store)
 	if err := restarted.resumeOwedSettlements(ctx, 0); err != nil {
 		t.Fatalf("resume the document's settlement: %v", err)
 	}
-	waitFor(t, 30*time.Second, "the resumed settlement to commit", func() bool {
-		owed, err := settlementPending(ctx, service.store.Pool, artifactID)
-		return err == nil && !owed
-	})
+	// resumeOwedSettlements arms each selected room's timer before returning.
+	fake.Advance(restarted.settle)
+	waitForSettlementToClear(t, service, artifactID, "the resumed settlement to commit")
 	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, []model.Actor{first, second}) {
 		t.Fatalf("resumed settlement version authors = %+v, want %+v and %+v", authors, first, second)
 	}
@@ -238,14 +267,15 @@ func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.
 	for _, procs := range []int{4, 16} {
 		t.Run(fmt.Sprintf("GOMAXPROCS=%d", procs), func(t *testing.T) {
 			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
-			service, database := newRoomReleaseService(t)
+			// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
+			service, _ := newTestServiceOnClock(t, nil, clocktest.Held())
+			holdRoomsResident(t, service)
+			database := service.store
 			service.settle = time.Hour
 			ctx := context.Background()
 			ids := createDocuments(t, database, 500)
 			writer := model.Actor{Kind: "session", ID: "closing-writer"}
-			for _, id := range ids {
-				service.recordActor(t, id, writer)
-			}
+			service.recordActorIn(t, ids, writer)
 			if _, err := database.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 				t.Fatalf("close the documents' issue: %v", err)
 			}
@@ -287,16 +317,22 @@ const (
 // /edits does, with the version the same transaction writes, if any.
 func writeThroughLedger(t *testing.T, service *Service, artifactID string, actor model.Actor, markdown string, version ledgerWriteVersion) {
 	t.Helper()
-	ctx := context.Background()
+	if err := ledgerWrite(context.Background(), service, artifactID, actor, markdown, version); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ledgerWrite returns its error so a concurrent test can fail on the test goroutine.
+func ledgerWrite(ctx context.Context, service *Service, artifactID string, actor model.Actor, markdown string, version ledgerWriteVersion) error {
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin %s's write: %v", actor.ID, err)
+		return fmt.Errorf("begin %s's write: %w", actor.ID, err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(context.Background())
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, actor, nil); err != nil {
-		t.Fatalf("apply %s's write: %v", actor.ID, err)
+		return fmt.Errorf("apply %s's write: %w", actor.ID, err)
 	}
 	switch version {
 	case withSnapshotVersion:
@@ -305,18 +341,20 @@ func writeThroughLedger(t *testing.T, service *Service, artifactID string, actor
 		_, err = service.NamedVersion(joined, artifactID, actor.ID+"'s version", actor)
 	}
 	if err != nil {
-		t.Fatalf("write %s's version: %v", actor.ID, err)
+		return fmt.Errorf("write %s's version: %w", actor.ID, err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit %s's write: %v", actor.ID, err)
+		return fmt.Errorf("commit %s's write: %w", actor.ID, err)
 	}
+	return nil
 }
 
 // An author whose edit wrote its own version is not owed that credit again: the next version after
 // the document's issue closes and reopens credits only the author who wrote it.
 func TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = time.Hour // no settlement runs between the edits
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	alpha := model.Actor{Kind: "session", ID: "alpha-session"}
@@ -336,7 +374,8 @@ func TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor(t *testing.T) {
 // reopens: the settlement credits the later writer's ask and version to that writer alone.
 func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	fake := clocktest.Held()
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	service.settle = time.Hour // the issue closes before any settlement runs
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	versioned := model.Actor{Kind: "session", ID: "versioned-session"}
@@ -346,14 +385,13 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	writeAskBeforeClose(t, service, artifactID, asking)
 	closeTestIssue(t, service)
 	reopenTestIssue(t, service)
-	service.settle = 20 * time.Millisecond
+	service.settle = DefaultSettle
 	service.ScheduleSettlement(artifactID)
+	// ScheduleSettlement arms the timer synchronously via scheduleSettle.
+	fake.Advance(service.settle)
 
 	waitForAskAuthor(t, service, artifactID, asking)
-	waitFor(t, 30*time.Second, "the reopened document's settlement to commit", func() bool {
-		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
-		return err == nil && !owed
-	})
+	waitForSettlementToClear(t, service, artifactID, "the reopened document's settlement to commit")
 	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, []model.Actor{asking}) {
 		t.Fatalf("the reopened settlement's version credits %+v, want %+v alone", authors, asking)
 	}
@@ -364,7 +402,7 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
 func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // the writing process never settles them
+	service.settle = stagedAhead // the writing process never settles them
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	versioned := model.Actor{Kind: "session", ID: "versioned-session"}
@@ -373,15 +411,12 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 	writeThroughLedger(t, service, artifactID, versioned, "The versioned session's paragraph.\n", withNamedVersion)
 	writeAskBeforeClose(t, service, artifactID, asking)
 
-	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
-	testcleanup.Add(t, func() {
-		if err := restarted.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown restarted document service: %v", err)
-		}
-	})
+	restarted, fake := newRestartedService(t, service.store)
 	if err := restarted.resumeOwedSettlements(ctx, 0); err != nil {
 		t.Fatalf("resume the document's settlement: %v", err)
 	}
+	// resumeOwedSettlements arms each selected room's timer before returning.
+	fake.Advance(restarted.settle)
 	waitForAskAuthor(t, restarted, artifactID, asking)
 }
 
@@ -395,7 +430,10 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 // version would list carol again alongside delta.
 func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -541,27 +579,6 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	return recorded, unsubscribe
 }
 
-// roomWait is the smaller of roomWaitCap and what the binary's deadline leaves after
-// roomWaitMargin (testwait.Remaining), so a room that never finishes fails by name and
-// leaves the binary's timeout to the package's later tests. A deadline that leaves no more than
-// roomWaitMargin to begin with fails once, by name, saying whether the -timeout was too short or
-// the tests before used it up.
-func roomWait(t *testing.T) time.Duration {
-	t.Helper()
-	return min(testwait.Remaining(t, roomWaitMargin), roomWaitCap)
-}
-
-const (
-	// roomWaitCap is far above the longest run of a test that uses roomWait measured on the
-	// development machine (2.1 s, at load 17), so a loaded runner is not mistaken for a room that
-	// stopped.
-	roomWaitCap = 2 * time.Minute
-	// roomWaitMargin is what roomWait leaves of the test binary's deadline for the failed test's
-	// cleanups, which hold the document service's Shutdown, bounded by ShutdownDrainBudget (9 s):
-	// they took at most 85 ms after a wait that timed out, over every test that uses roomWait.
-	roomWaitMargin = 30 * time.Second
-)
-
 // connectedBrowsers is how many browsers the room has registered (state.connected).
 func connectedBrowsers(service *Service, artifactID string) int {
 	state := service.lockExistingState(artifactID)
@@ -578,7 +595,10 @@ func connectedBrowsers(service *Service, artifactID string) int {
 // (state.connected), never another edit's authors.
 func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browsers' awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -618,8 +638,9 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 	// append queues behind it too; he stays connected until the issue's close ends his connection.
 	daveBrowser := connectBrowser(t, httpServer.URL, artifactID, "dave")
 	carol.Close()
-	waitFor(t, 5*time.Second, "the room to forget carol's connection", func() bool {
-		return connectedBrowsers(service, artifactID) == 1
+	testwait.Until(t, "the room to forget carol's connection", func() (int, bool) {
+		connected := connectedBrowsers(service, artifactID)
+		return connected, connected == 1
 	})
 	editAsBrowser(t, service, artifactID, daveBrowser, "# Decision\n\nContext.\n\nCarol's paragraph.\n\nDave's paragraph.\n")
 	if !service.hasDurableAppend(artifactID) {
@@ -653,7 +674,10 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 // records her once the version has committed.
 func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	service.settle = time.Hour // no settlement runs between the edits
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -691,7 +715,10 @@ func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
 // just the uploader: bob's landed edit owes nothing once the upload commits (LEGION-513).
 func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCreditedWith(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	service.settle = time.Hour // no settlement runs between the edit and the upload
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -703,12 +730,9 @@ func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCredit
 	browser := connectBrowser(t, httpServer.URL, artifactID, bob.ID)
 	editAsBrowser(t, service, artifactID, browser, "First.\n\nSecond, bob.\n")
 	testcleanup.Add(t, browser.Close)
-	waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	if err := service.waitForDurableAppends(waitCtx, artifactID); err != nil {
-		waitCancel()
+	if err := service.waitForDurableAppends(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("wait for bob's edit to become durable: %v", err)
 	}
-	waitCancel()
 	if owed := pendingAuthorRows(t, service.store, artifactID); !slices.Contains(owed, bob) {
 		t.Fatalf("pending authors before the upload = %+v; the test's premise needs bob's edit durable first", owed)
 	}
@@ -750,7 +774,10 @@ func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCredit
 // read, so the edit's append lands only after the commit and records bob then (LEGION-513).
 func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	service.settle = time.Hour // no settlement runs during the race window
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -820,19 +847,14 @@ func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.
 // newTestServiceInstanceOnClock is newTestServiceInstance writing its lines to logger
 // (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
 // default logger points as each is written, and a nil clock is the real clock. Every bound and
-// timer that runs on the service's clock runs on serviceClock. It shuts down through
-// docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
-// moves, Shutdown's drain budget never ends.
+// timer that runs on the service's clock runs on serviceClock. Its shutdown drain ends at the
+// test's give-up on the wall clock (newSeamService), and docstest.Shutdown bounds the entire
+// shutdown join.
 func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
 	t.Helper()
 	deps := testServiceDeps(database)
-	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
-	service := New(deps)
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	deps.Settle, deps.Logger, deps.Clock = stagedAhead, logger, serviceClock
+	service := newSeamService(t, deps)
 	return service, newTestServer(t, service)
 }
 
@@ -877,7 +899,11 @@ func nextVersionNumber(t *testing.T, database *store.Store, artifactID string) i
 // own in-flight credits afresh, and the edit's append records its author.
 func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+	holdRoomsResident(t, service)
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	// The writes below publish into this room, which the test then reloads; a write to a document
@@ -895,15 +921,17 @@ func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
 		agent := model.Actor{Kind: "session", ID: fmt.Sprintf("agent-%d", round)}
 		writeThroughLedger(t, service, artifactID, agent, fmt.Sprintf("Round %d.\n", round), withSnapshotVersion)
 	}
-	waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	if err := service.waitForDurableAppends(waitCtx, artifactID); err != nil {
-		waitCancel()
+	ctx := testwait.Context(t)
+	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
 		t.Fatalf("wait for the setup rounds to become durable: %v", err)
 	}
-	waitCancel()
 
-	if err := service.srv.CloseRoom(artifactID, true); err != nil {
-		t.Fatalf("close the room: %v", err)
+	var closeErr error
+	testwait.Returns(t, "the room's forced close to return", func() {
+		closeErr = service.srv.closeRoom(ctx, artifactID, true)
+	})
+	if closeErr != nil {
+		t.Fatalf("close the room: %v", closeErr)
 	}
 	waitForNoLiveDocument(t, service, artifactID)
 
@@ -932,7 +960,10 @@ func requireOwedAlone(t *testing.T, service *Service, artifactID string, want mo
 // and neither lists an author twice nor loses one (LEGION-513).
 func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// Nothing moves the fake, so the browsers' awarenessRelay.query send bound does not expire.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+	// Each socket write ends at the test's give-up, not at ygo's ten seconds of the wall clock.
+	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	service.settle = time.Hour // no settlement runs between the edits
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -940,38 +971,78 @@ func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t
 
 	var authors []model.Actor
 	const rounds = 8
+	ctx := testwait.Context(t)
 	for round := range rounds {
 		login := fmt.Sprintf("round%d-browser", round)
 		browser := connectBrowser(t, httpServer.URL, artifactID, login)
 		agent := model.Actor{Kind: "session", ID: fmt.Sprintf("round%d-agent", round)}
 		authors = append(authors, model.Actor{Kind: "user", ID: login, Proven: true}, agent)
 
-		var wg sync.WaitGroup
-		wg.Add(2)
+		// Only the test goroutine can end the test. Race the agent's write against the
+		// browser's edit here and hand its error back through a buffered channel.
+		agentWrote := make(chan error, 1)
 		go func() {
-			defer wg.Done()
-			editAsBrowser(t, service, artifactID, browser, fmt.Sprintf("# Decision\n\nContext.\n\nRound %d browser.\n", round))
+			agentWrote <- ledgerWrite(ctx, service, artifactID, agent, fmt.Sprintf("Round %d agent.\n", round), withSnapshotVersion)
 		}()
-		go func() {
-			defer wg.Done()
-			writeThroughLedger(t, service, artifactID, agent, fmt.Sprintf("Round %d agent.\n", round), withSnapshotVersion)
-		}()
-		wg.Wait()
+		editAsBrowser(t, service, artifactID, browser, fmt.Sprintf("# Decision\n\nContext.\n\nRound %d browser.\n", round))
+		if err := testwait.Receive(t, "the agent's write through the ledger to return", agentWrote); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
 		browser.Close()
-		waitFor(t, 10*time.Second, "the round's browser to disconnect", func() bool {
-			return connectedBrowsers(service, artifactID) == 0
+		testwait.Until(t, "the round's browser to disconnect", func() (int, bool) {
+			connected := connectedBrowsers(service, artifactID)
+			return connected, connected == 0
 		})
 		waitForLandedAppends(t, service, artifactID)
 
 		owed := pendingAuthors(t, service, artifactID)
+		versions := readRoundVersionAuthors(t, ctx, service.store, artifactID)
 		for _, author := range authors {
-			listed := countVersionAuthor(t, service.store, artifactID, author)
+			listed := 0
+			for _, onVersion := range versions {
+				if slices.Contains(onVersion, author) {
+					listed++
+				}
+			}
 			isOwed := slices.Contains(owed, author)
 			if places := listed + map[bool]int{true: 1}[isOwed]; places != 1 {
 				t.Fatalf("round %d: %s is listed on %d versions and owed %t, want exactly one of the two", round, author.ID, listed, isOwed)
 			}
 		}
 	}
+}
+
+// readRoundVersionAuthors reads versions after the fixture's (number >= 2).
+// It returns one author slice per version in order and fails the test on a gap.
+func readRoundVersionAuthors(t *testing.T, ctx context.Context, database *store.Store, artifactID string) [][]model.Actor {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select number, authors from artifact_versions where artifact_id = $1 and number >= 2 order by number
+	`, artifactID)
+	if err != nil {
+		t.Fatalf("read the round's version authors: %v", err)
+	}
+	defer rows.Close()
+	var versions [][]model.Actor
+	for rows.Next() {
+		var number int
+		var raw []byte
+		if err := rows.Scan(&number, &raw); err != nil {
+			t.Fatalf("read a version's authors: %v", err)
+		}
+		if want := len(versions) + 2; number != want {
+			t.Fatalf("read version %d while checking authors, want the next version %d", number, want)
+		}
+		var authors []model.Actor
+		if err := json.Unmarshal(raw, &authors); err != nil {
+			t.Fatalf("decode version %d's authors: %v", number, err)
+		}
+		versions = append(versions, authors)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the round's version authors: %v", err)
+	}
+	return versions
 }
 
 // A browser's edit is credited whichever drainer of the room's update log reaches it first. ygo
@@ -1031,8 +1102,10 @@ func TestABrowserEditAnotherTransactionsObserverReachesFirstIsCreditedExactly(t 
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			holdRoomsResident(t, service)
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, test.seed)
 			settleCurrentGeneration(t, service, artifactID)
 			bob := model.Actor{Kind: "user", ID: "bob"}
@@ -1221,12 +1294,11 @@ func (tx pausedCommitTx) Commit(ctx context.Context) error {
 // under that lock - as an append queued behind the document's advisory lock reads its credit
 // (UpdateCredit.take) - sees a credit consumed exactly when the version that listed it is
 // committed in Postgres: never consumed before the commit lands, never still pending once it has.
-// The commit pauses on each side of its Postgres commit for the reader to take a reading, which
-// the lock keeps it from taking.
+// A lock probe on each side of the Postgres commit verifies that no reader can enter then.
 func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	state := service.lockState(artifactID)
@@ -1253,72 +1325,63 @@ func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 		t.Fatalf("insert the version: %v", err)
 	}
 
-	// phase is where the commit stands: 1 about to commit, 2 committed, 3 returned. The reader
-	// reads it under the state lock with the credit and the version row.
+	// Take readings under the state lock with the credit and the version row, before the
+	// commit starts (0) and after it returns (3).
 	type reading struct {
-		phase               int32
+		phase               int
 		consumed, committed bool
 	}
-	var phase atomic.Int32
-	var readingsMu sync.Mutex
 	var readings []reading
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			state.mu.Lock()
-			read := reading{phase: phase.Load(), consumed: record.consumed}
-			err := service.store.Pool.QueryRow(ctx, `
-				select exists(select 1 from artifact_versions where artifact_id = $1 and number = $2)
-			`, artifactID, number).Scan(&read.committed)
-			state.mu.Unlock()
-			if err != nil {
-				t.Errorf("read whether the version committed: %v", err)
-				return
-			}
-			readingsMu.Lock()
-			readings = append(readings, read)
-			readingsMu.Unlock()
-			time.Sleep(time.Millisecond)
+	take := func(at int) {
+		read := reading{phase: at, consumed: record.consumed}
+		err := service.store.Pool.QueryRow(ctx, `
+			select exists(select 1 from artifact_versions where artifact_id = $1 and number = $2)
+		`, artifactID, number).Scan(&read.committed)
+		if err != nil {
+			t.Errorf("phase %d: read whether the version committed: %v", at, err)
+			return
 		}
-	}()
-	// awaitReading moves the commit to at and waits, up to wait, for the reader to take a reading
-	// there; it reports whether one was taken.
-	awaitReading := func(at int32, wait time.Duration) bool {
-		phase.Store(at)
-		deadline := time.Now().Add(wait)
-		for time.Now().Before(deadline) {
-			readingsMu.Lock()
-			taken := slices.ContainsFunc(readings, func(read reading) bool { return read.phase == at })
-			readingsMu.Unlock()
-			if taken {
-				return true
-			}
-			time.Sleep(time.Millisecond)
+		readings = append(readings, read)
+	}
+	state.mu.Lock()
+	take(0)
+	state.mu.Unlock()
+
+	probe := func(at int) {
+		if state.mu.TryLock() {
+			defer state.mu.Unlock()
+			t.Errorf("phase %d: a reader could take the state lock while the commit was paused", at)
+			take(at)
 		}
-		return false
 	}
 	paused := pausedCommitTx{
-		Tx:     tx,
-		before: func() { awaitReading(1, 250*time.Millisecond) },
-		after:  func() { awaitReading(2, 250*time.Millisecond) },
+		Tx: tx,
+		before: func() {
+			probe(1)
+			// This synthetic credit has no appender or other writer. The commit calls
+			// this hook on the test goroutine, so we can also catch early consumption
+			// under the lock, which a lock probe alone could not see.
+			if record.consumed {
+				t.Error("phase 1: the credit was consumed before its version reached Postgres")
+			}
+		},
+		after: func() { probe(2) },
 	}
 	if err := service.commitConsuming(ctx, paused, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
 		t.Fatalf("commit the version: %v", err)
 	}
-	if !awaitReading(3, 10*time.Second) {
-		t.Fatal("the reader took no reading once the commit returned")
-	}
-	close(stop)
-	<-done
+	testwait.Until(t, "the state lock to be free after the commit returns", func() (string, bool) {
+		if !state.mu.TryLock() {
+			return "state lock held", false
+		}
+		defer state.mu.Unlock()
+		take(3)
+		return "state lock acquired", true
+	})
 
-	readingsMu.Lock()
-	defer readingsMu.Unlock()
+	if len(readings) == 0 {
+		t.Fatal("no successful credit and version readings")
+	}
 	for _, read := range readings {
 		switch {
 		case read.consumed && !read.committed:
@@ -1327,7 +1390,7 @@ func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 			t.Errorf("phase %d: the reader saw the credit still pending after the version that listed it reached Postgres", read.phase)
 		}
 	}
-	if last := readings[len(readings)-1]; !last.consumed || !last.committed {
+	if last := readings[len(readings)-1]; last.phase != 3 || !last.consumed || !last.committed {
 		t.Fatalf("last reading = %+v, want the credit consumed by the committed version", last)
 	}
 }
@@ -1356,13 +1419,13 @@ func closeTestIssue(t *testing.T, service *Service) {
 		t.Fatalf("close the issue: %v", err)
 	}
 	service.issueOpenChanged(ctx, "DOC-1")
-	waitFor(t, 30*time.Second, "the closed issue's rooms to close", func() bool {
+	testwait.Until(t, "the closed issue's rooms to close", func() (string, bool) {
 		for room, live := range resident {
 			if live != nil && service.srv.GetDoc(room) == live {
-				return false
+				return "still resident: " + room, false
 			}
 		}
-		return true
+		return "all original rooms closed", true
 	})
 }
 
@@ -1401,10 +1464,11 @@ func reopenTestIssue(t *testing.T, service *Service) {
 
 func waitForAskAuthor(t *testing.T, service *Service, artifactID string, want model.Actor) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	var author model.Actor
-	waitFor(t, 30*time.Second, "the reopened document's settlement to index the ask", func() bool {
-		return service.store.Pool.QueryRow(ctx, `select author from asks where block_artifact_id = $1 and block_id = 'closing-ask'`, artifactID).Scan(&author) == nil
+	testwait.Until(t, "the reopened document's settlement to index the ask", func() (error, bool) {
+		err := service.store.Pool.QueryRow(ctx, `select author from asks where block_artifact_id = $1 and block_id = 'closing-ask'`, artifactID).Scan(&author)
+		return err, err == nil
 	})
 	if author != want {
 		t.Fatalf("the ask block %s wrote just before its issue closed is indexed as %+v's after the reopen, want %+v's", want.ID, author, want)

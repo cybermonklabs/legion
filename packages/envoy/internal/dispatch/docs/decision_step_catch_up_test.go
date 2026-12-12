@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // seedCatchUpAsk writes project, its issue <project>-1 and an open ask on that issue as the release
@@ -382,7 +383,7 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 	step := NewDecisionStep(runner, catchUpCommit, nil)
 	pid := backendOf(t, runner)
 
-	if err := <-startCatchUp(step); err != nil {
+	if err := testwait.Receive(t, "the first catch-up pass", startCatchUp(step)); err != nil {
 		t.Fatalf("run the first pass: %v", err)
 	}
 	if state, event := newestAnswerState(t, database, retracted); state != asks.StateResolved || event != retraction {
@@ -396,15 +397,13 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 			`select 1 from asks where id = $1::uuid for update`, ask)
 	}
 	done := startCatchUp(step)
-	deadline := time.Now().Add(lockstep.Wait)
-	for answered := false; !answered; {
+	testwait.Until(t, "the second catch-up pass to return without rereading either held ask", func() (string, bool) {
 		select {
 		case err := <-done:
 			if err != nil {
 				t.Fatalf("run the second pass: %v", err)
 			}
-			answered = true
-			continue
+			return "answered", true
 		default:
 		}
 		for name, hold := range holds {
@@ -416,21 +415,18 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 				for _, release := range holds {
 					release.Release()
 				}
-				<-done
+				testwait.Receive(t, "the second catch-up pass after releasing forbidden locks", done)
 				t.Fatalf("the second pass queued behind %s: it read again an event the first pass had read", name)
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the second pass did not answer within %s", lockstep.Wait)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		return "not answered and not queued behind either held ask", false
+	})
 	for _, hold := range holds {
 		hold.Release()
 	}
 
 	late := answerAsThePreviousBuild(t, database, followedIssue, followed, "Ship")
-	if err := <-startCatchUp(step); err != nil {
+	if err := testwait.Receive(t, "the third catch-up pass", startCatchUp(step)); err != nil {
 		t.Fatalf("run the third pass: %v", err)
 	}
 	if state, event := newestAnswerState(t, database, followed); state != asks.StateAnswered || event != late {

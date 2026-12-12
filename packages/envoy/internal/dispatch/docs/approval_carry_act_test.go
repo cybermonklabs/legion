@@ -54,21 +54,37 @@ func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
 	})
 	seedServiceText(t, service, artifactID, actAnswerSpec)
 	service.SettleNow(artifactID)
-	testwait.Eventually(t, "settlement to index both blocks", func() bool {
+	testwait.Until(t, "settlement to index both blocks", func() (int, bool) {
 		var rows int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from asks where block_artifact_id = $1 and block_id = any($2::text[])
 		`, artifactID, []string{"region", "wave"}).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
-		return rows == 2
+		return rows, rows == 2
 	})
 	return database, service, artifactID
 }
 
-// answerWithAct is the answer login gave now, carrying act.
-func answerWithAct(login string, selected []string, act *model.ActorAct) model.AskAnswer {
-	return model.AskAnswer{User: login, Selected: selected, At: time.Now().UTC(), Act: act}
+// answerWithAct is the answer login gave at at, carrying act. An answer carries an approval only
+// when it was given after that approval (carryVerdict), whose time is its review row's created_at,
+// which Postgres stamps (now()); so an answer the test gives after an approval takes at from the
+// database's clock (databaseClock), read once the approval has committed, and not from the test
+// process's.
+func answerWithAct(login string, selected []string, at time.Time, act *model.ActorAct) model.AskAnswer {
+	return model.AskAnswer{User: login, Selected: selected, At: at, Act: act}
+}
+
+// databaseClock is the database's clock, clock_timestamp(), read through the test's own pool, for
+// a test whose times are compared with rows Postgres stamps with now(), which the test process's
+// clock does not keep.
+func databaseClock(t *testing.T, database *store.Store) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	return now.UTC()
 }
 
 // An answer an agent made for its person to a block the approved version held carries the approval
@@ -94,6 +110,7 @@ func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 		{name: "a narrow agent's answer beside the person's own", region: narrow, wave: nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			database, service, artifactID := seededActDocument(t)
 			approved := latestVersionNumber(t, service, artifactID)
 			approveStoredVersion(t, database, artifactID, approved, "alice")
@@ -102,8 +119,9 @@ func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			answerActAsk(t, service, artifactID, "region", answerWithAct("alice", []string{"East"}, test.region))
-			answerActAsk(t, service, artifactID, "wave", answerWithAct("alice", []string{"One"}, test.wave))
+			answered := databaseClock(t, database)
+			answerActAsk(t, service, artifactID, "region", answerWithAct("alice", []string{"East"}, answered, test.region))
+			answerActAsk(t, service, artifactID, "wave", answerWithAct("alice", []string{"One"}, answered, test.wave))
 			settleCurrentGeneration(t, service, artifactID)
 
 			after, err := service.Text(context.Background(), artifactID)

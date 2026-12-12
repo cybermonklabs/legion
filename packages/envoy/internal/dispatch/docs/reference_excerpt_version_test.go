@@ -178,10 +178,10 @@ func loggedLine(message string, attrs ...string) func(string) bool {
 // Its first pass reads version 1's text and records nothing: once that pass has ended, each
 // mention row is still owed, holding version 1's cut unstamped, the freshness is still 1, the
 // document is still owed whole at version 2, and a backoff row at version 2 holds it out of the
-// drift, while the loop holds a timer for that retry rather than resting. The fake is moved past
-// that backoff, and a pass at the loop's own timer, armed on the wall clock for the wait the fake
-// judges, reads version 2 and records it. Once that pass has ended and the loop reports that it
-// rests with nothing owed and nothing due (excerptSchedule.idle, duty.WokenLoop.Idle), every
+// drift, while the loop holds a timer for that retry rather than resting. Once that timer is
+// armed on the fake, the test moves it past the backoff, and the loop's own retry reads version 2
+// and records it. Once that pass has ended and the loop reports that it rests with nothing owed
+// and nothing due (excerptWaiting, duty.WokenLoop.Waiting), every
 // mention holds version 2's cut, its block and text, stamped 2, the freshness is 2, and neither
 // the owed row nor the backoff row is left. At no commit in between does any mention hold
 // version 1's cut as version 2's (watchStaleCuts).
@@ -283,9 +283,8 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("the drift lists %+v (%v), want %s at version %d", drifted, err, document, listed)
 	}
 
-	// The retry's wait is short (runRestingExcerpts) because the loop arms its timer on the wall
-	// clock for the wait the fake judges (reconcileExcerptPass): until the fake is moved, each pass
-	// at that timer finds the document not yet due and arms the same wait again.
+	// The loop runs production's retry schedule on the fake, so no retry runs before the test
+	// observes its timer and moves the clock past it.
 	rested := runRestingExcerpts(t, database, reconciler)
 	lines := logs.Stream()
 	passEnded := loggedLine("dispatch duty: leased pass ran", "lease="+ReferenceExcerptLease)
@@ -324,6 +323,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	default:
 	}
 
+	fake.AwaitArmedAt(t, "the excerpt loop's retry of the older read", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))
@@ -375,7 +375,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 // Once its first pass has ended, the drift does not list the document, every mention row is as it
 // was before the loop ran - its stamp and its excerpt - and none holds the typing, the freshness
 // and the owed row are as they were, the backoff row is gone and both retry reads answer none. The
-// loop then rests (excerptSchedule.idle), holding no timer: it ran one pass in all, owed no mention
+// loop then rests (excerptWaiting), holding no timer: it ran one pass in all, owed no mention
 // stale and recorded no document.
 //
 // A drift that lists the retired document reads its typing, defers it, and lists it again once
@@ -624,7 +624,7 @@ func assertNothingDue(t *testing.T, fail func(string, ...any), database *store.S
 // the drift lists. A backoff row at version 1 stands, already due on the loop's fake clock
 // (Deps.Clock), and the loop runs on its own, with no wake.
 //
-// Once its first pass has ended and the loop rests (excerptSchedule.idle), holding no timer, every
+// Once its first pass has ended and the loop rests (excerptWaiting), holding no timer, every
 // mention row is as it was before the loop ran, the freshness and the owed row are as they were,
 // the drift does not list the document, the backoff row is gone and both retry reads answer none.
 // The loop ran one pass in all, read the document once and recorded nothing.
@@ -892,6 +892,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 	}
 	retry := backoffRetryAt(t, database, document)
 
+	fake.AwaitArmedAt(t, "the excerpt loop's retry of the empty older read", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))

@@ -10,21 +10,28 @@ import (
 	"github.com/jackc/pgx/v5"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The room-counters hook counts each room of a document the service closes, and no close that
 // closed nothing (a refusal for the room's peers, a document no room holds), and records the time
-// of each settlement-resumption pass that armed a document's owed settlement.
+// of each settlement-resumption pass that armed a document's owed settlement, on the service's
+// clock. The test never moves that clock, so the recorded time must match its one reading.
 func TestRoomCountersCountServiceClosesAndSettlementResumptions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	serviceClock := clocktest.New(time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC))
+	deps := testServiceDeps(database)
+	deps.Clock = serviceClock
+	service := newSeamService(t, deps)
+	server := newTestServer(t, service)
 	service.hooks = newTestHooks()
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -59,15 +66,13 @@ func TestRoomCountersCountServiceClosesAndSettlementResumptions(t *testing.T) {
 	`, owed); err != nil {
 		t.Fatalf("owe the document's settlement: %v", err)
 	}
-	before := time.Now()
 	if err := service.resumeOwedSettlements(ctx, settlementResumeAge); err != nil {
 		t.Fatalf("resume the owed settlements: %v", err)
 	}
-	after := time.Now()
 	resumed := requireRoomCounters(t, service, owed).SettlementResumptions
-	if len(resumed) != 1 || resumed[0].Before(before) || resumed[0].After(after) {
-		t.Fatalf("settlement resumptions after one pass that armed the document = %v, want one time in [%s, %s]",
-			resumed, before.Format(time.RFC3339Nano), after.Format(time.RFC3339Nano))
+	if at := serviceClock.Now(); len(resumed) != 1 || !resumed[0].Equal(at) {
+		t.Fatalf("settlement resumptions after one pass that armed the document = %v, want one, at the service clock's %s",
+			resumed, at.Format(time.RFC3339Nano))
 	}
 	if other := requireRoomCounters(t, service, untouched); other.RoomCloses != 0 || len(other.SettlementResumptions) != 0 {
 		t.Fatalf("the counters of a document whose only close found no room = %+v, want zero", other)
@@ -94,11 +99,11 @@ func requireRoomCounters(t *testing.T, service *Service, artifactID string) Room
 // ygo fires a room's observers before RemoveExpired returns, so the count is read after it.
 func TestRoomCountersCountTheAwarenessAnotherProcessesNotificationsMakeTheRoomTake(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	pair.taskA.hooks = newTestHooks()
 	pair.taskB.hooks = newTestHooks()
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 
@@ -145,7 +150,7 @@ func TestRoomCountersCountTheIssueNotificationsTheIssueOpenLaneApplies(t *testin
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	service.hooks = newTestHooks()
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -194,6 +199,9 @@ func TestRoomCountersRecordTheHeadsTheNotifiedCatchUpsAndTheSweepsLeave(t *testi
 	pair := newProcessPair(t)
 	pair.taskA.hooks = newTestHooks()
 	hub := newListenerHub(pair.taskA)
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	hubClock := clocktest.New(start)
+	hub.Clock = hubClock
 	var dials atomic.Int32
 	up := make(chan struct{})
 	dial := hub.Dial
@@ -231,6 +239,12 @@ func TestRoomCountersRecordTheHeadsTheNotifiedCatchUpsAndTheSweepsLeave(t *testi
 	`, ListenerApplicationPrefix+pair.taskA.ProcessID()); err != nil {
 		t.Fatalf("end task A's listener connection: %v", err)
 	}
+	// The jittered redial backoff is earlier than the close bound and the connected idle
+	// deadline. Move only once that backoff is armed, leaving every later hub timer held.
+	backoff := hubClock.AwaitArmedWhere(t, "task A's listener to arm its redial backoff", func(armed []time.Time) bool {
+		return len(armed) > 0 && armed[0].Before(start.Add(pglisten.DefaultPingTimeout))
+	})
+	hubClock.Set(backoff[0])
 	testwait.Until(t, "task A's listener to dial again after losing its connection", func() (int32, bool) {
 		attempts := dials.Load()
 		return attempts, attempts >= 2

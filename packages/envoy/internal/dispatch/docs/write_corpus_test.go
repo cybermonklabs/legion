@@ -21,7 +21,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -90,12 +89,12 @@ var (
 // comment row's created_at, fixed so both revisions write the same marks.
 const writeCorpusCreatedAt = "2026-10-28T00:00:00Z"
 
-// newWriteCorpusService is a service with a store of its own whose settlement waits an hour, so
+// newWriteCorpusService is a service with a store of its own whose settlement waits stagedAhead, so
 // no settlement runs while the writes do.
 func newWriteCorpusService(t *testing.T) *Service {
 	t.Helper()
 	service, _ := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	return service
 }
 

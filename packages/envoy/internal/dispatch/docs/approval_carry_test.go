@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -692,7 +693,7 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
@@ -711,6 +712,7 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	}
 
 	editLiveTree(t, service, artifactID, forgedAnsweredAsk("forged", "alice", answeredAt, &pmdoc.Node{Type: "paragraph"}))
+	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentVersion(t, database, artifactID, 2)
 	markdown := storedVersionMarkdown(t, database, artifactID, 2)
 	if !strings.Contains(markdown, `:::ask{#forged urgency="high" multiple="false"}`) {
@@ -763,7 +765,7 @@ func joined(t *testing.T, service *Service, op func(ctx context.Context, tx pgx.
 func answerBlockAs(t *testing.T, service *Service, artifactID, blockID, login string, selected []string) {
 	t.Helper()
 	person := model.Actor{Kind: "user", ID: login}
-	at := time.Now().UTC()
+	at := databaseClock(t, service.store)
 	change := asks.Answered(model.AskAnswer{User: login, Selected: selected, At: at})
 	change.Who, change.At = person, at
 	settleAskAs(t, service, artifactID, blockID, blockAskOn(t, service, artifactID, blockID).ID, person, change)
@@ -808,7 +810,7 @@ func seededRegionDocumentGated(t *testing.T, gate FormGate) (*store.Store, *Serv
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, regionSpec)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	if gate != nil {
 		service.SetFormGate(gate)
 	}
@@ -960,7 +962,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			// The release before serves beside this build while the ask opens, and its settlement
 			// writes the ask's state into the block, as this build's does for it.
 			serveTwoBuilds(t, service.store)
@@ -979,7 +981,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 			// Bob answers while the release before still serves: the roll window writes his answer,
 			// its options among it, into the live block.
 			bob := model.Actor{Kind: "user", ID: "bob"}
-			at := time.Now().UTC()
+			at := databaseClock(t, service.store)
 			change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: at})
 			change.Who, change.At = bob, at
 			settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, bob, change)
@@ -1038,7 +1040,7 @@ func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) 
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, spec)
 	settleCurrentGeneration(t, service, artifactID)
@@ -1056,7 +1058,7 @@ func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) 
 		t.Fatalf("remove the release before's process: %v", err)
 	}
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	at := time.Now().UTC()
+	at := databaseClock(t, service.store)
 	change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: at})
 	change.Who, change.At = bob, at
 	settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, bob, change)
@@ -1155,7 +1157,7 @@ func TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval(t *testing.T) 
 	prose := strings.TrimSpace(strings.Repeat("word ", (pmdoc.MaxDocumentBytes-1000)/len("word ")))
 	words := strings.TrimSpace(strings.Repeat("words ", 4000/len("words ")))
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, prose+"\n\n"+ask)
 	settleCurrentGeneration(t, service, artifactID)
@@ -1166,7 +1168,7 @@ func TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval(t *testing.T) 
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	at := time.Now().UTC()
+	at := databaseClock(t, service.store)
 	change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, Text: &words, At: at})
 	change.Who, change.At = bob, at
 	settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, bob, change)
@@ -1210,7 +1212,7 @@ func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *te
 	const spec = "Context\n\n::::decision{#d1}\nWe ship on Friday.\n\n" + reading + "::::\n\n" +
 		":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, spec)
 	settleCurrentGeneration(t, service, artifactID)
@@ -1265,7 +1267,7 @@ const carrySpec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\
 func approvedBeforeOneBuild(t *testing.T, reason string) (*Service, string, int) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, carrySpec)
 	settleCurrentGeneration(t, service, artifactID)
@@ -1401,7 +1403,7 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	artifactID := createDocument(t, database, "Context\n")
 	// No settlement is asked for here, and none may settle the seed in the middle of the test: the
 	// settle window is a day (stagedAhead).
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, ctx, service); err != nil {
 			t.Errorf("shutdown document service: %v", err)

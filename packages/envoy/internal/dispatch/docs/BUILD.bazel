@@ -346,6 +346,7 @@ go_test(
         "rebuild_test.go",
         "recorded_mark_refs_test.go",
         "reference_excerpt_version_test.go",
+        "reference_excerpts_deferral_test.go",
         "reference_excerpts_lease_test.go",
         "reference_excerpts_test.go",
         "refs_decisions_forms_drain_test.go",

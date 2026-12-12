@@ -13,11 +13,10 @@ import (
 // requireDocument fails unless the write before it left artifactID's document reading want, as a
 // caller reads it and as the latest version stored holds it, and its live tree holds no two text
 // runs beside each other under the same marks, which the markdown writes as one. what names the
-// write. A write that left the document reading anything else fails on the read at once. Then it
-// waits for the latest version to read want, bounded by the test binary's deadline alone, as
-// waitForDocumentVersion waits: the seed stores no version of its own, and the settlement after
-// the write stores what both wrote, unless a read of the room between the seed and the write armed
-// the seed's settlement, which then stores the seed's text first and the write's after it.
+// write. A write that left the document reading anything else fails on the live read at once.
+// The version a write leaves is stored by the room's settlement, which the room runs on its own
+// only once its settle delay has passed on the service's clock; the helper settles the room itself
+// before it reads the stored version, so that read waits on no settle timer.
 func requireDocument(t *testing.T, service *Service, artifactID, want, what string) {
 	t.Helper()
 	read, err := service.Text(context.Background(), artifactID)
@@ -27,6 +26,7 @@ func requireDocument(t *testing.T, service *Service, artifactID, want, what stri
 	if read != want {
 		t.Fatalf("%s:\n read markdown %q\nwant %q", what, read, want)
 	}
+	settleCurrentGeneration(t, service, artifactID)
 	testwait.Until(t, fmt.Sprintf("%s: the latest stored version to read %q", what, want), func() (string, bool) {
 		stored, _ := latestVersionOf(t, service.store, artifactID)
 		return fmt.Sprintf("stored markdown %q", stored), stored == want

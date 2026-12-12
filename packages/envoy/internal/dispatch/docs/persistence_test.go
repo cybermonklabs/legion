@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 	"unicode/utf16"
 
 	"github.com/reearth/ygo/crdt"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // docsTestParallelism is how many of this package's tests run at once when the command line names
@@ -229,17 +229,30 @@ func runHeapPeerChild() int {
 				_ = writeReply(heapPeerReply{Error: "peer already connected"})
 				return fail("peer already connected")
 			}
-			const connectTimeout = 2 * time.Minute
+			// The parent's testwait.Receive and proc.cleanup in room_heap_test.go bound the child.
 			wsURL := socketURL(serverURL, artifactID)
-			ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
-			connected, dialErr := docspeer.DialContext(ctx, wsURL, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
-			cancel()
+			connected, dialErr := docspeer.DialContext(context.Background(), wsURL, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
 			if dialErr != nil {
 				_ = writeReply(heapPeerReply{Error: dialErr.Error()})
 				return fail("dial: %v", dialErr)
 			}
 			peer = &docstest.Peer{Peer: connected}
-			granted, authErr := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), connectTimeout)
+			var granted string
+			authErr := peer.SendAuthToken(strconv.Itoa(pmdoc.SchemaVersion()))
+			if authErr == nil {
+				select {
+				case reply := <-peer.AuthReplies:
+					granted, authErr = reply.Scope()
+				case <-peer.Ended:
+					// The reader hands on every auth reply before Ended closes.
+					select {
+					case reply := <-peer.AuthReplies:
+						granted, authErr = reply.Scope()
+					default:
+						authErr = fmt.Errorf("%s before the room answered the auth token", peer.Ending())
+					}
+				}
+			}
 			if authErr != nil {
 				_ = writeReply(heapPeerReply{Error: fmt.Sprintf("authenticate: %v", authErr)})
 				return fail("authenticate: %v", authErr)
@@ -249,7 +262,7 @@ func runHeapPeerChild() int {
 				_ = writeReply(heapPeerReply{Error: msg})
 				return fail("%s", msg)
 			}
-			if waitErr := waitForPeerTextSHA256(peer, cmd.WantSHA256, connectTimeout); waitErr != nil {
+			if waitErr := waitForPeerTextSHA256(peer, cmd.WantSHA256); waitErr != nil {
 				_ = writeReply(heapPeerReply{Error: waitErr.Error()})
 				return fail("wait for text: %v", waitErr)
 			}
@@ -281,9 +294,7 @@ func runHeapPeerChild() int {
 	}
 }
 
-func waitForPeerTextSHA256(peer *docstest.Peer, wantSHA256 string, within time.Duration) error {
-	deadline := time.NewTimer(within)
-	defer deadline.Stop()
+func waitForPeerTextSHA256(peer *docstest.Peer, wantSHA256 string) error {
 	// DialContext has already sent one SyncStep1, so wait for its answer before asking again.
 	asked := true
 	for {
@@ -306,9 +317,6 @@ func waitForPeerTextSHA256(peer *docstest.Peer, wantSHA256 string, within time.D
 				return nil
 			}
 			return fmt.Errorf("peer connection closed before expected text arrived (got %d bytes, sha256 %s, want %s)", len(rendered), writeCorpusSha256(rendered), wantSHA256)
-		case <-deadline.C:
-			rendered = peerMarkdown(peer)
-			return fmt.Errorf("peer text did not match within %v (got %d bytes, sha256 %s, want %s)", within, len(rendered), writeCorpusSha256(rendered), wantSHA256)
 		}
 	}
 }
@@ -551,7 +559,7 @@ func TestLoadAfterClosingThePoolErrors(t *testing.T) {
 	t.Parallel()
 	unusedDatabase := storetest.Open(t)
 	unusedArtifact := createDocument(t, unusedDatabase, "before")
-	unusedDatabase.Pool.Close()
+	testwait.Returns(t, "the unused database's pool to close after all its connections return", unusedDatabase.Pool.Close)
 	if _, err := NewPgVersioned(unusedDatabase).Load(context.Background(), unusedArtifact); err == nil {
 		t.Fatal("load after closing an unused pool: no error, want one")
 	}
@@ -562,7 +570,7 @@ func TestLoadAfterClosingThePoolErrors(t *testing.T) {
 	if _, err := versioned.Load(context.Background(), artifactID); err != nil {
 		t.Fatalf("load before close: %v", err)
 	}
-	database.Pool.Close()
+	testwait.Returns(t, "the used database's pool to close after all its connections return", database.Pool.Close)
 	if _, err := versioned.Load(context.Background(), artifactID); err == nil {
 		t.Fatal("load after closing a used pool: no error, want one")
 	}

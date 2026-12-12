@@ -1512,7 +1512,7 @@ func closeIssueUnheard(t *testing.T, pair *dispatchPair, key string, ago time.Du
 
 // waitPastTheClose waits until the database's clock, which the append gate reads the close's age
 // on, reads at least past after the issue key's close, and fails the test unless it does. It
-// waits in the database, in one statement, as docs' waitPastCloseMargin does. An issue with no
+// waits in the database, in one statement. An issue with no
 // close, its closed_at null, scans into no float64, so it fails the test too.
 func waitPastTheClose(t *testing.T, pair *dispatchPair, key string, past time.Duration) {
 	t.Helper()

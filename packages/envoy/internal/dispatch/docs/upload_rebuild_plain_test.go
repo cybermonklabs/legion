@@ -12,9 +12,9 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -41,7 +41,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	// upload_rebuild_test.go, no race detector, it peaked at 535 MiB resident, and at 1.6 GiB under
 	// the race detector (a build Job).
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	ctx := context.Background()
 	const kept, commentID = "Kept paragraph.", "00000000-0000-4000-8000-000000000031"
 	version := func(letter rune, paragraphs int) string {
@@ -98,34 +98,54 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	stored = nil
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, kept, nil); err != nil {
-		t.Fatalf("mark the comment's anchor: %v", err)
-	}
 	anchor, err := json.Marshal(model.Anchor{ArtifactID: artifactID, MarkID: commentID, Version: 1, Quote: kept})
 	if err != nil {
 		t.Fatalf("encode the comment's anchor: %v", err)
 	}
-	if _, err := service.store.Pool.Exec(ctx, `
-		insert into comments (id, issue_key, author, body, anchor)
-		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
-	`, commentID, anchor); err != nil {
-		t.Fatalf("create the anchored comment: %v", err)
+	// The comment's mark, its row and its margin record are one transaction, so the margin record
+	// takes the fork and the rendering the mark left (applyMargin, reuseRendering) rather than
+	// reading and rendering the million-item history a second time. Its anchor names version 1, the
+	// document's first: the transaction saves no version, so the document's versions stay its first
+	// and the upload's.
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, kept, nil); err != nil {
+			return fmt.Errorf("mark the comment's anchor: %w", err)
+		}
+		tx, _ := txFromContext(ctx)
+		if _, err := tx.Exec(ctx, `
+			insert into comments (id, issue_key, author, body, anchor)
+			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
+		`, commentID, anchor); err != nil {
+			return fmt.Errorf("create the anchored comment: %w", err)
+		}
+		if err := service.ProjectMark(ctx, artifactID, commentID, MarkRecord{Kind: "comment", By: "user:alice", Text: "Anchored comment"}, alice); err != nil {
+			return fmt.Errorf("write the comment's margin record: %w", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("anchor the comment: %v", err)
 	}
-	if err := joinedProjectMark(service, artifactID, commentID, MarkRecord{Kind: "comment", By: "user:alice", Text: "Anchored comment"}, alice); err != nil {
-		t.Fatalf("write the comment's margin record: %v", err)
-	}
+	// Both attempts name one token, of the stored tree keptID comes from: no room holds the
+	// document (its settlement waits stagedAhead), so that tree is the one a read outside any write
+	// takes the token of (documentTokenForReplacement). The refused attempt leaves the stored
+	// history as it was (rebuildRefused), so the token stands for the tree the retry's write
+	// reads, and that write checks it under its own locks as the first attempt's does.
 	before, err := service.storedTree(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}
 	keptID := before.Children[0].Attrs.BlockID
+	token, err := nodeToken(before)
+	if err != nil {
+		t.Fatalf("read the document's token: %v", err)
+	}
+	precondition := &model.EditPrecondition{Document: token}
 	before = nil
 
 	// Twice the paragraphs, so the upload's own items take the live state past the cap whatever
 	// part of the margin the history left.
 	upload := version('z', 8192)
 	uploadIt := func() (WrittenText, error) {
-		precondition := liveDocumentToken(t, service, artifactID)
 		var written WrittenText
 		err := joinedWrite(service, func(ctx context.Context) (err error) {
 			written, err = WriteDocumentText(ctx, service, artifactID, upload, alice, nil, false, precondition)

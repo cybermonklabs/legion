@@ -2,23 +2,28 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Two envoy-dispatch processes run the settlement resumption, each through
 // RunSettlementResumption itself and each on a pool of its own (storetest.SecondProcess), and
 // both tick at once with a settlement owed past settlementResumeAge: one runs the pass and arms
 // it, the other skips, so the owed settlement is resumed once in the period rather than once per
-// process (plan D9, audit finding 9).
+// process. Both tick on one fake clock that nobody moves: each first tick is due at the fake's
+// moment (duty.TickAtStart), so both fall in one period whatever the machine's pace, and neither
+// runner reaches a second tick.
 func TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
 	firstLeases, secondLeases := excerptLeases(t, database), excerptLeases(t, second)
@@ -29,15 +34,11 @@ func TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod(t *testing.T) {
 		t.Fatalf("owe the document's settlement: %v", err)
 	}
 	logs, logger := testLogger(slog.LevelInfo)
-	first, _ := newTestServiceInstanceTo(t, database, logger)
-	other, _ := newTestServiceInstanceTo(t, second, logger)
+	ticks := clocktest.New(time.Now())
+	first := newLeasedLoopService(t, database, ticks, logger)
+	other := newLeasedLoopService(t, second, ticks, logger)
 	mark := logs.Len()
 
-	// Both first ticks land in one period of the database's clock, not on either side of a
-	// boundary, where each would serve a period of its own.
-	if untilBoundary := time.Until(time.Now().Truncate(SettlementResumeInterval).Add(SettlementResumeInterval)); untilBoundary < 10*time.Second {
-		time.Sleep(untilBoundary + time.Second)
-	}
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	done := make(chan struct{}, 2)
@@ -56,10 +57,13 @@ func TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod(t *testing.T) {
 	skipped := func() int {
 		return countExcerptLeaseLines(logs.String()[mark:], "dispatch duty: leased pass skipped", settlementResumptionLease)
 	}
-	waitFor(t, roomWait(t), "both runners' first tick to run or skip", func() bool { return ran()+skipped() >= 2 })
+	testwait.Until(t, "both runners' first tick to run or skip", func() (string, bool) {
+		runs, skips := ran(), skipped()
+		return fmt.Sprintf("%d passes ran, %d skipped", runs, skips), runs+skips >= 2
+	})
 	stop()
-	<-done
-	<-done
+	testwait.Receive(t, "the first return from a resumption runner after cancellation", done)
+	testwait.Receive(t, "the second return from a resumption runner after cancellation", done)
 
 	resumed := strings.Count(logs.String()[mark:], `msg="dispatch: resumed owed document settlements"`)
 	if ran() != 1 || skipped() != 1 || resumed != 1 {

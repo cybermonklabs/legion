@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -31,7 +31,7 @@ import (
 func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "Text.\n")
 	ctx := context.Background()
@@ -96,8 +96,8 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 // start of its hook. Both run room sync, so each is a member that hears the other.
 func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 	t.Parallel()
-	pair := newSeededProcessPair(t, "Text.\n")
-	pair.runRoomSync(t)
+	pair := newSeededProcessPairOnClock(t, "Text.\n", nil, clocktest.Held())
+	pair.runRoomSyncOnClock(t, clocktest.Held())
 	history := historyCountOf(t, pair.taskA, pair.artifactID)
 
 	let, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
@@ -115,21 +115,37 @@ func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 // the wait (askMembers' timer), where a process that cannot hear refuses at once.
 func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	fake := clocktest.New(time.Unix(0, 0))
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	service.settle = time.Hour
 	// Production's wait, which the silent member costs.
 	service.roomQueries.wait = roomQueryWait
 	seedServiceText(t, service, artifactID, "Text.\n")
-	runRoomSync(t, newRoomSync(service))
+	runRoomSyncOnClock(t, newRoomSync(service), clocktest.Held())
 	history := historyCountOf(t, service, artifactID)
 	silentMember(t, service)
 
-	started := time.Now()
-	err := attemptUploadRebuild(service, artifactID, func() {})
-	if waited := time.Since(started); waited < roomQueryWait {
+	type rebuildResult struct {
+		err    error
+		waited time.Duration
+	}
+	started := fake.Now()
+	result := make(chan rebuildResult, 1)
+	go func() {
+		err := attemptUploadRebuild(service, artifactID, func() {})
+		result <- rebuildResult{err: err, waited: fake.Now().Sub(started)}
+	}()
+	// The joined write asks for a flush before the rebuild asks whether a room is held.
+	// The silent member costs production's answer wait at each stage.
+	for _, kind := range []string{roomQueryFlush, roomQueryHolds} {
+		fake.AwaitArmedAt(t, "the silent member's "+kind+" answer wait", fake.Now().Add(roomQueryWait))
+		fake.Advance(roomQueryWait)
+	}
+	got := testwait.Receive(t, "the rebuild refused after its answer wait", result)
+	if waited := got.waited; waited < roomQueryWait {
 		t.Fatalf("the rebuild answered after %v, want it to wait %v for the silent member's answer", waited, roomQueryWait)
 	}
-	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, uploadAfterAnswer, history)
+	rebuildRefused(t, service, artifactID, "a member silent past the wait", got.err, roomUnanswered, uploadAfterAnswer, history)
 }
 
 // A process counts once however many listener connections Postgres lists for it. When a listener
@@ -140,9 +156,9 @@ func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Text.\n")
-	runRoomSync(t, newRoomSync(service))
+	runRoomSyncOnClock(t, newRoomSync(service), clocktest.Held())
 	history := historyCountOf(t, service, artifactID)
 	listenerConnection(t, service, service.ProcessID())
 	registerProcess(t, service.store, service.buildCommit)
@@ -191,8 +207,7 @@ func holdRoomLoad(t *testing.T, service *Service, artifactID string) (let func()
 	load := service.srv.OnLoadDocument
 	reached := make(chan struct{})
 	release := make(chan struct{})
-	let = sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, let)
+	let = letGoOnCleanup(t, release)
 	var holding atomic.Bool
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
 		if room == artifactID && holding.CompareAndSwap(false, true) {
@@ -215,7 +230,7 @@ func holdRoomLoad(t *testing.T, service *Service, artifactID string) (let func()
 func TestARebuiltRoomRefusesTheHistoryItReplaced(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "Text.\n")
 	if _, err := service.store.Pool.Exec(context.Background(),
@@ -285,13 +300,13 @@ func listenerConnection(t *testing.T, service *Service, id string) func() {
 		if err := conn.Close(context.Background()); err != nil {
 			t.Fatalf("close process %s's listener connection: %v", id, err)
 		}
-		testwait.Eventually(t, "the closed listener connection to leave pg_stat_activity", func() bool {
+		testwait.Until(t, "the closed listener connection to leave pg_stat_activity", func() (bool, bool) {
 			var listed bool
 			if err := service.store.Pool.QueryRow(context.Background(),
 				`select exists (select 1 from pg_stat_activity where datname = current_database() and pid = $1)`, pid).Scan(&listed); err != nil {
 				t.Fatalf("read pg_stat_activity: %v", err)
 			}
-			return !listed
+			return listed, !listed
 		})
 	}
 }

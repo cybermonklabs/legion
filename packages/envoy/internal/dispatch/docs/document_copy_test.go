@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -75,7 +76,7 @@ const storedHistoryBlocks = 150_000
 // as a document that loads and leaves its history as it was.
 func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	// Settlement is not under test, and its stamp of every paragraph's block id would race the
 	// subtests' reads of the history.
 	service.settle = time.Hour
@@ -86,11 +87,12 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 	live.Transact(func(txn *crdt.Transaction) {
 		liveFragment.InsertElement(txn, 0, crdt.NewYXmlElement("paragraph"))
 	})
-	if _, err := persist.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(live, nil)); err != nil {
-		t.Fatalf("store the server's paragraph: %v", err)
+	seed := crdt.EncodeStateAsUpdateV1(live, nil)
+	if _, err := persist.AppendUpdate(ctx, artifactID, seed); err != nil {
+		t.Fatalf("store the server's paragraph on %s: %v", artifactID, err)
 	}
 	browser := crdt.New(crdt.WithClientID(5))
-	if err := crdt.ApplyUpdateV1(browser, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
+	if err := crdt.ApplyUpdateV1(browser, seed, nil); err != nil {
 		t.Fatalf("open the document in the browser: %v", err)
 	}
 	browserFragment := browser.GetXmlFragment(fragmentName)
@@ -104,7 +106,7 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 			}
 		})
 		if _, err := persist.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(browser, before)); err != nil {
-			t.Fatalf("store the browser's paragraphs: %v", err)
+			t.Fatalf("store the browser's paragraphs on %s: %v", artifactID, err)
 		}
 	}
 	want, err := renderDocument(browser)
@@ -112,6 +114,8 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 		t.Fatalf("render the browser's document: %v", err)
 	}
 
+	// Each subtest decodes the full history. Run them serially on one document so
+	// setup decodes it once and the subtests do not hold decoded histories at once.
 	t.Run("reads with no room resident", func(t *testing.T) {
 		if service.srv.GetDoc(artifactID) != nil {
 			t.Fatal("the document's room is resident before the read")
@@ -172,7 +176,7 @@ const browserUpdateBlocks = 75_000
 // decode at all where one client wrote it (`refuseUpdateItemCap`, sjawhar/legion#2519).
 func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	// Settlement is not under test, and its stamp would race the reads below.
 	service.settle = time.Hour
 	ctx := context.Background()
@@ -210,7 +214,7 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 		httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 		testcleanup.Add(t, httpServer.Close)
 		peer := connectPeer(t, httpServer.URL, artifactID, "alice")
-		waitFor(t, 10*time.Second, "the peer's room to open", func() bool {
+		waitFor(t, "the peer's room to open", func() bool {
 			return service.srv.GetDoc(artifactID) != nil
 		})
 		state := service.room(artifactID)
@@ -239,7 +243,7 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 			}
 			return false
 		}
-		waitFor(t, time.Minute, "the room to store the browser's update or fail", func() bool {
+		waitFor(t, "the room to store the browser's update or fail", func() bool {
 			return state.failure() != nil || stored()
 		})
 		if err := state.failure(); err != nil {
@@ -256,12 +260,18 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 		}
 	})
 	t.Run("a transaction appends it", func(t *testing.T) {
+		t.Parallel()
+		// The append uses the same parent items, on a document the room subtest never opens.
+		transactionID := createIssueDocument(t, service.store, 2, "# First")
+		if _, err := persist.AppendUpdate(ctx, transactionID, seeded.Update); err != nil {
+			t.Fatalf("store the browser's starting document for the transaction: %v", err)
+		}
 		tx, err := service.store.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the append: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		if _, err := persist.AppendUpdateTx(ctx, tx, artifactID, update, true); err != nil {
+		if _, err := persist.AppendUpdateTx(ctx, tx, transactionID, update, true); err != nil {
 			t.Fatalf("append the browser's update in a transaction: %v", err)
 		}
 	})
@@ -277,7 +287,7 @@ func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 	service, artifactID := newTestService(t)
 	// Settlement is not under test, and its stamp of the browser's blocks would commit into the
 	// room while the edit is parked.
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("open a room on the seeded document: %v", err)

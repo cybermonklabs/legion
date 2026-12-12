@@ -39,6 +39,45 @@ const (
 	nilOriginWord      = "enough"
 )
 
+// nilOriginDocument is renderReuseDocument's shape at a few KiB: its title and table, then
+// sections of a heading, the paragraph that opens it (nilOriginParagraph, holding nilOriginWord),
+// a bullet list and an ordered list, with a callout in every fifth section and an ask block in the
+// first, until the document holds more top-level blocks than an update may touch and still be
+// rendered block by block (maxTouchedBlocks). So an update that touches every block is rendered
+// whole here as on the real-size document, and one that touches a block or two is rendered block
+// by block on both: the subtests below take the same render paths on either, and none of them
+// reads the document's size.
+func nilOriginDocument() string {
+	var b strings.Builder
+	b.WriteString("# Equivalence specification\n\n")
+	b.WriteString("| Area | Owner | State |\n| --- | --- | --- |\n")
+	for row := range 12 {
+		fmt.Fprintf(&b, "| Area %d | Team %d | open |\n", row, row%4)
+	}
+	b.WriteString("\n")
+	blocks := 2
+	for section := 0; blocks <= maxTouchedBlocks; section++ {
+		writeRenderReuseSection(&b, section)
+		blocks += 4
+		if section%5 == 0 {
+			blocks++
+		}
+		if section == 0 {
+			blocks++
+		}
+	}
+	return b.String()
+}
+
+// newNilOriginService is newRenderReuseServiceTo on nilOriginDocument: a service on a database of
+// its own whose settlement waits stagedAhead and whose rooms stay resident for the test's run
+// (holdRoomsResident), with renders watched from before the document is seeded. No room holds the
+// document yet.
+func newNilOriginService(t *testing.T) (*Service, string, *renderShadow) {
+	t.Helper()
+	return newRenderReuseServiceTo(t, nil, nilOriginDocument())
+}
+
 // nilOriginCommit is what the service's own update observer made of one of the room's commits,
 // read while the class it recorded is still there (queueUpdateClass, consumeUpdateClass takes it
 // later), with the room's credit record just after it.
@@ -260,6 +299,8 @@ func paragraphLine(t *testing.T, markdown, prefix string) string {
 // TestRenderReuseANilOriginCommitCreditsNoOne holds that a commit no one made - one ygo makes for
 // the room itself, with no origin - credits no browser. It holds on both paths: where the room's
 // observer classifies the commit as a content change, and where it classifies it as no change.
+// Each subtest builds a service and a database of its own (newNilOriginService), so they run
+// beside each other.
 func TestRenderReuseANilOriginCommitCreditsNoOne(t *testing.T) {
 	t.Parallel()
 	t.Run("the browser's delete of a bold run it never saw", testADeleteThatDanglesABoldRun)
@@ -276,7 +317,8 @@ func TestRenderReuseANilOriginCommitCreditsNoOne(t *testing.T) {
 // takes no text away and is classified as no content change, so the room credits nothing for it
 // and no second row is owed.
 func testADeleteThatDanglesABoldRun(t *testing.T) {
-	service, artifactID, sh := newRenderReuseService(t)
+	t.Parallel()
+	service, artifactID, sh := newNilOriginService(t)
 	watch := watchNilOriginCredits(t, service, artifactID)
 
 	browsers := []model.Actor{reuseAlice, reuseBob}
@@ -401,7 +443,8 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 // path - is a content change, credited to whoever is connected, unless creditContentChange
 // refuses it.
 func testANilOriginCommitThatChangesTheText(t *testing.T) {
-	service, artifactID, sh := newRenderReuseService(t)
+	t.Parallel()
+	service, artifactID, sh := newNilOriginService(t)
 	watch := watchNilOriginCredits(t, service, artifactID)
 
 	// Alice types while she is the room's only browser, so the room's latest edit source is hers
@@ -493,7 +536,8 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 // class the shadow measures as a change is stored with the authors the room recorded for it, none
 // here, is TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures.
 func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
-	service, artifactID, sh := newRenderReuseService(t)
+	t.Parallel()
+	service, artifactID, sh := newNilOriginService(t)
 	watch := watchNilOriginCredits(t, service, artifactID)
 
 	// Bob is connected and types: his keystroke is the room's first commit, and he is the browser

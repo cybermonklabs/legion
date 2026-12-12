@@ -42,7 +42,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		historyParagraphs    = 12288
 		conversionParagraphs = 256
 	)
-	issue := newRestoreIssue(t, seed+"\nThe first saved version keeps this sentence.\n")
+	issue := newRestoreIssue(t, nil, seed+"\nThe first saved version keeps this sentence.\n")
 	issue.replaceAsPerson(issue.spec, seed)
 	service := issue.service
 	ctx := context.Background()

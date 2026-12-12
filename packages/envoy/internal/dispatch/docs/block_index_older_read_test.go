@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -102,12 +101,17 @@ func newOlderRead(t *testing.T, slug, olderText string, control bool) olderRead 
 
 	loads := &staleFirstLoad{VersionedStore: persisted, document: document, stale: older}
 	deps := testServiceDeps(database)
-	deps.Persistence, deps.Settle = loads, time.Hour
+	deps.Persistence, deps.Settle = loads, stagedAhead
 	return olderRead{
 		database: database, writer: writer, reader: newSeamService(t, deps), loads: loads,
 		document: document, markdown: markdown, blocks: blocks,
 	}
 }
+
+// deferredItems is the number of bullet items in a list too long to index in its own request:
+// one block for the list and one for each item's paragraph, so deferredItems+1 blocks exceed
+// the bound of deferBlockIndexBlocks.
+const deferredItems = deferBlockIndexBlocks + 1
 
 // deferredVersionText is the version 2 these tests upload: a paragraph that cites CORE-2 in
 // version 2's own words, then a list too long to index in its own request (deferredItems), so the
@@ -889,7 +893,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 	answers[b.id] = readAnswer{from: unindexed[0].id}
 	reads := &answeredReads{VersionedStore: NewPgVersioned(database), answers: answers, reads: map[string]int{}}
 	deps := testServiceDeps(database)
-	deps.Persistence, deps.Settle = reads, time.Hour
+	deps.Persistence, deps.Settle = reads, stagedAhead
 	reader := newSeamService(t, deps)
 
 	t.Run("D, never indexed and holding no block row", func(t *testing.T) {

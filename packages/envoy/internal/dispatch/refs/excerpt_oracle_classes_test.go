@@ -373,7 +373,7 @@ func TestADelayedOlderRecordOfAMentionAddedAfterTheCheckIsRepairedAsOnMainAlone(
 // writes version 2, which leaves the mention's cut A, so its row keeps stamp 1 and the freshness is
 // 2; rebuild-refs adds a sibling, owed, which lists the document in main's reconciliation; its read
 // of the document fails as unloadable, so it records with no excerpts: main's RecordExcerpts with
-// the nil excerpt map main's reconciliation passes on that branch (docs' reconcileReferenceExcerpts),
+// the nil excerpt map main's reconciliation passes on that branch (docs' ReconcileReferenceExcerpts),
 // which writes the mention, stamped 1, with no excerpt at version 2. On a twin run of main's
 // statements alone, whose version 2 stamped the mention 2, the same record's guard skips it, and it
 // serves A: the one difference, which the test asserts through StoredExcerpts and the owed keys,

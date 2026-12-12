@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -58,7 +57,7 @@ func TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond(t *testing.T) {
 		case <-held:
 		case err := <-done:
 			t.Fatalf("%s update returned before its observer was held: %v", name, err)
-		case <-time.After(5 * time.Second):
+		case <-testwait.Context(t).Done():
 			t.Fatalf("%s update never reached its observer hook", name)
 		}
 		return done

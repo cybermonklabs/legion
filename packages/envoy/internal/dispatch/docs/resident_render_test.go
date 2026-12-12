@@ -8,11 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
@@ -166,10 +167,20 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 	}
 }
 
+// newResidentReadService is newResidentReadServiceOn on a database of the test's own.
 func newResidentReadService(t *testing.T, markdown string) (*Service, string) {
 	t.Helper()
-	service, id := newTestService(t)
-	service.settle = time.Hour
+	return newResidentReadServiceOn(t, storetest.Open(t), markdown)
+}
+
+// newResidentReadServiceOn builds a service on database (newTestServiceOn) and a document there
+// that holds markdown, and answers both. The service holds its rooms resident (holdRoomsResident),
+// and its settle window is stagedAhead, so no settlement its settle timer arms runs in the test.
+func newResidentReadServiceOn(t *testing.T, database *store.Store, markdown string) (*Service, string) {
+	t.Helper()
+	id := createDocument(t, database, "# First")
+	service := newTestServiceOn(t, database)
+	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, id, markdown)
 	return service, id

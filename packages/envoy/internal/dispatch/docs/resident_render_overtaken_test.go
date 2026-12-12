@@ -25,6 +25,9 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
 	peer.editTree(replaceRun(residentTarget, read))
+	// Let the room's cursor catch up before the read: a newer stored head would bypass
+	// the resident build whose start the test waits for.
+	waitForLandedAppends(t, service, id)
 	readVersion := residentReadOracle(t, strings.Replace(prose, residentTarget, read, 1), blockID)
 	overtakingVersion := residentReadOracle(t, strings.Replace(prose, residentTarget, overtaking, 1), blockID)
 

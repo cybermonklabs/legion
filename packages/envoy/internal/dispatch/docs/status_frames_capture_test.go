@@ -13,13 +13,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,13 +64,6 @@ const (
 	// framePending: the capture stopped reading with the frame unanswered and the socket open.
 	framePending = "pending"
 )
-
-// owedEditHold is how long the row owed-status-at-the-end holds the store of its edit. It covers
-// the steps from the hold to the room's close of the socket, which take milliseconds; a hold that
-// ran out first would let the edit's answer go out before the close, and the row then fails on
-// that answer rather than write a trace that says the edit was unanswered. The room's close waits
-// for the held store, so the row takes this long.
-const owedEditHold = 10 * time.Second
 
 // statusFrameShape is one trace the capture writes: its name, which is its file's; what it
 // arranges, in a sentence the trace carries as a comment; whether it is the row statusFramesOwedEnv
@@ -154,16 +147,15 @@ var statusFrameShapes = []statusFrameShape{
 			// Every store before the edit's has landed, so the room's next durable append is the
 			// edit's own.
 			waitForLandedAppends(t, service, artifactID)
-			if err := service.HoldRoomPersistence(artifactID, owedEditHold); err != nil {
-				t.Fatalf("hold the room's appends: %v", err)
-			}
+			release := holdRoomAppendsUntilCleanup(t, service, artifactID)
 			socket.sendSync(ygsync.EncodeUpdate(typedParagraph(t, "An edit whose store the hold keeps.")))
-			waitFor(t, roomWait(t), "the room to take the edit and wait on its store", func() bool {
+			waitFor(t, "the room to take the edit and wait on its store", func() bool {
 				return service.hasDurableAppend(artifactID)
 			})
 			closed := make(chan error, 1)
 			go func() { closed <- service.srv.CloseRoom(artifactID, true) }()
 			socket.readToTheEnd("the room's close of the socket")
+			release()
 			if err := testwait.Receive(t, "the room's close to return once the held store ends", closed); err != nil {
 				t.Fatalf("close the room: %v", err)
 			}
@@ -253,7 +245,7 @@ func statusFrameRoom(t *testing.T) (service *Service, artifactID, serverURL stri
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID = createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
+	service, server := newHeldAppendsService(t, database, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	return service, artifactID, server.URL
@@ -353,7 +345,7 @@ func (s *statusFramePage) readToTheEnd(what string) {
 	}
 }
 
-// readOne reads the room's next message, until rowDeadline, and records it. A read that fails on
+// readOne reads the room's next message, until socketDeadline, and records it. A read that fails on
 // anything but that deadline is the socket's end: a close frame, or the connection closed under
 // it. A read that reaches the deadline fails the test, naming what it waited for. A sync message
 // is applied to the page's copy of the document, and the room's SyncStep1 answered with the page's
@@ -361,7 +353,7 @@ func (s *statusFramePage) readToTheEnd(what string) {
 // counted.
 func (s *statusFramePage) readOne(what string) {
 	s.t.Helper()
-	_ = s.connection.SetReadDeadline(rowDeadline(s.t))
+	_ = s.connection.SetReadDeadline(socketDeadline(s.t))
 	_, message, err := s.connection.ReadMessage()
 	if err != nil {
 		var timeout net.Error

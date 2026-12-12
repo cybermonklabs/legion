@@ -7,16 +7,17 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // moveStoreAboveTheBuild applies, in one transaction, a type migration of the release after this
@@ -60,11 +61,14 @@ func moveStoreAboveTheBuild(t *testing.T, database *store.Store, built int) {
 }
 
 // requireClosedForTheSchema reads a socket until it ends and fails unless it ends with the close
-// a browser reads as "the schema moved" (documentSchemaCloseCode) within the wait. Frames the
-// room sent before the close - its sync, an awareness update - are read past.
+// a browser reads as "the schema moved" (documentSchemaCloseCode). The read waits until the
+// shared wait gives up. Frames the room sent before the close are read past.
 func requireClosedForTheSchema(t *testing.T, connection *gws.Conn, what string) {
 	t.Helper()
-	_ = connection.SetReadDeadline(time.Now().Add(roomWait(t)))
+	deadline, _ := testwait.GiveUpAt(t)
+	if err := connection.SetReadDeadline(deadline); err != nil {
+		t.Fatalf("set the read deadline for %s: %v", what, err)
+	}
 	for {
 		_, message, err := connection.ReadMessage()
 		if err == nil {
@@ -95,7 +99,7 @@ func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSocke
 	// installed before the test once it is over, after the server's own cleanup has stopped it.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	artifactID := createDocuments(t, database, 1)[0]
 	built := pmdoc.BuiltSchemaVersion()
 
@@ -122,7 +126,7 @@ func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSocke
 	}()
 	testcleanup.Add(t, func() {
 		stopInstalling()
-		<-stopped
+		testwait.Receive(t, "the schema installer to stop once its context is cancelled", stopped)
 	})
 
 	moveStoreAboveTheBuild(t, database, built)
@@ -153,7 +157,7 @@ func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSocke
 func TestASchemaSwitchBetweenASocketsAdmissionAndItsHoldClosesTheSocket(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	artifactID := createDocuments(t, database, 1)[0]
 	var switched atomic.Bool
 	service.afterSocketAdmitted = func(string) {

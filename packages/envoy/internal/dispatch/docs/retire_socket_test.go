@@ -7,10 +7,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,7 +20,7 @@ import (
 // retirement.
 func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	server := newTestServer(t, service)
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID
 	header := http.Header{"X-Dispatch-User": []string{"alice"}}
@@ -67,7 +67,7 @@ func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
 func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "Context\n")
 	editLiveTree(t, service, artifactID, replaceRun("Context", "Context, typed in the browser"))

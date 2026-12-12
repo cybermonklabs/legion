@@ -13,6 +13,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -49,7 +50,7 @@ func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgr
 	} {
 		t.Run(message.name, func(t *testing.T) {
 			t.Parallel()
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, "First.\n")
 			server := newTestServer(t, service)
 			url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID

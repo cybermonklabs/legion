@@ -74,14 +74,14 @@ func issueOwnerStep(issue *string) docsStep {
 	}
 }
 
-// decisionStepRig is a database of its own and a document service over it that settles an hour
+// decisionStepRig is a database of its own and a document service over it that settles stagedAhead
 // on, so no timer settles a document under a hold, and no write of another path is a write the
 // step reads.
 func decisionStepRig(t *testing.T) *docsWriterRig {
 	t.Helper()
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	return &docsWriterRig{database: database, service: service}
 }
 

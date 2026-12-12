@@ -100,14 +100,20 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 		fmt.Fprintf(&text, "Paragraph %s here.\n\n", rows[index].quote)
 	}
 	seedServiceText(t, service, artifactID, text.String())
-	for _, row := range rows {
-		kind := MarkComment
-		if row.ask {
-			kind = MarkAsk
+	// The marks are setup, not what the test counts: one transaction marks every quote.
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		for _, row := range rows {
+			kind := MarkComment
+			if row.ask {
+				kind = MarkAsk
+			}
+			if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: kind, ID: row.id, By: alice}, row.quote, nil); err != nil {
+				return fmt.Errorf("mark %q: %w", row.quote, err)
+			}
 		}
-		if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: kind, ID: row.id, By: alice}, row.quote, nil); err != nil {
-			t.Fatalf("mark %q: %v", row.quote, err)
-		}
+		return nil
+	}); err != nil {
+		t.Fatalf("mark the anchors' quotes: %v", err)
 	}
 
 	tx, err := traced.Pool.Begin(ctx)

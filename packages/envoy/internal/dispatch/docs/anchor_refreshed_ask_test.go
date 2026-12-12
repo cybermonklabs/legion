@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -31,7 +30,7 @@ func anchorDocument(t *testing.T, service *Service, artifactID string) model.Ask
 func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	blockDocument := createIssueDocument(t, service.store, 2, "# Block document")
 	const canonical, uncastable = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"

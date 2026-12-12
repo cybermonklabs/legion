@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -20,7 +19,7 @@ import (
 func TestLiveVersionsDoNotStoreLoneCR(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	for _, entry := range []struct {
 		name, seed string

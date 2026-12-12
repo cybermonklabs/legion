@@ -13,17 +13,22 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // newerContentDocument is a document holding "before" and, after it, an element this build does
 // not know (InjectUnknownElementForTest), resident in the service it returns. The service settles
-// only when a test calls for it.
+// only when a test calls for it, and runs on a fake clock of its own that nothing moves
+// (newTestServiceOnClock), so the cold read's bound (coldReadTimeout) never ends a test's folds.
+// The close a refused socket gets ends at the test's give-up (srv.CloseFrameTimeout,
+// socketGiveUp), not at a second of the wall clock.
 func newerContentDocument(t *testing.T) (*Service, string) {
 	t.Helper()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
+	service.srv.CloseFrameTimeout = socketGiveUp(t)
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	if err := service.InjectUnknownElementForTest(context.Background(), artifactID); err != nil {
 		t.Fatalf("write an element this build does not know: %v", err)
@@ -185,6 +190,7 @@ func TestDocumentSocketClosesARoomHoldingNewerContentWithItsOwnCode(t *testing.T
 			name = "resident"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newerContentDocument(t)
 			if !resident {
 				if err := service.Evict(context.Background(), artifactID); err != nil {

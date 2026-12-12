@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -26,7 +25,7 @@ var misreadReplace = model.EditOp{Op: "replace", Find: "Before.", With: misreadS
 func TestAnEditOfARunTheWriterOnceMisspelledIsStoredAsAnUploadOfItIs(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Before.\n")
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{misreadReplace}, editingSession, nil); err != nil {
 		t.Fatalf("the edit was refused: %v", err)
@@ -55,7 +54,7 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 		for _, conditional := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
 				service, artifactID := newTestService(t)
-				service.settle = time.Hour
+				service.settle = stagedAhead
 				seedServiceText(t, service, artifactID, test.markdown)
 				before := documentText(t, service, artifactID)
 				if _, err := pmdoc.ParseForWrite(before, nil); err != nil {
@@ -100,7 +99,7 @@ func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
 				_, serviceLogger := testLogger(slog.LevelWarn)
 				service, artifactID := newTestServiceTo(t, serviceLogger)
-				service.settle = time.Hour
+				service.settle = stagedAhead
 				seedServiceText(t, service, artifactID, "Intro.\n\nfoo <div>x</div> bar\n\nBody.\n\n- [ ] Done\n")
 				if test.damaged {
 					editLiveTree(t, service, artifactID, deleteRun("foo "))
@@ -147,7 +146,7 @@ func TestAnEditBesideABlockThatAlreadyReadsBackOtherwiseIsStoredAndLogsTheBlock(
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
 	service, artifactID := newTestServiceTo(t, logger)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "- Body.\n- two\n")
 	misread := browserSpreadsSecondItem(t, service, artifactID)
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Body.", With: "Changed."}}, editingSession, nil); err != nil {
@@ -182,7 +181,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 		for _, conditional := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
 				service, artifactID := newTestService(t)
-				service.settle = time.Hour
+				service.settle = stagedAhead
 				seedServiceText(t, service, artifactID, "- Body.\n- two\n\nfoo <div>x</div> bar\n\nqux <p>y</p> end\n")
 				browserSpreadsSecondItem(t, service, artifactID)
 				for _, damage := range test.damage {
@@ -219,7 +218,7 @@ func TestARefusedEditLogsNoBlockItsCheckExcused(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
 	service, artifactID := newTestServiceTo(t, logger)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "- Body.\n- two\n\nBetween.\n\n- [ ] Done\n")
 	browserSpreadsSecondItem(t, service, artifactID)
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Body.", With: "Changed."}}, editingSession, nil); err != nil {
@@ -311,7 +310,7 @@ func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing
 	for _, conditional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, "Intro.\n\n"+large+"\n")
 			settleCurrentGeneration(t, service, artifactID)
 			// The edit before the measured one leaves the room's rendering state holding the state

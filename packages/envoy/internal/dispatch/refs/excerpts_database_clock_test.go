@@ -9,7 +9,7 @@ import (
 )
 
 // Given no moment (nil), as the reconciliation passes in production (docs'
-// reconcileReferenceExcerpts), a backoff is stamped and judged on the database's now(), and the
+// ReconcileReferenceExcerpts), a backoff is stamped and judged on the database's now(), and the
 // wait to it is measured on that clock: a deferral is due exactly that now() plus its jittered
 // backoff, a document whose backoff is due exactly at now() is listed, and the next retry of a row
 // due an hour past now() is exactly an hour away. A deferral that finds the document's row already

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // treePoint reads the live room inside one live-document read (crdt.Doc.View,
@@ -43,5 +45,5 @@ func TestTheSettlementTreeReadWalksTheRoomUnderItsReadLock(t *testing.T) {
 			break
 		}
 	}
-	wg.Wait()
+	testwait.Returns(t, "the room's commits and the replica's observations of them to finish", wg.Wait)
 }

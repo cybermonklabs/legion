@@ -27,12 +27,20 @@ import (
 // clock and bound unless a test hands it one: the rows of this file read one seam each, the way
 // the package's later rows lean on it.
 
-// newSeamService is a document service on database built from deps, shut down when the test ends.
+// newSeamService builds a document service from deps and registers its shutdown at test end.
+// A drain deadline deps leaves zero becomes the test's give-up (Deps.ShutdownDrainDeadline,
+// testwait.GiveUpAt), so the cleanup's Shutdown drains until the test gives up rather than for
+// production's ShutdownDrainBudget, a span on the wall clock that a loaded machine can outlast; a
+// row that reads production's drain builds with New and a cleanup of its own. The cleanup fails
+// by name if Shutdown does not return within the shared test wait (docstest.Shutdown).
 func newSeamService(t *testing.T, deps Deps) *Service {
 	t.Helper()
+	if deps.ShutdownDrainDeadline.IsZero() {
+		deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
+	}
 	service := New(deps)
 	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -60,10 +68,11 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 
 // Deps.Clock left nil is the real clock, and the reference excerpt reconciliation hands its
 // statements no moment, so the database's now() stamps and judges every retry; a settle delay left
-// zero is DefaultSettle. A clock a test hands is the one the service's timers run on, and the
-// reconciliation's moment is its reading. The drain deadline and the excerpt retry's due time
-// stay on the wall clock. The excerpt runner leaves duty.WokenLoop.Clock unset, so its timers
-// use the wall clock too.
+// zero is DefaultSettle. The service uses a clock a test hands for the timers listed in Deps.Clock
+// and for the reference excerpt reconciliation's moment. Shutdown's drain deadline stays on the
+// real clock (the last test in this file). The compaction sweep (RunCompactionSweepEvery),
+// block-index reconciliation (RunBlockIndexReconciliation), and refs-forms reconciliation
+// (RunRefsFormsReconciliation) also run on the real clock.
 func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -133,10 +142,17 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 // A socket write deadline left zero hands ygo production's write bound, peerWriteTimeout, and a
 // close-frame deadline left zero hands it zero, its own bound; no end hands each the longest span a
 // duration holds. Shutdown's drain keeps the deadline it was given, zero for ShutdownDrainBudget.
+// The service given no deadline is built with New, since newSeamService gives a drain deadline left
+// zero the test's give-up.
 func TestADeadlineSeamLeftZeroIsMainsBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	production := newSeamService(t, testServiceDeps(database))
+	production := New(testServiceDeps(database))
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), production); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
 	if production.srv.PeerWriteTimeout != peerWriteTimeout || production.srv.CloseFrameTimeout != 0 || !production.shutdownDrain.IsZero() {
 		t.Fatalf("a service given no deadline hands ygo a write bound of %v and a close-frame bound of %v and drains under %q, want production's: peerWriteTimeout, %v, for the write and zero for the others",
 			production.srv.PeerWriteTimeout, production.srv.CloseFrameTimeout, production.shutdownDrain, peerWriteTimeout)
@@ -218,7 +234,7 @@ func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
 func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "Context\n\n"+shipBlock)
 	settleCurrentGeneration(t, service, artifactID)
@@ -353,20 +369,16 @@ func TestASettlementUnderTheHooksNamesItsTransactionAndRunsItsHookOnceItEnds(t *
 	testwait.Receive(t, "the settlement to return", settled)
 }
 
-// A reconciliation pass on a fake clock, however far the fake stands from the wall clock, answers
-// its next run on the wall clock, the one its loop arms a timer on (duty.RunWoken): the wait to
-// the one retry owed, judged at the fake's reading, from the wall clock's present. A due time on
-// the fake's own timeline, years behind the wall, would read to the loop as long past.
-func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnTheWallClock(t *testing.T) {
+// A reconciliation pass on a fake clock answers its next run on that same clock, which drives
+// the loop's timer (duty.RunWoken). The due time is the wait to the retry from the fake's reading,
+// added to that reading, even when the fake stands years behind the wall clock.
+func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnThatClock(t *testing.T) {
 	t.Parallel()
-	// A moment of the wall clock before this row was written: any due time on the wall clock is
-	// after it, and any on the fake's 2020 timeline is years before.
-	wallFloor := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 	database := storetest.Open(t)
 	ctx := context.Background()
 	document := owedDocuments(t, database, 1)[0]
 	deps := testServiceDeps(database)
-	deps.Clock = clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
+	deps.Clock = newExcerptClock()
 	service := newSeamService(t, deps)
 	deferred := service.excerptMoment()
 	drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 1, deferred)
@@ -382,9 +394,9 @@ func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnTheWallClock(t *testing.T) {
 		t.Fatalf("read the owed document's retry: %v", err)
 	}
 	wait := retry.Sub(*deferred)
-	if due := service.reconcileExcerptPass(ctx, referenceExcerptSchedule); due.Before(wallFloor.Add(wait)) {
-		t.Fatalf("the pass answers its next run at %v, before %v, a moment of the wall clock's before this row was written, plus the retry's wait of %v: the due time is on the fake's timeline",
-			due, wallFloor, wait)
+	if due := service.reconcileExcerptPass(ctx); !due.Equal(deps.Clock.Now().Add(wait)) {
+		t.Fatalf("the pass answers its next run at %v, want %v, the fake's reading plus the retry's wait of %v",
+			due, deps.Clock.Now().Add(wait), wait)
 	}
 }
 

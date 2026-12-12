@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -88,7 +89,7 @@ func liveCIChecks(t *testing.T, service *Service, artifactID string) map[string]
 // document repairs nothing again and adds no event.
 func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	database, service := blockIndexServiceOnClock(t, clocktest.Held())
 	checks := writeIndexedDocument(t, database, service, "verification", ciCheckOf("c1", `negative_control="Break the build and watch the run fail."`))
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)

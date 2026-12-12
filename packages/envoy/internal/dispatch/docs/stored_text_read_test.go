@@ -6,7 +6,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -53,7 +52,7 @@ func TestStoredTextReadCountsTheRendersOfAReadOfAVersionedDocument(t *testing.T)
 	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
 	// the tests beside it.
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	const written = "The quick brown fox.\n"
 	seedSettledDocument(t, service, artifactID, written)
 	stored := latestVersionMarkdown(t, service, artifactID)
@@ -108,7 +107,7 @@ func TestStoredTextReadServesAPlanDocumentToTheTextRoutesWithNoRender(t *testing
 	} {
 		t.Run(document.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedSettledDocument(t, service, artifactID, document.markdown)
 			live, err := nodeToken(liveTree(t, service, artifactID))
 			if err != nil {
@@ -155,7 +154,7 @@ func TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate(t *testing.T) {
 	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
 	// the tests beside it.
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedSettledDocument(t, service, artifactID, "The quick brown fox.\n")
 	// The peer's update is applied to the room and counted among the updates it has not stored
 	// (queueUpdateClass), and its observer is held before persistence is handed it.
@@ -188,7 +187,7 @@ func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T)
 	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
 	// the tests beside it.
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	const written = "The quick brown fox.\n"
 	seedSettledDocument(t, service, artifactID, written)
 	spec := MarkSpec{Kind: MarkComment, ID: "comment-1", By: model.Actor{Kind: "session", ID: "session-0123456789abcdef"}}
@@ -237,7 +236,7 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 	} {
 		t.Run(version.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedSettledDocument(t, service, artifactID, looseList)
 			respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion)
 			if markdown, _, err := service.TextWithToken(context.Background(), artifactID); err != nil || markdown != respelledLooseList {
@@ -271,7 +270,7 @@ func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLi
 	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
 	// the tests beside it.
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	const written = "\u00a0\\:0{x}\n"
 	seedSettledDocument(t, service, artifactID, written)
 	// unescapedColonRenderer is the last renderer version that wrote such a colon as it is, and
@@ -347,7 +346,7 @@ func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 	} {
 		t.Run(moment.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedSettledDocument(t, service, artifactID, "The quick brown fox.\n")
 			ctx := context.Background()
 			_, versioned, err := service.TextWithToken(ctx, artifactID)
@@ -445,7 +444,7 @@ func TestStoredTextReadChecksUnstoredCountsAfterClassification(t *testing.T) {
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			classified := make(chan struct{})
 			persist := make(chan struct{})
 			releaseObserver := sync.OnceFunc(func() { close(persist) })

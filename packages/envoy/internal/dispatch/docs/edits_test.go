@@ -14,17 +14,20 @@ import (
 
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	seedServiceText(t, service, artifactID, "one two one")
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	first := 0
@@ -38,6 +41,9 @@ func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
 		t.Fatalf("applied = %#v, %v", applied, err)
 	}
 	waitForDocumentText(t, service, artifactID, "TWO one\n\n!\n")
+	due := fake.Now().Add(service.settle)
+	fake.AwaitArmedAt(t, "the edit's room settlement", due)
+	fake.Set(due)
 	version := waitForDocumentVersion(t, service.store, artifactID, 2)
 	if len(version.Authors) != 1 || version.Authors[0] != actor {
 		t.Fatalf("authors = %#v", version.Authors)
@@ -163,7 +169,7 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
 	const commentID = "00000000-0000-4000-8000-000000000009"
 	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -215,24 +221,29 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 
 	// A writer of the comment takes the owner's lock first, as every comment mutation does, so it
 	// waits for the edit's transaction and changes nothing the check read until that ends.
+	// Watch this writer's backend, so a settlement waiting on the same lock cannot stand in for it.
+	ctx := testwait.Context(t)
+	writer, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the comment writer: %v", err)
+	}
+	writerBackend := writer.Conn().PgConn().PID()
 	updateDone := make(chan error, 1)
 	go func() {
 		updateDone <- func() error {
-			writer, err := service.store.Pool.Begin(context.Background())
-			if err != nil {
-				return err
-			}
 			defer writer.Rollback(context.Background())
-			if err := store.LockOwner(context.Background(), writer, store.IssueOwner("DOC-1")); err != nil {
+			if err := store.LockOwner(ctx, writer, store.IssueOwner("DOC-1")); err != nil {
 				return err
 			}
-			if _, err := writer.Exec(context.Background(), `update comments set body = 'Updated discussion' where id = $1`, commentID); err != nil {
+			if _, err := writer.Exec(ctx, `update comments set body = 'Updated discussion' where id = $1`, commentID); err != nil {
 				return err
 			}
-			return writer.Commit(context.Background())
+			return writer.Commit(ctx)
 		}()
 	}()
-	waitForLockWait(t, context.Background(), service.store, "%as owner_lock%", updateDone)
+	if err, early := storetest.WaitForQueuedBehind(t, tx, writerBackend, updateDone); early {
+		t.Fatalf("the comment writer returned (%v) before it queued behind the edit's owner lock", err)
+	}
 	if err := tx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the document owner's lock: %v", err)
 	}
@@ -245,13 +256,17 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 
 func TestConditionalEditAdmissionBoundsQueuedRequests(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	release, err := service.AcquireConditionalEdit(context.Background(), artifactID)
+	// Nothing moves the fake, so the write bound in releaseConditionalEdit does not expire.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+	waitCtx := testwait.Context(t)
+	release, err := service.AcquireConditionalEdit(waitCtx, artifactID)
 	if err != nil {
 		t.Fatalf("acquire first conditional edit: %v", err)
 	}
+	release = sync.OnceFunc(release)
+	defer release()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(waitCtx)
 	defer cancel()
 	var queued sync.WaitGroup
 	for range maxQueuedConditionalEdits - 1 {
@@ -266,26 +281,45 @@ func TestConditionalEditAdmissionBoundsQueuedRequests(t *testing.T) {
 		t.Fatal("conditional edit gate not registered")
 	}
 	gate := gateValue.(*conditionalEditGate)
-	// Each admission is a short transaction under the queue's advisory lock (admitConditionalEdit),
-	// so 31 of them queue one after another; the wait is the room wait, not a fixed second.
-	deadline := time.Now().Add(roomWait(t))
-	for queueDepth(gate) != maxQueuedConditionalEdits && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if got := queueDepth(gate); got != maxQueuedConditionalEdits {
-		t.Fatalf("queued conditional edits = %d, want %d", got, maxQueuedConditionalEdits)
-	}
-	if _, err := service.AcquireConditionalEdit(context.Background(), artifactID); !errors.Is(err, ErrPreconditionBusy) {
-		t.Fatalf("overflow conditional edit = %v, want ErrPreconditionBusy", err)
-	}
+	// Each admission is a short transaction under the queue's advisory lock. Wait for the
+	// first edit and all its waiters to count before checking the next admission.
+	testwait.Until(t, fmt.Sprintf("%d conditional edits to be queued", maxQueuedConditionalEdits), func() (int, bool) {
+		depth := queueDepth(gate)
+		return depth, depth == maxQueuedConditionalEdits
+	})
+	overflow := make(chan error, 1)
+	go func() {
+		release, err := service.AcquireConditionalEdit(ctx, artifactID)
+		if release != nil {
+			release()
+		}
+		overflow <- err
+	}()
+	// If the limit is too high, the extra edit will queue instead of returning while the
+	// first edit holds its turn. Fail on either a wrong answer or that extra admission.
+	testwait.Until(t, "the overflow conditional edit to return ErrPreconditionBusy", func() (int, bool) {
+		select {
+		case err := <-overflow:
+			if !errors.Is(err, ErrPreconditionBusy) {
+				t.Fatalf("overflow conditional edit = %v, want ErrPreconditionBusy", err)
+			}
+			return queueDepth(gate), true
+		default:
+			depth := queueDepth(gate)
+			if depth > maxQueuedConditionalEdits {
+				t.Fatalf("overflow conditional edit queued at depth %d, want ErrPreconditionBusy at %d", depth, maxQueuedConditionalEdits)
+			}
+			return depth, false
+		}
+	})
 	cancel()
-	queued.Wait()
+	testwait.Returns(t, "the queued conditional edits to return after cancellation", queued.Wait)
 	release()
 	if _, exists := service.conditionalGates.Load(artifactID); exists {
 		t.Fatal("idle conditional edit gate was retained")
 	}
-
 }
+
 func queueDepth(gate *conditionalEditGate) int {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
@@ -403,7 +437,7 @@ func TestKeepAskBlockInStepWritesTheAnswersWordsOnlyWhileAnotherBuildServes(t *t
 		}
 		t.Run(name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, block)
 			settleCurrentGeneration(t, service, artifactID)
 			if twoBuilds {
@@ -442,7 +476,8 @@ func TestApplyOpsRejectsAmbiguousTargetWithoutChangingDocument(t *testing.T) {
 func TestApplyOpsResolvesAgainstDocumentInsideApply(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "# First")
 	if _, err := joinedReplaceText(service, artifactID, "base", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("prepare document: %v", err)
@@ -454,6 +489,9 @@ func TestApplyOpsResolvesAgainstDocumentInsideApply(t *testing.T) {
 	}
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	// Release a held apply even if the test fails before the browser edit returns. This cleanup
+	// runs before the service shuts down.
+	letApply := letGoOnCleanup(t, release)
 	service.srv.OnInject = func(ctx context.Context, info ygws.InjectInfo) error {
 		select {
 		case <-entered:
@@ -469,10 +507,10 @@ func TestApplyOpsResolvesAgainstDocumentInsideApply(t *testing.T) {
 		_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", Markdown: "!", After: "end"}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
 		result <- err
 	}()
-	<-entered
+	testwait.Receive(t, "joinedApplyOps to reach the inject hook", entered)
 	editLiveTree(t, service, artifactID, replaceRun("base", "base browser"))
-	close(release)
-	if err := <-result; err != nil {
+	letApply()
+	if err := testwait.Receive(t, "joinedApplyOps to return after release", result); err != nil {
 		t.Fatalf("apply operation: %v", err)
 	}
 	waitForDocumentText(t, service, artifactID, "base browser\n\n!\n")
@@ -618,6 +656,7 @@ func TestApplyOperationsInsertsBesideAStoredSpanTableSpendNoBatchBudget(t *testi
 		{name: "a header of 11 cells over 100 rows spanning it", width: 11, rows: 100, paragraphsInserts: 6},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
 				{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Before."}}},
 				spannedTable(test.width, test.rows),
@@ -1774,8 +1813,9 @@ func TestSettlementVersionsCodeWithAPipeAfterABackslashInATableCellWithThePipeAf
 		{"a grep alternation's code", "grep -n 'one\\|two' notes.txt", "| run | `grep -n 'one\\`\\|`two' notes.txt` |"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, "| Cmd | Count |\n| --- | --- |\n| run | n |\n")
 			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 				tree.Children[0].Children[1].Children[1].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: test.code, Marks: []pmdoc.Mark{{Type: "inlineCode"}}}}
@@ -2804,7 +2844,7 @@ func blocksCarryingComment(tree *pmdoc.Node, id string) []string {
 func TestApplyOpsReplaceWithAListKeepsAnOpenCommentsQuote(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Intro.\n\nBody text here.\n")
 	commentID := insertAnchoredComment(t, service, artifactID, "Body text here.")
 
@@ -3545,7 +3585,7 @@ func TestApplyOperationsJudgesTableRowsAgainstTheirTable(t *testing.T) {
 func blockAskHarness(t *testing.T) (*Service, string, string, func(), func() int) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, askFixture+"\nContext ends with no drift.\n")
 	service.settleRoom(artifactID, 0)
 	var askID string
@@ -3709,7 +3749,7 @@ func TestAnEditIsRefusedForTheOpenAsksOfTheBlocksItDropsItself(t *testing.T) {
 	t.Parallel()
 	const second = ":::ask{#second urgency=\"high\" multiple=\"false\"}\nWhich store?\n:::\n"
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, askFixture+"\n"+second+"\nContext ends with no drift.\n")
 	service.settleRoom(artifactID, 0)
 	// The row of the second ask is made an orphan: it stays open, pointing at a block the
@@ -3741,12 +3781,12 @@ func TestAnEditIsRefusedForTheOpenAsksOfTheBlocksItDropsItself(t *testing.T) {
 // A `with` is parsed twice on the way in: once to say whether it names blocks of its own, and
 // once by the path that writes the tree the document keeps. Only the second parse is charged to
 // the write's elements, which are counted across every parse of one write
-// (pmdoc.MaxDocumentElements), so a `with` one parse fits under the limit is applied. Measured
-// 2026-11-11: 60,000 bytes of `)_` make 45,003 elements, and charging both parses refused this
-// replace with "document too large to store".
+// (pmdoc.MaxDocumentElements). The fixture needs just over half of that budget so that one
+// parse fits and charging both parses would refuse the replace.
 func TestApplyOperationReplaceChargesTheWriteForOneParseOfItsWith(t *testing.T) {
 	t.Parallel()
-	dense := strings.Repeat(")_", 30_000)
+	const repeats = 21_846
+	dense := strings.Repeat(")_", repeats)
 	measured := pmdoc.MeasureDocument(dense)
 	if measured.TooHeavy() || 2*measured.Elements <= pmdoc.MaxDocumentElements {
 		t.Fatalf("the with makes %d elements, want one parse of it under %d and two over", measured.Elements, pmdoc.MaxDocumentElements)
@@ -3759,13 +3799,9 @@ func TestApplyOperationReplaceChargesTheWriteForOneParseOfItsWith(t *testing.T) 
 	if err != nil {
 		t.Fatalf("replace with %d dense bytes = %v, want it applied", len(dense), err)
 	}
-	// The `_` runs of the with pair into emphasis, so the text the document holds is the text
-	// one parse of the with makes, not the with's own bytes.
-	inline, err := pmdoc.ParseInline(dense, pmdoc.NewWriteBudget())
-	if err != nil {
-		t.Fatalf("one parse of the with = %v, want it under the element limit", err)
-	}
-	want := pmdoc.TextContent(&pmdoc.Node{Type: "paragraph", Children: inline})
+	// Each pair of underscores marks one closing parenthesis as emphasis. Both parentheses
+	// remain in the text, so the expected text needs no second parse by the test.
+	want := strings.Repeat(")", repeats)
 	if got := pmdoc.TextContent(next); got != want {
 		t.Fatalf("the replaced text is %d bytes, want the with's %d", len(got), len(want))
 	}

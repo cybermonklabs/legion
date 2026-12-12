@@ -121,18 +121,10 @@ const (
 	editNoticeDiffBytes = 4096
 )
 
-// editNoticeSchedule is the sweep's pace. minGap is the least time from one sweep's start to the
-// next one's, whatever woke it (duty.WokenLoop.MinGap), and also how long a sweep waits, plus up to
-// a tenth again, when another process holds the lease (duty.WokenLoop.Retry). A test runs the loop
-// faster.
-type editNoticeSchedule struct {
-	minGap time.Duration
-}
-
-// editNoticeSweepSchedule is the server's pace: five seconds between sweeps, the period of the
-// timer this loop replaced, so under load it sweeps no more often than that timer did, and a
-// notice goes at most five seconds after its quiet window ends.
-var editNoticeSweepSchedule = editNoticeSchedule{minGap: 5 * time.Second}
+// editNoticeMinGap is the least time between sweep starts, whatever woke them
+// (duty.WokenLoop.MinGap), so a notice goes within five seconds of its due time. A sweep that
+// finds its lease held waits this gap plus up to a tenth before retrying (duty.WokenLoop.Retry).
+const editNoticeMinGap = 5 * time.Second
 
 // dueEditNotices lists the documents whose quiet window has ended, oldest first. It is read with no
 // lock: each id is read again and claimed on its own, under its owner's lock, by dueEditNotice and
@@ -191,19 +183,17 @@ const nextEditNoticeDue = `
 // The window is a row, not a timer, so a notice still pending when a process stops is sent by
 // the next sweep of any process: each process's boot sweep reads the earliest due time.
 func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runEditNotices(ctx, leases, wake, editNoticeSweepSchedule)
-}
-
-func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule editNoticeSchedule) {
 	ctx = store.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Lease:  editNoticeLease,
-		Leases: leases,
-		Logger: s.logger,
-		Wake:   wake,
-		MinGap: schedule.minGap,
-		Retry:  schedule.minGap,
-		Pass:   s.editNoticePass,
+		Lease:   editNoticeLease,
+		Leases:  leases,
+		Logger:  s.logger,
+		Wake:    wake,
+		MinGap:  editNoticeMinGap,
+		Retry:   editNoticeMinGap,
+		Clock:   s.clock,
+		Waiting: s.editNoticeWaiting,
+		Pass:    s.editNoticePass,
 	})
 }
 
@@ -221,7 +211,7 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 		return time.Time{}
 	case err != nil:
 		s.log().Error("dispatch: send edit notices", "error", err)
-		return time.Now()
+		return s.clock.Now()
 	}
 	var wait *int64
 	if err := s.store.Pool.QueryRow(ctx, nextEditNoticeDue).Scan(&wait); err != nil {
@@ -229,12 +219,12 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 			return time.Time{}
 		}
 		s.log().Error("dispatch: read the next edit notice's due time", "error", err)
-		return time.Now()
+		return s.clock.Now()
 	}
 	if wait == nil {
 		return time.Time{}
 	}
-	return time.Now().Add(time.Duration(*wait) * time.Microsecond)
+	return s.clock.Now().Add(time.Duration(*wait) * time.Microsecond)
 }
 
 // sendDueEditNotices sends up to editNoticeBatch due notices, each in a transaction of its own, and

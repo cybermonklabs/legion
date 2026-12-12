@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -46,7 +45,7 @@ func refusalCode(err error) string {
 func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	seedServiceText(t, service, artifactID, "Intro.\n\n"+
 		":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nShould we ship?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n\n"+

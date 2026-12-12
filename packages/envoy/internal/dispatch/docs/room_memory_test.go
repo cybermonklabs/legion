@@ -7,13 +7,13 @@ import (
 	"runtime"
 	"sync"
 	"testing"
-	"time"
 	"weak"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,7 +32,7 @@ import (
 func TestAnUpdateClassHoldsNoCopyAndMatchesByIdentity(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	// Durable classes, so the room's record holds them (pendingUpdates) until each is taken.
 	recordClass := func(update []byte) *UpdateCredit {
 		credit := &UpdateCredit{}
@@ -92,7 +92,7 @@ func TestALosingPreloadIsReleasedAtOnce(t *testing.T) {
 	// Not parallel: it forces collections of the whole process (runtime.GC) and holds the losing
 	// preload to going in them.
 	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	artifactID := createDocuments(t, database, 1)[0]
 
 	var mu sync.Mutex

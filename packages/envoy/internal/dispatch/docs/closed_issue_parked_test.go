@@ -13,9 +13,9 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -42,7 +42,7 @@ func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testi
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, held := closedIssueRoomService(t, database, artifactID)
+	service, held := closedIssueRoomServiceOnClock(t, database, artifactID, clocktest.Held())
 	server := newTestServer(t, service)
 
 	// decided closes once the room has failed (beforeFailedEviction) or begun its close for its
@@ -165,14 +165,10 @@ func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	failing := &failingParkedStore{VersionedStore: NewPgVersioned(database)}
-	service := New(Deps{
+	service := newSeamService(t, Deps{
+		Clock: clocktest.Held(),
 		Store: database, Persistence: failing, Events: events.NewBroker(),
 		Identity: headerIdentity(database), Settle: time.Hour,
-	})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
 	})
 	server := newTestServer(t, service)
 

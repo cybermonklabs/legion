@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -28,6 +29,7 @@ const keptEditorSpec = "Context.\n\n:::ask{#kept-editor-decision urgency=\"med\"
 // settlement this does not run.
 type keptEditorSweep struct {
 	service    *Service
+	fake       *clocktest.Fake
 	artifactID string
 	alice      model.Actor
 	decision   model.Ask
@@ -49,13 +51,14 @@ type keptEditorSweep struct {
 // (WriteIssueAskStates), and no settlement would follow either.
 func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSweep {
 	t.Helper()
-	service, artifactID := newTestService(t)
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	service, artifactID := newTestServiceOnClock(t, nil, fake)
 	serveTwoBuilds(t, service.store)
 	service.settle = stagedAhead
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, keptEditorSpec)
 	settleCurrentGeneration(t, service, artifactID)
-	f := keptEditorSweep{service: service, artifactID: artifactID, alice: model.Actor{Kind: "user", ID: "alice@example.com"}}
+	f := keptEditorSweep{service: service, fake: fake, artifactID: artifactID, alice: model.Actor{Kind: "user", ID: "alice@example.com"}}
 	f.decision = blockAskOn(t, service, artifactID, "kept-editor-decision")
 	if f.decision.State != "open" || f.decision.Question != keptEditorQuestion {
 		t.Fatalf("the seeded decision's ask reads %s asking %q, want open asking %q", f.decision.State, f.decision.Question, keptEditorQuestion)
@@ -117,17 +120,19 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 
 // settleOwed runs the resumption over what f's document owes and waits until it owes nothing,
 // what naming that settlement, and answers the id of the newest event before the resumption ran.
-// The settlement runs only from the resumption's arm, at a settle window of 20 milliseconds the
-// test passes, since every write before and after it arms its settlement at a day (stagedAhead),
-// which the test never reaches: a resumption that skipped the document leaves it owed, and the
-// wait fails naming what.
+// The resumption arms production's settle delay on f's fake. Other writes arm at stagedAhead,
+// which no move reaches: a resumption that skipped the document leaves no timer at the expected
+// deadline, and the wait fails naming what.
 func (f keptEditorSweep) settleOwed(t *testing.T, what string) int64 {
 	t.Helper()
 	lastEvent := latestEventID(t, f.service.store)
-	f.service.settle = 20 * time.Millisecond
+	f.service.settle = DefaultSettle
 	if err := f.service.resumeOwedSettlements(context.Background(), 0); err != nil {
 		t.Fatalf("resume %s: %v", what, err)
 	}
+	due := f.fake.Now().Add(f.service.settle)
+	f.fake.AwaitArmedAt(t, what+" to arm its settlement", due)
+	settleOnFake(t, f.fake, what, due)
 	waitForNoPendingSettlement(t, f.service, f.artifactID, what)
 	f.service.settle = stagedAhead
 	return lastEvent

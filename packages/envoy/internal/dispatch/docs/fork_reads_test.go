@@ -15,8 +15,10 @@ import (
 
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The tests here hold a write transaction's reads of its fork (forkTreeCounts) to what reading the
@@ -194,10 +196,15 @@ func forkReadsDocument() string {
 
 // newForkReadsRoom is a service whose settlement waits an hour, holding forkReadsDocument in a
 // room one browser edit has written to, durable. Its test hooks are on, so a case can hold a
-// write at a pause point (ArmLiveWritePause); a hook nothing arms changes nothing.
+// write at a pause point (ArmLiveWritePause); a hook nothing arms changes nothing. Its rooms stay
+// resident for the test's run (holdRoomsResident): the browser's edit is applied to the room
+// directly, and a warm case forks the room it loaded, so a room ygo's idle sweep retired on a slow
+// run would fail the edit or fork the write cold. It runs on a held clock that nothing moves, so
+// no bound of the service's clock, a cold read's among them, ends a case's read or write.
 func newForkReadsRoom(t *testing.T) (*Service, string) {
 	t.Helper()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
+	holdRoomsResident(t, service)
 	service.hooks = newTestHooks()
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, forkReadsDocument())
@@ -781,11 +788,11 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 			t.Fatalf("arm the pause after the commit: %v", err)
 		}
 		stored := make(chan error, 1)
-		go func(wait time.Duration) {
-			stored <- storeBeforePublish(service, artifactID, fmt.Sprintf("Paragraph %d then opens", section), wait)
-		}(roomWait(t))
+		go func(ctx context.Context) {
+			stored <- storeBeforePublish(ctx, service, artifactID, fmt.Sprintf("Paragraph %d then opens", section))
+		}(testwait.Context(t))
 		browserCommitBetweenOperations(t, section, "s-stored")
-		if err := <-stored; err != nil {
+		if err := testwait.Receive(t, "the room to store the browser's update before the write's publish", stored); err != nil {
 			t.Fatalf("the room did not store the browser's update before the write's publish, so nothing here is tested: %v", err)
 		}
 	})
@@ -795,10 +802,10 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 // (PauseAfterCommit) until the room has stored every update it took - the browser's commit the
 // transaction's advisory lock held back - and lets it go on. It fails unless the write parked,
 // the room's appends landed meanwhile, and the room's shadow, the write's fork, holds text by then
-// (roomShadow.measure): the order the caller exists to make.
-func storeBeforePublish(service *Service, artifactID, text string, wait time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	defer cancel()
+// (roomShadow.measure): the order the caller exists to make. Its waits end with ctx, the shared
+// wait's (testwait.Context), which the caller takes on the test's goroutine; whichever way they
+// end, it lets the write go on.
+func storeBeforePublish(ctx context.Context, service *Service, artifactID, text string) error {
 	err := service.AwaitLiveWriteParked(ctx, artifactID, PauseAfterCommit)
 	if err == nil {
 		err = service.waitForPendingUpdates(ctx, artifactID)

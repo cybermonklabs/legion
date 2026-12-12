@@ -57,7 +57,7 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 		}
 		return markdown
 	}
-	issue := newRestoreIssue(t, spec(order...))
+	issue := newRestoreIssue(t, nil, spec(order...))
 	asked := map[string]string{}
 	for _, id := range order {
 		asked[id] = issue.answer(issue.spec, id, "The answer to "+id+".")
@@ -260,7 +260,7 @@ func TestAnAnswerersOwnLaterDropOfHerAnsweredAskStays(t *testing.T) {
 	ctx := context.Background()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
 	block := removedRestoreAsk("q-own", "Which store holds the corpus?")
-	issue := newRestoreIssue(t, head+block)
+	issue := newRestoreIssue(t, nil, head+block)
 	ask := issue.answer(issue.spec, "q-own", "The database we run.")
 	issue.replace(issue.spec, strings.Replace(head, "holds the corpus", "holds the whole corpus", 1)+block)
 	issue.replace(issue.spec, strings.Replace(head, "holds the corpus", "holds the whole corpus", 1))
@@ -305,7 +305,7 @@ func TestAPersonsBrowserDeletionOfAnAnsweredAskStaysThroughTheRestore(t *testing
 	t.Parallel()
 	ctx := context.Background()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
-	issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
+	issue := newRestoreIssue(t, nil, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
 	before := latestVersionNumber(t, issue.service, issue.spec)
 	ask := issue.answer(issue.spec, "q-own", "The database we run.")
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -381,7 +381,7 @@ func TestAPersonsUnsettledBrowserDeletionOfAnAnsweredAskStaysThroughAnAgentsVers
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
+			issue := newRestoreIssue(t, nil, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
 			before := latestVersionNumber(t, issue.service, issue.spec)
 			ask := issue.answer(issue.spec, "q-own", "The database we run.")
 			alice := model.Actor{Kind: "user", ID: "alice"}

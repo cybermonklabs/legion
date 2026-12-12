@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -38,7 +39,7 @@ func TestAWholeLinkWrittenAsItsOwnTextReplacedByWordsThatAreNoAddressKeepsNoLink
 		{name: "an accepted suggestion over an email address of words", markdown: email, find: "ada@example.com", with: "bob at example dot com", want: "Mail bob at example dot com now.\n", accept: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, test.markdown)
 			what := fmt.Sprintf("replace %q with %q in %q", test.find, test.with, test.markdown)
 			if test.accept {

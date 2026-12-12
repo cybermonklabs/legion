@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"testing"
-	"time"
 )
 
 // A stored version with a matching renderer stamp serves its bytes without rendering its tree. A
@@ -14,7 +13,7 @@ import (
 func TestATextReadOfAVersionAnEarlierRendererWroteUnderTheSameStampAnswersOneText(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedSettledDocument(t, service, artifactID, "x\\\n    <div>\n")
 	const earlierRendering = "x\\\n<div>\n"
 	if _, err := service.store.Pool.Exec(context.Background(), `

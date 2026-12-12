@@ -769,9 +769,9 @@ func (w *touchWatch) check(t *testing.T, from int, want []touchExpect) {
 	}
 }
 
-// classifiedRoom is one row's room: a service holding its rooms resident, whose settlement waits an
-// hour, with the class recorder and the head's note hook set before the room loads, and once it
-// has loaded the room instance's stream and its touch watch.
+// classifiedRoom is one row's room: a service holding its rooms resident, whose settlement waits
+// the window its builder gave it, with the class recorder and the head's note hook set before
+// the room loads, and once it has loaded the room instance's stream and its touch watch.
 type classifiedRoom struct {
 	service    *Service
 	database   *store.Store
@@ -783,20 +783,21 @@ type classifiedRoom struct {
 	server     *httptest.Server
 }
 
-// newClassifiedRoom is a room of fixture on a database and a service of its own. No room holds it
-// yet.
+// newClassifiedRoom is a room of fixture on a database and a service of its own, whose settlement
+// waits stagedAhead. No room holds it yet.
 func newClassifiedRoom(t *testing.T, fixture *pmdoc.Node) *classifiedRoom {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	service := newTestServiceOn(t, database)
+	service.settle = stagedAhead
 	return newClassifiedRoomOn(t, service, database, artifactID, fixture)
 }
 
-// newClassifiedRoomOn is newClassifiedRoom on service, which no room of artifactID has loaded.
+// newClassifiedRoomOn is newClassifiedRoom on service, which no room of artifactID has loaded, with
+// the settle window its caller gave service.
 func newClassifiedRoomOn(t *testing.T, service *Service, database *store.Store, artifactID string, fixture *pmdoc.Node) *classifiedRoom {
 	t.Helper()
-	service.settle = time.Hour
 	holdRoomsResident(t, service)
 	storeFixture(t, database, artifactID, fixture)
 	return &classifiedRoom{
@@ -1413,8 +1414,10 @@ func liveCommitRows() []liveCommitRow {
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "# First")
 			other := newTestServiceOn(t, storetest.SecondProcess(t, database))
-			other.settle = time.Hour
-			room := newClassifiedRoomOn(t, newTestServiceOn(t, database), database, artifactID, identifiedFixture(t, classifiedProse))
+			other.settle = stagedAhead
+			service := newTestServiceOn(t, database)
+			service.settle = stagedAhead
+			room := newClassifiedRoomOn(t, service, database, artifactID, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			from, touchesFrom := room.marks(t)
 			if _, err := joinedApplyOps(other, artifactID, []model.EditOp{{Op: "replace", Find: "Bravo paragraph holds", With: "Bravo paragraph now holds"}}, classifiedAgent, nil); err != nil {
@@ -2724,14 +2727,7 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 		wait := func() {
 			started = true
 			go commitAsWaitingWriter(live, update, written)
-			ctx := testwait.Context(t)
-			for !waitingWriterParked() {
-				if ctx.Err() != nil {
-					parkErr = errors.New("the writer's goroutine never parked in the document's write lock")
-					return
-				}
-				time.Sleep(time.Millisecond)
-			}
+			parkErr = testwait.InHelper("the forkPoint hook", "the writer's goroutine to park in the document's write lock", waitingWriterParked)
 		}
 		armed.Store(&wait)
 		fork, point, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, nil)

@@ -189,9 +189,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	// order: it lands the credits, attempts a rollback of a transaction still open, calls
 	// freeRoomLock, and for a flush adds the round trips counted in trips to the room's figures.
 	//
-	// The rollback runs under duty.LeaseCall rather than ctx, which may have ended, or an unbounded
-	// context, under which a rollback on a half-open connection would hold this call's locks until
-	// TCP gives the connection up.
+	// The rollback runs under duty.LeaseCallOn with the store's clock rather than ctx, which may
+	// have ended, or an unbounded context, under which a rollback on a half-open connection would
+	// hold this call's locks until TCP gives the connection up.
 	finish := func() {
 		land()
 		if open {
@@ -200,7 +200,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			}
 			rollback := &pgx.Batch{}
 			rollback.Queue(`rollback`)
-			rollbackCtx, cancel := duty.LeaseCall()
+			rollbackCtx, cancel := duty.LeaseCallOn(p.clock)
 			_ = send(rollbackCtx, rollback)
 			cancel()
 		}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -67,7 +68,9 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	}
 
 	database := storetest.Open(t)
-	service := newTestServiceOn(t, database)
+	// Nothing moves the held clock: no bound or timer on the service's clock, the awareness relay's
+	// room-sync send bound among them, ends a call, and each settlement runs because the test calls it.
+	service := newTestServiceOnDatabaseOnClock(t, database, nil, clocktest.Held())
 	holdRoomsResident(t, service)
 	httpServer := newTestServer(t, service)
 
@@ -165,7 +168,9 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 func TestABlocksReadInstallsAndReusesTheResidentEntry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := newTestServiceOn(t, database)
+	// Nothing moves the held clock: no bound or timer on the service's clock, the awareness relay's
+	// room-sync send bound among them, ends a call, and each settlement runs because the test calls it.
+	service := newTestServiceOnDatabaseOnClock(t, database, nil, clocktest.Held())
 	holdRoomsResident(t, service)
 	httpServer := newTestServer(t, service)
 	markdown := heapFixtureMarkdown(t)
@@ -388,14 +393,14 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 		nextWeak = weak.Make(live)
 	}
 
-	// Connecting writes nothing, so the browser is the only writer until the agent edit.
-	// Wait for its keystroke to be durable before the agent reads and changes the document.
-	headBeforeBrowserEdit := storedHead(t, service.store, docID)
+	// The peer answers type_over once its frame is written, not once the room has taken it, and
+	// the agent's edit below does not wait for the browser's either. So the browser's keystroke is
+	// waited for here, by the stored head: the connect stored nothing (the peer's copy held nothing
+	// the room lacked), and until the agent's edit, which moves the head too, the keystroke is the
+	// only update of this document anything writes.
+	head := storedHead(t, service.store, docID)
 	peer.typeOver(t, heapBrowserOld, heapBrowserNew)
-	testwait.Until(t, fmt.Sprintf("browser edit on %s to become durable", docID), func() (int64, bool) {
-		head := storedHead(t, service.store, docID)
-		return head, head > headBeforeBrowserEdit
-	})
+	awaitStoredPast(t, service.store, docID, head, "the browser's keystroke")
 
 	outcome, err := joinedApplyOps(service, docID, []model.EditOp{
 		{Op: "replace", Find: heapAgentOld, With: heapAgentNew},
@@ -408,6 +413,8 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 	}
 
 	waitForLandedAppends(t, service, docID)
+	// The held clock never fires the settle timer, so the test settles the room itself.
+	service.SettleNow(docID)
 	ctx := context.Background()
 	testwait.Until(t, fmt.Sprintf("document %s to settle with no pending settlement or shadow", docID), func() (string, bool) {
 		owed, pendingErr := settlementPending(ctx, service.store.Pool, docID)

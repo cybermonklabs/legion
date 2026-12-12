@@ -99,6 +99,8 @@ type DecisionStep struct {
 	// documents is the document service phase 3 writes the documents through (UseDocuments); nil
 	// until a caller gives it one, and phase 3 does not run while it is.
 	documents *Service
+	// clock runs the wait after each completed tick; production uses the real clock.
+	clock clock.Clock
 	// interval is the wait between two ticks of Run: BlockIndexReconcileInterval.
 	interval time.Duration
 	// catchUpOwed is whether phase 2 owes a pass on a tick that finds the fleet one build: true
@@ -221,7 +223,7 @@ func countDecisionStepOwed(ctx context.Context, q store.Queryer) (DecisionStepOw
 // kept for one release: decisions-step
 func NewDecisionStep(database *store.Store, commit string, logger *slog.Logger) *DecisionStep {
 	return &DecisionStep{
-		database: database, commit: commit, logger: logger, interval: BlockIndexReconcileInterval,
+		database: database, commit: commit, logger: logger, clock: clock.Real(), interval: BlockIndexReconcileInterval,
 		catchUpOwed: true, backfillUnknown: true, recount: true, horizon: events.NewHorizon(database.Pool),
 	}
 }
@@ -447,7 +449,7 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 	s.documents = documents
 }
 
-// Run ticks at once and then every interval (BlockIndexReconcileInterval) until ctx ends. It never
+// Run ticks at once and waits interval (BlockIndexReconcileInterval) on its clock after each tick until ctx ends. It never
 // stops for want of work: a process of another build can go live after a tick found none, and the
 // next tick catches up what it writes. A tick that fails is logged and tried again at the next one.
 // kept for one release: decisions-step
@@ -456,7 +458,7 @@ func (s *DecisionStep) Run(ctx context.Context) {
 		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
 			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
 		}
-		if clock.Real().Sleep(ctx, s.interval) != nil {
+		if s.clock.Sleep(ctx, s.interval) != nil {
 			return
 		}
 	}

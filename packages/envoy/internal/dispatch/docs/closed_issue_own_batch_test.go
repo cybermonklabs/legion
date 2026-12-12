@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -25,17 +26,16 @@ import (
 // left B neither stored nor refused, and alice's room went on taking keystrokes on the closed
 // issue that the store would never take.
 //
-// The two keystrokes are recorded and handed to the room's persistence here as the room's update
-// observer and ygo's worker do (classifyDrained, StoreUpdateStored), so the test decides the
-// order of the calls. Each carries when the room took it - A a minute ago, B now - and the issue
-// closed half a minute past the margin ago, so the gate's verdict on each is fixed by those times
-// alone.
+// The two keystrokes are recorded and handed to persistence as the room's observer and ygo's
+// worker do (classifyDrained, StoreUpdateStored), so the test decides the calls' order. A is
+// stamped two hours before the close is written, which the database dates closeMargin and an
+// hour back; B is stamped afterwards. Each side of the gate's rule is at least an hour wide.
 func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSender(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	var failed atomic.Bool
@@ -50,7 +50,8 @@ func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSende
 	head := storedHead(t, database, artifactID)
 	// No room sync runs here, so nothing tells the room its issue closed: the gate is what
 	// notices.
-	writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
+	inTimeObserved := time.Now().Add(-2 * time.Hour)
+	writeIssueClosedAgo(t, database, "DOC-1", closeMargin+time.Hour)
 
 	// What the room's update observer records for a browser's keystroke (classifyDrained): its
 	// position among the instance's commits, a content change credited to alice, the one browser
@@ -71,9 +72,11 @@ func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSende
 	}
 	_, inTime := peerEdit(t, live, appendBlocks(t, "typed in time\n"))
 	_, late := peerEdit(t, live, appendBlocks(t, "typed after the close\n"))
-	now := time.Now()
-	a := record(1, inTime, now.Add(-time.Minute))
-	b := record(2, late, now)
+	a := record(1, inTime, inTimeObserved)
+	b := record(2, late, time.Now())
+	// The whole batch is already recorded. Ask for its appends now rather than wait for
+	// roomAppendLinger on the wall clock.
+	asked := service.askRoomAppends(artifactID)
 	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 
 	// ygo hands B over first. Its call's batch runs through B and stores the updates the room
@@ -92,6 +95,7 @@ func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSende
 	if err := adapter.StoreUpdateContext(ctx, artifactID, inTime); err != nil {
 		t.Fatalf("A's call = %v, want nil: B's call stored A", err)
 	}
+	asked()
 
 	if moved := storedHead(t, database, artifactID); moved != head+1 {
 		t.Fatalf("the document moved from update %d to %d, want one stored update: A, the keystroke the room took in time", head, moved)

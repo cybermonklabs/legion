@@ -96,8 +96,8 @@ var taskProgressBootBackoff = retry.Backoff{Base: taskProgressBootRetryFirst, Ca
 
 // RunTaskProgressReconciliation counts, once at start, the primary document of every issue whose
 // stored task count is not its latest version's (TaskProgressDrift), in batches, so an issue
-// nobody has edited since the columns were added shows its progress. It runs no timer after that:
-// every version write records its count in its own transaction (RecordTaskProgress,
+// nobody has edited since the columns were added shows its progress. It needs no timer once no
+// drift is left: every version write records its count in its own transaction (RecordTaskProgress,
 // RecordTaskProgressMarkdown), in this build and in the build a deploy replaces, so nothing makes
 // new drift while the process runs but a row another writer held while the pass ran (skip
 // locked). That drift is what the pass's own retries could not lock, and the boot pass leaves it
@@ -145,8 +145,8 @@ var taskProgressPassBackoff = retry.Backoff{Base: taskProgressPassRetryFirst, Ca
 // ReconcileTaskProgress runs one reconciliation pass: batches until no drift it can lock remains.
 // A full batch with drift left goes straight to the next batch, as a backfill of more than one
 // batch does. A batch that errs, or that was short because the rows left were locked, is retried
-// after a backoff, up to taskProgressPassRetries times in the pass. It reports whether it gave up
-// with drift left; a pass ctx ended reports none.
+// after a backoff on the service's clock, up to taskProgressPassRetries times in the pass.
+// It reports whether it gave up with drift left; a pass ctx ended reports none.
 func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
 	ctx = store.WithTransactionTracking(ctx)
 	counted, retries := 0, 0

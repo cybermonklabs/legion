@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -137,9 +138,9 @@ type keystrokeFixtureRoom struct {
 
 // openKeystrokeFixtureRoom seeds document number of database with markdown, whose live state is
 // state (encodeDocumentTree), owing no settlement, serves it from a service of its own whose
-// settlements wait an hour, and connects the writer and the watcher to its room, each holding the
-// document. When the row ends, the room makes the writer's edits durable before the browsers leave
-// and the service shuts down.
+// settlements wait stagedAhead, and connects the writer and the watcher to its room, each holding
+// the document. When the row ends, the room makes the writer's edits durable before the browsers
+// leave and the service shuts down.
 func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, markdown string, state []byte) *keystrokeFixtureRoom {
 	b.Helper()
 	ctx := context.Background()
@@ -156,7 +157,7 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 		b.Fatal(err)
 	}
 	deps := testServiceDeps(database)
-	deps.Settle = time.Hour
+	deps.Settle, deps.ShutdownDrainDeadline = stagedAhead, clock.DeadlineAt(testwait.GiveUpAt(b))
 	service := New(deps)
 	testcleanup.Add(b, func() {
 		if err := docstest.Shutdown(b, context.Background(), service); err != nil {

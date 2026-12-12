@@ -4,7 +4,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -80,7 +79,7 @@ func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
 	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
 	// the tests beside it.
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "The quick brown fox.\n")
 	// The seed's settlement stamps the block ids and writes the first version, and the upload
 	// before the measured one leaves the room's rendering state holding the state it wrote, as any

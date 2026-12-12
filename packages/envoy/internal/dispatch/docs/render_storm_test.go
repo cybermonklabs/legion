@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -66,7 +65,8 @@ var stormMarks = []string{"strong", "emphasis", "inlineCode", "strike_through", 
 // - and holds the room's rendering and every update's class to the shadow's independent whole
 // render after every commit. The changed, inserted and deleted blocks each commit's splice is
 // given come from the room's commit note, its own record of what each commit changed, not from the
-// test, which is what the pmdoc differential cannot reach.
+// test, which is what the pmdoc differential cannot reach. Each seed plays on a database and a
+// service of its own (stormRound), so the seeds run beside each other.
 func TestRenderReuseARandomisedEditStorm(t *testing.T) {
 	t.Parallel()
 	seeds, edits := []uint64{1, 2, 3, 4, 5, 6, 7, 8}, 320
@@ -75,6 +75,7 @@ func TestRenderReuseARandomisedEditStorm(t *testing.T) {
 	}
 	for _, seed := range seeds {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+			t.Parallel()
 			stormRound(t, seed, edits)
 		})
 	}
@@ -83,7 +84,7 @@ func TestRenderReuseARandomisedEditStorm(t *testing.T) {
 func stormRound(t *testing.T, seed uint64, edits int) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
 	seedServiceText(t, service, artifactID, stormDocument())

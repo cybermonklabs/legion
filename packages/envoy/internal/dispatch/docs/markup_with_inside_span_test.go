@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -33,7 +34,7 @@ func TestAFindSpellingASpansMarkupInsideItWithAWithOfTheSameMarkupIsTaken(t *tes
 		{name: "a bold word inside a bold span, written plain", markdown: bold, find: "**said**", with: "X"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, test.markdown)
 			before, _ := latestVersionOf(t, service.store, artifactID)
 			what := fmt.Sprintf("replace %q with %q in %q", test.find, test.with, test.markdown)

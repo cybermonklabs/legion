@@ -3,11 +3,11 @@ package docs
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,11 +17,11 @@ import (
 )
 
 // lockOrderServiceFor is a document service on database whose settle timer stays out of the test
-// (Settle: time.Hour), shut down through the shared wait once the test ends (docstest.Shutdown).
+// (Settle: stagedAhead), shut down through the shared wait once the test ends (docstest.Shutdown).
 // A shutdown that fails fails the test.
 func lockOrderServiceFor(t *testing.T, database *store.Store) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Settle: time.Hour})
+	service := New(Deps{Store: database, Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	stop := testwait.Context(t)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, stop, service); err != nil {

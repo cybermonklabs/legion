@@ -64,9 +64,9 @@
 //
 // It is an ordinary package rather than a _test.go file because all four statement-owning
 // packages (api, refs, docs and sessionanswers) run it and Go cannot share test-only code across
-// packages, which is why store/storetest is one too. CI never runs a measurement: every entry
-// point skips while DISPATCH_BENCH_DATABASE_URL is unset, the gate api/search_bench_test.go and
-// api/related_recall_test.go already use.
+// packages, which is why store/storetest is one too. Every measurement entry point skips while
+// DISPATCH_BENCH_DATABASE_URL is unset. The API's related-recall tests instead use corpus and
+// latency inputs and a test-owned database.
 package benchtime
 
 import (

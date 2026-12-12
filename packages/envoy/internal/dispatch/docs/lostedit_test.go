@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -32,9 +31,17 @@ type editInFlight struct {
 	ledger     *Ledger
 }
 
+// startEditInFlight is startEditInFlightOn on context.Background().
 func startEditInFlight(t *testing.T, service *Service, artifactID string, ops ...model.EditOp) *editInFlight {
 	t.Helper()
-	ctx := context.Background()
+	return startEditInFlightOn(t, context.Background(), service, artifactID, ops...)
+}
+
+// startEditInFlightOn holds an agent's edit of ops open on service (editInFlight): it begins the
+// edit's transaction on ctx, locks the document's owner row, joins the transaction and applies ops
+// as lostEditAgent, and rolls the transaction back and discards its ledger in the test's cleanup.
+func startEditInFlightOn(t *testing.T, ctx context.Context, service *Service, artifactID string, ops ...model.EditOp) *editInFlight {
+	t.Helper()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin edit transaction: %v", err)
@@ -65,7 +72,7 @@ func (e *editInFlight) browserWrites(t *testing.T, edit func(*pmdoc.Node) *pmdoc
 func lostEditService(t *testing.T) (*Service, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, lostEditDocument)
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
@@ -507,7 +514,7 @@ func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n\nCharlie paragraph.\n")
 			// The browser has the document open, so its room is loaded.
 			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {

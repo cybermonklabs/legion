@@ -12,9 +12,12 @@ import (
 	"weak"
 
 	"github.com/reearth/ygo/persistence"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // offeredRendering takes weak pointers to what the preload stored for room on service holds of its
@@ -46,9 +49,6 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 	database := storetest.Open(t)
 	artifactID = createDocuments(t, database, 1)[0]
 	reading, release := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
-	letLoad := func() { releaseOnce.Do(func() { close(release) }) }
-	testcleanup.Add(t, letLoad)
 	// The load holds inside its own read of the store, once that read has returned and before
 	// Load hands it back, which is where LoadDoc makes it: after takePreload has found nothing.
 	store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID, during: func() {
@@ -57,21 +57,23 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 	}}
 	store.armed.Store(true)
 	service = New(Deps{
-		Store:       database,
-		Persistence: store,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
+		Store:                 database,
+		Clock:                 clocktest.Held(),
+		Persistence:           store,
+		Events:                events.NewBroker(),
+		Identity:              headerIdentity(database),
+		Origins:               testOrigins,
+		Settle:                time.Hour,
+		PeerWriteDeadline:     clock.DeadlineAt(testwait.GiveUpAt(t)),
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
-	testcleanup.Add(t, func() {
-		letLoad()
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
+	// Registered after the server, so it runs before the server's Close, which waits for the cold
+	// socket's handler: a row that fails while the room's load is held lets the load go rather than
+	// leave that handler waiting on it until the socket's dial gives up.
+	letLoad := letGoOnCleanup(t, release)
 	offered := make(chan struct{})
 	var offeredOnce sync.Once
 	service.afterSocketPreload = func(room string, _ *persistence.LoadResult) {
@@ -81,30 +83,22 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 	}
 	loaded := make(chan error, 1)
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
-	select {
-	case <-reading:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's load never read the store, so nothing here is tested")
-	}
+	testwait.Receive(t, "the room's load to read the store (nothing here is tested until it does)", reading)
 
 	cold := dialSocketAsync(t, server.URL, artifactID)
-	select {
-	case <-offered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the cold socket never offered its read while the room loaded, so nothing here is tested")
-	}
+	testwait.Receive(t, "the cold socket to offer its read while the room loads (nothing here is tested until it does)", offered)
 	finish = func() *gws.Conn {
 		t.Helper()
 		letLoad()
-		if err := <-loaded; err != nil {
+		if err := testwait.Receive(t, "the room's load to return once it was let go", loaded); err != nil {
 			t.Fatalf("load the room: %v", err)
 		}
-		socket := <-cold
+		socket := testwait.Receive(t, "the cold socket's dial to answer through the product's admission", cold)
 		if socket.err != nil {
 			t.Fatalf("the cold socket was refused (%v), want it admitted to the resident room", socket.err)
 		}
 		testcleanup.Add(t, func() { _ = socket.connection.Close() })
-		_ = socket.connection.SetReadDeadline(time.Now().Add(roomWait(t)))
+		_ = socket.connection.SetReadDeadline(socketDeadline(t))
 		if _, message, err := socket.connection.ReadMessage(); err != nil {
 			t.Fatalf("the cold socket's first frame = %q (%v), want the room's sync", message, err)
 		}

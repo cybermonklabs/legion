@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
@@ -268,13 +267,13 @@ func formattingDocument() string {
 	return "# Formatting\n\n**_" + formattingRun + "_**\n\nAlpha beta gamma.\n\n- Delta epsilon\n- Zeta eta\n\n```\ncode stays plain\n```\n\nTheta iota kappa.\n"
 }
 
-// newFormattingRoom is a service whose settlement waits an hour and whose rooms stay resident for
+// newFormattingRoom is a service whose settle is stagedAhead and whose rooms stay resident for
 // the test's run (holdRoomsResident), with renders watched from before the formatting document is
 // seeded, its room loaded, and one browser edit committed.
 func newFormattingRoom(t *testing.T) (*Service, string, *renderShadow, *crdt.Doc, *roomRendering) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
 	seedServiceText(t, service, artifactID, formattingDocument())

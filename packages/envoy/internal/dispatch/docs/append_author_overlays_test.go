@@ -61,7 +61,7 @@ func appendCredit(t *testing.T, service *Service, artifactID string, authors []m
 func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	credit := appendCredit(t, service, artifactID, nil, map[string]model.Actor{"bob-ask": bob})
@@ -73,7 +73,7 @@ func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 			return err
 		}
 		if _, _, err := service.persistence.AppendRoomUpdatesTx(ctx, tx, artifactID, nil, []BrowserUpdate{
-			{Update: browserUpdateBytes(), ContentChanged: true, Credit: credit, Observed: time.Now()},
+			{Update: browserUpdateBytes(), ContentChanged: true, Credit: credit, Observed: time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)},
 		}); err != nil {
 			return err
 		}
@@ -99,7 +99,7 @@ func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 func TestAnAppendsPendingAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	credit := appendCredit(t, service, artifactID, []model.Actor{bob}, nil)
@@ -111,7 +111,7 @@ func TestAnAppendsPendingAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 			return err
 		}
 		if _, _, err := service.persistence.AppendRoomUpdatesTx(ctx, tx, artifactID, nil, []BrowserUpdate{
-			{Update: browserUpdateBytes(), ContentChanged: true, Credit: credit, Observed: time.Now()},
+			{Update: browserUpdateBytes(), ContentChanged: true, Credit: credit, Observed: time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)},
 		}); err != nil {
 			return err
 		}

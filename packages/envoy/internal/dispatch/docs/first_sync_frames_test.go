@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -47,11 +48,6 @@ const (
 // the outer tag included (sjawhar/ygo provider/websocket/peer.go:837-852, stateFrameBytes and
 // stateMessageBytes).
 const stateFrameBytes = 64 << 10
-
-// answerDeadline bounds a read of one answer. It is long because the control pin these rows were
-// written against answers a chain of clients in seconds of processor time: a row that measures
-// that cost has to see it rather than time out inside it.
-const answerDeadline = 2 * time.Minute
 
 // roomFrame is one websocket frame a room sent, read far enough to say what it carries and
 // measured as it crossed the socket.
@@ -111,7 +107,7 @@ func readToPong(t *testing.T, connection *gws.Conn, artifactID string) []roomFra
 
 	var frames []roomFrame
 	for {
-		if err := connection.SetReadDeadline(time.Now().Add(answerDeadline)); err != nil {
+		if err := connection.SetReadDeadline(socketDeadline(t)); err != nil {
 			t.Fatalf("set the read deadline on document %s's socket: %v", artifactID, err)
 		}
 		_, message, err := connection.ReadMessage()
@@ -176,7 +172,7 @@ var pastedItem = strings.Repeat("prose a browser pasted as one item of text. ", 
 // can carry whole and the cut has to cut inside (crdt.SplitUpdateV1, cuttableContent).
 func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# The room\n")
 	server := newTestServer(t, service)
@@ -202,11 +198,9 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 		t.Fatalf("the pasted item of %d bytes: %v", len(pastedItem), err)
 	}
 	waitForTheRoomAndItsPeersToAgree(t, service, artifactID, peers)
-	// The room has stored what its browsers wrote before the reader joins: an update still on
-	// its way to the room's persistence reaches a browser as a frame of its own.
-	waitFor(t, 30*time.Second, "the room to have stored what its browsers wrote", func() bool {
-		return !service.hasPendingUpdates(artifactID) && !service.hasDurableAppend(artifactID)
-	})
+	// Request the appends now and wait for durability before the reader joins: an update still
+	// on its way to the room's persistence reaches a browser as a frame of its own.
+	waitForLandedAppends(t, service, artifactID)
 
 	connection, response, err := documentDialer(t).Dial(socketURL(server.URL, artifactID), http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
@@ -257,6 +251,10 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 		t.Errorf("the document rebuilt from the answer renders %d bytes, want the room's %d", len(got), len(want))
 	}
 	t.Logf("the answer is %d frames of %v bytes, the last a SyncStep2", len(answer), sizes)
+	// Close the room before peer cleanup can settle this frame-only fixture.
+	if err := service.Evict(testwait.Context(t), artifactID); err != nil {
+		t.Fatalf("evict the room: %v", err)
+	}
 }
 
 // A test peer reads the whole of an answer, not its last frame. A room answers a SyncStep1 for a
@@ -268,7 +266,7 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 // a peer that kept one frame would read a part of the document and take it for the room's.
 func TestATestPeersAnswerDocHoldsTheRoomsWholeStateOfMoreThan64KiB(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 	seedServiceText(t, service, artifactID, sizedMarkdown(4*stateFrameBytes))
 	server := newTestServer(t, service)
 
@@ -299,6 +297,10 @@ func TestATestPeersAnswerDocHoldsTheRoomsWholeStateOfMoreThan64KiB(t *testing.T)
 		t.Errorf("the document AnswerDoc built from the answer's %d frames renders %d bytes, want the room's %d", len(answer), len(got), len(want))
 	}
 	t.Logf("the peer's answer is %d frames, and AnswerDoc built the room's whole state from them", len(answer))
+	// Close the room before peer cleanup can settle this frame-only fixture.
+	if err := service.Evict(testwait.Context(t), artifactID); err != nil {
+		t.Fatalf("evict the room: %v", err)
+	}
 }
 
 // waitForTheRoomAndItsPeersToAgree waits for the room to hold what each peer has written and for
@@ -312,7 +314,7 @@ func TestATestPeersAnswerDocHoldsTheRoomsWholeStateOfMoreThan64KiB(t *testing.T)
 // own, before any answer to what that browser asks.
 func waitForTheRoomAndItsPeersToAgree(t *testing.T, service *Service, artifactID string, peers []*docstest.Peer) {
 	t.Helper()
-	waitFor(t, 30*time.Second, "the room to hold what its peers wrote", func() bool {
+	waitFor(t, "the room to hold what its peers wrote", func() bool {
 		room := service.srv.GetDoc(artifactID).StateVector()
 		for _, peer := range peers {
 			client := peer.Doc.ClientID()
@@ -322,7 +324,7 @@ func waitForTheRoomAndItsPeersToAgree(t *testing.T, service *Service, artifactID
 		}
 		return true
 	})
-	waitFor(t, 30*time.Second, "every peer to hold the room's document", func() bool {
+	waitFor(t, "every peer to hold the room's document", func() bool {
 		room := service.srv.GetDoc(artifactID).StateVector()
 		for _, peer := range peers {
 			held := peer.Doc.StateVector()
@@ -401,7 +403,7 @@ const chainedClientsSamples = 3
 func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *testing.T) {
 	// Not parallel: it stops the collector for the whole process (cputest.TimedWithoutCollections)
 	// and times its answers in the process's CPU, which the tests beside it would spend.
-	service, small := newTestService(t)
+	service, small := newTestServiceOnClock(t, nil, clocktest.Held())
 	service.settle = time.Hour
 	large := createDocument(t, service.store, "# A room people append to")
 	server := newTestServer(t, service)
@@ -419,13 +421,11 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 		if err := injector.Write(ygsync.EncodeUpdate(chainedClientsUpdate(t, rung.clients))); err != nil {
 			t.Fatalf("send the room its %d chained clients: %v", rung.clients, err)
 		}
-		waitFor(t, answerDeadline, fmt.Sprintf("the room to hold %d chained clients", rung.clients), func() bool {
+		waitFor(t, fmt.Sprintf("the room to hold %d chained clients", rung.clients), func() bool {
 			room := service.srv.GetDoc(rung.room)
 			return room != nil && len(room.StateVector()) > rung.clients
 		})
-		waitFor(t, answerDeadline, "the room to have stored what the chain wrote", func() bool {
-			return !service.hasPendingUpdates(rung.room) && !service.hasDurableAppend(rung.room)
-		})
+		waitForLandedAppends(t, service, rung.room)
 		connection, response, err := documentDialer(t).Dial(socketURL(server.URL, rung.room), http.Header{"X-Dispatch-User": []string{"alice"}})
 		if err != nil {
 			t.Fatalf("open a reader's socket on the room of %d chained clients: response=%v err=%v", rung.clients, response, err)
@@ -483,6 +483,12 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 			smallTook.Round(100*time.Microsecond), chainedClientsSmall, largeTook.Round(100*time.Microsecond), chainedClientsLarge,
 			grew, chainedClientsLarge/chainedClientsSmall, bound)
 	}
+	// Both measurements are complete; close the rooms before peer cleanup can settle them.
+	for _, rung := range rungs {
+		if err := service.Evict(testwait.Context(t), rung.room); err != nil {
+			t.Fatalf("evict the room of %d chained clients: %v", rung.clients, err)
+		}
+	}
 }
 
 // answerWindowGrowth is how much memory the row's timed windows let the runtime add to what it
@@ -511,34 +517,40 @@ func heldMemory() int64 {
 // structs chain from the first client to the last and no struct but the first integrates until
 // the one before it has.
 //
-// Each link is built from two documents of its own rather than from the whole chain, so building
-// the chain costs the clients and not their square: the writer of a link holds nothing but the
-// paragraph of the client before it, written as a document of its own, which carries the same
-// struct ids as that client's paragraph in the chain and so leaves the writer naming the same left
-// origin.
+// Each link is built from two documents of its own rather than from the whole chain: the writer of
+// a link holds nothing but the paragraph of the client before it, written as a document of its
+// own, which carries the same struct ids as that client's paragraph in the chain and so leaves the
+// writer naming the same left origin. The links are merged at the struct level, which integrates
+// nothing (crdt.MergeUpdatesV1), and the merge is applied to the chain in one transaction, so
+// building the chain costs the clients and not their square: a transaction reads the whole state
+// vector of its document as it opens and as it commits, which applying each link in a transaction
+// of its own would do once per link over the growing chain.
 func chainedClientsUpdate(t *testing.T, clients int) []byte {
 	t.Helper()
-	chain := newDocumentCopy()
-	add := func(update []byte, what string) {
-		if err := crdt.ApplyUpdateV1(chain, update, nil); err != nil {
-			t.Fatalf("add %s to the chain: %v", what, err)
-		}
-	}
+	links := make([][]byte, 0, clients)
 	var alone []byte // the paragraph of the client before this one, as a document of its own
 	for i := range clients {
 		client := firstChainedClient + crdt.ClientID(i)
 		standalone := crdt.New(crdt.WithClientID(client))
 		standaloneUpdate := docspeer.Transact(standalone, paragraphAt(standalone, 0, chainedParagraph))
 		if i == 0 {
-			add(standaloneUpdate, "the chain's first paragraph")
+			links = append(links, standaloneUpdate)
 		} else {
 			writer := crdt.New(crdt.WithClientID(client))
 			if err := crdt.ApplyUpdateV1(writer, alone, nil); err != nil {
 				t.Fatalf("give client %d the paragraph it appends after: %v", i, err)
 			}
-			add(docspeer.Transact(writer, paragraphAt(writer, 1, chainedParagraph)), fmt.Sprintf("the paragraph of client %d", i))
+			links = append(links, docspeer.Transact(writer, paragraphAt(writer, 1, chainedParagraph)))
 		}
 		alone = standaloneUpdate
+	}
+	merged, err := crdt.MergeUpdatesV1(links...)
+	if err != nil {
+		t.Fatalf("merge the paragraphs of %d clients: %v", clients, err)
+	}
+	chain := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(chain, merged, nil); err != nil {
+		t.Fatalf("add the paragraphs of %d clients to the chain: %v", clients, err)
 	}
 	if held := len(chain.StateVector()); held != clients {
 		t.Fatalf("the chain holds the structs of %d clients, want %d", held, clients)

@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,8 +39,8 @@ import (
 // rows, the API's issue-list bound and the auth service's storm, alone" runs them, judging shape
 // and gaps both.
 
-// xidService is a document service on a traced pool of a fresh database, settling after an hour so
-// only the settlement a test runs itself settles.
+// xidService is a document service on a traced pool of a fresh database. Its clock's timers
+// never fire because the test never advances it, so only the settlement a test runs itself settles.
 func xidService(t *testing.T) (*Service, *store.Store, *storetest.XidTracer) {
 	t.Helper()
 	return xidServiceOn(t, storetest.Open(t))
@@ -52,24 +52,21 @@ func xidServiceOn(t *testing.T, database *store.Store) (*Service, *store.Store, 
 	t.Helper()
 	tracer := storetest.NewXidTracer()
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
-	service := New(xidDeps(traced))
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	deps := xidDeps(traced)
+	deps.Clock = clocktest.Held()
+	service := newSeamService(t, deps)
 	return service, traced, tracer
 }
 
-// xidDeps is what xidService builds its document service on database from, settling after an
-// hour.
+// xidDeps is what xidService builds its document service on database from, settling after
+// stagedAhead.
 func xidDeps(database *store.Store) Deps {
 	return Deps{
 		Store:    database,
 		Events:   events.NewBroker(),
 		Identity: headerIdentity(database),
 		Origins:  testOrigins,
-		Settle:   time.Hour,
+		Settle:   stagedAhead,
 	}
 }
 
@@ -230,8 +227,15 @@ func TestXidWindowRigJudgesAWriteThePollerNeverSaw(t *testing.T) {
 			// Blind for the whole operation: no poll is sent while the transaction is open, so
 			// nothing but its own statements says it held an xid. Measure stops the poller when the
 			// operation ends, so the blindness ends on that, bounded only by the test binary's
-			// deadline less roomWaitMargin.
-			tracer.BlindPoller(testwait.Remaining(t, roomWaitMargin))
+			// deadline less the shared wait's margin.
+			blind := time.Duration(1 << 60)
+			if end, bounded := testwait.GiveUpAt(t); bounded {
+				blind = time.Until(end)
+				if blind <= 0 {
+					t.Fatal("the shared wait's give-up passed before the poller could be blinded")
+				}
+			}
+			tracer.BlindPoller(blind)
 			report := tracer.Measure(t, database.Pool, func() {
 				runRigTransaction(t, database, probe.gap)
 			})

@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,7 +38,7 @@ import (
 func TestANotifiedCatchUpThatMeetsThisProcessesOwnWriteRecordsTheHead(t *testing.T) {
 	t.Parallel()
 	service, database, artifactID, room := newHookedResidentRoom(t)
-	notes := runCatchUps(t, service)
+	notes := runCatchUpsOnClock(t, service, clocktest.Held())
 	tx, version := holdOwnWrite(t, service, database, artifactID)
 
 	// Another process's notification: a bare announcement, as an old build's write sends.
@@ -163,8 +162,7 @@ func TestANotifiedCatchUpOfARoomStillLoadingRecordsTheHeadOnceTheRoomIsPublished
 	load := service.srv.OnLoadDocument
 	reached := make(chan struct{})
 	release := make(chan struct{})
-	letLoad := sync.OnceFunc(func() { close(release) })
-	testcleanup.Add(t, letLoad)
+	letLoad := letGoOnCleanup(t, release)
 	var holding atomic.Bool
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
 		if err := load(ctx, room, doc); err != nil {
@@ -176,13 +174,12 @@ func TestANotifiedCatchUpOfARoomStillLoadingRecordsTheHeadOnceTheRoomIsPublished
 		}
 		return nil
 	}
-	notes := runCatchUps(t, service)
+	notes := runCatchUpsOnClock(t, service, clocktest.Held())
 	catchUps.mu.Lock()
 	lane := catchUps.lane
 	catchUps.mu.Unlock()
 	held := make(chan struct{})
-	releaseLane := sync.OnceFunc(func() { close(held) })
-	testcleanup.Add(t, releaseLane)
+	releaseLane := letGoOnCleanup(t, held)
 	laneHeld := make(chan struct{})
 	lane.push(func(context.Context) {
 		close(laneHeld)
@@ -194,10 +191,10 @@ func TestANotifiedCatchUpOfARoomStillLoadingRecordsTheHeadOnceTheRoomIsPublished
 	if _, err := database.Pool.Exec(context.Background(), `select pg_notify($1, $2)`, documentChangedChannel, artifactID); err != nil {
 		t.Fatalf("announce another process's change: %v", err)
 	}
-	testwait.Eventually(t, "the notification to queue on the held lane", func() bool {
+	testwait.Until(t, "the notification to queue on the held lane", func() (int, bool) {
 		lane.mu.Lock()
 		defer lane.mu.Unlock()
-		return len(lane.queue) >= 1
+		return len(lane.queue), len(lane.queue) >= 1
 	})
 	loaded := make(chan error, 1)
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
@@ -254,7 +251,7 @@ func holdLoadPastANotification(t *testing.T) heldLoad {
 	fake := clocktest.New(time.Now())
 	catchUps := service.catchUps
 	catchUps.now = fake.Now
-	notes := runCatchUps(t, service)
+	notes := runCatchUpsOnClock(t, service, clocktest.Held())
 	// Registered after the service's shutdown, the cleanup that lets the load go runs first.
 	letLoad, loaded := holdRoomLoad(t, service, artifactID)
 
@@ -360,7 +357,7 @@ func TestANotifiedRetryAnsweredByASweptCatchUpRecordsBothHeads(t *testing.T) {
 	armNotifiedRetry := func(t *testing.T, service *Service, artifactID string) {
 		t.Helper()
 		catchUps := service.catchUps
-		now := time.Now()
+		now := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 		catchUps.now = func() time.Time { return now }
 		blind, release := store.HoldsConnection(context.Background())
 		defer release()
@@ -476,7 +473,8 @@ func holdOwnWrite(t *testing.T, service *Service, database *store.Store, artifac
 // confirms its verdict.
 func awaitVerdictUnderLock(t *testing.T, database *store.Store, catchUp string) {
 	t.Helper()
-	testwait.Eventually(t, catchUp+" to confirm its verdict under the document's lock", func() bool {
-		return waitingAdvisoryLocks(t, database) > 0
+	testwait.Until(t, catchUp+" to confirm its verdict under the document's lock", func() (int, bool) {
+		waiting := waitingAdvisoryLocks(t, database)
+		return waiting, waiting > 0
 	})
 }
