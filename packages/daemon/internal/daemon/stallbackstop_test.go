@@ -198,11 +198,14 @@ func (r *backstopRig) sweep(claims []supervise.Claim) {
 // settled waits for every event the sweep posted for c to have been decided: a tree close of its
 // own, posted through the same inbox and so behind whatever the sweep put there, which the
 // machine answers by retiring the claim. The supervisor evicts a retired machine once it is
-// quiescent, so a machine it no longer holds has answered too. A case that must see nothing happen
+// quiescent, so a machine it no longer holds has answered too. A close no machine takes fails the
+// case, since nothing would then be behind the sweep's events. A case that must see nothing happen
 // reads its assertions after this.
 func (r *backstopRig) settled(c supervise.Claim) {
 	r.t.Helper()
-	r.sup.post(c.Token, supervise.RequestTreeClose{Claim: c.Token})
+	if !r.sup.post(c.Token, supervise.RequestTreeClose{Claim: c.Token}) {
+		r.t.Fatalf("no machine of %s took the close posted behind the sweep's own events", c.Token)
+	}
 	testwait.Eventually(r.t, "the claim to answer a close posted behind the sweep's own events", func() bool {
 		m, ok := r.sup.Machine(c.Token)
 		return !ok || m.Claim().State == supervise.StateRetired

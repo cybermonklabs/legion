@@ -40,24 +40,13 @@ func retiredNoticeOutcome(t *testing.T, keep bool) retiredNoticeResult {
 	}
 	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.store, sup.deps.Store = st, st
-	sup.keepRetiredMachines = keep
+	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
 	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, State: supervise.StateRetired, Session: "ses_arch"}); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := sup.MachineOf(ctx, token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load architect: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
-	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	var logged bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
@@ -107,26 +96,15 @@ func retiredUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
 	}
 	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.store, sup.deps.Store = st, st
-	sup.keepRetiredMachines = keep
+	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
 		State: supervise.StateRetired, Session: "ses_fixed", UpdateRound: "round-old"}
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := sup.MachineOf(ctx, token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired claim: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
-	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	var logged bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
@@ -175,26 +153,15 @@ func retiredMergeForwardOutcome(t *testing.T, keep bool) retiredMergeForwardResu
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	sup.store, sup.deps.Store = st, st
-	sup.keepRetiredMachines = keep
+	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
 		State: supervise.StateRetired, Session: "ses_fixed", Generation: 2}
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := sup.MachineOf(ctx, token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired claim: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
-	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
 		Phase: phase.Testing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
@@ -251,26 +218,15 @@ func retiredConflictOutcome(t *testing.T, keep bool) retiredConflictResult {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	sup.store, sup.deps.Store = st, st
-	sup.keepRetiredMachines = keep
+	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
 		State: supervise.StateRetired, Session: "ses_fixed", Generation: 2}
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := sup.MachineOf(ctx, token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired claim: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
-	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,

@@ -39,11 +39,10 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 	}
 	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.store, sup.deps.Store = st, st
+	onTheClaimsStore(sup, st, keep)
 	if scenario == "store failure" {
 		sup.deps.Store = unavailableHolds{st}
 	}
-	sup.keepRetiredMachines = keep
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
 		State: supervise.StateRetired, Session: "ses-shared"}
@@ -61,19 +60,9 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 				t.Fatalf("hold for another claim: %v %v", holders, err)
 			}
 		}
-		_, release, found, err := sup.MachineOf(ctx, token)
-		if err != nil || !found || release == nil {
-			t.Fatalf("load retired claim: found=%t err=%v", found, err)
-		}
-		release()
+		loadRetiredMachine(t, sup, token)
 	}
-	want := 0
-	if keep && scenario != "missing" {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t scenario=%s: %d machines, want %d", keep, scenario, got, want)
-	}
+	requireRetiredMachines(t, sup, keep && scenario != "missing")
 	var logs testlog.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {

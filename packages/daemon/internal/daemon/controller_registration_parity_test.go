@@ -27,8 +27,7 @@ func retiredControllerRegistrationOutcome(t *testing.T, keep, launched bool, ses
 	}
 	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.store, sup.deps.Store = st, st
-	sup.keepRetiredMachines = keep
+	onTheClaimsStore(sup, st, keep)
 	token := claim.ControllerToken("legion")
 	const bootToken = "old-controller-boot-token"
 	c := supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController, State: supervise.StateRetired,
@@ -36,18 +35,8 @@ func retiredControllerRegistrationOutcome(t *testing.T, keep, launched bool, ses
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := sup.MachineOf(ctx, token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired controller: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: got %d machines, want %d", keep, got, want)
-	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		BootTokens: api.NewBootTokens(st), ControllerLaunched: launched, Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
 	body, err := json.Marshal(claim.RegisterRequest{BootToken: bootToken, SessionID: session, OmpSessionFile: "/sessions/stale.jsonl",

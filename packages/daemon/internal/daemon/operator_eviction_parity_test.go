@@ -42,8 +42,7 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_operator_parity")
 	r := newIssueRig(t)
-	r.sup.store, r.sup.deps.Store = st, st
-	r.sup.keepRetiredMachines = keep
+	onTheClaimsStore(r.sup, st, keep)
 	const issue, tree = "LEGION-209", "LEGION-208"
 	life, err := st.OpenTreeLifecycle(ctx, "legion", tree, treelifecycle.AuthorityWorkflow)
 	if err != nil {
@@ -56,18 +55,8 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := r.sup.MachineOf(ctx, token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired claim: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := r.sup.count(); got != want {
-		t.Fatalf("retention=%t: supervisor holds %d machines, want %d", keep, got, want)
-	}
+	loadRetiredMachine(t, r.sup, token)
+	requireRetiredMachines(t, r.sup, keep)
 	gate := make(chan struct{})
 	var gateOnce sync.Once
 	r.rt.HoldResume(func() { <-gate })

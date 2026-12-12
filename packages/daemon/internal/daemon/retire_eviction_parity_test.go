@@ -15,18 +15,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// onTheClaimsStore puts sup on a claims store of its own over pool, as eviction needs, keeping a
-// retired machine in memory where keep holds, and returns that store.
-func onTheClaimsStore(t *testing.T, sup *supervisor, pool *store.Pool, keep bool) *store.Store {
+// openClaimsStore opens a claims store of the test's own over pool.
+func openClaimsStore(t *testing.T, pool *store.Pool) *store.Store {
 	t.Helper()
 	st, err := store.Open(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	return st
+}
+
+// onTheClaimsStore puts sup on st, the claims store a daemon's supervisor reads, as eviction
+// needs, keeping a retired machine in memory where keep holds.
+func onTheClaimsStore(sup *supervisor, st *store.Store, keep bool) {
 	sup.store, sup.deps.Store = st, st
 	sup.keepRetiredMachines = keep
-	return st
+}
+
+// loadRetiredMachine has sup build token's machine from its row and release it, as a retired
+// claim's first lookup does; requireRetiredMachines then reads what sup kept of it.
+func loadRetiredMachine(t *testing.T, sup *supervisor, token claim.Token) {
+	t.Helper()
+	_, release, found, err := sup.MachineOf(context.Background(), token)
+	if err != nil || !found || release == nil {
+		t.Fatalf("load retired claim: found=%t err=%v", found, err)
+	}
+	release()
 }
 
 // requireRetiredMachines fails t unless sup holds the retired machine in memory exactly where
@@ -38,7 +53,7 @@ func requireRetiredMachines(t *testing.T, sup *supervisor, keep bool) {
 		want = 1
 	}
 	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines in memory, want %d", keep, got, want)
+		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
 	}
 }
 
@@ -58,7 +73,8 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 	putOutboxIssue(t, pool, records, issue)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
-	st := onTheClaimsStore(t, sup, pool, keep)
+	st := openClaimsStore(t, pool)
+	onTheClaimsStore(sup, st, keep)
 	life, err := st.OpenTreeLifecycle(ctx, "legion", issue.Tree, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +167,8 @@ func TestARetireTaskRowMatchesBeforeAndAfterEviction(t *testing.T) {
 func retiredLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	t.Helper()
 	r := newLookRetirement(t)
-	st := onTheClaimsStore(t, r.sup, r.pool, keep)
+	st := openClaimsStore(t, r.pool)
+	onTheClaimsStore(r.sup, st, keep)
 	life, err := st.OpenTreeLifecycle(r.ctx, "legion", r.root.Tree, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
@@ -161,11 +178,7 @@ func retiredLookOutcome(t *testing.T, keep bool) supervise.Claim {
 		SessionFile: "/sessions/tester.jsonl", Budgets: supervise.Budgets{PromptFailures: 2, PromptRetires: 1}}); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := r.sup.MachineOf(r.ctx, r.token)
-	if err != nil || !found {
-		t.Fatalf("keep=%t: load the retired tester: found %t, %v", keep, found, err)
-	}
-	release()
+	loadRetiredMachine(t, r.sup, r.token)
 	requireRetiredMachines(t, r.sup, keep)
 	r.retire(true)
 	held, found, err := st.ReadClaim(r.ctx, r.token)

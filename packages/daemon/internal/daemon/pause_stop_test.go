@@ -926,20 +926,9 @@ func pauseStopRetiredOutcome(t *testing.T, keep bool) (store.PauseStopEnd, strin
 		t.Fatal(err)
 	}
 	sup, _ := r.supervisor()
-	sup.store, sup.deps.Store = r.st, r.st
-	sup.keepRetiredMachines = keep
-	_, release, found, err := sup.MachineOf(r.ctx, retired.Token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired claim: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
-	}
+	onTheClaimsStore(sup, r.st, keep)
+	loadRetiredMachine(t, sup, retired.Token)
+	requireRetiredMachines(t, sup, keep)
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
 		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(r.logs, nil)), now: time.Now}
 	row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,

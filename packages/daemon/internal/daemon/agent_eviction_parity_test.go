@@ -57,8 +57,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 		t.Fatal(err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.store, sup.deps.Store = st, st
-	sup.keepRetiredMachines = keep
+	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, issue, claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
 		TreeEpoch: life.Epoch, Generation: 1, State: supervise.StateRetired, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
@@ -66,18 +65,8 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := sup.MachineOf(ctx, token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired claim: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
-	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	gate := make(chan struct{})
 	var gateOnce sync.Once
 	rt.HoldResume(func() { <-gate })
@@ -155,8 +144,7 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 		t.Fatal(err)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.store, sup.deps.Store = st, st
-	sup.keepRetiredMachines = keep
+	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, issue, claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
 		TreeEpoch: life.Epoch, Generation: 1, State: supervise.StateRetired, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
@@ -167,18 +155,8 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	if err := st.PutDelivery(ctx, token, supervise.Delivery{ID: "delivery-fixed", Task: "kept task", Phase: phase.Testing, QueuedAt: time.Unix(100, 0).UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := sup.MachineOf(ctx, token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired claim: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
-	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	var logs testlog.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
@@ -234,8 +212,7 @@ func retiredWorkerGrantOutcome(t *testing.T, keep bool) (int, string) {
 	}
 	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.store, sup.deps.Store = st, st
-	sup.keepRetiredMachines = keep
+	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	hash := sha256.Sum256([]byte("old-capability"))
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
@@ -250,18 +227,8 @@ func retiredWorkerGrantOutcome(t *testing.T, keep bool) (int, string) {
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := sup.MachineOf(ctx, token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired claim: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
-	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		Grants: grants, Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
 	body, err := json.Marshal(api.ClaimRequest{GrantID: grant.ID, Issue: "LEGION-209", Role: string(claim.RoleTester)})
@@ -297,8 +264,7 @@ func retiredRegistrationOutcome(t *testing.T, keep bool, session string) (int, s
 	}
 	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.store, sup.deps.Store = st, st
-	sup.keepRetiredMachines = keep
+	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	const bootToken = "old-boot-token"
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
@@ -306,18 +272,8 @@ func retiredRegistrationOutcome(t *testing.T, keep bool, session string) (int, s
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := sup.MachineOf(ctx, token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired claim: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
-	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		BootTokens: api.NewBootTokens(st), Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
 	body, err := json.Marshal(claim.RegisterRequest{BootToken: bootToken, SessionID: session,
@@ -378,8 +334,7 @@ func retiredTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string
 	}
 	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.store, sup.deps.Store = st, st
-	sup.keepRetiredMachines = keep
+	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	const bootToken = "old-turn-boot-token"
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
@@ -387,18 +342,8 @@ func retiredTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	_, release, found, err := sup.MachineOf(ctx, token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired claim: found=%t err=%v", found, err)
-	}
-	release()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
-	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		BootTokens: api.NewBootTokens(st), Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
 	body, err := json.Marshal(claim.TurnOutcomeRequest{BootCaller: claim.BootCaller{BootToken: bootToken},
