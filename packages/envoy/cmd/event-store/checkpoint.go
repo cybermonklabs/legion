@@ -105,12 +105,8 @@ func (w *writer) initializeCheckpoint(ctx context.Context) error {
 func (w *writer) storeCheckpoint(ctx context.Context, covered, lastSeen uint64) error {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	for !now.After(w.checkpointAt) {
-		timer := time.NewTimer(time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if !pause(ctx, time.Millisecond) {
 			return ctx.Err()
-		case <-timer.C:
 		}
 		now = time.Now().UTC().Truncate(time.Millisecond)
 	}

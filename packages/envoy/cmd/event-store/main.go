@@ -1,4 +1,3 @@
-// Command event-store copies retained notification events to ClickHouse.
 package main
 
 import (

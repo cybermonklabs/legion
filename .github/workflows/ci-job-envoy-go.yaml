@@ -4,8 +4,6 @@ name: CI job envoy-go
 # The caller retains the non-path event, label and draft rules. Its five native unit legs run
 # whole on every admitted call; the other, modelled units still read their Bazel selection.
 #
-# The native legs, modelled jobs and replicated event-store check run beside one another.
-# ci-ok reads them through the caller's result: any failed or cancelled job fails the call.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result

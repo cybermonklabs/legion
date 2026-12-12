@@ -12,9 +12,10 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
-const streamName = "ENVOY_NOTIFICATIONS"
+const streamName = bus.Stream
 
 type clickhouse struct {
 	url, user, password string
