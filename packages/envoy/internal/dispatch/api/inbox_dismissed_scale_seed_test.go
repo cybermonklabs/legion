@@ -42,7 +42,7 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismiss
 	// The pile first, so the statement that writes the dismissal marks can take every row of the
 	// caller's: at this point they are the pile and nothing else.
 	if replies > 0 {
-		dismissedScaleCommentPairs(t, shape, dismissedScalePileLabel, replies, dismissedScalePileAge)
+		dismissedScaleCommentPairs(t, shape, dismissedScalePileLabel, "alice", replies, dismissedScalePileAge)
 		markDismissedScaleThreads(t, shape, replies)
 	}
 	if agents > 0 {
@@ -51,12 +51,12 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismiss
 	}
 
 	// The Inbox: 540 Reply threads, 270 of them read, and 60 Agent threads, 30 of them read.
-	dismissedScaleCommentPairs(t, shape, dismissedScaleInboxLabel, dismissedScaleInboxReplies, dismissedScaleInboxAge)
+	dismissedScaleCommentPairs(t, shape, dismissedScaleInboxLabel, "alice", dismissedScaleInboxReplies, dismissedScaleInboxAge)
 	readDismissedScaleThreads(t, shape, dismissedScaleInboxLabel, dismissedScaleReadReplies)
 	dismissedScaleMessagePairs(t, shape, dismissedScaleAgentInboxLabel, dismissedScaleInboxAgents, dismissedScaleInboxAge)
 	readDismissedScaleAgentThreads(t, shape, dismissedScaleAgentInboxLabel, dismissedScaleReadAgents)
 	// The threads Mark all read works over.
-	dismissedScaleCommentPairs(t, shape, dismissedScaleMarkLabel, dismissedScaleMarkAll, dismissedScaleMarkAge)
+	dismissedScaleCommentPairs(t, shape, dismissedScaleMarkLabel, "alice", dismissedScaleMarkAll, dismissedScaleMarkAge)
 
 	// Statistics, as a production table has them: without them the planner reads this seed as the
 	// 24-row fixture every other test in this package leaves behind.
@@ -82,7 +82,7 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismiss
 // generated unread column, which is how e2e/inbox-threads.ts seeds the same rows in bulk. Thread g
 // is olderThan + 2g minutes old. It is written in batches so one statement never holds the whole
 // pile.
-func dismissedScaleCommentPairs(t *testing.T, shape *dismissedScaleShape, label string, count, olderThan int) {
+func dismissedScaleCommentPairs(t *testing.T, shape *dismissedScaleShape, label, login string, count, olderThan int) {
 	t.Helper()
 	ctx := context.Background()
 	const batch = 10_000
@@ -102,7 +102,7 @@ func dismissedScaleCommentPairs(t *testing.T, shape *dismissedScaleShape, label 
 			       replace(roots.body, ' root ', ' reply '), roots.id,
 			       roots.created_at + interval '1 minute'
 			from roots
-		`, shape.issue, dismissedScaleLogin, label, first, last, olderThan, dismissedScaleSession)
+		`, shape.issue, login, label, first, last, olderThan, dismissedScaleSession)
 		if err != nil {
 			t.Fatalf("seed %s threads %d-%d: %v", label, first, last, err)
 		}

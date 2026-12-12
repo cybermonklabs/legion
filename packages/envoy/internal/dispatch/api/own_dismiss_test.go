@@ -887,7 +887,7 @@ func requireOwnDismissalClears(t *testing.T) {
 
 	const otherThreads = 1000
 	shape := &dismissedScaleShape{handler: f.handler, database: f.database, issue: f.issue}
-	dismissedScaleCommentPairs(t, shape, dismissedScalePileLabel, otherThreads, dismissedScalePileAge)
+	dismissedScaleCommentPairs(t, shape, dismissedScalePileLabel, "alice", otherThreads, dismissedScalePileAge)
 	markDismissedScaleThreads(t, shape, otherThreads)
 	readOtherDismissals := func() []string {
 		return dismissedScaleStrings(t, shape, `
