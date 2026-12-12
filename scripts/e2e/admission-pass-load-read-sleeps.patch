@@ -1,0 +1,109 @@
+diff --git a/packages/daemon/internal/admit/judgement.go b/packages/daemon/internal/admit/judgement.go
+index 835e819..b2b210e 100644
+--- a/packages/daemon/internal/admit/judgement.go
++++ b/packages/daemon/internal/admit/judgement.go
+@@ -50,6 +50,9 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
+ 	if err != nil {
+ 		return passRead{}, err
+ 	}
++	if err := sleepPassRead(ctx); err != nil {
++		return passRead{}, err
++	}
+ 	return passRead{tx: tx, writes: writes, counted: counted, issues: issues, slots: slots, facts: facts}, nil
+ }
+ 
+diff --git a/packages/daemon/internal/admit/pass_read_sleep.go b/packages/daemon/internal/admit/pass_read_sleep.go
+new file mode 100644
+index 0000000..76fc5f1
+--- /dev/null
++++ b/packages/daemon/internal/admit/pass_read_sleep.go
+@@ -0,0 +1,40 @@
++package admit
++
++import (
++	"context"
++	"fmt"
++	"os"
++	"time"
++)
++
++// passReadSleep is the admission-pass load rig's model of what the rest of a pass's read costs at
++// INFRA's size, beyond the live records statement (record's liveIssuesSleep): how long readPass,
++// the read every pass takes, sleeps after its reads, before it returns and inside the pass's
++// transaction (sleepPassRead). It is read once from LEGION_RIG_PASS_READ_SLEEP, a Go duration,
++// where unset or 0 sleeps nothing. Only the rig's builds hold it: the rig applies
++// scripts/e2e/admission-pass-load-read-sleeps.patch to each arm's tree, and the daemon's own
++// sources never do.
++var passReadSleep = func() time.Duration {
++	raw := os.Getenv("LEGION_RIG_PASS_READ_SLEEP")
++	if raw == "" {
++		return 0
++	}
++	sleep, err := time.ParseDuration(raw)
++	if err != nil || sleep < 0 {
++		panic(fmt.Sprintf("LEGION_RIG_PASS_READ_SLEEP is %q, want a Go duration of 0 or more", raw))
++	}
++	return sleep
++}()
++
++// sleepPassRead sleeps passReadSleep, or answers ctx's error where ctx ends first.
++func sleepPassRead(ctx context.Context) error {
++	if passReadSleep <= 0 {
++		return nil
++	}
++	select {
++	case <-ctx.Done():
++		return fmt.Errorf("the pass read's rig sleep: %w", ctx.Err())
++	case <-time.After(passReadSleep):
++		return nil
++	}
++}
+diff --git a/packages/daemon/internal/record/live_issues_sleep.go b/packages/daemon/internal/record/live_issues_sleep.go
+new file mode 100644
+index 0000000..e1933a6
+--- /dev/null
++++ b/packages/daemon/internal/record/live_issues_sleep.go
+@@ -0,0 +1,25 @@
++package record
++
++import (
++	"fmt"
++	"os"
++	"time"
++)
++
++// liveIssuesSleep is the admission-pass load rig's model of what the live records statement costs
++// at INFRA's size, for every caller: how long LiveIssues sleeps after its query, before it returns
++// and inside the caller's transaction. It is read once from LEGION_RIG_LIVE_ISSUES_SLEEP, a Go
++// duration, where unset or 0 sleeps nothing. Only the rig's builds hold it: the rig applies
++// scripts/e2e/admission-pass-load-read-sleeps.patch to each arm's tree, and the daemon's own
++// sources never do.
++var liveIssuesSleep = func() time.Duration {
++	raw := os.Getenv("LEGION_RIG_LIVE_ISSUES_SLEEP")
++	if raw == "" {
++		return 0
++	}
++	sleep, err := time.ParseDuration(raw)
++	if err != nil || sleep < 0 {
++		panic(fmt.Sprintf("LEGION_RIG_LIVE_ISSUES_SLEEP is %q, want a Go duration of 0 or more", raw))
++	}
++	return sleep
++}()
+diff --git a/packages/daemon/internal/record/store.go b/packages/daemon/internal/record/store.go
+index f71a35c..6bfb3ed 100644
+--- a/packages/daemon/internal/record/store.go
++++ b/packages/daemon/internal/record/store.go
+@@ -215,6 +215,13 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
+ 	if err != nil {
+ 		return nil, fmt.Errorf("list the live issues of project %s: %w", project, err)
+ 	}
++	if liveIssuesSleep > 0 {
++		select {
++		case <-ctx.Done():
++			return nil, fmt.Errorf("list the live issues of project %s: %w", project, ctx.Err())
++		case <-time.After(liveIssuesSleep):
++		}
++	}
+ 	return issues, nil
+ }
+ 
