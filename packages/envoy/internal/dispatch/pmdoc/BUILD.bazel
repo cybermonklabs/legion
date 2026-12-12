@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The web app's display-tree fixture check, which envoy-go-build runs (pmdoc_web_fixture_test).
+# The web app's display-tree fixture check (pmdoc_web_fixture_test).
 # keep
 WEB_FIXTURE = [
     "TestTheWebFixtureFindsItsFilesFromAnyDirectory",
@@ -295,7 +295,7 @@ go_test(
     ],
 )
 
-# envoy-go-build's check that the committed web display fixture is what this build makes: it reads
+# The check that the committed web display fixture is what this build makes: it reads
 # the web app's fixture and the corpus it renders (this package's own files).
 # keep
 go_test_part(
@@ -308,8 +308,8 @@ go_test_part(
     ],
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
     deadline = 600,
-    # Its own tags, not pmdoc_test's: envoy-go-build on an x86-64 runner runs it, and pmdoc_test
-    # does not take x86_64. The rest are pmdoc_test's.
+    # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
+    # test-x86_64. The rest are pmdoc_test's.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -317,7 +317,7 @@ go_test_part(
     ],
 )
 
-# envoy-go-build's tables in a build without inlining: this target compiles pmdoc's own sources
+# The tables in a build without inlining: this target compiles pmdoc's own sources
 # and tests with -l (gc_goopts reach this target's packages, not its dependencies).
 # keep
 go_test_part(
@@ -329,8 +329,8 @@ go_test_part(
     ],
     deadline = 600,
     gc_goopts = ["-l"],
-    # Its own tags, not pmdoc_test's: envoy-go-build on an x86-64 runner runs it, and pmdoc_test
-    # does not take x86_64. The rest are pmdoc_test's.
+    # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
+    # test-x86_64. The rest are pmdoc_test's.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -464,15 +464,4 @@ filegroup(
         exclude = ["**/*_test.go"],
     ),
     visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-# What //packages/envoy/scripts/build-dispatch-build.sh copies of this package when it builds the
-# tree at HEAD for dispatch-two-builds-same: the corpus and the block manifest
-# (//.github/ci/jobs:dispatch-two-builds-same_steps). The package's Go sources reach that target
-# through cmd/dispatch's go_srcs.
-# keep
-filegroup(
-    name = "head_build_inputs",
-    srcs = glob(["testdata/corpus/**"]) + ["schema/blocks.json"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
 )

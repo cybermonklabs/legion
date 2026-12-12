@@ -20,10 +20,9 @@ exports_files(
 )
 
 # The module files go.work names, for the tests that run go list (textcheck_go_list_test,
-# textcheck_claims_walk_test and claimwalk_go_list_test) and
-# for //:go_work, the go.mod the model manifest's test validates, the two a cache key of the
-# envoy-infra jobs' steps hashes, for their step targets (//.github/ci/jobs), and the two the
-# worker image's go-modules stage copies, for its image target (//packages/daemon:worker_image).
+# textcheck_claims_walk_test and claimwalk_go_list_test) and for //:go_work, the go.mod the model
+# manifest's test validates, and the two the worker image's go-modules stage copies, for its image
+# target (//packages/daemon:worker_image).
 # keep
 exports_files(
     [
@@ -32,7 +31,6 @@ exports_files(
     ],
     visibility = [
         "//:__pkg__",
-        "//.github/ci/jobs:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
         "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
@@ -75,8 +73,8 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",
@@ -139,10 +137,10 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Job lint, its step "Check the Go daemon's formatting" (.github/workflows/ci-job-lint.yaml), for
-# this module, which no other job formats: gofmt -l tools, failing when it lists a file
-# (.github/scripts/gofmt-check.sh). In the sandbox, over the module's files in its runfiles, with
-# the gofmt on PATH; //:go_work holds go.work's Go version, which is that gofmt's.
+# Job test-arm64: "Check the Go daemon's formatting", for this module, which no other job formats:
+# gofmt -l tools, failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox,
+# over the module's files in its runfiles, with the gofmt on PATH; //:go_work holds go.work's Go
+# version, which is that gofmt's.
 # keep
 harness_test(
     name = "gofmt",

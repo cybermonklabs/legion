@@ -1811,7 +1811,7 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks and module-wide source guards (both run by text-checks).
+    # repository walks and module-wide source guards (each a part of its own below).
     args = [
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS),
@@ -2064,9 +2064,9 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
 )
 
-# The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
-# which starts no database, runs them on every change, keeping unrelated changes out of
-# envoy-go-race-api.
+# The repository walks (REPOSITORY_WALKS), with the whole tree in their data: every change selects
+# them, and they start no database, so keeping them in a part of their own keeps unrelated changes
+# off the api_test parts that do.
 # keep
 go_test_part(
     name = "api_repository_walk_test",
@@ -2172,10 +2172,9 @@ go_test_part(
     ],
 )
 
-# The source guards text-checks runs (ci-job-text-checks.yaml): the //go:build !race guards and
-# the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
-# here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
-# api_test parts.
+# The source guards: the //go:build !race guards and the untagged module-wide source scans
+# (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree here alone keeps unrelated edits under
+# packages/envoy/ off the other api_test parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2270,8 +2269,8 @@ go_srcs(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

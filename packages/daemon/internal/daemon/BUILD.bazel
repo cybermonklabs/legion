@@ -949,7 +949,7 @@ go_test(
         "workspace_release_confirmation_test.go",
     ],
     # The race legs' last group, and every test no group names (test_groups.bzl); the plugin-pack
-    # job's tests are daemon_plugin_pack_test's.
+    # tests are daemon_plugin_pack_test's.
     args = [
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
@@ -1162,10 +1162,10 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
     "//skills:tree",
 ]
 
-# The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
-# packed plugins (`packedRelease` in promptreferences_omp_test.go, shared with the shipped-prompts
-# cases in agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits do not start
-# daemon-go's three 75-minute race legs.
+# The plugin-pack tests: the real Oh My Pi over the packed plugins (`packedRelease` in
+# promptreferences_omp_test.go, shared with the shipped-prompts cases in agentmodels_omp_test.go).
+# Kept off daemon_test, so a Bun, plugin or skill edit does not select daemon_test's long race
+# runs.
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",

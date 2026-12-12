@@ -24,9 +24,8 @@ filegroup(
     ),
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the required-input and result test
-# for airlock-check.sh (no stack or network). Its two control edits copy this tree's airlock.go
-# and anthropicfederation.go.
+# Job test-x86_64: the required-input and result test for airlock-check.sh (no stack or network).
+# Its two control edits copy this tree's airlock.go and anthropicfederation.go.
 harness_test(
     name = "airlock_check_test",
     src = "airlock-check.test.sh",
@@ -39,9 +38,9 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the apply test for
-# airlock-mutants.sh's patches (git apply --check of each; no database, model or Lean). Each mutant
-# patch of proxyrules, proxy, policy and requests must apply to the files it mutates.
+# Job test-x86_64: the apply test for airlock-mutants.sh's patches (git apply --check of each; no
+# database, model or Lean). Each mutant patch of proxyrules, proxy, policy and requests must apply
+# to the files it mutates.
 harness_test(
     name = "airlock_mutants_apply_test",
     src = "airlock-mutants-apply.test.sh",
@@ -55,8 +54,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the count test for
-# airlock-mutants.sh (a fixture tree and a stand-in go; no database or model).
+# Job test-x86_64: the count test for airlock-mutants.sh (a fixture tree and a stand-in go; no
+# database or model).
 harness_test(
     name = "airlock_mutants_test",
     src = "airlock-mutants.test.sh",
@@ -65,10 +64,9 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the exit test for approve-check.sh
-# (its steps library alone; no stack). A case holds each patch under approve/ (the controls
-# approve-check.sh builds) to name only files this tree holds: the broker's minted-token and DPoP
-# sources and Dispatch's API server.
+# Job test-x86_64: the exit test for approve-check.sh (its steps library alone; no stack). A case
+# holds each patch under approve/ (the controls approve-check.sh builds) to name only files this
+# tree holds: the broker's minted-token and DPoP sources and Dispatch's API server.
 harness_test(
     name = "approve_check_test",
     src = "approve-check.test.sh",
@@ -83,9 +81,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the count test for backend-count.sh
-# (a stub go; no Go test runs). It reads the backends the counter names from the secret store's
-# backend list.
+# Job test-x86_64: the count test for backend-count.sh (a stub go; no Go test runs). It reads the
+# backends the counter names from the secret store's backend list.
 harness_test(
     name = "backend_count_test",
     src = "backend-count.test.sh",
@@ -97,8 +94,7 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for callout-check.sh
-# (fakes natsprobe and curl; no stack).
+# Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
 harness_test(
     name = "callout_check_test",
     src = "callout-check.test.sh",
@@ -107,8 +103,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the corpus copy's launch and
-# stopped-container refusal, with stand-in storage and Docker commands.
+# Job test-x86_64: the corpus copy's launch and stopped-container refusal, with stand-in storage and
+# Docker commands.
 harness_test(
     name = "corpus_copy_test",
     src = "corpus-copy.test.sh",
@@ -117,10 +113,9 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
-# daemon-release-gate.sh (fakes gh and docker; no registry or GitHub): harness.sh runs each group
-# that --groups prints, over two shards. The --clients groups find the real npm and node on PATH,
-# as --real-npm does.
+# Job test-x86_64: the verdict test for daemon-release-gate.sh (fakes gh and docker; no registry or
+# GitHub): harness.sh runs each group that --groups prints, over two shards. The --clients groups
+# find the real npm and node on PATH, as --real-npm does.
 harness_test(
     name = "daemon_release_gate_test",
     src = "daemon-release-gate.test.sh",
@@ -131,8 +126,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for dev-airlock.sh
-# (fakes psql/go/curl; no real Postgres, network or Go build).
+# Job test-x86_64: the isolation test for dev-airlock.sh (fakes psql/go/curl; no real Postgres,
+# network or Go build).
 harness_test(
     name = "dev_airlock_test",
     src = "dev-airlock.test.sh",
@@ -141,8 +136,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for dev-broker.sh
-# (fakes docker/go/curl; no real Postgres or network).
+# Job test-x86_64: the isolation test for dev-broker.sh (fakes docker/go/curl; no real Postgres or
+# network).
 harness_test(
     name = "dev_broker_test",
     src = "dev-broker.test.sh",
@@ -151,8 +146,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the reuse test for dev-postgres.sh
-# (a fake docker; refuses a dispatch-pg off the pinned image).
+# Job test-x86_64: the reuse test for dev-postgres.sh (a fake docker; refuses a dispatch-pg off the
+# pinned image).
 harness_test(
     name = "dev_postgres_test",
     src = "dev-postgres.test.sh",
@@ -161,9 +156,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the credential-isolation test for
-# dev-stack.sh (fakes go/psql/curl/env/python3; no real Postgres or network), one run of the
-# driver.
+# Job test-x86_64: the credential-isolation test for dev-stack.sh (fakes go/psql/curl/env/python3;
+# no real Postgres or network), one run of the driver.
 harness_test(
     name = "dev_stack_test",
     src = "dev-stack.test.sh",
@@ -175,9 +169,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the version-read test for
-# lib/dispatch-export.sh, which near-copy-replay.sh and related-recall.sh share (the real curl
-# against a fake Dispatch in Python on 127.0.0.1; no stack).
+# Job test-x86_64: the version-read test for lib/dispatch-export.sh, which near-copy-replay.sh and
+# related-recall.sh share (the real curl against a fake Dispatch in Python on 127.0.0.1; no stack).
 harness_test(
     name = "dispatch_export_test",
     src = "dispatch-export.test.sh",
@@ -186,9 +179,9 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the stack and broker-start test for
-# lib/check-stack.sh and lib/exec-env.sh, which judge-check.sh and proxy-chain-check.sh share, and
-# judge-check.sh's result (a stand-in broker; no stack). A case reads the policy loader's source.
+# Job test-x86_64: the stack and broker-start test for lib/check-stack.sh and lib/exec-env.sh, which
+# judge-check.sh and proxy-chain-check.sh share, and judge-check.sh's result (a stand-in broker; no
+# stack). A case reads the policy loader's source.
 harness_test(
     name = "judge_check_test",
     src = "judge-check.test.sh",
@@ -200,10 +193,9 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
-# legacy-subjects-gate.sh (fakes kubectl, curl and nats; no cluster or bus): harness.sh runs each
-# group that --groups prints, over two shards. A case reads the hub's authorization callout golden
-# of infra/core.
+# Job test-x86_64: the verdict test for legacy-subjects-gate.sh (fakes kubectl, curl and nats; no
+# cluster or bus): harness.sh runs each group that --groups prints, over two shards. A case reads
+# the hub's authorization callout golden of infra/core.
 harness_test(
     name = "legacy_subjects_gate_test",
     src = "legacy-subjects-gate.test.sh",
@@ -217,8 +209,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
-# legacy-subjects-purge.sh (fakes kubectl and nats; no cluster or bus).
+# Job test-x86_64: the verdict test for legacy-subjects-purge.sh (fakes kubectl and nats; no cluster
+# or bus).
 harness_test(
     name = "legacy_subjects_purge_test",
     src = "legacy-subjects-purge.test.sh",
@@ -227,8 +219,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
-# listener-deploy-probe.sh (two fake listener tasks on 127.0.0.1 and 127.0.0.2).
+# Job test-x86_64: the verdict test for listener-deploy-probe.sh (two fake listener tasks on
+# 127.0.0.1 and 127.0.0.2).
 harness_test(
     name = "listener_deploy_probe_test",
     src = "listener-deploy-probe.test.sh",
@@ -237,8 +229,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
-# project-secrets-check.sh (fakes the stack, curl, agent-secrets, bun and psql).
+# Job test-x86_64: the isolation test for project-secrets-check.sh (fakes the stack, curl,
+# agent-secrets, bun and psql).
 harness_test(
     name = "project_secrets_check_test",
     src = "project-secrets-check.test.sh",
@@ -247,9 +239,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
-# proxy-chain-check.sh (its arguments, call's reading of an s_client-shaped transcript, the clock
-# file, the report; no stack).
+# Job test-x86_64: the verdict test for proxy-chain-check.sh (its arguments, call's reading of an
+# s_client-shaped transcript, the clock file, the report; no stack).
 harness_test(
     name = "proxy_chain_check_test",
     src = "proxy-chain-check.test.sh",
@@ -258,8 +249,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the password test for
-# restore-dispatch-dump.sh (fakes psql and pg_restore; no real Postgres).
+# Job test-x86_64: the password test for restore-dispatch-dump.sh (fakes psql and pg_restore; no
+# real Postgres).
 harness_test(
     name = "restore_dispatch_dump_test",
     src = "restore-dispatch-dump.test.sh",
@@ -268,8 +259,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
-# store-forms-check.sh (stand-ins for dev-broker.sh and agent-secrets; no stack).
+# Job test-x86_64: the isolation test for store-forms-check.sh (stand-ins for dev-broker.sh and
+# agent-secrets; no stack).
 harness_test(
     name = "store_forms_check_test",
     src = "store-forms-check.test.sh",
@@ -278,8 +269,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
-# store-live-check.sh (a stub go; no live store and no network).
+# Job test-x86_64: the isolation test for store-live-check.sh (a stub go; no live store and no
+# network).
 harness_test(
     name = "store_live_check_test",
     src = "store-live-check.test.sh",
@@ -288,14 +279,13 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go (unit envoy-go/skips, its envoy-go-skips runner): the database skip counter's test.
-# It plants skips into real tests of five packages through Go overlays and runs the counter, whose
-# go list and go test run in a git worktree of the checkout (git stash create, git worktree add),
-# against both databases of the job's Postgres service: it runs in the checkout, outside the
-# sandbox, and holds what those runs compile and read: the sources of each package's tests and of
-# every package they import, test-only helpers among them (database_skips_go_srcs), and each
-# package's own files, its testdata among them; and bazel_patterns.py, which
-# database-skips-targets.py, run by control 7, imports.
+# Job test-arm64: the database skip counter's test. It plants skips into real tests of five packages
+# through Go overlays and runs the counter, whose go list and go test run in a git worktree of the
+# checkout (git stash create, git worktree add), against both databases of the job's Postgres
+# service: it runs in the checkout, outside the sandbox, and holds what those runs compile and read:
+# the sources of each package's tests and of every package they import, test-only helpers among them
+# (database_skips_go_srcs), and each package's own files, its testdata among them; and
+# bazel_patterns.py, which database-skips-targets.py, run by control 7, imports.
 harness_test(
     name = "database_skips_test",
     timeout = "long",
@@ -334,13 +324,12 @@ go_srcs(
     ],
 )
 
-# Job envoy-go-race (unit envoy-go-race/forced-order, its envoy-go-race-forced-order job):
-# forced-order.sh's refusal harness. Its summary case runs the host go's go test -race in a module
-# of its own against the hooked nats-server, which forced-order.sh copies out of the module cache
-# (go mod download fetches what it lacks) and patches with internal/testnats/testdata/hooked:
-# no-sandbox, requires-network. Its other cases run forced-order.sh on packages/envoy's hooktest
-# packages, which the host go builds in the module of the checkout, as the sibling
-# forced_order_*_test targets run it.
+# Job test-arm64: forced-order.sh's refusal harness. Its summary case runs the host go's go test
+# -race in a module of its own against the hooked nats-server, which forced-order.sh copies out of
+# the module cache (go mod download fetches what it lacks) and patches with
+# internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
+# forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
+# the checkout, as the sibling forced_order_*_test targets run it.
 harness_test(
     name = "forced_order_test",
     timeout = "long",
@@ -398,13 +387,12 @@ step_test(
     ],
 )
 
-# Job envoy-refill (unit envoy-refill/envoy-refill, step "Refill live proof"): `bash
-# packages/envoy/scripts/e2e-refill.sh --out "$TEST_TMPDIR/envoy-e2e-refill"`, every scenario of
-# the proof, from the root of the checkout, outside the sandbox: the script builds refillrig, the
-# listener and natsd with the host go, and loopbackhost through lib/nats-host.sh, which it sources
-# to claim the NATS server's loopback address, runs them on host ports and needs curl, flock, jq
-# and setsid on PATH. Its evidence directory, less the binaries it built, is kept in the target's
-# undeclared outputs, which the job's step uploads.
+# Job test-arm64: `bash packages/envoy/scripts/e2e-refill.sh --out "$TEST_TMPDIR/envoy-e2e-refill"`,
+# every scenario of the proof, from the root of the checkout, outside the sandbox: the script builds
+# refillrig, the listener and natsd with the host go, and loopbackhost through lib/nats-host.sh,
+# which it sources to claim the NATS server's loopback address, runs them on host ports and needs
+# curl, flock, jq and setsid on PATH. Its evidence directory, less the binaries it built, is kept in
+# the target's undeclared outputs, which the job's step uploads.
 step_test(
     name = "e2e_refill",
     timeout = "eternal",
@@ -505,26 +493,23 @@ exports_files(
     ],
 )
 
-# The GitHub fixtures, which the tests of other packages read and envoy-e2e-local's acceptance step
-# sends (//.github/ci/jobs:envoy-e2e-local_steps).
+# The GitHub fixtures, which the tests of other packages read and the local acceptance test sends
+# (:e2e_local).
 filegroup(
     name = "files_fixtures_github_any",
     srcs = glob(["fixtures/github/*"]),
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
     ],
 )
 
-# The paths the model manifest names (tools/models/internal/manifest), formal-models' step
-# target (//.github/ci/jobs:formal-models_steps), and the formal-model targets that run the airlock
-# model or read the manifest (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock,
-# //tests/models).
+# The paths the model manifest names (tools/models/internal/manifest), and the formal-model targets
+# that run the airlock model or read the manifest
+# (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock, //tests/models).
 exports_files(
     ["airlock-lean-axioms.sh"],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
@@ -553,7 +538,7 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
-# The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
+# The forced-order runs of the daemon's and envoy's forced-order packages:
 # forced-order.sh copies nats-server out of the module cache, patches it with
 # internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
 # packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
@@ -769,10 +754,10 @@ go_srcs(
     deps = ["//packages/envoy/internal/dispatch/legion:legion_test"],
 )
 
-# Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS
-# auth service on the local stack. dev-stack.sh builds the stack's eight commands with the host go
-# and runs them on the job's Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout:
-# no-sandbox. Its data is those commands' sources (go_srcs) and the scripts it sources.
+# Job test-arm64: callout-check.sh's proof of the hub behind the NATS auth service on the local
+# stack. dev-stack.sh builds the stack's eight commands with the host go and runs them on the job's
+# Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout: no-sandbox. Its data is those
+# commands' sources (go_srcs) and the scripts it sources.
 # keep
 harness_test(
     name = "callout_check_stack_test",
@@ -811,23 +796,16 @@ go_srcs(
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
-# Files the step targets of //.github/ci/jobs read (the two-build job's build script, the
-# backend-count/database-skips/e2e-local step scripts, and the files
-# .github/scripts/check-ci-images.sh reads image references out of), the historical web builder
-# //packages/dispatch:e2e_data reads, and the database URL helper the browser legs of
-# //packages/dispatch and the docs site's build (//docs/site:build) run.
+# Files the envoy-go step target (//.github/ci/jobs:envoy-go_steps) reads (the backend-count and
+# database-skips step scripts), the historical web builder //packages/dispatch:e2e_data reads, and
+# the database URL helper the browser legs of //packages/dispatch and the docs site's build
+# (//docs/site:build) run.
 # keep
 exports_files(
     [
         "backend-count.sh",
         "build-dispatch-build.sh",
-        "corpus-copy.sh",
-        "database-skips-targets.py",
         "database-skips.sh",
-        "dev-postgres.sh",
-        "e2e-local.sh",
-        "legacy-subjects-gate.sh",
-        "legacy-subjects-purge.sh",
         "lib/pg-url.sh",
     ],
     visibility = [
@@ -851,7 +829,6 @@ filegroup(
         "dispatch-build-prepare.sh",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
@@ -873,18 +850,13 @@ exports_files(
 # not a file). Each runs dispatch-build-prepare.sh's builder step from the checkout. Where the
 # build's output variable is set (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), it builds
 # the commit the caller names (PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT) into that directory, which
-# a cache restore may already hold whole: job dispatch-two-builds (unit
-# dispatch-two-builds/dispatch-two-builds) runs both so before the two-build tests that read the
-# directories, and dispatch-two-builds-same runs the first as "Build this tree as the previous
-# build" (PREVIOUS_COMMIT=HEAD). Where it is unset, the builder resolves its commit itself and
-# prepares the build into its own $TEST_TMPDIR, as every two-build scenario prepares what it
-# reads (a verified copy of a DISPATCH_BUILD_CACHE entry, else the build; the previous build of
-# TWO_BUILDS_PREVIOUS where a release dispatch names one). Their file inputs are the scripts and
-# the pins: the commits they build are older than the checkout, and the build reads their trees
-# out of git history, not the checkout's files. Built at HEAD, it reads this tree's install,
-# contracts, web app, dispatch command and server, which
-# //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step target, holds
-# instead. release-comparison: the release route's population (a two-builds-previous dispatch).
+# a cache restore may already hold whole. Where it is unset, as in a test leg, the builder resolves
+# its commit itself and prepares the build into its own $TEST_TMPDIR, as every two-build scenario
+# prepares what it reads (a verified copy of a DISPATCH_BUILD_CACHE entry, else the build; the
+# previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Their file inputs are
+# the scripts and the pins: the commits they build are older than the checkout, and the build reads
+# their trees out of git history, not the checkout's files. release-comparison: the release route's
+# population (a two-builds-previous dispatch).
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
@@ -921,11 +893,9 @@ exports_files(
 ]
 
 # The checks Go targets of packages/envoy run after their tests pass (their `check`,
-# bazel/go/defs.bzl), each a count a job's step took over the targets' test logs, now taken over
-# the target's own run: backend-count-check.sh is envoy-go skips's "Count the store-form rows on
-# each backend" (.github/workflows/ci-job-envoy-go.yaml) for the two store-form targets, and
-# database-skips-check.sh is envoy-go-race-api's database-skip count
-# (.github/workflows/ci-job-envoy-go-race-api.yaml) for the Dispatch API's three race targets.
+# bazel/go/defs.bzl), each a count taken over the target's own run: backend-count-check.sh counts
+# the store-form rows on each backend for the two store-form targets, and database-skips-check.sh
+# counts the database skips of the Dispatch API's three race targets.
 # backend-count.sh reads the store registry's files from the runfiles; database-skips.sh runs from
 # the checkout, where it lists the package with the host go.
 sh_binary(
@@ -948,7 +918,7 @@ sh_binary(
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
-# The wrappers of two envoy-go-build steps, which their targets in //packages/envoy run:
+# Two wrappers, which their targets in //packages/envoy run:
 # //packages/envoy:pack_envoy_binaries and //packages/envoy:squawk_migrations.
 exports_files(
     [

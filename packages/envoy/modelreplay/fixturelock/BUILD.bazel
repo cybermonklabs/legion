@@ -20,14 +20,12 @@ go_test(
     ],
 )
 
-# Job formal-models: its leg for the fixture model (.github/workflows/ci-job-formal-models.yaml, job
-# formal-models-legs), as the leg runs it (tests/models/matrix-leg.sh): `models run fixture --depth
-# ci --enforce-limit` with the settings `models select` gives the leg (Java among them), from the
+# Job test-arm64: the fixture model's run as tests/models/matrix-leg.sh runs it: `models run fixture
+# --depth ci --enforce-limit` with the settings `models select` gives (Java among them), from the
 # root: Quint's tests, simulation and exhaustive check, the replay of the model against this
 # package's lock, and the fault patch, which must break its property, in a copy of the tree. Its
-# data are the target the job's unit was selected by (fixturelock_test), the manifest and models
-# under tests/models and the models command; exclusive, as the leg had a runner of its own, and the
-# leg's 25 minutes as its deadline.
+# data are fixturelock_test, the manifest and models under tests/models and the models command;
+# exclusive, so it runs alone, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_fixture",
@@ -54,10 +52,9 @@ step_test(
     ],
 )
 
-# Job formal-models: its step "Run the fixture simulation as in a pod"
-# (.github/workflows/ci-job-formal-models.yaml), as the step runs it from the root: `models run
-# fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`, with the tools in a directory of
-# the test's own (MODELS_TOOLS_DIR). `env` runs the command by its runfiles path, which
+# Job test-arm64: "Run the fixture simulation as in a pod", as the step runs it from the root:
+# `models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`, with the tools in a
+# directory of the test's own (MODELS_TOOLS_DIR). `env` runs the command by its runfiles path, which
 # checkout.sh expands.
 # keep
 step_test(
@@ -92,8 +89,8 @@ step_test(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

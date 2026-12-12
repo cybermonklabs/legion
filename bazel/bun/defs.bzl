@@ -79,8 +79,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
     tags = test_tags(list(tags or []))
     if not install:
-        # .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds the install's inputs to
-        # every Bun target but these.
+        # bazel/test-inventory.sh's lock-inputs check holds the install's inputs to every Bun target
+        # but these.
         tags.append("bun-no-install")
     deadline_test(
         name = name,

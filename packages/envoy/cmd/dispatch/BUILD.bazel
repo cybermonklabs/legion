@@ -664,16 +664,13 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the dispatch-ui
-# job's step targets: the census of the Dispatch web package's guides holds this README's
-# citations of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps).
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         "README.md",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/cmd/dispatch-readme-guard:__pkg__",
     ],
 )
@@ -716,13 +713,12 @@ go_srcs(
     ],
 )
 
-# Job envoy-go-build: its step "Check the OpenAPI document is generated from the route table"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it: this binary's
-# `openapi --check`, which renders both documents from the route table and compares each with its
-# committed entries, writing nothing, and exits 1 naming each entry that is stale, missing or no
-# longer emitted. harness.sh runs the binary from the root of a copy of the runfiles, which hold
-# the committed entries, and the subcommand finds them by walking up from there, as it finds them
-# from the root of the checkout in the step.
+# Job test-x86_64: "Check the OpenAPI document is generated from the route table", as the step runs
+# it: this binary's `openapi --check`, which renders both documents from the route table and
+# compares each with its committed entries, writing nothing, and exits 1 naming each entry that is
+# stale, missing or no longer emitted. harness.sh runs the binary from the root of a copy of the
+# runfiles, which hold the committed entries, and the subcommand finds them by walking up from
+# there, as it finds them from the root of the checkout in the step.
 # keep
 harness_test(
     name = "openapi_check",
@@ -741,8 +737,8 @@ harness_test(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",
