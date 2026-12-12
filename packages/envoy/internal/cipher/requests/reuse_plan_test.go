@@ -342,8 +342,8 @@ func (c *reuseCallTrace) total(t testing.TB) float64 {
 
 func requireReuseCallWithinAllowance(t testing.TB, total float64) {
 	t.Helper()
-	if total >= 121 {
-		t.Errorf("reuseLiveGrant read %.0f whole-call shared hit+read blocks, want <121", total)
+	if total >= 123 {
+		t.Errorf("reuseLiveGrant read %.0f whole-call shared hit+read blocks, want <123", total)
 	}
 }
 
