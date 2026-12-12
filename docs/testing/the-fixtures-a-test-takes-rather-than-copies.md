@@ -140,6 +140,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A test closes every client it opens before its server, and registers the close as soon as the connect succeeds, so a setup that fails closes it too: a client left open, a bus client among them, keeps dialing its server's address after its test has ended, and reaches the test server of any binary that later gets that port.
   A container start tried again after a taken port refused it builds its container's options anew, a configuration file's reader among them: testcontainers reads a file's reader to its end as it creates the container, before Docker refuses the publish, so a retry handed the first attempt's reader copies an empty file in, and a server started from it enforces none of the users its configuration names.
 
+- A test that needs `ENVOY_NOTIFICATIONS` takes it from `packages/envoy/testnatsstream.Provision`, or from `internal/bus/bustest.ProvisionStream` when it wants the wrapper that fails the test on error.
+  Both use the same provisioning body outside Dispatch's trees and read back the deployed configuration.
+  The fixture does not start the NATS server or leave a client or keeper running.
+
 - A test that needs `packages/envoy`'s notification stream full fills it with `internal/testnats`'s `FillStream`:
   `internal/bus/bustest`'s `FillStream` outside package bus, which passes it the bus's stream and subjects that stream captures, and `testnats.FillStream` itself in package bus, which cannot import `bustest`.
   It publishes until the stream's own count, its info's bytes against its byte limit, leaves less room than a one-byte fill message takes, so the stream refuses every message the test then sends whose stored size (subject, headers and payload) is no smaller, every envelope among them.
