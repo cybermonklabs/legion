@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 var _ api.Supervisor = (*supervisor)(nil)
@@ -63,6 +64,9 @@ type supervisor struct {
 	all atomic.Pointer[[]*supervise.Machine]
 	// loading serializes a token's store read or admission without holding mu over I/O.
 	loading map[claim.Token]chan struct{}
+	// keptPlaces holds only stopped claims that kept a waiting launch's position, until the
+	// claim is loaded again or this daemon stops. It never holds a machine or its feeder.
+	keptPlaces map[claim.Token]wakepace.KeptPlace
 }
 
 // issueMembers holds an immutable snapshot of the members of one issue.
@@ -366,6 +370,10 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 		}
 		var release func()
 		if err == nil && found {
+			if kept, ok := s.keptPlaces[token]; ok {
+				machine.RestoreKeptPlace(kept)
+				delete(s.keptPlaces, token)
+			}
 			s.add(token, machine)
 			held, _ := s.supervisedMember(token)
 			release = s.pinLocked(token, held)
@@ -403,8 +411,18 @@ func (s *supervisor) evict(machine *supervise.Machine) {
 }
 
 func (s *supervisor) evictLocked(token claim.Token, held *member) {
-	if s.keepRetiredMachines || held.pins != 0 || !held.machine.Evict() {
+	if s.keepRetiredMachines || held.pins != 0 {
 		return
+	}
+	kept, evicted := held.machine.Evict()
+	if !evicted {
+		return
+	}
+	if !kept.IsZero() {
+		if s.keptPlaces == nil {
+			s.keptPlaces = make(map[claim.Token]wakepace.KeptPlace)
+		}
+		s.keptPlaces[token] = kept
 	}
 	s.members.Delete(token)
 	s.removeIssueLocked(held)

@@ -3948,22 +3948,32 @@ func (m *Machine) OnQuiescent(callback func(*Machine)) {
 }
 
 // Evict refuses while the machine is live, deciding, or still owes a durable write.
-func (m *Machine) Evict() bool {
+// On success it hands the kept wake position to the supervisor.
+func (m *Machine) Evict() (wakepace.KeptPlace, bool) {
 	if !m.mu.TryLock() {
 		if m.Published().State == StateRetired && m.evictionWaiting.CompareAndSwap(false, true) {
 			go m.retryEvictionAfterUnlock()
 		}
-		return false
+		return wakepace.KeptPlace{}, false
 	}
 	defer m.mu.Unlock()
 	if m.evicted.Load() {
-		return true
+		return wakepace.KeptPlace{}, true
 	}
 	if m.claim.State != StateRetired || m.owedWrite != nil || m.unsaved || m.rereadOwed != "" || m.goroutines != 0 {
-		return false
+		return wakepace.KeptPlace{}, false
 	}
 	m.evicted.Store(true)
-	return true
+	kept := m.keptPlace
+	m.keptPlace = wakepace.KeptPlace{}
+	return kept, true
+}
+
+// RestoreKeptPlace returns an evicted claim's wake position before its machine is published.
+func (m *Machine) RestoreKeptPlace(kept wakepace.KeptPlace) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.keptPlace = kept
 }
 
 // A read-only lock holder does not run unlock, so retry once that holder exits.

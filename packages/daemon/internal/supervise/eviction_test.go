@@ -31,7 +31,7 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 			t.Fatal("the decision did not enter its standing check")
 		}
 		evicted := make(chan bool, 1)
-		go func() { evicted <- h.m.Evict() }()
+		go func() { _, ok := h.m.Evict(); evicted <- ok }()
 		select {
 		case got := <-evicted:
 			if got {
@@ -51,7 +51,7 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 				t.Fatal("the decision and eviction retry did not both become quiescent")
 			}
 		}
-		if !h.m.Evict() {
+		if _, ok := h.m.Evict(); !ok {
 			t.Fatal("the idle retired machine was not evicted")
 		}
 		before := len(h.store.history())
@@ -83,7 +83,7 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 	})
 	t.Run("a live machine is not evicted", func(t *testing.T) {
 		h := newHarness(t)
-		if h.m.Evict() {
+		if _, ok := h.m.Evict(); ok {
 			t.Fatal("evicted a live machine")
 		}
 	})
@@ -95,13 +95,13 @@ func TestRetiredEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
 	h.m.Wait()
 	retry := make(chan struct{}, 1)
 	h.m.OnQuiescent(func(m *Machine) {
-		if m.Evict() {
+		if _, ok := m.Evict(); ok {
 			retry <- struct{}{}
 		}
 	})
 	// Claim and other read-only operations hold this lock without calling unlock.
 	h.m.mu.Lock()
-	evicted := h.m.Evict()
+	_, evicted := h.m.Evict()
 	h.m.mu.Unlock()
 	if evicted {
 		t.Fatal("eviction succeeded while a reader held the lock")
