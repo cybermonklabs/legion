@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The full agents list must keep listener fields and heartbeat ordering independently of the
@@ -436,6 +437,6 @@ func TestTheStatesReadAnswersTheListenersRefusals(t *testing.T) {
 		t.Errorf("GET %s with no listener configured answered %d %s, want 503 ENVOY_UNAVAILABLE", target, unconfigured.Code, unconfigured.Body.String())
 	}
 	refilling := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { answerListRefilling(w, "7") }))
-	t.Cleanup(refilling.Close)
+	testcleanup.Add(t, refilling.Close)
 	requireEnvoyRefilling(t, dispatchRequest(t, agentsHandler(t, refilling.URL), http.MethodGet, target, nil, "alice"), "7")
 }
