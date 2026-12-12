@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import type { DisplayTree } from "../../api/types";
 import { pageInkBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
+import { useLoadedMarkdownEngine } from "../refs/engine-state";
 import { wordsOf } from "../refs/tree-fragment";
 import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
 import { presetPath } from "./issue-address";
@@ -157,9 +158,12 @@ export function IssueThreeThings({
   summary: TreeNode | undefined;
 }): ReactNode {
   const tree = summary?.tree;
+  // A typed block's source lines are left out by the loaded engine's parse
+  // (`withoutDirectiveLines`), so the sentences are read again once it loads.
+  const engine = useLoadedMarkdownEngine();
   const sentences = useMemo(
     () => (tree === undefined ? [] : summarySentences(tree, lineNames)),
-    [lineNames, tree]
+    [engine, lineNames, tree]
   );
   const spec = look === "spec";
   return (

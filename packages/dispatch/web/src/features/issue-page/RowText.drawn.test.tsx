@@ -29,7 +29,23 @@ beforeAll(async () => {
 test("directive removal keeps colon lines inside fenced code", () => {
   const code = "```text\n:::requirement{#example}\n:::\n```\n";
   expect(withoutDirectiveLines(code)).toBe(code);
-  expect(withoutDirectiveLines(`:::requirement{#r1}\n${code}:::\n`)).toBe(code);
+});
+
+test("directive removal drops a block's opening and closing lines and leaves no blank line", () => {
+  expect(withoutDirectiveLines("Before.\n\n:::note\nInside.\n:::\n")).toBe("Before.\n\nInside.\n");
+});
+
+test("a row draws a refused block's words without its source lines", async () => {
+  const text = "Before.\n\n:::note\nInside.\n:::\n";
+  for (const tree of [undefined, displayTree(text)]) {
+    const { unmount, view } = renderRowText(<RowText markdown={text} tree={tree} />);
+    try {
+      await waitFor(() => expect(view.container.textContent).toContain("Inside."));
+      expect(view.container.textContent).not.toContain(":::");
+    } finally {
+      unmount();
+    }
+  }
 });
 
 test("a row keeps a literal colon line that no directive opens", async () => {

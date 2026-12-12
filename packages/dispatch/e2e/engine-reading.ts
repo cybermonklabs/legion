@@ -113,6 +113,8 @@ if (mode === "shapes") {
   process.stdout.write(JSON.stringify([shape(tree), shape(read)]));
 } else if (mode === "document") {
   process.stdout.write(JSON.stringify(engine.parseMarkdown(input).toJSON()));
+} else if (mode === "syntax") {
+  process.stdout.write(JSON.stringify(engine.parseSyntax(input)));
 } else if (mode === "writing") {
   process.stdout.write(JSON.stringify(engine.serializeMarkdown(engine.parseMarkdown(input))));
 } else if (mode === "document-writing") {

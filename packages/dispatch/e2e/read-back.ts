@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
+import type { SyntaxTree } from "@legion/proof-editor/headless";
 import type { DocumentReading } from "@legion/proof-editor/reading";
 
 import { createIssue, getArtifactText } from "./api";
@@ -46,6 +47,12 @@ function engineReading(markdown: string): DocumentReading {
  *  of its own. */
 export function engineDocument(markdown: string): DocumentJSON {
   return runEngine(markdown, ["document"]) as DocumentJSON;
+}
+
+/** The headless engine's syntax tree of stored markdown, with the places and facts the parse
+ *  records, read by `engine-reading.ts` under Bun rather than Playwright's Node. */
+export function engineSyntax(markdown: string): SyntaxTree {
+  return runEngine(markdown, ["syntax"]) as SyntaxTree;
 }
 
 /** The shape of each of `trees` (`DocumentShape`), each rebuilt against the headless engine's

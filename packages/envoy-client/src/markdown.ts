@@ -431,10 +431,15 @@ export function pictureMarkdown(caption: string, address: string): string {
 }
 
 /** `text` as a fenced code block, as the engine writes one: its fence longer than any run of
- *  backticks inside it, so no fence inside it ends the block. */
-export function fencedCode(text: string): string {
+ *  backticks inside it, so no fence inside it ends the block, with `language` as its info string
+ *  where given. */
+export function fencedCode(text: string, language?: string): string {
   return written([
-    { type: "code_block", ...(text === "" ? {} : { content: [{ type: "text", text }] }) },
+    {
+      type: "code_block",
+      ...(language === undefined ? {} : { attrs: { language } }),
+      ...(text === "" ? {} : { content: [{ type: "text", text }] }),
+    },
   ]);
 }
 
