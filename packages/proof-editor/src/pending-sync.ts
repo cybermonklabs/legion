@@ -55,8 +55,9 @@ export interface PendingSync {
    * for none. While this page holds an unanswered edit, the editor's repair of the document is
    * kept off the socket: its Update is dropped, and a SyncStep2 is written again without its
    * deletions. A refusal of that edit, or of what it builds on, would otherwise leave the server
-   * the repair's deletion of the block that edit broke, a person's content among it. Every other
-   * frame goes as it is.
+   * the repair's deletion of the block that edit broke, a person's content among it. Once no
+   * unanswered edit is left, the kept repairs go out in one Update of their own
+   * (`PendingSyncOptions.send`); after a refusal they never do. Every other frame goes as it is.
    */
   filterOutgoing(frame: Uint8Array): Uint8Array | undefined;
   /** Pairs an incoming SyncStatus frame with the next counted sent frame. */
@@ -81,7 +82,8 @@ export interface PendingSync {
    * in memory) or one a restore applies: a refusal of it, or of what it builds on, takes its
    * deletions back in the recovery row, which needs the deleted content. The server's answer 1
    * to it releases that content. Nor for the editor's repair while an edit is unanswered
-   * (`filterOutgoing`), which the recovery row leaves out: it is released once none is left.
+   * (`filterOutgoing`), which the recovery row leaves out: it is released, and sent, once none is
+   * left.
    */
   mayCollect(): boolean;
   /**
@@ -139,7 +141,8 @@ export interface PendingSyncOptions {
   remoteOrigin: unknown;
   /** Sends `update` to the server in an Update frame of its own. A restored ordinary row is
    *  applied with `remoteOrigin`, so the provider sends nothing for it, and goes out through this
-   *  as the bytes it was stored as. */
+   *  as the bytes it was stored as. The editor's repairs kept off the socket while an edit was
+   *  unanswered go out through this too, once none is left. */
   send(update: Uint8Array): void;
   /** Opening IndexedDB must not delay constructing the provider. */
   store: Promise<PendingEdits | undefined>;
@@ -641,8 +644,9 @@ export function startPendingSync({
   let restoring = false;
   // The editor's repairs made while this page held an unanswered edit, kept in memory, never
   // stored and never counted, and kept off the socket (`filterOutgoing`) until no such edit is
-  // left. `repairing` is set while Yjs emits a repair's own update: the provider's listener,
-  // registered before this sync's, writes that update's frame before `onUpdate` keeps it.
+  // left, when they are sent (`releaseRepairs`). `repairing` is set while Yjs emits a repair's own
+  // update: the provider's listener, registered before this sync's, writes that update's frame
+  // before `onUpdate` keeps it.
   let repairs: Uint8Array[] = [];
   let repairing = false;
 
@@ -813,16 +817,16 @@ export function startPendingSync({
   // schema lacks an element is admitted read-only, and the server drops what that socket sends.
   // A later writable admission would replay a stored repair, and delete for everyone the element
   // this editor could not show. While this page holds an unanswered edit, a repair is kept in
-  // memory and off the socket instead: the element it deletes may be one that edit broke, and a
-  // refusal of the edit must leave the server the element, not its deletion. With no unanswered
-  // edit, the repair goes out as any update does: it is how the page deletes a block the server
-  // sent that the schema does not take. An update that changes only what the editor derives is
-  // held in memory, uncounted and unstored, until the server acknowledges it or a person's edit
-  // stores it. A read-only admission's editor takes no typing, so any other update it makes is
-  // still one the editor derives from the document as loaded, which the server refuses and the
-  // next load derives again: no edit of a person's to keep. Should the admission turn writable,
-  // the reconnect's SyncStep2, which carries all this document holds that the server lacks,
-  // sends it.
+  // memory and off the socket instead, until no such edit is left (`releaseRepairs`): the element
+  // it deletes may be one that edit broke, and a refusal of the edit must leave the server the
+  // element, not its deletion. With no unanswered edit, the repair goes out as any update does:
+  // it is how the page deletes a block the server sent that the schema does not take. An update
+  // that changes only what the editor derives is held in memory, uncounted and unstored, until
+  // the server acknowledges it or a person's edit stores it. A read-only admission's editor takes
+  // no typing, so any other update it makes is still one the editor derives from the document as
+  // loaded, which the server refuses and the next load derives again: no edit of a person's to
+  // keep. Should the admission turn writable, the reconnect's SyncStep2, which carries all this
+  // document holds that the server lacks, sends it.
   const holdsUnanswered = (): boolean =>
     recorded.length > 0 || restoredRows.length > 0 || derived.length > 0;
   const handlingOf = (
@@ -841,15 +845,25 @@ export function startPendingSync({
     return readOnly ? "judged" : "recorded";
   };
 
-  // Once no unanswered edit is left, no refusal can take back what the kept repairs deleted.
+  // Once no unanswered edit is left, no refusal can take back what the kept repairs deleted: Yjs
+  // may collect it, and the repairs go to the server, as a repair made with no edit unanswered
+  // does at once. Kept back, they would leave the server a block every editor deletes because
+  // its schema cannot build it, such as the table two concurrent deletions of its body rows leave
+  // with a header row alone: a document outside the schema, which the server's read refuses and
+  // each later admission is closed for. They go in one update, so the server answers them once.
+  // After a refusal none goes: the recovery row left their deletions out, so the block the
+  // refused edit broke stays on the server as it was.
   const releaseRepairs = (): void => {
-    if (repairs.length === 0 || holdsUnanswered()) {
+    if (refusing || repairs.length === 0 || holdsUnanswered()) {
       return;
     }
-    for (const repair of repairs) {
+    const released = repairs;
+    // Emptied before the send: `filterOutgoing` drops an Update frame equal to a kept repair.
+    repairs = [];
+    for (const repair of released) {
       releaseDeleted(doc, repair);
     }
-    repairs = [];
+    send(Y.mergeUpdates(released));
   };
 
   const onUpdate = (

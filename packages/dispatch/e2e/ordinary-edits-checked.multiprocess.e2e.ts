@@ -459,13 +459,14 @@ function comparableRoom(answer: RoomAnswer): ComparableRoom {
 }
 
 /**
- * The two concurrent body-row deletions of c-ordinary through two pages' real providers: from a
- * table with one header row and two body rows, the page on `placement[0]` deletes the first body
- * row and the page on `placement[1]` the second, each from the same base state, with each page's
- * frames held until both deletions are made. The pages' frames after the deletions, the editors'
- * repairs among them, are held until every assertion has run. `observe` reads the rooms, a fresh
- * load and the API read: through the yjs-state hook on this tree's build, and only through a
- * socket and the API on a build that predates the hook.
+ * Two concurrent body-row deletions through two pages' real providers: from a table with one
+ * header row and two body rows, the page on `placement[0]` deletes the first body row and the page
+ * on `placement[1]` the second, each from the same base state, with each page's frames held until
+ * both deletions are made. The pages' frames after the deletions, the editors' repairs among them,
+ * are held while the merge is read. `observe` reads the rooms, a fresh load and the API read:
+ * through the yjs-state hook on this tree's build, which then releases the held frames and reads
+ * the repairs in each room, a fresh load and the API read, and only through a socket and the API
+ * on a build that predates the hook.
  */
 async function deletions(
   browser: Browser,
@@ -610,8 +611,10 @@ async function deletions(
         })
         .toBe(1);
     }
-    // The pages' own drawing of the merge may hold an editor repair, held unsent: the rooms, the
-    // store and the API read are what is asserted.
+    // Each page's editor cannot build the merged table, a header row with no body row, so it
+    // deletes the table (y-prosemirror's `createNodeFromYElement`), and the page sends that repair
+    // as soon as no edit of its own is unanswered. The hold keeps it from the server, so the
+    // rooms, the store and the API read hold the bare merge here.
     const outcome: {
       rooms: Record<string, unknown>;
       loads: Record<string, unknown>;
@@ -684,8 +687,36 @@ async function deletions(
       type: `deletions on ${placement.join(" and ")}`,
     });
     if (observe.via === "hook") {
-      // The held repairs go now, and the server takes them as it takes any page update.
+      // The table's item, which each page's repair deletes.
+      const baseDoc = new Y.Doc();
+      Y.applyUpdate(baseDoc, baseState);
+      const tableItem = baseDoc
+        .getXmlFragment("prosemirror")
+        .toArray()
+        .find((node) => node instanceof Y.XmlElement && node.nodeName === "table")?._item;
+      if (!tableItem) throw new Error("no table in the base");
+      const { client, clock } = tableItem.id;
+      // The held frames go now, each page's repair among them, and the server takes them as it
+      // takes any page update.
+      const released: DocumentFrame[] = [];
       for (const page of [first, second]) {
+        const which = page === first ? "first" : "second";
+        await expect
+          .poll(
+            () =>
+              page.transport
+                .heldClientFrames()
+                .some((frame) =>
+                  frame.deletes.some(
+                    (range) => range.client === client && range.from <= clock && clock < range.to
+                  )
+                ),
+            {
+              message: `the page that deleted the ${which} body row wrote its repair, a deletion of the table, and the hold keeps it`,
+              timeout: 30_000,
+            }
+          )
+          .toBe(true);
         const { dropped, sent } = await page.transport.releaseClientFrames();
         expect(dropped, "no held frame lost its socket").toEqual([]);
         await expect
@@ -695,6 +726,50 @@ async function deletions(
           })
           .toEqual(sent.map(() => 1));
         expectNoServerClose(page, "the held repairs");
+        released.push(...sent);
+      }
+      // The repairs reach every room: each process's room and a fresh load hold the merge with
+      // the released frames applied, not the bare merge, and the API read, which answers a
+      // document outside the schema 409 DOC_SCHEMA, answers 200 with its markdown.
+      const repairedDoc = new Y.Doc();
+      Y.applyUpdate(repairedDoc, mergedState);
+      for (const frame of released) {
+        if (frame.update !== undefined) Y.applyUpdate(repairedDoc, frame.update);
+      }
+      const repaired = readTree(Y.encodeStateAsUpdate(repairedDoc), { keepIds: false }).tree;
+      expect(repaired, "the repairs change the merge").not.toEqual(expected);
+      for (const target of ["a", "b"] as const) {
+        const resident = placement.includes(target);
+        await expect
+          .poll(
+            async () => {
+              const { live } = await yjsStateOn(target, id);
+              if (live === null) return resident ? undefined : "no room";
+              return readTree(live, { keepIds: false }).tree;
+            },
+            {
+              message: `Dispatch ${target.toUpperCase()}'s room holds the repairs`,
+              timeout: 30_000,
+            }
+          )
+          .toEqual(resident ? repaired : "no room");
+        const { stored } = await yjsStateOn(target, id);
+        expect(
+          stored === null ? undefined : readTree(stored, { keepIds: false }).tree,
+          `a fresh load on ${target.toUpperCase()} holds the repairs`
+        ).toEqual(repaired);
+        await expect
+          .poll(
+            async () => {
+              const read = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
+              return comparableRead(read.status, read.body);
+            },
+            {
+              message: `the API reads the repaired document on ${target.toUpperCase()}`,
+              timeout: 30_000,
+            }
+          )
+          .toEqual({ body: { markdown: expect.any(String) }, status: 200 });
       }
     }
     await attachFrames(testInfo, `deletions-${placement.join("")}-${observe.via}`, first.transport);

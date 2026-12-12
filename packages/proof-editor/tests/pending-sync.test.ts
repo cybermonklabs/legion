@@ -973,10 +973,12 @@ function abortingReplace(store: PendingEdits): PendingEdits {
 /**
  * A page over `server`'s document whose document keeps what the sync's unanswered edits deleted,
  * as the transport builds it (`gcFilter`, `mayCollect`), with each update its sync sent.
+ * `wrapStore` stands in for the store, as `scripted`'s does.
  */
 async function retainingPage(
   artifact: string,
-  server: Y.Doc
+  server: Y.Doc,
+  wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
 ): Promise<{ doc: Y.Doc; sent: Uint8Array[]; sync: PendingSync }> {
   let sync: PendingSync | undefined;
   const doc = new Y.Doc({ gcFilter: () => sync?.mayCollect() ?? true });
@@ -988,7 +990,7 @@ async function retainingPage(
     onChange() {},
     remoteOrigin: SERVER,
     send: (update) => sent.push(update),
-    store: storeFor(artifact, doc.clientID),
+    store: storeFor(artifact, doc.clientID).then(wrapStore),
   });
   sync = started;
   cleanups.push(() => started.destroy());
@@ -1739,8 +1741,9 @@ test("a recovery row cuts a collected struct that spans the refused clock, so it
 
 // The editor's repair: y-prosemirror (`createNodeFromYElement`) deletes an element the editor's
 // schema cannot build, in a transaction of its own whose origin is its sync plugin key and which
-// carries no `addToHistory` meta. c-page's case 1 is a pending row that puts a bullet list inside
-// a requirement: the editor deletes the whole requirement, the person's text among it.
+// carries no `addToHistory` meta. The rows below hold a pending row that puts a bullet list inside
+// a requirement, which neither the server nor the editor's schema takes: the editor deletes the
+// whole requirement, the person's text among it.
 
 /** A server document holding a requirement whose paragraph reads `text`. */
 function serverWithRequirement(text: string): Y.Doc {
@@ -1763,7 +1766,8 @@ function requirementOf(server: Y.Doc): Y.ID {
   return id;
 }
 
-/** c-refuse's case 1 as client `clientId` makes it over `base`: a bullet list in the requirement. */
+/** A bullet list put in the requirement by client `clientId` over `base`: an update the server
+ *  refuses. */
 function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
   return changeOf(browserDoc(clientId, base), (doc) => {
     const requirement = doc.getXmlFragment("prosemirror").get(0);
@@ -1866,24 +1870,76 @@ test("the editor's repair made while a restored row is unanswered is sent in no 
   expect(shown(recovered)).toBe(shown(server));
 });
 
-test("the editor's repair kept while a restored row is unanswered is released once the server answers the row 1", async () => {
+test("the editor's repair kept while a restored row is unanswered is released and sent once the server answers the row 1", async () => {
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
   const invalid = listInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
-  const { doc, sync } = await retainingPage(artifact, server);
+  const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
   const repair = repairFirstBlock(doc);
   expect(sync.filterOutgoing(updateFrame(repair))).toBeUndefined();
 
   sync.socketOpened();
   sync.frameWritten(updateFrame(invalid));
+  // Until the row's answer the page has sent the row alone.
+  expect(sent).toEqual([invalid]);
   await sync.frameReceived(syncStatusFrame(true));
 
   expect(holdsContent(doc, requirement)).toBe(false);
-  const frame = updateFrame(repair);
+  // The answer sends the repair once, in an update that deletes the requirement, and the
+  // socket carries the frame the provider writes of it.
+  expect(sent).toHaveLength(2);
+  expect(sent[0]).toEqual(invalid);
+  const released = sent[1] ?? Uint8Array.of(0, 0);
+  expect(deletes(released, requirement)).toBe(true);
+  const frame = updateFrame(released);
   expect(sync.filterOutgoing(frame)).toBe(frame);
+});
+
+test("the editor's repair kept while restored rows are unanswered is never sent once the server refuses one of them, though its answer 1 to the other is cleared after the refusal", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement("Edit the requirement body.");
+  const invalid = listInRequirement(7001, server);
+  await storedRow(artifact, 7001, invalid);
+  const other = changeOf(browserDoc(7002, server), (doc) =>
+    appendParagraph(doc, "Another tab's paragraph.")
+  );
+  await storedRow(artifact, 7002, other);
+  // The store's drop of the answered row waits until the row lets it go (`clearing`), so the
+  // answer's clearing ends after the refusal has dropped the list's row and left nothing unanswered.
+  const clearing = Promise.withResolvers<void>();
+  const { doc, sent, sync } = await retainingPage(artifact, server, (store) => ({
+    ...store,
+    async drop(keys) {
+      await clearing.promise;
+      return store.drop(keys);
+    },
+  }));
+  await admit(sync, false);
+  expect(sent).toEqual([invalid, other]);
+  const repair = repairFirstBlock(doc);
+  expect(sync.filterOutgoing(updateFrame(repair))).toBeUndefined();
+
+  // The server answers the other row 1, then refuses the list and closes the socket.
+  sync.socketOpened();
+  sync.frameWritten(updateFrame(other));
+  sync.frameWritten(updateFrame(invalid));
+  const answered = sync.frameReceived(syncStatusFrame(true));
+  expect(await refuse(sync, [[7001, 0]])).toEqual(outcome(1));
+  clearing.resolve();
+  await answered;
+
+  expect(sent).toEqual([invalid, other]);
+  // The recovery row leaves the repair out: the requirement stands, with the other row's
+  // paragraph after it.
+  const [recovery] = await recoveryRows(artifact);
+  const recovered = browserDoc(6002, server);
+  Y.applyUpdate(recovered, recovery?.update ?? Uint8Array.of(0, 0));
+  const kept = browserDoc(6003, server);
+  Y.applyUpdate(kept, other);
+  expect(shown(recovered)).toBe(shown(kept));
 });
 
 test("the editor's repair of a block the server sent, with no edit unanswered, goes out as it is", async () => {
