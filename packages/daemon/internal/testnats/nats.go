@@ -222,8 +222,10 @@ func reset(t testing.TB, pool *serverPool) *server {
 	fixtureOpenedNone(s)
 	conn, js := connect(t, s)
 	defer conn.Close()
-	if err := empty(t.Context(), js); err != nil {
-		t.Fatalf("%v", err)
+	if s.inProcess == nil {
+		if err := empty(t.Context(), js); err != nil {
+			t.Fatalf("%v", err)
+		}
 	}
 	// Registered before the leak check so that it runs after it, cleanups running last first: the
 	// test's own cleanups, the leak check, this, and then take's release of the server.
