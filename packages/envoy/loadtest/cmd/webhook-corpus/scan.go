@@ -15,24 +15,30 @@ var (
 	// literal in brackets with an optional :<port>, or every character up to the path, query or
 	// fragment, whitespace, a quote, an angle bracket, or [, ], a backtick, {, }, |, \ or ^. The
 	// scrub's host grammar never writes those characters into a host, though a URL parser keeps a
-	// backtick, { and } in one, so the match ends there and hostEndRE and the bare-host check
+	// backtick, { and } in one, so the match ends there and followRE and the bare-host check
 	// judge what follows them. A parser keeps a comma, a parenthesis, ', ;, % and _ in the host,
 	// so this match does too: a host that runs past the scrub's host grammar, such as
 	// example.invalid_site.de or example.invalid,github.com, is compared whole. urlHost drops
 	// the sentence punctuation that can follow a pathless URL.
 	authorityRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://((?:git@)?(?:\[[^\]\s]*\](?::[0-9]+)?|[^/?#\s"<>\[\]` + "`" + `{}|\\^]*))`)
-	// The list of what may follow example.invalid in a URL. authorityRE ends an authority at a
-	// backtick, a ] or a \, so a URL whose host reads as example.invalid can still run on into
-	// another name, as in example.invalid`.corp.mycompany.com or
-	// example.invalid\.corp.mycompany.com. The scan matches this from the start of each such
-	// authority: the git@ the userinfo mask writes, if any, then example.invalid in any letter
-	// case and an optional :<port>, which may be empty as urlHost reads it, then one of these,
-	// the ways a scrubbed URL ends in text:
-	//   - a path, query or fragment, or after git@ the : that starts a git address's path;
+	// The list of what may follow example.invalid in a host position: a URL's authority, or an
+	// email's or git address's host. authorityRE ends an authority at a backtick, a ] or a \, and
+	// an email's host ends at its last label, so a host that reads as example.invalid can still
+	// run on into another name, as in example.invalid`.corp.mycompany.com or
+	// example.invalid\.corp.mycompany.com. After example.invalid and an optional :<port>, which
+	// may be empty as urlHost reads it, only these may follow, the ways a scrubbed host ends in
+	// text:
+	//   - a path, query or fragment;
 	//   - whitespace or the end of the text;
 	//   - a run of the closing characters, then whitespace or the end of the text;
 	//   - the ]( that opens a markdown link's target, whose URL the scan reads as its own match.
-	hostEndRE = regexp.MustCompile(`^(?:git@(?i:` + regexp.QuoteMeta(testHost) + `):|(?:git@)?(?i:` + regexp.QuoteMeta(testHost) + `)(?::[0-9]*)?(?:[/?#]|\]\(|[` + regexp.QuoteMeta(closing) + `]*(?:\s|$)))`)
+	// A git address's host may also be followed by the : that starts its path (gitPathRE).
+	followRE = regexp.MustCompile(`^(?::[0-9]*)?(?:[/?#]|\]\(|[` + regexp.QuoteMeta(closing) + `]*(?:\s|$))`)
+	// The : and first character of a git address's path, after git@<host> or org-<digits>@<host>.
+	gitPathRE = regexp.MustCompile(`^:[A-Za-z0-9~/]`)
+	// A URL's authority that reads as example.invalid, from its start: the git@ the userinfo mask
+	// writes, if any, then example.invalid in any letter case; followRE judges what follows.
+	hostStartRE = regexp.MustCompile(`^(?:git@)?(?i:` + regexp.QuoteMeta(testHost) + `)`)
 	// The scheme and host of a URL as the scrub writes them, with the git@ and an optional
 	// :<port>: the host starts at a letter or digit and runs through letters, digits, `.` and `-`
 	// to its last letter or digit, or it is an IPv6 address in brackets. The scan blanks this
@@ -123,21 +129,25 @@ func scan(name string, doc any) []string {
 			// The text from the start of the authority to the end of the string.
 			from := s[m[2]:]
 			host := urlHost(s[m[2]:m[3]])
+			start := hostStartRE.FindString(from)
 			switch {
 			case host == "":
 				// An empty authority, as in file:///x, holds no host.
 			case !strings.EqualFold(host, testHost):
 				found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(host)))
-			case !hostEndRE.MatchString(from):
+			case start == "" || !followRE.MatchString(from[len(start):]):
 				found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(hostRun(from))))
 			}
 		}
 		rest := urlRE.ReplaceAllString(s, " ")
-		for _, m := range emailRE.FindAllStringSubmatch(s, -1) {
-			if !strings.EqualFold(m[2], testHost) {
-				found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(m[2])))
+		for _, m := range emailRE.FindAllStringSubmatchIndex(s, -1) {
+			local, host, after := s[m[2]:m[3]], s[m[4]:m[5]], s[m[5]:]
+			if !strings.EqualFold(host, testHost) {
+				found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(host)))
+			} else if !followRE.MatchString(after) && !(gitUserRE.MatchString(local) && gitPathRE.MatchString(after)) {
+				found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(hostRun(s[m[4]:]))))
 			}
-			if local := m[1]; !scrubbedLoginRE.MatchString(local) && !gitUserRE.MatchString(local) {
+			if !scrubbedLoginRE.MatchString(local) && !gitUserRE.MatchString(local) {
 				found(path, "a login the scrub did not write"+shown(local))
 			}
 		}

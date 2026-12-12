@@ -90,10 +90,10 @@ func refuses(t *testing.T, rows []plant) {
 }
 
 // A host other than example.invalid, in a URL, an email or a text, is refused, naming the file,
-// the field and the host. A URL's host is its authority as the scan reads it. A URL whose host
-// reads as example.invalid is refused when anything follows that host but what hostEndRE lists,
-// naming the text that runs on from the host. A name right after a bare @, a `.` or a `\.` is a
-// host too.
+// the field and the host. A URL's host is its authority as the scan reads it. A URL, email or git
+// address whose host reads as example.invalid is refused when anything follows that host but what
+// followRE lists, naming the text that runs on from the host. A name right after a bare @, a `.`
+// or a `\.` is a host too.
 func TestTheGeneratorRefusesARealHost(t *testing.T) {
 	t.Parallel()
 	refuses(t, []plant{
@@ -121,6 +121,9 @@ func TestTheGeneratorRefusesARealHost(t *testing.T) {
 		{name: "a host after a URL's host and an escaped dot", file: "issue_comment-created.json", old: "You are totally right!", new: `^https://example.invalid\\.corp-internal\\.mycompany\\.com/`, names: []string{".comment.body", `(example.invalid\.corp-internal\.mycompany\.com)`, `(corp-internal\.mycompany\.com)`}},
 		{name: "a host after a URL's host and a |", file: "issue_comment-created.json", old: "You are totally right!", new: "https://example.invalid|corp.example.com/x", names: []string{".comment.body", "(example.invalid|corp.example.com)", "(corp.example.com)"}},
 		{name: "a host after a URL's host and a quote", file: "issue_comment-created.json", old: "You are totally right!", new: `https://example.invalid\"s-site.example.com/x`, names: []string{".comment.body", `(example.invalid"s-site.example.com)`, "(s-site.example.com)"}},
+		{name: "a host after a URL's port and a }", file: "issue_comment-created.json", old: "You are totally right!", new: "see ssh://git@example.invalid:8443}/x", names: []string{".comment.body", "(example.invalid:8443})"}},
+		{name: "a host after an email's host and a }", file: "issue_comment-created.json", old: "You are totally right!", new: "mail scrubbed-login-1@example.invalid}x now", names: []string{".comment.body", "(example.invalid}x)"}},
+		{name: "a git address's host that runs on in a -", file: "issue_comment-created.json", old: "You are totally right!", new: "clone git@example.invalid-.corp.mycompany.com now", names: []string{".comment.body", "(example.invalid-.corp.mycompany.com)", "(corp.mycompany.com)"}},
 	})
 }
 
@@ -176,7 +179,8 @@ func TestTheScanPassesTheScrubsURLsInText(t *testing.T) {
 		`"exclaimed":"Done: https://example.invalid! ok? https://example.invalid:8443.","path":"(https://example.invalid/x)",` +
 		`"autolink":"[https://example.invalid](https://example.invalid)",` +
 		`"angled":"<https://example.invalid>","quoted":"\"https://example.invalid\"","asked":"https://example.invalid?",` +
-		`"closed":"(https://example.invalid).","ported":"https://example.invalid:8443/x"}`))
+		`"closed":"(https://example.invalid).","ported":"https://example.invalid:8443/x",` +
+		`"org":"org-1000001@example.invalid:o/r.git","mailto":"see https://example.invalid/o/r/commits?author=scrubbed-login-1@example.invalid."}`))
 	if err != nil {
 		t.Fatal(err)
 	}

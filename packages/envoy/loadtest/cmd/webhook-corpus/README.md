@@ -106,12 +106,13 @@ field (a jq path) and what it found:
   fragment, whitespace, a quote, an angle bracket, or `[`, `]`, a backtick, `{`, `}`, `|`, `\` or
   `^`, with trailing sentence punctuation left out; the scrub never writes those characters into
   a host. So `https://example.invalid_site.de/x` and `https://example.invalid,github.com/x` are
-  refused. After a URL's `example.invalid` and an optional `:<port>`, only these may follow: a
-  path, query or fragment (after `git@`, also the `:` that starts a git address's path);
-  whitespace or the end of the text; closing punctuation (`.` `,` `:` `;` `)` `]` `>` `` ` ``
-  `*` `'` `"` `!` `?`) and then whitespace or the end; or the `](` that opens a markdown link's
-  target. Anything else is refused, so ``https://example.invalid`.corp.mycompany.com/x`` and
-  `https://example.invalid|corp.example.com/x` are too;
+  refused. After a URL's, an email's or a git address's `example.invalid` and an optional
+  `:<port>`, only these may follow: a path, query or fragment (after a git address's host, also
+  the `:` that starts its path); whitespace or the end of the text; closing punctuation (`.` `,`
+  `:` `;` `)` `]` `>` `` ` `` `*` `'` `"` `!` `?`) and then whitespace or the end; or the `](`
+  that opens a markdown link's target. Anything else is refused, so
+  ``https://example.invalid`.corp.mycompany.com/x``, `https://example.invalid|corp.example.com/x`
+  and `scrubbed-login-1@example.invalid}x` are too;
 - a string shaped as a credential its issuer marks (a GitHub, Slack, Google, AWS, OpenAI,
   Dispatch, Datadog, GitLab or npm token, or a PEM private key), named by its kind and never
   printed; no refusal prints a URL's userinfo;
