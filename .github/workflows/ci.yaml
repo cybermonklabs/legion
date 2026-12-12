@@ -210,7 +210,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: true
-          restore-disk-cache: 'false'
       - name: Plan configured populations and immutable dedicated groups
         id: select
         # A valid manifest retains full work even if placement validation fails. The explicit

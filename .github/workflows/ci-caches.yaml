@@ -18,10 +18,9 @@ on:
         description: >-
           all runs every job (the two Dispatch build jobs on main alone). dispatch-builds runs the
           two Dispatch build jobs alone, as release_publish asks after a release. bazel runs the
-          Bazel fill alone (bazel-units,
-          bazel-repository, bazel-superseded), as the fill of a branch before a measured run
-          of ci.yaml there asks: that run must restore the go-* and elan entries from main, as a
-          merge group does, so the fill saves none of them on the branch.
+          Bazel fill alone (bazel-units, bazel-repository, bazel-superseded), which saves only the
+          Bazel repository cache, for a branch before a measured run of ci.yaml there; that run
+          restores the go-* and elan entries from main, as a merge group does.
         type: choice
         options: [all, dispatch-builds, bazel]
         default: all
@@ -1128,8 +1127,6 @@ jobs:
             exit 1
           fi
       - uses: ./.github/actions/setup-bazel
-        with:
-          restore-disk-cache: 'false'
       - name: Fetch every external repository jobs on this platform need and keep what this fill used
         env:
           OS: ${{ matrix.os }}
@@ -1165,7 +1162,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-      - name: Delete this ref's repository cache entries of each platform that its new ones supersede
+      - name: Delete this ref's repository cache entries of each platform that its new one supersedes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -1174,5 +1171,9 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          jq -r '.[] | "bazel-repository-\(.os)-\(.arch)"' <<<"$PLATFORMS" |
-            .github/scripts/cache-superseded.sh commit-batch bazel-repository-
+          list=$(jq -r '.[] | "bazel-repository-\(.os)-\(.arch)"' <<<"$PLATFORMS")
+          mapfile -t bases <<<"$list"
+          for base in "${bases[@]}"; do
+            [ -n "$base" ] || continue
+            KEEP="$base-$SHA" .github/scripts/cache-superseded.sh commit "$base"
+          done

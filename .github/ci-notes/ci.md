@@ -83,7 +83,7 @@ Fast pull-request work is admitted directly by configured reach and `.github/ci/
 
 ## Query cache
 
-The `changes` job restores only the shared Bazel repository cache (`restore-disk-cache: 'false'`) and runs `bazel-shards plan` with `bazel query` and `bazel-diff`.
+The `changes` job restores the shared Bazel repository cache, starts no remote cache (its setup-bazel call passes no cache input) and runs `bazel-shards plan` with `bazel query` and `bazel-diff`.
 
 ## Physical shares do not promise fixed membership
 
@@ -146,7 +146,7 @@ Standalone jobs whose membership is fixed keep their display names.
 ## The Claude Envoy job's 12-minute limit
 
 The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
-Two runs of the job whose Bazel caches all missed (the repository cache and the disk cache it then restored) fetched and built all its targets need.
+Two runs of the job that restored no Bazel cache fetched and built all its targets need.
 They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
 The 12-minute limit, 720 s, rests on those two runs alone: it holds the slower of them nearly twice over.
 
@@ -334,8 +334,9 @@ envoy-go-build instead restores go-envoy before building both commands together 
 binaries to the actions, so those calls restore and save neither standalone family
 (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
 Rule 14 of check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#check_cache_round_trip`)
-reads each restore of a composite action once for every call, with that call's inputs or the
-action's defaults, and holds its key and paths to a fill workflow's save of its family.
+reads each restore of a composite action once for every call whose inputs, or the action's
+defaults, let the restore's `if:` run, and holds its key and paths to a fill workflow's save of
+its family.
 Each action's own save writes its family, so for these two families the rule checks only that
 a save writes each. This paragraph records when the two actions restore and save them.
 

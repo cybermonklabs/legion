@@ -104,7 +104,6 @@ def configured_units(root):
                     supplied = step.get("with") or {}
                     calls.append({
                         "restore_cache": input_enabled(interpolate(supplied.get("restore-cache", "true"), evaluator)),
-                        "restore_disk_cache": input_enabled(interpolate(supplied.get("restore-disk-cache", "true"), evaluator)),
                     })
                 entry["runs"].append({
                     "workflow": path, "job": executor["job"], "matrix": matrix,

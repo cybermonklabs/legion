@@ -1007,8 +1007,8 @@ harness_test(
     ],
 )
 
-# Job test: cache-superseded.sh's commit-batch mode over shared per-platform repository caches, and
-# its build mode over the Dispatch builds' keys, using a stand-in gh on PATH.
+# Job test: cache-superseded.sh's commit mode over shared per-platform repository caches, and its
+# build mode over the Dispatch builds' keys, using a stand-in gh on PATH.
 harness_test(
     name = "cache_superseded_test",
     src = "cache-superseded.test.sh",

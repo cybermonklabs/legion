@@ -1250,8 +1250,8 @@ check "fails" "$(is "$status" 1)"
 check "names the catalog and its failed read" \
   "$(contains "$out" 'file=.github/ci/configurations.json::cannot read repository input: configurations:')"
 
-# The Bazel disk cache is gone: the remote cache holds the builds and test results a job reuses, so
-# no actions/cache step of a workflow or local action may name it, by its family or its path.
+# The remote cache holds the builds and test results a job reuses, so no actions/cache step of a
+# workflow or local action may name a Bazel disk cache, by its family or its path.
 echo "case: a setup-bazel restore of the Bazel disk cache"
 root=$(fixture cache-action-disk-restore)
 action_cache_fixture "$root"

@@ -6,16 +6,11 @@
 # job that builds or analyses code
 # (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
 #
-#   commit <family>        refill-superseded: KEEP is the key a fill saved, the readers' key
-#                          followed by `-$SHA`. Deletes every entry of REF created before KEEP's
-#                          whose key is the readers' key or starts with it and a `-`.
+#   commit <family>        refill-superseded and bazel-superseded: KEEP is the key a fill saved,
+#                          the readers' key followed by `-$SHA`. Deletes every entry of REF created
+#                          before KEEP's whose key is the readers' key or starts with it and a `-`.
 #                          ci-caches.yaml's fills run one at a time, so no entry is newer and every
-#                          other one goes.
-#   commit-batch <prefix>  bazel-superseded: reads one readers' key (`<base>`) per line on stdin
-#                          (the shared platform keys `bazel-repository-<os>-<arch>`, where the
-#                          `-` after `<arch>` separates platforms), lists every entry of REF under
-#                          `<prefix>` in one paginated call, and applies the commit-mode rule to
-#                          each `<base>` (keeping `<base>-$SHA`).
+#                          other one goes. <family> names the entries in the messages alone.
 #   hash <family>          envoy-infra-superseded and codeql.yaml's gomod-superseded: KEEP is a
 #                          key holding a 64-hex hash of module files. Deletes every other entry of
 #                          REF of the family whose key is KEEP but for that hash, whatever its age:
@@ -30,11 +25,11 @@
 #                          commit's and one whose order cannot be read, since two runs at one head
 #                          can build two releases.
 #
-# Its environment: KEEP (commit, hash, build); REF, the ref whose new entry is kept (github.ref),
-# whose entries alone the commit, commit-batch and hash modes read, where build mode reads every
-# ref's; SHA (commit, commit-batch and build modes, github.sha); and GH_TOKEN and GH_REPO for gh.
-# None is deleted unless the kept key (KEEP, or `<base>-$SHA` for each base in commit-batch mode)
-# is among REF's entries, so a save that did not land leaves the old entries in place. A cache key
+# Its environment: KEEP; REF, the ref whose new entry is kept (github.ref), whose entries alone the
+# commit and hash modes read, where build mode reads every ref's; SHA (commit and build modes,
+# github.sha); and GH_TOKEN and GH_REPO for gh.
+# None is deleted unless KEEP is among REF's entries, so a save that did not land leaves the old
+# entries in place. A cache key
 # is text any build that saves on a ref chose, so no key is split or printed: the list stays JSON,
 # jq selects the ids, one record per line, and in build mode prints nothing of a key beside an
 # id but a validated 40-hex build commit; each id is checked to be a number before
@@ -49,16 +44,14 @@ source "$(dirname "$0")/gh-read.sh"
 mode=${1:-}
 family=${2:-}
 case "$mode:$family" in
-  commit:?* | commit-batch:?* | hash:?* | build:) ;;
+  commit:?* | hash:?* | build:) ;;
   *)
-    echo "::error::usage: cache-superseded.sh commit|hash <family>, cache-superseded.sh commit-batch <prefix>, or cache-superseded.sh build" >&2
+    echo "::error::usage: cache-superseded.sh commit|hash <family>, or cache-superseded.sh build" >&2
     exit 2
     ;;
 esac
 : "${REF:?REF must name the ref whose new entry is kept}"
-if [ "$mode" != commit-batch ]; then
-  : "${KEEP:?KEEP must name the key the fill saved}"
-fi
+: "${KEEP:?KEEP must name the key the fill saved}"
 
 # delete <what> <why>: deletes each id read on stdin, refusing one that is not a number.
 delete() {
@@ -114,18 +107,6 @@ case "$mode" in
     # however many older ones a failed run left behind.
     entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$base" --sort created_at --order desc --limit 100 --json id,key,ref)
     supersede "$entries" "$family" "$base" "$KEEP"
-    ;;
-  commit-batch)
-    : "${SHA:?SHA must name the commit the fill saved under}"
-    mapfile -t bases
-    [ "${#bases[@]}" -gt 0 ] || exit 0
-    # One paginated list for every entry under the prefix, newest first by GitHub's creation
-    # order, rather than one gh cache list per base.
-    entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family" --sort created_at --order desc --limit 1000 --json id,key,ref)
-    for base in "${bases[@]}"; do
-      [ -n "$base" ] || continue
-      supersede "$entries" "$base" "$base" "$base-$SHA"
-    done
     ;;
   hash)
     entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family-" --limit 100 --json id,key,ref)

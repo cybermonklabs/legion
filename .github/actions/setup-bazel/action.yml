@@ -19,7 +19,7 @@ description: >-
   decides which builds and sandboxed test results have matching inputs; external tests always
   execute.
 
-  In a job that builds or tests (neither `restore-cache` nor `restore-disk-cache` is 'false'), it
+  In a job that builds or tests (`restore-cache` is not 'false'), it
   reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,
   `cache-region` and `cache-role`) are set and the run is not from a fork: it signs in with the
   job's OIDC token, exports neither the region nor the session's credentials to the job's
@@ -68,12 +68,6 @@ inputs:
     description: >-
       'false' to restore no repository cache and start no remote cache (for jobs that only
       verify the installed binaries and run no Bazel build or test).
-    required: false
-    default: "true"
-  restore-disk-cache:
-    description: >-
-      'false' to restore the repository cache alone and start no remote cache (for jobs that run
-      only bazel query and bazel mod and execute no build or test actions).
     required: false
     default: "true"
 outputs:
@@ -185,7 +179,7 @@ runs:
       name: Decide whether this job uses the remote cache
       shell: bash
       env:
-        BUILDS: ${{ inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' }}
+        BUILDS: ${{ inputs.restore-cache != 'false' }}
         HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         REPOSITORY: ${{ github.repository }}
         LEGION_CACHE_BUCKET: ${{ inputs.cache-bucket }}
