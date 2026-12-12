@@ -281,6 +281,7 @@ go_test(
         "//packages/envoy/internal/ordertest",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
