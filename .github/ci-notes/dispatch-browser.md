@@ -189,7 +189,8 @@ check.
 ## Binaries
 
 The Go binaries the browser suite's stacks run: the Dispatch server, the real broker's
-three commands and natsd, the bus of the alone job's `chromium-bus` leg, built once here and
+three commands, natsd, the bus of the alone job's `chromium-bus` leg, and fixturebuckets, which
+applies the topology table to that bus, built once here and
 handed to the shard and alone jobs in one artifact.
 
 Why the build is a job of this file rather than of each caller: an artifact is visible only
@@ -200,11 +201,11 @@ shard and alone jobs would fail downloading an artifact their run never held. Th
 `<job>-binaries`, named for the caller, so callers that share a run each download their own.
 
 Why those two jobs do not build the binaries themselves: they run inside the browser container
-image, which carries Playwright and its browsers rather than Go, and building five commands once
+image, which carries Playwright and its browsers rather than Go, and building six commands once
 here keeps six shard legs and four alone legs from repeating the same Go build. The suite's own
 scripts execute what this job built instead of building it
 (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN, run-signin-issuer.sh's
-DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
+DISPATCH_E2E_ISSUER_BIN, and run-broker.sh's and harness-bus.ts's DISPATCH_E2E_BROKER_BIN_DIR).
 
 ci.yaml's two callers hold the `dispatch_browser` and
 `dispatch_browser_pr` outputs and the merge-group attempt term, and the
@@ -212,39 +213,43 @@ nightly calls this file unconditionally.
 
 ## Binaries budget
 
-Measured over three dispatched runs, jobs 128520516081 (83 s), 128528093378 (84 s) and
-128528969380 (69 s), whose build steps took 45, 52 and 56 s. No step here carries a
-budget, so the rule in this file's head gives this job the measured maximum of every
-step, 84 s, rounded up: two minutes. The job's `timeout-minutes: 10` is larger than that
-on purpose and is not that arithmetic. Every run of that sample restored the Go cache; a
-run that misses it builds five commands cold, which the planner measured at 3m37s for
-./cmd/dispatch alone, and two minutes would cancel it. So the budget carries the cold build
-rather than the warm one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
+The recorded sample predates the six-binary build: three dispatched runs, jobs 128520516081
+(83 s), 128528093378 (84 s) and 128528969380 (69 s), whose build steps took 45, 52 and 56 s.
+No step here carries a budget, so the rule in this file's head gives this job the measured
+maximum of every step, 84 s, rounded up: two minutes. The job's `timeout-minutes: 10` is larger
+than that on purpose and is not that arithmetic. Every run of that sample restored the Go
+cache. A cache miss makes this a cold build. The planner measured ./cmd/dispatch alone at
+3m37s from a cold cache, not the full build,
+and two minutes would cancel that command. The present build produces six binaries; this note
+records no timing for the full set. So the budget carries the cold build rather than the warm
+one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
 its own retry arithmetic rather than its measured maximum.
 
 ## Binaries cache
 
 go-browser-binaries, restored only: .github/workflows/ci-caches.yaml fills it on every push to
-main with the texts of this job's two steps, the build step's two `CGO_ENABLED=0` builds (five
+main with the texts of this job's two steps, the build step's two `CGO_ENABLED=0` builds (six
 binaries) and the connections step's `go run`, each in this job's directory, and saves only what
 those builds used (.github/ci-notes/ci-caches.md#the-go-browser-binaries-family). No job here
 saves it.
 
-go-envoy is no answer: it is filled by a build of ./cmd/listener and
-./internal/testnats/cmd/natsd alone (.github/workflows/ci-caches.yaml), so a job that restores it
-and builds these four downloads and compiles their closure on a key that hit: 115 `go:
-downloading` lines in job 129055096326 of run 42585736615. The job restored go-envoy-test before,
-which is filled by `go test -count=1 -run '^$' ./...` over the whole envoy module with cgo on, so
-it carries every module these builds read but not every object: with `CGO_ENABLED=0`, net and
-os/user build other files, so every package above them has other cache keys, and on a
-go-envoy-test entry 427 of the 1,034 packages of this job's closure were stale
+go-envoy does not build the browser job's full binary set: its fill builds ./cmd/listener,
+./internal/testnats/cmd/natsd and ./internal/testnats/cmd/fixturebuckets
+(.github/workflows/ci-caches.yaml). When job 129055096326 of run 42585736615 ran, that fill
+built the listener and natsd alone, and the browser job built four binaries. Despite a cache
+key hit, that job printed 115 `go: downloading` lines while downloading and compiling their
+closure. The job had previously restored go-envoy-test, whose fill runs
+`go test -count=1 -run '^$' ./...` over the whole envoy module with cgo on. That entry carries
+the modules but not every object the `CGO_ENABLED=0` builds need: net and os/user build other
+files with cgo off, so every package above them has other cache keys. In the recorded comparison,
+427 of the browser job's 1,034 packages were stale on a go-envoy-test entry
 (.github/ci-notes/ci-caches.md#the-go-browser-binaries-family has the measurements).
 
 ## Static binaries
 
 One `go build -o <directory>/` writes one binary per package, each named after it:
-dispatch, dev-oidc-issuer, requestseed and natsd; a second build names the broker's, from
-./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on the build
+dispatch, dev-oidc-issuer, requestseed, natsd and fixturebuckets; a second build names the
+broker's, from ./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on the build
 rather than left to the runner's default, so each binary is static by construction: the
 shard and alone jobs run them in a container of this repository's own image, and a
 binary with a PT_INTERP has a glibc there to disagree with. They are written under
@@ -610,8 +615,9 @@ The directory is the one run-broker.sh built the broker's three binaries in, whi
 the directory `packages/dispatch/e2e/real-broker.ts#requestseed` points into, so the suite runs requestseed from there; the server
 binary rides along in it and is named by path in DISPATCH_E2E_SERVER_BIN, and the dev-oidc-issuer
 of the broker's three is named by path in DISPATCH_E2E_ISSUER_BIN as well, for the sign-in issuer
-e2e/served-addresses.e2e.ts starts (.github/scripts/dispatch-browser-shard-suite.sh). natsd rides
-along in it too, which this job starts none of: only the alone job's `chromium-bus` leg runs a bus.
+e2e/served-addresses.e2e.ts starts (.github/scripts/dispatch-browser-shard-suite.sh). natsd and
+fixturebuckets ride along in it too, neither of which this job starts: only the alone job's
+`chromium-bus` leg runs a bus.
 
 A BOUND OF ITS OWN AND A SECOND ATTEMPT. A read of this artifact took 2 to 6 s on every
 leg but one, which took 428 s (the budget note above), so a slow read is answered by
@@ -666,13 +672,14 @@ size and digest from it.
 
 ## Binaries placement
 
-The census the job's budget is read from counts this step, at its maximum of 1 s (the
-shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
-for the 106 MB artifact of the unstripped build on a pod, measured when the artifact held four).
+The job's historical census, before fixturebuckets was included, recorded a maximum of 1 s for
+this step (the shard job's measured steps above). The step copies the six binaries on the runner's
+disk. The recorded copy took 141 ms for the 106 MB artifact of the unstripped build on a pod,
+when the artifact held four binaries; it is not a measurement of the current six-binary artifact.
 
 ## Shard executable bits
 
-actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
+actions/upload-artifact keeps no executable bit, so all six arrive at mode 0644.
 `packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
@@ -1207,20 +1214,23 @@ harness (`packages/dispatch/e2e/harness-pool.ts#startPool`), the nats-server of
 `packages/envoy/internal/testnats/cmd/natsd/main.go#run`, JetStream on, on a loopback address it
 claims for itself (127.0.0.1 off Linux) and a port the kernel chooses, both read back from its
 log; the starter is
-packages/dispatch/e2e/harness-bus.ts, beside harness-postgres.ts. Its address reaches both
-readers as the stack's
+packages/dispatch/e2e/harness-bus.ts, beside harness-postgres.ts. Once natsd is ready, and
+before its address reaches anyone, the starter applies the topology table to it with
+`packages/envoy/internal/testnats/cmd/fixturebuckets/main.go#run`, as a deployment's provisioning
+step applies it: the Dispatch server makes no stream and exits at boot on a bus with no
+ENVOY_NOTIFICATIONS stream. natsd's address reaches both readers as the stack's
 `DISPATCH_E2E_NATS_URLS`: `packages/dispatch/e2e/run-server.sh#nats_urls` hands it to the
 server as its NATS_URLS, and `packages/dispatch/e2e/fake-envoy.ts#readBusFrames` reads the
 frames the outbox publishes on `notifications.agent.>` off it, which the rows read through
 `GET /__fixture/bus-frames`; a listener started with no bus answers that read 409, and a row
-fails on it. The binary is the one the binaries job builds beside the server
+fails on it. The two binaries are the ones the binaries job builds beside the server
 (`.github/scripts/ci_workflow_rules.py#BINARIES_FILLS`),
 from the go-browser-binaries objects that job restores, which ci-caches.yaml's fill builds with
-the same text, natsd included: this job runs no Go, for the container reason the binaries job's
-head gives, and no second build of nats-server is made. It lands in the directory the leg's
-script exports as DISPATCH_E2E_BROKER_BIN_DIR
+the same text, natsd and fixturebuckets included: this job runs no Go, for the container reason
+the binaries job's head gives, and no second build of nats-server is made. They land in the
+directory the leg's script exports as DISPATCH_E2E_BROKER_BIN_DIR
 (`.github/scripts/dispatch-browser-alone-suite.sh#DISPATCH_E2E_BROKER_BIN_DIR`), made executable
-with the rest. A run outside CI builds natsd once itself, with the caller's toolchain, into
+with the rest. A run outside CI builds both once itself, with the caller's toolchain, into
 packages/envoy/out.
 
 What it costs. Three rows on one stack: the two answer rows, each an answer through the Inbox
@@ -1236,18 +1246,18 @@ budget gives every leg. That is well under one shard leg, whose browser step too
 What the binaries job built, in place of this job's own actions/setup-go
 and go-envoy cache restore, which are gone: the shard job's step of this name says why.
 This job runs the server out of the same directory as the shard job, through run-server.sh, and
-`chromium-bus`'s natsd out of it, through packages/dispatch/e2e/harness-bus.ts; its projects
-select no row of packages/dispatch/e2e/broker-approval.e2e.ts, so it starts no run-broker.sh
-(packages/dispatch/e2e/harness-real-broker.ts).
+`chromium-bus`'s natsd and fixturebuckets out of it, through packages/dispatch/e2e/harness-bus.ts;
+its projects select no row of packages/dispatch/e2e/broker-approval.e2e.ts, so it starts no
+run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
 The shard job's steps of these names say why each attempt carries its own budget and
 directory and why there is a second; the four steps are the same here.
 
 ## Alone executable bits
 
-actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
+actions/upload-artifact keeps no executable bit, so all six arrive at mode 0644.
 `packages/dispatch/e2e/run-server.sh#server_bin` refuses a server that is not executable,
-and `packages/dispatch/e2e/harness-bus.ts#natsdBinary` refuses a natsd that is not, and that
-refusal would otherwise surface in a stack's own log, far from this cause.
+and `packages/dispatch/e2e/harness-bus.ts#busBinaries` refuses a natsd or a fixturebuckets that
+is not, and that refusal would otherwise surface in a stack's own log, far from this cause.
 
 ## Alone contracts
 

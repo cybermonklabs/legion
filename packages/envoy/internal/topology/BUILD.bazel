@@ -21,6 +21,7 @@ go_library(
 go_test(
     name = "topology_test",
     srcs = [
+        "assignment_test.go",
         "copies_test.go",
         "inventory_test.go",
         "isolation_test.go",
