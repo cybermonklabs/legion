@@ -499,6 +499,7 @@ go_test(
         "left_session_claims_live_test.go",
         "left_session_claims_test.go",
         "left_tree_step_stop_test.go",
+        "legion_state_snapshot_live_test.go",
         "linger_end_test.go",
         "linger_wake_test.go",
         "linked_pull_requests_live_test.go",

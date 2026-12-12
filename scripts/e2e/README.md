@@ -117,6 +117,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [left-session-claims.sh](docs/left-session-claims.md)
 
+## [legion-state-snapshot.sh](docs/legion-state-snapshot.md)
+
 ## [register-gate-basis.sh](docs/register-gate-basis.md)
 
 ## [register-gate-basis-across-projects.sh](docs/register-gate-basis-across-projects.md)
