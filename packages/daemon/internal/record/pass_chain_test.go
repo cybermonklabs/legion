@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -128,7 +129,7 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		}
 		approved := 1
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: acceptedRoot, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
-		if _, err := treelifecycle.Open(ctx, tx, "legion", acceptedRoot, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", acceptedRoot, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", acceptedRoot, err)
 		}
 		var facts LineFacts

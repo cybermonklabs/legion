@@ -558,14 +558,12 @@ func layerOf(pool BeginPool) *Pool {
 	return nil
 }
 
-// projectOf is the project whose barrier pool's transactions take (Pool.UseProject, or a pool's
-// own Project), or "" for a pool that names none, on which treelock refuses to take a barrier.
+// projectOf is the project whose barrier pool's transactions take, which the pool names through
+// its Project method (store.Pool.UseProject), or "" for a pool that names none, on which treelock
+// refuses to take a barrier.
 func projectOf(pool BeginPool) string {
 	if named, ok := pool.(interface{ Project() string }); ok {
 		return named.Project()
-	}
-	if layer := layerOf(pool); layer != nil {
-		return layer.Project()
 	}
 	return ""
 }

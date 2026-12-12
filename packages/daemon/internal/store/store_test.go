@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // testDSN is the devbox and CI Postgres the store tests run against. Without it there is nothing
@@ -57,7 +58,8 @@ func testDSN(t *testing.T) string {
 }
 
 // emptyStore opens a store on a database of its own, so "an empty database" in a
-// test means one, and tests never see each other's rows.
+// test means one, and tests never see each other's rows. Its pool's transactions take
+// testProject's barrier.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
 	dsn := emptyDatabase(t)
@@ -65,6 +67,7 @@ func emptyStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatalf("open the empty database: %v", err)
 	}
+	store.Pool().UseProject(testProject)
 	t.Cleanup(store.Close)
 	return store
 }
@@ -130,6 +133,16 @@ func migratedStore(t *testing.T) *Store {
 func takeExclusiveForTest(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, `select legion_take_exclusive($1)`, testProject)
 	return err
+}
+
+// heldForTest is ctx carrying a held record of testProject, for a test that calls a function
+// taking the barrier (treelifecycle, treelock) on a transaction it began itself: such a caller
+// states its project. The record ends with the test.
+func heldForTest(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	ctx = treelock.WithHeld(ctx, testProject, pgx.ReadCommitted)
+	t.Cleanup(treelock.HeldOf(ctx).End)
+	return ctx
 }
 
 func randomSuffix(t *testing.T) string {

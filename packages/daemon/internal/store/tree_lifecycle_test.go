@@ -194,7 +194,7 @@ func TestAReservationThatCommitsFirstRefusesAWaitingStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
+	if _, err := treelifecycle.ReserveCleanup(heldForTest(t, ctx), tx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
 	child := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}
@@ -236,6 +236,7 @@ func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	restarted.Pool().UseProject(testProject)
 	t.Cleanup(restarted.Close)
 	claim := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}
 	if _, err := restarted.AdmitClaim(ctx, claim); !errors.Is(err, treelifecycle.ErrCleanupReserved) {

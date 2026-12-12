@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -294,10 +295,10 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	// re-admission does too, since an answer is a row of its own and record.Store.PutIssue writes
 	// none — so what the tree reads afterwards is what the draw wrote and nothing else.
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.ReserveCleanup(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("reserve the tree's cleanup: %v", err)
 		}
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", root, 1); err != nil {
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, ctx), tx, "legion", root, 1); err != nil {
 			t.Fatalf("confirm the tree's cleanup: %v", err)
 		}
 	})
@@ -386,7 +387,7 @@ func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t 
 	// The tree as the release found it: a lifecycle row opened before the experiments existed, and
 	// a root recorded with no answer of its own.
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree's lifecycle as the release found it: %v", err)
 		}
 	})
@@ -450,7 +451,7 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	// The tree as the release found it: a lifecycle row opened before the experiments existed, and
 	// a root recorded with no answer of its own.
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree's lifecycle as the release found it: %v", err)
 		}
 	})

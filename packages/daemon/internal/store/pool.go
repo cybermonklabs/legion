@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -10,10 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// Pool keeps the fact gate (FactGate) beside the daemon's Postgres pool.
+// Pool keeps the fact gate (FactGate) and the project whose barrier its transactions take
+// (UseProject) beside the daemon's Postgres pool.
 type Pool struct {
-	pg   *pg.Pool
-	gate factGate
+	pg      *pg.Pool
+	gate    factGate
+	project atomic.Pointer[string]
 }
 
 func wrapPool(p *pg.Pool) *Pool { return &Pool{pg: p} }
@@ -28,11 +31,17 @@ func (p *Pool) PG() *pg.Pool { return p.pg }
 func (s *Store) PG() *pg.Pool { return s.pool.pg }
 
 // UseProject sets the project whose barrier and tree keys the pool's transactions take
-// (pg.Pool.UseProject). The daemon calls it once at boot, before any transaction.
-func (p *Pool) UseProject(project string) { p.pg.UseProject(project) }
+// (treelock.Take, which the transaction layer reads through Project). The daemon calls it once at
+// boot, before any transaction; a pool with none refuses every barrier.
+func (p *Pool) UseProject(project string) { p.project.Store(&project) }
 
 // Project is the project UseProject set, or "".
-func (p *Pool) Project() string { return p.pg.Project() }
+func (p *Pool) Project() string {
+	if project := p.project.Load(); project != nil {
+		return *project
+	}
+	return ""
+}
 
 func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	return p.pg.BeginRaw(ctx, options)
