@@ -22,4 +22,4 @@ body: |-
     and a person's approval do not change.
 time: 2026-12-12T03:08:40Z
 custom:
-    Issue: role-decisions-in-threads
+    Issue: pr9118

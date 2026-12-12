@@ -8,4 +8,4 @@ body: |-
     alone blocks no pass.
 time: 2026-12-12T03:40:01Z
 custom:
-    Issue: role-decisions-in-threads
+    Issue: pr9118
