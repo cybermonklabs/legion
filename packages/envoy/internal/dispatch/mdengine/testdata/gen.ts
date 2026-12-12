@@ -10,8 +10,12 @@
  * files strictly, minting no id, one of them asking for its syntax tree and one read-only too;
  * write each document read back; and read a typed block the schema does not know, which the
  * strict reader refuses. No request mints an id, so the answers are the same on every run.
+ * The cost rows read repeated resource-title openers and emphasis delimiters at doubling sizes,
+ * and the title shape at 1 MiB. Their complete answers are recorded by length and SHA-256 rather
+ * than copying over a mebibyte of repeated text into this file.
  */
 
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 // The bundle sets `globalThis.dispatchEngine` as it loads.
@@ -65,14 +69,43 @@ for (const file of files) {
 }
 ask({ op: "read", markdown: ":::nothing{}\nWords.\n:::\n", policy: strict });
 
-const next = `${JSON.stringify({ schema, calls }, null, 1)}\n`;
+const costReads = [
+  {
+    name: "resource titles",
+    unit: "[a](x (",
+    tail: " [@Alice](dispatch://agent/x) now.",
+    sizes: [...[1000, 2000, 4000, 8000].map((n) => n * 7 + 34), 1 << 20],
+  },
+  {
+    name: "emphasis delimiters",
+    unit: ")_",
+    tail: "",
+    sizes: [8192, 16384, 32768, 65536].map((n) => n * 2),
+  },
+].map(({ sizes, ...shape }) => ({
+  ...shape,
+  readings: sizes.map((bytes) => {
+    const repeats = Math.floor((bytes - shape.tail.length) / shape.unit.length);
+    const markdown = shape.unit.repeat(repeats).padEnd(bytes - shape.tail.length, " ") + shape.tail;
+    const answer = engine.call(JSON.stringify({ op: "read", markdown, policy: strict }));
+    if (JSON.parse(answer).doc === undefined) throw new Error(`${shape.name}/${repeats}: ${answer}`);
+    return {
+      repeats,
+      bytes: Buffer.byteLength(markdown),
+      answerBytes: Buffer.byteLength(answer),
+      answerSHA256: createHash("sha256").update(answer).digest("hex"),
+    };
+  }),
+}));
+
+const next = `${JSON.stringify({ schema, calls, costReads }, null, 1)}\n`;
 if (check) {
   if (readFileSync(out, "utf8") !== next) {
     console.error("testdata/answers.json is stale: run `bun testdata/gen.ts`");
     process.exit(1);
   }
-  console.log(`testdata/answers.json is up to date (${calls.length} calls)`);
+  console.log(`testdata/answers.json is up to date (${calls.length} calls, ${costReads.length} cost shapes)`);
 } else {
   writeFileSync(out, next);
-  console.log(`wrote testdata/answers.json (${calls.length} calls)`);
+  console.log(`wrote testdata/answers.json (${calls.length} calls, ${costReads.length} cost shapes)`);
 }

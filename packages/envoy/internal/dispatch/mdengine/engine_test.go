@@ -4,6 +4,7 @@ package mdengine
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cputest"
 )
 
 // fixture is testdata/answers.json, which testdata/gen.ts writes: what the bundle answered under
@@ -24,6 +27,17 @@ type fixture struct {
 		Request json.RawMessage `json:"request"`
 		Answer  string          `json:"answer"`
 	} `json:"calls"`
+	CostReads []struct {
+		Name     string `json:"name"`
+		Unit     string `json:"unit"`
+		Tail     string `json:"tail"`
+		Readings []struct {
+			Repeats      int    `json:"repeats"`
+			Bytes        int    `json:"bytes"`
+			AnswerBytes  int    `json:"answerBytes"`
+			AnswerSHA256 string `json:"answerSHA256"`
+		} `json:"readings"`
+	} `json:"costReads"`
 }
 
 func readFixture(t *testing.T) fixture {
@@ -246,5 +260,79 @@ func TestTheDefaultLimitsHoldAMebibyteDocument(t *testing.T) {
 		len(document), readTime, total-readTime, heap.TotalHeapSize>>20, heap.UsedHeapSize>>20)
 	if len(read.Blocks) == 0 || len(written.Blocks) == 0 || !strings.Contains(written.Markdown, "| Left") {
 		t.Fatalf("the read held %d blocks and the write %d", len(read.Blocks), len(written.Blocks))
+	}
+}
+
+// costRequest is gen.ts's request for a cost-row read: a strict read that mints no id.
+type costRequest struct {
+	Op       string     `json:"op"`
+	Markdown string     `json:"markdown"`
+	Policy   ReadPolicy `json:"policy"`
+}
+
+// TestCostlyInlineReadsStayLinear holds the resource-title and attention repairs to the bundle's
+// complete answers under Bun, with the real adapter's default limits. Each doubling may use at most
+// 2.5 times the previous size's CPU time. A window spans enough clock steps to measure even the
+// smallest read; the least of three windows leaves collection and compilation noise out.
+func TestCostlyInlineReadsStayLinear(t *testing.T) {
+	f := readFixture(t)
+	if len(f.CostReads) == 0 {
+		t.Fatal("testdata/answers.json holds no cost reads")
+	}
+	for _, shape := range f.CostReads {
+		t.Run(shape.Name, func(t *testing.T) {
+			if len(shape.Readings) < 4 {
+				t.Fatalf("fixture holds %d sizes, want at least four", len(shape.Readings))
+			}
+			engine := startEngine(t, Config{}, f.Schema)
+			ctx := context.Background()
+			if _, err := engine.Read(ctx, "Warm.\n", strictPolicy, false); err != nil {
+				t.Fatal(err)
+			}
+			var previous time.Duration
+			var previousRepeats int
+			for _, reading := range shape.Readings {
+				markdown := strings.Repeat(shape.Unit, reading.Repeats)
+				markdown += strings.Repeat(" ", reading.Bytes-len(markdown)-len(shape.Tail)) + shape.Tail
+				request, err := json.Marshal(costRequest{Op: "read", Markdown: markdown, Policy: strictPolicy})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var least time.Duration
+				for sample := range 3 {
+					var answer string
+					var elapsed time.Duration
+					cpu := cputest.MeasureThread(func(runs int) func() {
+						return func() {
+							started := time.Now()
+							for range runs {
+								answer, err = engine.call(ctx, request)
+								if err != nil {
+									t.Fatalf("%d bytes: the call answered %v (ErrCPULimit=%t)", len(markdown), err, errors.Is(err, ErrCPULimit))
+								}
+							}
+							elapsed = time.Since(started) / time.Duration(runs)
+						}
+					})
+					t.Logf("%d bytes, sample %d: CPU %v, elapsed %v", len(markdown), sample+1, cpu, elapsed)
+					if least == 0 || cpu < least {
+						least = cpu
+					}
+					if _, err := decodeAnswer(answer); err != nil {
+						t.Fatalf("%d bytes: answered %v", len(markdown), err)
+					}
+					digest := fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
+					if len(answer) != reading.AnswerBytes || digest != reading.AnswerSHA256 {
+						t.Fatalf("%d bytes: answer has %d bytes, SHA-256 %s; Bun answered %d bytes, SHA-256 %s",
+							len(markdown), len(answer), digest, reading.AnswerBytes, reading.AnswerSHA256)
+					}
+				}
+				if previousRepeats > 0 && reading.Repeats == 2*previousRepeats && least > previous*5/2 {
+					t.Errorf("%d -> %d repetitions: CPU %v -> %v (%.2fx, at most 2.5x)",
+						previousRepeats, reading.Repeats, previous, least, float64(least)/float64(previous))
+				}
+				previous, previousRepeats = least, reading.Repeats
+			}
+		})
 	}
 }
