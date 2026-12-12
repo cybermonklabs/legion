@@ -1,7 +1,7 @@
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
-import { moveTheBox, placeInView } from "../features/doc/readers-place";
+import { moveTheBox, placeInView, thePageLeftItThere } from "../features/doc/readers-place";
 import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
@@ -1142,6 +1142,25 @@ function stillAt(scrolls: readonly number[], boxes: readonly Element[]): boolean
   return true;
 }
 
+/** Whether every one of the window and `boxes` that no longer stands at the scroll position
+ *  `scrolls` saved (`saveScrolls`) stands where the page's own place-keeping last left it
+ *  (`thePageLeftItThere`, `features/doc/readers-place.ts`): a scroll the page made to hold the
+ *  reader still, such as the Inbox's answer keeper's `moveTheBox` or the reading column's
+ *  placement, and not one of the reader's. A box the page moved and the reader then moved stands
+ *  somewhere else, and reads false. */
+function movedByThePage(scrolls: readonly number[], boxes: readonly Element[]): boolean {
+  // Not the reader's place: the offsets `saveScrolls` kept, compared to tell that a scroll moved.
+  const windowMoved = window.scrollX !== scrolls[0] || window.scrollY !== scrolls[1];
+  if (windowMoved && !thePageLeftItThere(null)) return false;
+  let at = 2;
+  for (const box of boxes) {
+    const moved = box.scrollLeft !== scrolls[at] || box.scrollTop !== scrolls[at + 1];
+    if (moved && !(box instanceof HTMLElement && thePageLeftItThere(box))) return false;
+    at += 2;
+  }
+  return true;
+}
+
 /** Reads again whether the reader has scrolled `watched`'s element out of their sight, against
  *  the boxes it keeps. One out of sight now is scrolled out of the reader's sight only where a
  *  scroll took it out: a read since it took the focus has found it in sight, and the window's
@@ -1151,24 +1170,39 @@ function stillAt(scrolls: readonly number[], boxes: readonly Element[]): boolean
  *  WebKit does so a frame after the focus - and a scroll the page makes first can leave it there.
  *  A move caused by the page's own draw, without a scroll, does not count as the reader
  *  scrolling a control out of sight. Merging epics, for example, can move a focused heading
- *  control below the list's visible area without changing any scroll position. */
+ *  control below the list's visible area without changing any scroll position. Nor does a scroll
+ *  the page's own place-keeping made (`movedByThePage`): a keeper moves what it draws to hold the
+ *  reader still, and the reader did not move. Its scrolls become the ones the next read compares,
+ *  so a scroll of the reader's after it still counts, while one before it keeps the element
+ *  theirs: the read neither saves the keeper's scrolls nor gives the element back once the reader
+ *  has scrolled it away. */
 function readSight(watched: Sight): void {
   if (inSight(watched.element, watched.boxes)) {
     saveScrolls(watched);
     watched.seen = true;
     return;
   }
-  watched.seen = watched.scrolls === null || stillAt(watched.scrolls, watched.boxes);
+  const { boxes, scrolls } = watched;
+  if (scrolls === null || stillAt(scrolls, boxes)) {
+    watched.seen = true;
+    return;
+  }
+  if (movedByThePage(scrolls, boxes)) {
+    if (watched.seen) saveScrolls(watched);
+    return;
+  }
+  watched.seen = false;
 }
 
 /** Whether the reader had scrolled `element` out of their sight, as the armed press last read it
  *  (`ArmedPress`'s `sight`): a scroll of the window or of a box that clips it took it out of
- *  sight after a read had found it in sight (`readSight`), and an element the page's own draw
- *  moved out of sight with no scroll is not one. False for an element it has not noted, and with
- *  nothing armed. The two component hand-offs (`useFocusPlace`, `SelectionBar`) ask it before
- *  they move the focus, so neither pulls a list or the page back to a place the reader scrolled
- *  away from. A read at the loss would be wrong, since an element that has left the page has the
- *  viewport's top-left corner for its box, which counts as in sight. */
+ *  sight after a read had found it in sight (`readSight`). An element the page's own draw moved
+ *  out of sight with no scroll is not one, nor is one a scroll of the page's own place-keeping
+ *  moved. False for an element it has not noted, and with nothing armed. The two component
+ *  hand-offs (`useFocusPlace`, `SelectionBar`) ask it before they move the focus, so neither
+ *  pulls a list or the page back to a place the reader scrolled away from. A read at the loss
+ *  would be wrong, since an element that has left the page has the viewport's top-left corner
+ *  for its box, which counts as in sight. */
 export function outOfSight(element: Element): boolean {
   const watched = armed?.sight ?? null;
   return watched?.element === element && !watched.seen;

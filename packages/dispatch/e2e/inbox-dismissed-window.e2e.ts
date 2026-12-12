@@ -41,14 +41,20 @@ async function scrollUntilGone(page: Page, within: Page | Locator, box: Locator,
   return assigned;
 }
 
-// The row count and focus rules read no clock. The timing proof runs separately in chromium-alone.
-// SLOW(>=2s): 1,000 threads seeded and dismissed, three scrollers, and a live update.
-test("a focused row scrolled out of the window is no loss of focus", async ({ browser }) => {
-  test.setTimeout(180_000);
+/** A thousand threads of one issue on CORE, every one dismissed, with the threads' session live:
+ *  enough rows that the Dismissed window draws a deep row only once it scrolls to it. */
+async function seedThousandDismissed(): Promise<void> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
   await seedDismissedThreads({ count: 1_000, issueKey: pile.key, prefix: "Mirror" });
+}
+
+// The row count and focus rules read no clock. The timing proof runs separately in chromium-alone.
+// SLOW(>=2s): 1,000 threads seeded and dismissed, three scrollers, and a live update.
+test("a focused row scrolled out of the window is no loss of focus", async ({ browser }) => {
+  test.setTimeout(180_000);
+  await seedThousandDismissed();
   expect(await countDismissedThreads()).toBe(1_000);
 
   const alice = await asUser(browser, "alice");
@@ -201,10 +207,7 @@ test("Back after j in the reading view hands the focus to the row it was reading
   browser,
 }) => {
   test.setTimeout(180_000);
-  await setLiveSessions([THREAD_SESSION]);
-  await createProject({ key: "CORE", name: "Core" });
-  const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
-  await seedDismissedThreads({ count: 1_000, issueKey: pile.key, prefix: "Mirror" });
+  await seedThousandDismissed();
 
   const alice = await asUser(browser, "alice");
   try {

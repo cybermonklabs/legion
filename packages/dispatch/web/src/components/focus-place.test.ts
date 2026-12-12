@@ -21,6 +21,7 @@ import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
 import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
+import { moveTheBox } from "../features/doc/readers-place";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { PANEL_ATTRIBUTE, useKeymap } from "../features/shell/keymap";
 import { useDialog } from "../features/shell/useDialog";
@@ -2057,6 +2058,70 @@ test("a control the page's own draw moved out of sight with no scroll is handed 
 // the page.
 test("a control a scroll of the window moved out of sight hands the focus to nothing as its press's commit takes it away", async () => {
   expect(await takenAwayAfterMove("a scroll of the window")).toBe("the page");
+});
+
+/** Where the focus lands when the press's commit takes away a line's Two, which the press noted in
+ *  sight 100 px down a box that scrolls, standing from the top of the window to 600 px down it,
+ *  after the box was scrolled 900 px down and Two went 1,000 px down the window with it, below
+ *  the box's bottom edge: by the page's own place-keeping (`readers-place.ts`'s `moveTheBox`, as
+ *  the Inbox's answer keeper holds an answer form still while a reply lands above it), or by the
+ *  reader's own scroll of the box. The press's write is held through it, so the press reads what
+ *  the reader can see of Two at each frame (`readSight`). Three, the control drawn at Two's place
+ *  once Two goes, stands in sight in the box. happy-dom scrolls nothing, so the box holds its
+ *  `scrollTop` by hand. */
+function takenAwayAfterBoxScroll(
+  by: "the page's place-keeping" | "the reader"
+): Promise<string | null> {
+  return inMain([], async (main) => {
+    const box = document.createElement("div");
+    // happy-dom does not expand the `overflow` shorthand: the two values a scroll box computes.
+    box.style.overflowX = "auto";
+    box.style.overflowY = "auto";
+    box.getBoundingClientRect = () => new DOMRect(0, 0, 400, 600);
+    let boxTop = 0;
+    Object.defineProperty(box, "scrollTop", {
+      configurable: true,
+      get: () => boxTop,
+      set: (value: number) => {
+        boxTop = value;
+      },
+    });
+    main.append(box);
+    const line = armedLineIn(box, { labels: LINE });
+    try {
+      placeAt(line.button("Two"), 100);
+      placeAt(line.button("Three"), 140);
+      clickPress(line.button("Two"));
+      const answered = holdHandOff();
+      await frameAndTasks();
+      if (by === "the reader") box.scrollTop = 900;
+      else moveTheBox(box, 900);
+      placeAt(line.button("Two"), 1_000);
+      // The press reads Two out of sight at its next frame.
+      await frameAndTasks();
+      line.redraw({ labels: ["One", "Three"] });
+      answered();
+      return landing();
+    } finally {
+      line.remove();
+      box.remove();
+    }
+  });
+}
+
+// A scroll of a box that the page's own place-keeping made - the Inbox's answer keeper holding an
+// answer form still as a reply lands above it - is not the reader scrolling the control the press
+// noted out of their sight (`readSight`, `movedByThePage`). The commit that then takes the control
+// away hands the focus on, to the control now at its place, which is in sight, and not to the
+// page's body.
+test("a control the page's own place-keeping scrolled out of sight in its box is handed on to the control in sight at its place as its press's commit takes it away", async () => {
+  expect(await takenAwayAfterBoxScroll("the page's place-keeping")).toBe("Three");
+});
+
+// The same scroll of the box made by the reader is theirs: the control is one they scrolled out of
+// their sight, so its going moves nothing, and the focus stays on the page.
+test("a control the reader scrolled out of sight in its box hands the focus to nothing as its press's commit takes it away", async () => {
+  expect(await takenAwayAfterBoxScroll("the reader")).toBe("the page");
 });
 
 // (du) Armed, and the press's commit takes away the line with its control - its container gone,

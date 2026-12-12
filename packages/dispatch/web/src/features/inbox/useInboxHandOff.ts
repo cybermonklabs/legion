@@ -187,21 +187,15 @@ export function useInboxHandOff({
       if (pressOfWrite() === ownPress && focusLost()) return true;
       ownSendLoss.current = null;
     }
-    // While the focus is lost, a focus request the Dismissed window still owns - the selection's
-    // return to the row the reading view had open, or a step to a row - is the next landing: the
-    // window lands it once it draws that row, and any move of the focus before then, here or
-    // through the held-control watch that asks this owner after the commit, would cancel it
-    // (`cancelOnFocus`). So the loss is the window's while that request stands, whatever item
-    // this hook noted: `j`/`k` and the phone's Next and Previous change the pane's item with no
-    // focus event, and a held control can leave out of sight.
-    if (focusLost() && rowFocusPending()) {
-      if (itemPlace.current?.element.isConnected === false) itemPlace.current = null;
-      return true;
-    }
     const place = itemPlace.current;
+    // A later press must not take responsibility for a loss this owner answers or declines now.
+    if (place !== null && !place.element.isConnected) itemPlace.current = null;
+    // Any move of the focus now, here or through the held-control watch that asks this owner
+    // after the commit, would cancel the window's request. So the loss is the window's, whatever
+    // item `place` names: `j`/`k` and the phone's Next and Previous change the pane's item with no
+    // focus event, and a held control can leave out of sight.
+    if (focusLost() && rowFocusPending()) return true;
     if (place === null || place.element.isConnected) return false;
-    // A later press must not take responsibility for a loss we decline now.
-    itemPlace.current = null;
     if (!lostInSight(place.element) || !focusLost()) return false;
     // A row the reader's own write took away and a form it took from the pane land by the
     // Inbox's own-send rule (`landAfterOwnSend`). Keep that ownership until its queued landing
