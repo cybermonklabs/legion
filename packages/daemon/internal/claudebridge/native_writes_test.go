@@ -28,6 +28,17 @@ func nativeFixture(t *testing.T, text string) Config {
 	return Config{SessionID: "session", Env: []string{"CLAUDE_CONFIG_DIR=" + config}}
 }
 
+// unreadableNativeFixture is a session whose transcript is a directory, which every read of the
+// native transcript fails on.
+func unreadableNativeFixture(t *testing.T) Config {
+	t.Helper()
+	config := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(config, "projects", "project", "session.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return Config{SessionID: "session", Env: []string{"CLAUDE_CONFIG_DIR=" + config}}
+}
+
 // deliverReconciled hands b d as Run's loop does, and then, as the loop takes it once the read
 // ends, the snapshot of the native transcript that d's UUID sent b to read (readNative).
 func deliverReconciled(t *testing.T, b *bridge, d delivery) {
@@ -41,34 +52,40 @@ func deliverReconciled(t *testing.T, b *bridge, d delivery) {
 
 // Only newline-terminated rows are read, and the offset the read answers is just past the last of
 // them, which is where the next read starts (readNativeFile): a row still being written is read
-// whole there.
+// whole there. A complete line that is not JSON proves no write, and its bytes count as read, so
+// it stops neither this read nor the next. Where a row was appended to a fragment a killed
+// process left, the line is the fragment followed by that whole row, and the row is read.
 func TestNativeWritesIgnoresOnlyUnterminatedRows(t *testing.T) {
 	complete := `{"type":"user","uuid":"` + dispatchUUID + `","message":{"role":"user"}}`
+	fragment := `{"type":"user","uuid":"an-interrupted-row","message":{"role":"us`
 	for _, row := range []struct {
 		name    string
 		text    string
 		written bool
 		end     int
-		wantErr bool
 	}{
 		{name: "empty"},
 		{name: "complete row", text: complete + "\n", written: true, end: len(complete) + 1},
 		{name: "complete row before fragment", text: complete + "\n" + `{"type":`, written: true, end: len(complete) + 1},
 		{name: "fragment alone", text: `{"type":`},
 		{name: "valid JSON without newline", text: complete},
-		{name: "malformed completed row", text: "{invalid}\n", wantErr: true},
+		{name: "malformed completed row", text: "{invalid}\n", end: len("{invalid}\n")},
+		{name: "malformed completed row before complete row", text: "{invalid}\n" + complete + "\n", written: true, end: len("{invalid}\n") + len(complete) + 1},
+		{name: "no part of the line parses, before complete row", text: fragment + "\n" + complete + "\n", written: true, end: len(fragment) + len(complete) + 2},
+		{name: "row appended after fragment", text: fragment + complete + "\n", written: true, end: len(fragment) + len(complete) + 1},
+		{name: "row appended after fragment cut inside a string", text: `{"type":"user","uuid":"an-inter` + complete + "\n", written: true, end: len(`{"type":"user","uuid":"an-inter`) + len(complete) + 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			written := make(map[string]struct{})
 			end, err := readNativeWrites(strings.NewReader(row.text), written)
-			if (err != nil) != row.wantErr {
-				t.Fatalf("readNativeWrites error = %v, want error %t", err, row.wantErr)
+			if err != nil {
+				t.Fatalf("readNativeWrites error = %v, want none", err)
 			}
 			_, found := written[dispatchUUID]
 			if found != row.written || len(written) > 1 {
 				t.Fatalf("native UUIDs = %v, want target written %t", written, row.written)
 			}
-			if !row.wantErr && end != int64(row.end) {
+			if end != int64(row.end) {
 				t.Fatalf("readNativeWrites ended at %d, want %d: just past the last complete row", end, row.end)
 			}
 		})
@@ -117,6 +134,37 @@ func TestDispatchSendReconcilesCompleteNativeRowsWhileTheFinalRowIsBeingWritten(
 	}
 }
 
+// A process killed while it appended a row leaves a fragment with no newline, and the resumed
+// process's next row completes that line: a complete row that is not JSON. It proves no write,
+// and the read goes on past it, so it finds the delivery's row after it, and the next read starts
+// past both.
+func TestADeliveryIsTakenWhereACompleteRowThatIsNotJSONComesBeforeItsRow(t *testing.T) {
+	malformed := `{"type":"user","uuid":"an-interrupted-row` + `{"type":"assistant","uuid":"the-resumed-row","message":{"role":"assistant"}}` + "\n"
+	text := malformed + nativeRow(dispatchUUID)
+	bridge := &bridge{cfg: nativeFixture(t, text), turn: "turn", log: log.New(io.Discard, "", 0)}
+	answer := make(chan InboxAnswer, 1)
+	deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
+	select {
+	case got := <-answer:
+		if !got.OK {
+			t.Fatalf("the delivery whose row follows a row that is not JSON was answered %+v, want it taken", got)
+		}
+	default:
+		t.Fatal("a row that is not JSON left the delivery whose row follows it unanswered")
+	}
+	if len(bridge.queue) != 0 || len(bridge.taking) != 0 {
+		t.Fatal("the delivery the transcript records was queued to be written again")
+	}
+	if len(bridge.nativeFiles) != 1 {
+		t.Fatalf("the read ended in %d transcript files, want 1", len(bridge.nativeFiles))
+	}
+	for path, file := range bridge.nativeFiles {
+		if file.end != int64(len(text)) {
+			t.Fatalf("the next read of %s starts at %d, want %d: past the row that is not JSON and the row after it", path, file.end, len(text))
+		}
+	}
+}
+
 func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testing.T) {
 	cfg := nativeFixture(t, `{"type":"user","uuid":"`+dispatchUUID+`","message":{"role":"user","content":"original words"}}`+"\n")
 	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
@@ -159,7 +207,7 @@ func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowle
 // refuses the Send that waited for it, which keeps its place in the queue unsent, and the bridge
 // reads again on its clock (rereadDelay).
 func TestDispatchSendDoesNotSuppressOrInjectWhenNativeReconciliationFails(t *testing.T) {
-	cfg := nativeFixture(t, "{incomplete native row\n")
+	cfg := unreadableNativeFixture(t)
 	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
 	answer := make(chan InboxAnswer, 1)
 	deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
@@ -223,9 +271,11 @@ func TestDispatchSendReconcilesATranscriptInALinkedProjectDirectory(t *testing.T
 		}
 	}
 	writeFile(filepath.Join(project, sessionID+".jsonl"), nativeRow(dispatchUUID))
-	// Neither file is a transcript: a read that took either for one would fail on its line.
-	writeFile(file, "{not a native row\n")
-	writeFile(filepath.Join(projects, sessionID+".jsonl"), "{not a native row\n")
+	// Neither file is a transcript: a read that took either for one would find the later Send's
+	// row there, and never give that Send to Claude Code.
+	const unwritten = "44444444-4444-4444-8444-444444444444"
+	writeFile(file, nativeRow(unwritten))
+	writeFile(filepath.Join(projects, sessionID+".jsonl"), nativeRow(unwritten))
 	for link, target := range map[string]string{"linked-project": project, "linked-file": file} {
 		if err := os.Symlink(target, filepath.Join(projects, link)); err != nil {
 			t.Fatal(err)
@@ -239,7 +289,7 @@ func TestDispatchSendReconcilesATranscriptInALinkedProjectDirectory(t *testing.T
 	if strings.Contains(r.recorded(), "say written in a linked project") || r.state("written") {
 		t.Fatalf("Claude Code was given a Send its linked transcript records as written:\n%s", r.recorded())
 	}
-	inbox.writeLine(InboxDelivery{ID: "unwritten", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-unwritten", Content: "say not yet written"})
+	inbox.writeLine(InboxDelivery{ID: "unwritten", UUID: unwritten, Message: "dispatch-unwritten", Content: "say not yet written"})
 	r.expect("agent_start", nil)
 	if answer := inbox.answer(); answer != (InboxAnswer{ID: "unwritten", OK: true}) {
 		t.Fatalf("the Send no transcript records was answered %+v, want it taken", answer)
@@ -263,12 +313,17 @@ func (r *rig) holdTranscript() string {
 // directory other than the one the fake Claude Code writes its rows to (fakeTranscript) holds
 // each read of the transcript, which reads every project directory in the order of their names,
 // while that file stays a file: a read waits on the pipe before it reads the fake's rows where
-// project's name sorts before "project", and after it where it sorts after.
+// project's name sorts before "project", and after it where it sorts after. It also makes the
+// empty project directory failRead fails a read in (unreadableProject), here, before any read
+// lists the project directories, which a read does once, as it starts (nativeWrites).
 func (r *rig) holdTranscriptIn(project string) string {
 	r.t.Helper()
-	directory := filepath.Join(filepath.Dir(r.record), "projects", project)
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		r.t.Fatal(err)
+	projects := filepath.Join(filepath.Dir(r.record), "projects")
+	directory := filepath.Join(projects, project)
+	for _, d := range []string{directory, filepath.Join(projects, unreadableProject)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			r.t.Fatal(err)
+		}
 	}
 	path := filepath.Join(directory, sessionID+".jsonl")
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
@@ -276,6 +331,10 @@ func (r *rig) holdTranscriptIn(project string) string {
 	}
 	return path
 }
+
+// unreadableProject is the project directory failRead fails a read in: "~" sorts after every
+// letter, so a read reaches it after every held transcript.
+const unreadableProject = "~unreadable"
 
 // transcriptRead waits for the bridge to open the held transcript at path and answers its write
 // end, which the test holds open so that the bridge's read waits on it. A write-only open that
@@ -405,11 +464,10 @@ func TestDispatchSendReconciliationKeepsTheDeliveryOrderAndAnswersTheDaemon(t *t
 func TestDispatchSendReconciledAfterItsStopsTurnEndedIsTheStopsToWithdraw(t *testing.T) {
 	for _, row := range []struct {
 		name      string
-		rows      string
 		withdrawn bool
 	}{
-		{name: "unwritten", rows: nativeRow("another-native-turn"), withdrawn: true},
-		{name: "unreadable", rows: "{not a native row\n"},
+		{name: "unwritten", withdrawn: true},
+		{name: "unreadable"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
@@ -422,11 +480,12 @@ func TestDispatchSendReconciledAfterItsStopsTurnEndedIsTheStopsToWithdraw(t *tes
 			r.waitInterrupts(1)
 			r.release("stop-result")
 			r.endPrompt("prompt", true)
-			finishTranscript(t, reading, row.rows)
 			if row.withdrawn {
+				finishTranscript(t, reading, nativeRow("another-native-turn"))
 				inbox.deliveryAnswer("native", "withdrawn by a stop of turn "+turn, "withdrawn")
 				c.stopAnswer("stop", "stopped", "dispatch-native")
 			} else {
+				r.failRead(transcript, reading, 1)
 				inbox.noAnswer()
 				c.noAnswer()
 			}
@@ -636,6 +695,25 @@ func TestADeliveryClaudeCodeWroteWithoutAnEchoIsTakenAtItsStepsEnd(t *testing.T)
 	}
 }
 
+// A process killed while it appended a row leaves a fragment with no newline, which a read stops
+// before. Where Claude Code then appends the delivery's row to the same file, the next complete
+// line is the fragment followed by that whole row: the read after the step finds the row, so the
+// delivery is taken, and Claude Code is written it once.
+func TestADeliveryWhoseRowCompletesAnInterruptedRowIsTakenAndWrittenOnce(t *testing.T) {
+	r := newRig(t, "-p", "--resume", sessionID)
+	r.transcriptHolds(nativeRow("an-earlier-native-turn") + `{"type":"user","uuid":"an-interrupted-row","message":{"role":"us`)
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"})
+	r.stepEnds()
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "pasted", OK: true}) {
+		t.Fatalf("the delivery whose row followed a fragment on its line was answered %+v, want it taken; the bridge logged:\n%s", answer, r.log)
+	}
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
 // A delivery Claude Code ended its step without writing or echoing is not taken, and the read of
 // the transcript after that step is what says so: its answer waits for that read, and once the
 // read finds no row of it, it is errNotTaken, so Envoy delivers it again, and that redelivery
@@ -705,11 +783,13 @@ func TestARedeliveryDuringTheReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testi
 }
 
 // Each read of the transcript after a step reads on from where the last one ended: the test
-// spoils, in place, every byte the reads have read, and a read that parsed them again would fail
-// on them and leave the delivery unanswered. A transcript cut shorter than that end, or replaced
-// by another file, is read from its start: an offset kept past either would miss the row Claude
-// Code wrote, or start in the middle of one. The deliveries' UUIDs differ outside their low 31
-// bits, as different messages' UUIDs do: UUIDs equal in all but those are one message's (familyOf).
+// rewrites, in place, every byte the reads have read as one row of the same length, the row of a
+// delivery Claude Code then drops, neither writing nor echoing it. A read that parsed those bytes
+// again would find that row and answer the delivery taken; one that reads on finds none and
+// answers it not taken. A transcript cut shorter than that end, or replaced by another file, is
+// read from its start: an offset kept past either would miss the row Claude Code wrote, or start
+// in the middle of one. The deliveries' UUIDs differ outside their low 31 bits, as different
+// messages' UUIDs do: UUIDs equal in all but those are one message's (familyOf).
 func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	path := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
@@ -730,24 +810,30 @@ func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
 	}
 	take("first", "44444441-4444-4444-8444-444444444444")
 
-	spoiled, err := os.ReadFile(path)
+	const dropped = "44444445-4444-4444-8444-444444444444"
+	read, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range spoiled {
-		if spoiled[i] != '\n' {
-			spoiled[i] = 'x'
-		}
+	head, tail := `{"type":"user","uuid":"`+dropped+`","message":{"role":"user"},"pad":"`, `"}`+"\n"
+	pad := int(read.Size()) - len(head) - len(tail)
+	if pad < 0 {
+		t.Fatalf("the %d bytes the reads have read are too few to rewrite as a row of %s", read.Size(), dropped)
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := file.WriteAt(spoiled, 0); err != nil {
+	if _, err := file.WriteAt([]byte(head+strings.Repeat("p", pad)+tail), 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
+	}
+	inbox.writeLine(InboxDelivery{ID: "dropped", UUID: dropped, Content: "dropped say never taken"})
+	r.stepEnds()
+	if answer := inbox.answer(); answer != notTaken("dropped") {
+		t.Fatalf("the delivery whose row only the bytes already read hold was answered %+v, want %+v; the bridge logged:\n%s", answer, notTaken("dropped"), r.log)
 	}
 	take("second", "44444442-4444-4444-8444-444444444444")
 
@@ -766,15 +852,31 @@ func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
 	take("fourth", "44444444-4444-4444-8444-444444444444")
 }
 
-// readFails ends the bridge's read of the held transcript at path on a row it cannot parse, and
-// waits for the bridge to log that read's failure, the nth failed read of the rig: the read has
-// closed its file by then, so the next read the test waits for (transcriptRead) is a later one.
+// readFails ends the bridge's read of the held transcript at path and fails that read (failRead).
 func (r *rig) readFails(path string, n int) {
 	r.t.Helper()
-	finishTranscript(r.t, r.transcriptRead(path), "{not a native row\n")
+	r.failRead(path, r.transcriptRead(path), n)
+}
+
+// failRead ends the bridge's read of the held transcript at path through its write end, reading,
+// and fails that read on a transcript that cannot be read, a directory, in the project directory
+// holdTranscriptIn made after every other (unreadableProject). It waits for the bridge to log
+// that read's failure, the nth failed read of the rig, and then takes the directory away: the read
+// has ended by then, and the next one opens that project directory only once it has read the held
+// transcript, which waits for the test (transcriptRead).
+func (r *rig) failRead(path string, reading *os.File, n int) {
+	r.t.Helper()
+	unreadable := filepath.Join(filepath.Dir(filepath.Dir(path)), unreadableProject, sessionID+".jsonl")
+	if err := os.Mkdir(unreadable, 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	finishTranscript(r.t, reading, "")
 	r.waitFor(fmt.Sprintf("failed read %d of the native transcript", n), func() bool {
 		return strings.Count(r.log.String(), "the read of the native transcript failed") >= n
 	})
+	if err := os.Remove(unreadable); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 // readSucceeds ends the bridge's read of the held transcript at path with rows, and waits for the
@@ -1429,7 +1531,7 @@ func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *te
 			if answer := inbox.answer(); answer != notTaken("dropped") {
 				t.Fatalf("the delivery Claude Code neither wrote nor echoed was answered %+v, want %+v", answer, notTaken("dropped"))
 			}
-			finishTranscript(t, r.transcriptRead(held), "{not a native row\n")
+			r.readFails(held, 1)
 			inbox.deliveryAnswer("pasted", "", "")
 			if row.stopped {
 				c.stopAnswer("stop", "stopped")
