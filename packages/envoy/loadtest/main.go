@@ -32,7 +32,9 @@ commands:
                    other than the seed recorded
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
-  run              one load step against the stack in stack.json; writes summary.json and profiles
+  run              one load step against the stack in stack.json; writes summary.json and profiles;
+                   with -page-scenario it also replays the question page's scenario from ten
+                   clients signed in by cookie and writes scenario-summary.json
   loop-seed-plan   plan the Verified Linux spec loop's own seed, without a stack; writes loopseed.plan.json
   loop-seed-write  write that plan to a Dispatch through its API, resumably
                    (public.loadtest_loop_ids maps each planned object to the one it created);

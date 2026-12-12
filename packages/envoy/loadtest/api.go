@@ -41,9 +41,12 @@ func newAPI(base, token string, maxIdle int) *api {
 }
 
 // who is a request's identity: a person through the identity header when person is set, the
-// agent bearer otherwise.
+// agent bearer otherwise. userAgent, when set, is the request's User-Agent in place of Go's
+// default: a page scenario client's fixed one, by which Dispatch's request lines name its
+// requests (pageReplay).
 type who struct {
-	person string
+	person    string
+	userAgent string
 }
 
 // callResult is one request's outcome. Times are wall-clock Unix nanoseconds, so they compare
@@ -315,6 +318,9 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	req.Header.Set("Accept", "application/json")
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	if w.userAgent != "" {
+		req.Header.Set("User-Agent", w.userAgent)
 	}
 	if w.person != "" {
 		if err := a.people.apply(req.Header, w.person, method); err != nil {

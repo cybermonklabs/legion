@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // maxRequestsInFlight caps the request generator: above 600 req/s times the 30 s client
@@ -58,6 +59,11 @@ type runConfig struct {
 	// polls placeholder) and polls what it holds.
 	pollsSeedPath string
 	polls         *pollsSeed
+	// pageScenario is -page-scenario's question page scenario, read and rendered for its clients
+	// before any connection (readPageReplaySetup), which the step replays beside its load
+	// (pageReplay) and records in scenario-summary.json alone; nil without the flag. Its clients
+	// are signInExtra.
+	pageScenario *pageReplaySetup
 	// bothSeeds says the step drives both populations: production's own load, drawn from
 	// seed.json's issues with mix and the production routes loadgen holds embedded
 	// (baselineRoutes), and the spec loop's, drawn from the loop seed with loopMix and routes.
@@ -199,7 +205,9 @@ func runLoad(args []string) error {
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
-	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
+	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder or -page-scenario is given)")
+	pageScenarioPath := fs.String("page-scenario", "", "the question page's frozen scenario.json (loadgen page-scenario-build) to replay beside the load: its ten clients, signed in by cookie before the window, each open the page at every opening inside the window; its requests go to scenario-summary.json alone (needs stack.json's signin cookie and polls-seed.json's page key)")
+	scenarioCheckVersion := fs.String("scenario-check-version", pageScenarioUnapproved, "with -page-scenario: the version of the approved check the scenario step answers, which scenario-summary.json records as check_version")
 	baselineEvents := fs.Float64("baseline-events", -1, "the portion of -events the baseline population sends, drawn from seed.json's issues with -event-mix; the remainder is the loop's. Required with -seed and -loop-seed together, and refused without them")
 	baselineRequests := fs.Float64("baseline-requests", -1, "the portion of -requests the baseline population sends, over the production routes loadgen holds embedded; the remainder is the loop's, over -route-mix. Required with -seed and -loop-seed together, and refused without them")
 	unitStarts := fs.Float64("unit-starts", 0, "unit sessions started per second: the spec loop's short-lived sessions, each following one proposal for -unit-life (0 runs the flat -sessions population alone, as a step always has)")
@@ -444,7 +452,7 @@ func runLoad(args []string) error {
 			if err := checkRouteMixSeed(baselineRoutes, nil); err != nil {
 				return err
 			}
-			if baselineRoutes.usesPolls() || *pollsSeedPath != "" {
+			if baselineRoutes.usesPolls() || *pollsSeedPath != "" || *pageScenarioPath != "" {
 				if *pollsSeedPath == "" {
 					*pollsSeedPath = filepath.Join(loadtestRoot(), "polls-seed.json")
 				}
@@ -460,6 +468,30 @@ func runLoad(args []string) error {
 			// The loop is the step's one population: its proposals are the step's issues.
 			sf = loop.seedFile()
 		}
+	}
+	// A scenario step replays the page as its ten clients, each signed in by cookie, on the ids the
+	// polls seed's page key holds; every input of it is read and checked here, before any
+	// connection.
+	var page *pageReplaySetup
+	switch {
+	case *pageScenarioPath == "" && given["scenario-check-version"]:
+		return fmt.Errorf("-scenario-check-version names the check a scenario step answers; it applies only with -page-scenario")
+	case *pageScenarioPath == "":
+	case signin != signInCookie:
+		return fmt.Errorf("-page-scenario replays the page as ten people signed in by cookie, and stack.json's signin is %s: run the step on a stack whose Dispatch was started with LOADTEST_SIGNIN=%s", signin, signInCookie)
+	case *scenarioCheckVersion == "":
+		return fmt.Errorf("-scenario-check-version is empty: it is the approved check's version, or %s", pageScenarioUnapproved)
+	default:
+		if page, err = readPageReplaySetup(*pageScenarioPath, polls, *scenarioCheckVersion); err != nil {
+			return err
+		}
+		if len(pageReplayOpenings(page.scenario, *duration)) == 0 {
+			return fmt.Errorf("-page-scenario: the window (-duration %s) holds none of the scenario's openings, the first %d s into it", *duration, page.scenario.Openings[0].OffsetS)
+		}
+	}
+	var extraNames []string
+	if page != nil {
+		extraNames = page.clientNames()
 	}
 	if *editors > 0 && *editorDocs > len(sf.Issues) {
 		return fmt.Errorf("-editor-docs %d is more than the seed's %d specs", *editorDocs, len(sf.Issues))
@@ -484,7 +516,7 @@ func runLoad(args []string) error {
 	return execute(runConfig{
 		ep: ep, allowForeign: ef.allowForeign, signin: signin, name: *name, out: *out, seedPath: *seedPath,
 		loopSeedPath: *loopSeedPath, loop: loop,
-		pollsSeedPath: *pollsSeedPath, polls: polls,
+		pollsSeedPath: *pollsSeedPath, polls: polls, pageScenario: page, signInExtra: extraNames,
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
@@ -935,6 +967,11 @@ func execute(cfg runConfig, sf seedFile) error {
 		}
 		meta.Replay = &st.replay.meta
 	}
+	if ps := cfg.pageScenario; ps != nil {
+		st.page = newPageReplay(ps, pageReplayOpenings(ps.scenario, cfg.duration), clock.Real(), lg)
+		lg.Printf("page scenario %s (sha256 %s, check %s): %d requests a page, sent by %d clients signed in by cookie at %d of its %d openings, those inside the window; %s counts them, summary.json the mix alone",
+			ps.path, ps.sha256, ps.checkVersion, len(ps.scenario.Requests), len(ps.scenario.Clients), len(st.page.openings), len(ps.scenario.Openings), pageScenarioSummaryFile)
+	}
 
 	st.consumers.Start, st.consumers.StartError = st.readStreamConsumers("start")
 
@@ -953,22 +990,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	lg.Printf("window %s to %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339))
 
 	live := st.startDashboard(ctx, dashURL, a)
-	// Each population's writes and reads are sent by generators of its own, from its own seed
-	// with its own mixes (newStep): one population under one seed, two under both. A replay
-	// sends the bundle's own writes in place of the route mix, and its step has the one
-	// population, whose event rate is 0.
-	var generators []<-chan struct{}
-	for _, p := range st.pops {
-		p.wr = newWriter(a, p.sf, p.loop, nonce, lg)
-		generators = append(generators, st.runEvents(ctx, p))
-		var done <-chan struct{}
-		if cfg.replay != nil {
-			p.reqs, done = st.runReplay(ctx, a)
-		} else {
-			p.reqs, done = st.runRequests(ctx, a, p)
-		}
-		generators = append(generators, done)
-	}
+	generators := st.startGenerators(ctx, a)
 	ed := st.startEditors(ctx)
 	pr := st.startProbes(ctx, ns.pulls)
 	var unitsDone <-chan struct{}
@@ -1015,6 +1037,9 @@ func execute(cfg runConfig, sf seedFile) error {
 	sum := st.buildSummary(ns, lp, reg, live, ed, pr)
 	sum.BoxBusyBefore, sum.BoxBusyGate = meta.BoxBusyBefore, meta.BoxBusyGate
 	writeJSONFile(filepath.Join(cfg.out, "summary.json"), sum, 0o644, lg)
+	if st.page != nil {
+		st.page.write(cfg.out)
+	}
 	end := readPGClock(context.Background(), cfg.ep.pg)
 	logPGClock(lg, "end", end)
 	meta.PGClock.End = &end
@@ -1081,6 +1106,8 @@ type step struct {
 	restart *restarter
 	// replay is the replay's run state under -source replay.
 	replay *replayRun
+	// page is the page scenario's replay of a step given -page-scenario, nil otherwise.
+	page *pageReplay
 	// people names the step's dashboard viewers and editors at their dials (personAuth): the
 	// cookies its sign-in kept under cookie sign-in, nil (the identity header) otherwise. Its
 	// requests are named by the api's own, the same value.
@@ -1354,6 +1381,32 @@ func openLoop(ctx context.Context, rngSeed, stream uint64, plan []rateSegment, w
 		fire(r, next, in)
 		return true
 	})
+}
+
+// startGenerators starts the step's load once its window is set (openWindow), and answers one
+// channel for each generator, which closes once everything it sent has returned. Each population's
+// writes and reads are sent by generators of its own, from its own seed with its own mixes
+// (newStep): one population under one seed, two under both. A replay sends the bundle's own writes
+// in place of the route mix, and its step has the one population, whose event rate is 0. A
+// scenario step's page replay runs beside them, sharing their in-flight cap and none of their
+// records (pageReplay).
+func (st *step) startGenerators(ctx context.Context, a *api) []<-chan struct{} {
+	var generators []<-chan struct{}
+	for _, p := range st.pops {
+		p.wr = newWriter(a, p.sf, p.loop, st.nonce, st.lg)
+		generators = append(generators, st.runEvents(ctx, p))
+		var done <-chan struct{}
+		if st.cfg.replay != nil {
+			p.reqs, done = st.runReplay(ctx, a)
+		} else {
+			p.reqs, done = st.runRequests(ctx, a, p)
+		}
+		generators = append(generators, done)
+	}
+	if st.page != nil {
+		generators = append(generators, st.page.run(ctx, a, &st.inflight, st.winStart, st.winEnd))
+	}
+	return generators
 }
 
 // runEvents starts one population's event generator, open-loop on its own stream; done closes

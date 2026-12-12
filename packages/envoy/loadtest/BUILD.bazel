@@ -185,6 +185,7 @@ go_test(
         "opendocs_test.go",
         "outage_test.go",
         "pacing_test.go",
+        "page_scenario_test.go",
         "pgclock_test.go",
         "pgpoll_test.go",
         "pgstats_test.go",

@@ -1,0 +1,36 @@
+{
+  "harness_commit": "94a3812df0354568df1a2e56a599b2f08cb209b1",
+  "arms": {
+    "main": {
+      "commit": "b989e76d937d51eca866286031f578c1ac000505",
+      "envoy_dispatch_sha256": "532d924069b52d1f0636812d4e7c94397142434ba710985bf2e7d51476f636d2",
+      "web_files_sha256": "63ed8d4099e47fb93a553f6adc4b9f08f5acb1dee584672b06c39735b73fd176",
+      "commit_file": "b989e76d937d51eca866286031f578c1ac000505"
+    },
+    "candidate": {
+      "commit": "9c298aaebc611c192b0af36ad3aacf0806eebdfa",
+      "envoy_dispatch_sha256": "273d0b17d5906d29e3b58829d789b1f4d7842d41bbd1def18848a5d3fcdc528f",
+      "web_files_sha256": "0072372ec1784a91f7713171659f48c5d976e0b292ca1be74b44c5c53926b601",
+      "commit_file": "9c298aaebc611c192b0af36ad3aacf0806eebdfa"
+    }
+  },
+  "tools": {
+    "bun": "1.4.4",
+    "playwright": "Version 1.64.1",
+    "chromium": "156.0.8078.80",
+    "go": "go version go1.27.3 linux/amd64"
+  },
+  "commands": [
+    "cd /work/src && git fetch --no-tags origin b989e76d937d51eca866286031f578c1ac000505",
+    "cd /work/src && git fetch --no-tags origin 9c298aaebc611c192b0af36ad3aacf0806eebdfa",
+    "cd /work/src && git fetch --no-tags origin +refs/tags/legion-envoy-v30.11.0:refs/tags/legion-envoy-v30.11.0",
+    "cd /work/src && git worktree add --detach /work/out/paired-capture/work/main b989e76d937d51eca866286031f578c1ac000505",
+    "cd /work/out/paired-capture/work/main && packages/envoy/scripts/build-dispatch-build.sh --commit HEAD --out /work/out/paired-capture/main",
+    "cd /work/src/packages/dispatch && env -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_PAGE_CAPTURE=1 DISPATCH_E2E_QUESTION_MAP_SHAPE=ci DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_SERVER_BIN=/work/out/paired-capture/main/envoy-dispatch DISPATCH_E2E_SERVER_WEB_DIST=/work/out/paired-capture/main/web DISPATCH_E2E_PAGE_GRAPH=/work/out/paired-capture/map-page-seed.json DISPATCH_E2E_CAPTURE_ARM=main DISPATCH_E2E_CAPTURE_COMMIT=b989e76d937d51eca866286031f578c1ac000505 DISPATCH_E2E_CAPTURE_OUT=/work/out/paired-capture/main bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/question-map-capture.e2e.ts --grep \\ captures\\ the\\ retained\\ question\\ page\\ with\\ production\\ cookie\\ membership\\$ --workers=1 --retries=0 --trace=off --output=/work/out/paired-capture/main/capture",
+    "cd /work/src && git worktree add --detach /work/out/paired-capture/work/candidate 9c298aaebc611c192b0af36ad3aacf0806eebdfa",
+    "cd /work/out/paired-capture/work/candidate && packages/envoy/scripts/build-dispatch-build.sh --commit HEAD --out /work/out/paired-capture/candidate",
+    "cd /work/src/packages/dispatch && env -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_PAGE_CAPTURE=1 DISPATCH_E2E_QUESTION_MAP_SHAPE=ci DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_SERVER_BIN=/work/out/paired-capture/candidate/envoy-dispatch DISPATCH_E2E_SERVER_WEB_DIST=/work/out/paired-capture/candidate/web DISPATCH_E2E_PAGE_GRAPH=/work/out/paired-capture/map-page-seed.json DISPATCH_E2E_CAPTURE_ARM=candidate DISPATCH_E2E_CAPTURE_COMMIT=9c298aaebc611c192b0af36ad3aacf0806eebdfa DISPATCH_E2E_CAPTURE_OUT=/work/out/paired-capture/candidate bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/question-map-capture.e2e.ts --grep \\ captures\\ the\\ retained\\ question\\ page\\ with\\ production\\ cookie\\ membership\\$ --workers=1 --retries=0 --trace=off --output=/work/out/paired-capture/candidate/capture",
+    "cd /work/src/packages/envoy && go build -p=2 -o /work/out/paired-capture/loadgen ./loadtest",
+    "cd /work/out/paired-capture && /work/out/paired-capture/loadgen page-scenario-build --graph /work/out/paired-capture/map-page-seed.json --main /work/out/paired-capture/main/trace.json --candidate /work/out/paired-capture/candidate/trace.json --seed 1 --out /work/out/paired-capture/scenario.json"
+  ]
+}
