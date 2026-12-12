@@ -22,7 +22,7 @@ Dispatch's document editor.
 - `bun run lint`, run in `packages/proof-editor`, checks the package with Biome (`bunx biome check .`, the package script).
 
 - `bun run parity-fuzz`, run in `packages/proof-editor`, compares this package's markdown engine with the unpatched packages, which are its oracle.
-  The six patched dependencies must give the same HTML and mdast tree as the unpatched packages, and leave the same tree once remark-inline-links has run.
+  The ten patched dependencies must give the same HTML, micromark events (kind, type and positions) and mdast tree as the unpatched packages, and leave the same tree once remark-inline-links has run.
   Go's `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse each document whose reading the block-nesting bound changes.
   `--documents <n>` is how many documents each of the mixed and inline families generates (default 52,000).
   `--deep <n>` is how many documents the deep family generates (default 8,000).
