@@ -550,11 +550,12 @@ const (
 // (TestAReplyWhoseRouteReadFailsIsNotRefused), a context a handler's server cancelled under a
 // live request, or a bound a handler put on one of its waits
 // (TestAServerCancelStillAnswers500WithItsErrorLine). A bound a handler put on the whole context
-// it hands on, as createDefinition's defineBound is, is one of those too: the call's own context is
-// the one the route or the keyed layer marked (withCallContext), not the one r carries by the
-// time the handler fails, so that bound ending leaves the call's own context live. A nil r - a test
-// hook's acknowledgement, which answers for no request (runTestHook) - leaves only the server's
-// lifetime to read.
+// it hands on is one of those too while the call's write-request bound has not passed: the call's
+// own context is the one the route or the keyed layer marked (withCallContext), not the one r
+// carries by the time the handler fails, so that bound ending leaves the call's own context live.
+// A deadline that ends past the write-request bound is that bound's (callWriteBound), however
+// long the handler's own bound was. A nil r - a test hook's acknowledgement, which answers for no
+// request (runTestHook) - leaves only the server's lifetime to read.
 func (s *server) endedWithACancelledContext(r *http.Request, err error) callEnd {
 	var call context.Context
 	if r != nil {

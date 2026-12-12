@@ -174,9 +174,9 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 // A cancel the client did not cause leaves the request's own context live, so writeHandlerError
 // still answers it 500 with its ERROR line and the request line reads 500: a handler's context
 // the server cancelled, a handler's own deadline, a bound a handler put on the whole context it
-// hands on (as createDefinition's defineBound is), on a request or inside a keyed run, and a
-// failure of the handler's own after its client closed, which is no cancel at all. A request its
-// own client closed is the one that reads
+// hands on while the call's write-request bound has not passed, on a request or inside a keyed
+// run, and a failure of the handler's own after its client closed, which is no cancel at all. A
+// request its own client closed is the one that reads
 // 499 with the debug line in place of the ERROR line, and is answered 503
 // DOC_SERVICE_UNAVAILABLE, since its error is its own context's end (endedWithACancelledContext).
 // A call that a bound of the server's own ended - the shutdown, a keyed run's limit, the
@@ -219,7 +219,7 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 		{
 			// A handler that bounds its whole work puts its deadline on the context the route
 			// marked as the call's own (markCaller's withCallContext), and fails on that.
-			name: "a bound the handler put on the request's context passed", err: fmt.Errorf("define words: %w", context.DeadlineExceeded),
+			name: "a bound the handler put on the request's context passed", err: fmt.Errorf("bounded work: %w", context.DeadlineExceeded),
 			call: func(request context.Context) context.Context {
 				bounded, stop := context.WithTimeout(withCallContext(request), 0)
 				testcleanup.Add(t, stop)
@@ -242,7 +242,7 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 		{
 			// The same bound inside a keyed run whose limit has not passed: the run's own context
 			// is live, so the bound is the handler's, not the run's limit.
-			name: "a bound the handler put on a keyed run's context passed", err: fmt.Errorf("define words: %w", context.DeadlineExceeded),
+			name: "a bound the handler put on a keyed run's context passed", err: fmt.Errorf("bounded work: %w", context.DeadlineExceeded),
 			call: func(request context.Context) context.Context {
 				run, stopRun := context.WithTimeout(context.WithoutCancel(request), time.Hour)
 				testcleanup.Add(t, stopRun)
