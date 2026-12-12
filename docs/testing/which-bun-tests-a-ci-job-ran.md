@@ -55,6 +55,7 @@
 - `.github/scripts/bun_test_reports.py <run id>` prints one JSON line per test of the run, from both kinds of artifact:
   its job and the attempt that ran it, its report, its file from the repository's root, its name with its describe blocks (`outer > inner > name`, as the console prints it), its status (pass, fail, skip, todo, unselected), bun's seconds and its line.
   Where a record is not whole it prints an `unknown` line and exits 1; its docstring lists every such line.
+  A directory of a job's artifact that the reader cannot list gets an `unknown` line of its own under that job, since the runs it may hold are unknown.
   `--store DIR` keeps what it downloads, and `--store DIR --offline` reads only what `DIR` holds.
   The store also keeps `artifacts.json`, a map of known artifact names to their ids and any download or unpack refusal.
   The reader publishes that inventory atomically on the store's filesystem.

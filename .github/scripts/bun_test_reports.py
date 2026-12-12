@@ -85,7 +85,9 @@ These are every such line:
     - its artifact is not unpacked because it holds more than MEMBER_LIMIT zip members;
     - its known artifact has not been unpacked (a stopped read left it pending), or its cached
       directory is missing from the offline store;
-    - its artifact holds no run.
+    - a directory of its artifact cannot be listed (a directory of mode 000): one line for each,
+      naming it from the artifact's root with the error, since the runs under it are unknown;
+    - its artifact holds no run, and no directory it cannot list.
   {"run", "unknown"}, `run` null with --offline:
     - the run's job list or artifact list could not be read, or gh could not start;
     - with --offline, the store holds no jobs.json, or one this reader did not write;
@@ -796,8 +798,12 @@ def main() -> int:
                 if why in (EXPIRED, MISSING) else ""
             job_unknown(f"the artifact {name} {why}{upload_note}")
             continue
-        found = runs(where)
-        if not found:
+        found, unlisted = runs(where)
+        # A directory the walk could not list may hold runs, so it is named, and is no empty artifact.
+        for directory, error in unlisted:
+            job_unknown(f"the artifact {name} holds a directory this reader cannot list "
+                        f"({directory.relative_to(where).as_posix()}: {error}), so the runs under it are unknown")
+        if not found and not unlisted:
             job_unknown(f"the artifact {name} holds no run: no report and no run marker")
             continue
         for path in found:

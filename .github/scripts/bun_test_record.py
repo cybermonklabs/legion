@@ -18,8 +18,9 @@ run's name and REPORT (`packages/pi-shared/test.xml`; at the repository's root, 
                  DRAIN_SECONDS before the wrapper reached the block);
                  and, when bun could not start, "start", why.
 
-runs() finds a directory's runs, and report_of() names one. The job's step named UPLOAD_STEP
-(UPLOAD_ACTION) uploads that directory as the artifact `PREFIX<the job's check run id>`.
+runs() finds a directory's runs, and each directory under it that it cannot list, and report_of()
+names a run. The job's step named UPLOAD_STEP (UPLOAD_ACTION) uploads that directory as the
+artifact `PREFIX<the job's check run id>`.
 .github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds every bun test step of
 ci.yaml's run to the wrapper, with a report name NAME matches, every such job to that step, and
 the action's own upload to PREFIX and REPORTS_DIR. These names have this one spelling: the wrapper,
@@ -129,9 +130,33 @@ def held(path: Path):
         return False, None
 
 
-def runs(directory: Path) -> list:
-    return sorted({p for p in directory.rglob(f"*{REPORT}") if p.is_file()}
-                  | {p.with_name(p.name[:-len(MARKER)]) for p in directory.rglob(f"*{REPORT}{MARKER}") if p.is_file()})
+def runs(directory: Path):
+    """The runs under `directory`, sorted, and each directory under it (itself included) the walk
+    could not list, as (path, OSError): a run there is unknown, not absent. It walks the tree
+    itself, listing what rglob would (hidden names, and no directory through a symbolic link),
+    because rglob passes over a directory it cannot list in silence. A NO_FILE error of a listing
+    is no directory, as held() reads it as no file. A run, named by its report's path, is each
+    report and each `.run` marker the walk lists that is a file, or whose lookup held() names an
+    error (a directory the reader may list but not search), so read_run names that run on its
+    unknown lines rather than drop it."""
+    found, unlisted = set(), []
+
+    def refused(error: OSError) -> None:
+        if error.errno not in NO_FILE:
+            unlisted.append((Path(error.filename), error))
+
+    def run(path: Path) -> bool:
+        is_file, error = held(path)
+        return is_file or error is not None
+
+    for here, dirs, files in os.walk(directory, onerror=refused):
+        for name in dirs + files:
+            path = Path(here, name)
+            if name.endswith(REPORT) and run(path):
+                found.add(path)
+            if name.endswith(REPORT + MARKER) and run(path):
+                found.add(path.with_name(name[:-len(MARKER)]))
+    return sorted(found), sorted(unlisted, key=lambda refusal: refusal[0])
 
 
 def literal_fault(pattern: str):
@@ -301,7 +326,11 @@ def read_run(path: Path, report: str):
     elif started and ended["errors"]:
         reasons.append(f"clause 3: bun counted {ended['errors']} error(s) outside any test (a file that did not "
                        "load, an error between tests), which its report leaves out")
-    if not path.is_file():
+    found, error = held(path)
+    if error is not None:
+        reasons.append(f"clause 2: its report {path.name} cannot be looked up: {error}")
+        return [], reasons
+    if not found:
         reasons.append("clause 2: it has no report" + (
             f": bun exited {ended['status']} and wrote none (an outfile it could not write, a test that called "
             "process.exit, a signal or a crash)" if started else ""))
