@@ -1870,7 +1870,7 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 			register(t, controllerAccount, step.uid, step.session)
 			answer := live.introspected(t, live.exchanged(t, trade(t, controllerAccount, step.uid, step.session)), apiToken)
 			want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: step.session, Person: person,
-				ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Scope: oauthwire.ScopeIssueCreate, ExpiresAt: answer.ExpiresAt}
+				ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Scope: oauthwire.ScopeIssueCreate, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("%s: introspection answered %+v, want %+v", step.name, answer, want)
 			}
@@ -1881,7 +1881,7 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 		register(t, controllerAccount, "pod-uid-ctrl-3", replacementSess)
 		answer := live.introspected(t, live.exchanged(t, with(trade(t, controllerAccount, "pod-uid-ctrl-3", replacementSess), "scope", oauthwire.ScopeRead)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: replacementSess, Person: person,
-			ProjectScope: oauthwire.ProjectScopeReadNamed, Projects: []string{project}, Scope: oauthwire.ScopeRead, ExpiresAt: answer.ExpiresAt}
+			ProjectScope: oauthwire.ProjectScopeReadNamed, Projects: []string{project}, Scope: oauthwire.ScopeRead, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("read-narrowed introspection answered %+v, want %+v", answer, want)
 		}
@@ -1891,7 +1891,7 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 		register(t, podAccount, "pod-uid-worker-1", workerSession)
 		answer := live.introspected(t, live.exchanged(t, trade(t, podAccount, "pod-uid-worker-1", workerSession)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: workerSession, Person: person,
-			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt}
+			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("unmarked worker introspection answered %+v, want %+v: no scope", answer, want)
 		}
