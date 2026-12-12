@@ -5,8 +5,8 @@
   a running Dispatch reads a stored document version whose text ends its lines with CR LF, or with lone carriage returns, as it reads the same version with line feeds alone, driven over HTTP through the real `envoy-dispatch` built from the commit `--commit` names, started the way the browser suite's harness starts it, against a private PostgreSQL cluster of the run's own:
   each document's one version is seeded by a direct write to the database, as a write from before line endings were normalized could have stored it;
   for each issue pair it compares, the version read with its blocks, the block read at a past time (`as_of`) and the text read at that time, with and without its blocks, each answer 200, and so does the project pair's block read at that time;
-  each read with blocks answers the same blocks, types, attributes, ranges and named ids as the copy with line feeds alone, and the same rendering once each minted id is set aside;
-  for each issue pair it compares, the text read without blocks answers each document's stored bytes, except a read that takes an attribute off an ask block, as the asks form takes off `state`, which renders the version again as it renders the copy with line feeds alone;
+  for each issue pair it compares, each read with blocks answers the same blocks, types, attributes, ranges and named ids as the copy with line feeds alone, and the same rendering once each minted id is set aside, and the project pair's block read answers its copy's blocks;
+  for each issue pair it compares, the text read without blocks answers each document's stored bytes, except a read that takes an attribute off an ask block, as the asks form takes off `state`, which renders the version again as it renders the copy with line feeds alone, once each minted id is set aside;
   the ids minted for blocks that name none are named from the stored bytes;
   and a malformed typed block stays refused 409 `DOC_SCHEMA`.
   Run with `--commit` naming a commit from before the server read such versions, each read of the CR LF document with blocks answers 409 `DOC_SCHEMA`, the text read without blocks still answers 200 with the stored bytes, since it parses nothing, and the CHECK result is a fail, which is the change's negative control
@@ -31,7 +31,7 @@ Each item below names an input and its default, then what it means.
 
 - `--out` — `out` inside the run's work directory
 
-  the directory the run writes its evidence to, which must not exist or must be empty, so every file in it is this run's: the run refuses any other before it writes.
+  the directory the run writes its evidence to, which must not exist or must be an empty directory the run can list, so every file in it is this run's: the run refuses any other before it writes.
   The run keeps it and the work directory, a new directory under `TMPDIR`, printing both when it starts and when it ends.
 
 ## The guard

@@ -16,9 +16,9 @@
 # never touched. To check a change before its merge, make the merge of its head with the default
 # branch in this checkout and name that merge; to check a deployment, check out the commit it
 # serves and name it. --out names the directory the run writes its evidence to, which must not
-# exist or must be empty, so every file in it is this run's; by default that is `out` inside the
-# run's work directory, a new directory under TMPDIR. The run prints both directories when it
-# starts and when it ends, and keeps both.
+# exist or must be an empty directory the run can list, so every file in it is this run's; by
+# default that is `out` inside the run's work directory, a new directory under TMPDIR. The run
+# prints both directories when it starts and when it ends, and keeps both.
 #
 # It needs a full checkout of this repository that holds the commit it builds, which it takes with
 # `git archive` from --commit (a CI checkout is shallow and carries none but its own head, and which
@@ -88,6 +88,12 @@ while [ "$#" -gt 0 ]; do
     *) fail "arguments: unknown argument $1 (usage: --commit <rev> [--out <dir>])" ;;
   esac
 done
+# A relative --out is made ./<path>, so a value that begins with `-` reaches find, mkdir and cd as
+# a path and never as an option.
+case $OUT in
+  '' | /*) ;;
+  *) OUT=./$OUT ;;
+esac
 
 # The guard comes before any read: what this run checks is only what the committed file says.
 top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) ||
