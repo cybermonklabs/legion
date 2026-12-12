@@ -403,6 +403,7 @@ EOF
     build_daemon_driver "$driver" || fail "the driver did not build"
     note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
   fi
+  go version -m "$driver" >"$evidence/driver-buildinfo.txt" || fail "could not read the driver's build information"
   pass
 
   begin proof

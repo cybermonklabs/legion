@@ -184,7 +184,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 build_daemon_driver() {
   local ldflags=()
   [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
-  go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
+  go -C "$root/packages/daemon" test -race -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
 # require_test_pg_dsn TOOL... is the store's part of the prerequisites both runs make,
