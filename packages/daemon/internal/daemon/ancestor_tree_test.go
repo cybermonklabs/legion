@@ -395,7 +395,7 @@ func newAncestryLine(t *testing.T, tree string, recorded ...record.Issue) *ances
 		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: tree, Index: 0, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		return openTreeTx(context.Background(), tx, "LEGION", tree)
+		return openTreeTx(ctx, tx, "LEGION", tree)
 	}); err != nil {
 		t.Fatalf("seed the running tree: %v", err)
 	}
@@ -605,7 +605,7 @@ func TestAStaleEventOfAMovedAncestorBringsBackNoAncestryHold(t *testing.T) {
 		if err := line.records.PutSlot(context.Background(), tx, record.Slot{Issue: other, Index: 1, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		return openTreeTx(context.Background(), tx, "LEGION", other)
+		return openTreeTx(ctx, tx, "LEGION", other)
 	}); err != nil {
 		t.Fatalf("fill the second slot: %v", err)
 	}

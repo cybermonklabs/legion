@@ -167,7 +167,7 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(_ context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		version := record.PlanVersion{Issue: startedParent, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, startedParent, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
@@ -229,7 +229,7 @@ func seedStartedParent(t *testing.T, pool *store.Pool, key string) {
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(_ context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if _, err := records.OpenTreeLifecycle(ctx, tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err

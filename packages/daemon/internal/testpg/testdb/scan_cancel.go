@@ -46,6 +46,15 @@ func (p *ScanCancel) Commits() int {
 	return int(p.commits.Load())
 }
 
+// Project is the project whose barrier the wrapped pool's transactions take (store.Pool.Project),
+// or "" for a pool that names none: the transaction layer reads it through the pool it is handed.
+func (p *ScanCancel) Project() string {
+	if named, ok := p.pool.(interface{ Project() string }); ok {
+		return named.Project()
+	}
+	return ""
+}
+
 // scanCancelTx is a transaction of ScanCancel: once is what calls cancel, at most once.
 type scanCancelTx struct {
 	pgx.Tx

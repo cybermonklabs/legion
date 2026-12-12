@@ -1723,7 +1723,7 @@ func (r *keptRun) takeSlot(key string) error {
 		if err := r.records.PutSlot(r.ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		return openTreeTx(r.ctx, tx, "LEGION", key)
+		return openTreeTx(ctx, tx, "LEGION", key)
 	})
 }
 
