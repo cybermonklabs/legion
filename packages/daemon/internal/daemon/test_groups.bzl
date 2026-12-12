@@ -514,7 +514,6 @@ GROUPS = [
         "TestReviewBodyLeavesAnotherAuthorsReviewUnchanged",
         "TestReviewBodyRestoresATruncatedReviewAppReview",
         "TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish",
-        "TestRunLaunchesTheComposedGoRolePromptWhenSpawnHasNoPromptFile",
         "TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot",
         "TestRunLogsThePrivateNameRulesLineAtBoot",
         "TestRunPrunesTheSecretFilesOfClaimsWithNoProcess",
@@ -525,7 +524,6 @@ GROUPS = [
         "TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted",
         "TestRunStopsInsideAPodGraceWhileRelaunchesWaitOnTheCluster",
         "TestRunWaitsThroughADispatch503BeforeServing",
-        "TestSandboxOptionsCarryTheProjectsWatchedWorkflows",
         "TestSessionStopsInFlightDoesNotWaitForAStopStartedAfterTheFinalWaitBegan",
         "TestShimAddressSubstitutesAdvertiseHostsHostKeepingTheBoundPort",
         "TestSilentPhaseWorkerExits",
@@ -559,7 +557,6 @@ GROUPS = [
         "TestTheCloseEventTakesTheIssueOutAfterItsWriteWasRefused",
         "TestTheControllerSweepKindProofBuildsItsRuntimeFromItsConfiguration",
         "TestTheControllersAddressingGainsTheReachItsAppGives",
-        "TestTheControllersLaunchNamesTheProjectsWatchedWorkflows",
         "TestTheControllersTerminalStatesNeverReachTheWorkflow",
         "TestTheDaemonLogsARegistrationItNeverMadeAsForeign",
         "TestTheDaemonSaysItsControllerIsNotRegisteredWhileItsLaunchHangs",
@@ -1066,7 +1063,6 @@ GROUPS = [
         "TestPodUpdateSuspensionInTheLaunchTurnRefusesTheReplacement",
         "TestPodUpdateTellsAPodlessRoundAnOperatorHoldsOncePastItsBound",
         "TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds",
-        "TestPodUpdateTellsOnlyARoleThatCommitsToCommitAndPush",
         "TestPodUpdateTellsTheIssueOnceOfAWorkerThatAnswersOnlyInTheNewPod",
         "TestPodUpdateTheControllerAsksForIsCarriedToThePodsReplacementWithNoDrift",
         "TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole",
@@ -2029,9 +2025,15 @@ PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
-# The step-models-chain job's e2e tests (daemon_step_models_chain_test), in //go:build e2e files.
+# The step-models chain, the late-completion proof and the stand-ins' unit tests, all in
+# //go:build e2e files (daemon_step_models_chain_test).
 STEP_MODELS_CHAIN = [
+    "TestClaudeSkillListsKeepEveryExternalSkill",
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
+    "TestQueuedConflictDequeueBeforeARefusalIsNotRetried",
+    "TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue",
+    "TestQueuedConflictVerdictRejectsAgentDequeues",
     "TestStepModelsLive",
+    "TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText",
     "TestTheStandInGivesEachResponseItsOwnID",
 ]

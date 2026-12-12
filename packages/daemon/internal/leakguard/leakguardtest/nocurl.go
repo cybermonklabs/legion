@@ -1,5 +1,7 @@
 package leakguardtest
 
+import "strings"
+
 // NoCurl is the curl of every leak guard in a test's `legion`, unless the test names a stand-in: a
 // path with no file. A guard that has no curl does not make its read through curl. It refuses that
 // read as one it cannot make, names this path, runs no curl and reads no token for it. Then it goes
@@ -22,7 +24,7 @@ const NoCurl = "/nonexistent/legion-test-names-no-curl"
 // other values passes them in the same -ldflags.
 const NoCurlLinked = "-X main.leakguardCurl=" + NoCurl
 
-// LegionLinkFlags is the -X flags that cmd/legion's tests (legionLinkFlags) and the push step's
+// LegionLinkFlags is the -X flags that cmd/legion's tests and the push step's
 // harness in internal/leakguard (buildKit) link into each `legion` they build to run: NoCurlLinked,
 // NoCurl as the curl of its record of a TLS handshake timeout (tlsTimeoutCurl) and stamps as that
 // record's stamps directory (tlsTimeoutStampDir), so no record probes a host or keeps a stamp of
@@ -31,13 +33,31 @@ const NoCurlLinked = "-X main.leakguardCurl=" + NoCurl
 // (prepushCheckPath), so it reads no list and execs no push step of the pod's; and deadline, the
 // building test binary's deadline in RFC 3339 (programbound's linkedDeadline), so each bound the
 // built binary sets on a program it starts takes what is left of it, none where deadline is
-// empty. A caller appends its own -X to them in the same -ldflags.
+// empty. Callers pass their linked values as arguments.
+// Each -X assignment is one argument under Go's quoted.Split grammar. Whitespace-free
+// assignments need no quoting; quotes inside them and all backslashes are literal.
 func LegionLinkFlags(roleState, stamps, list, check, deadline string) string {
-	flags := NoCurlLinked + " -X main.ghRoleStateBase=" + roleState +
-		" -X main.tlsTimeoutCurl=" + NoCurl + " -X main.tlsTimeoutStampDir=" + stamps +
-		" -X main.prepushRepositoriesFile=" + list + " -X main.prepushCheckPath=" + check
+	flags := NoCurlLinked + " -X " + quoteLinkerAssignment("main.ghRoleStateBase="+roleState) +
+		" -X main.tlsTimeoutCurl=" + NoCurl + " -X " + quoteLinkerAssignment("main.tlsTimeoutStampDir="+stamps) +
+		" -X " + quoteLinkerAssignment("main.prepushRepositoriesFile="+list) + " -X " + quoteLinkerAssignment("main.prepushCheckPath="+check)
 	if deadline != "" {
-		flags += " -X github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=" + deadline
+		flags += " -X " + quoteLinkerAssignment("github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline="+deadline)
 	}
 	return flags
+}
+
+// quoteLinkerAssignment quotes one complete name=value argument for Go's quoted.Split.
+// A whitespace-free assignment starts with its name, so quotes in the value are literal.
+// Quoted arguments have no escapes, so one quote delimiter must be absent.
+func quoteLinkerAssignment(assignment string) string {
+	if !strings.ContainsAny(assignment, " \t\n\r") {
+		return assignment
+	}
+	if !strings.ContainsRune(assignment, '\'') {
+		return "'" + assignment + "'"
+	}
+	if !strings.ContainsRune(assignment, '"') {
+		return `"` + assignment + `"`
+	}
+	panic("LegionLinkFlags: cannot quote assignment with whitespace and both quote kinds: " + assignment)
 }
