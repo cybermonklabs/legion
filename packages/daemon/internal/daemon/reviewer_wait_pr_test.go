@@ -163,19 +163,24 @@ func TestReviewerWaitingForPullRequestStopsWhenIssueLeaves(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, supervise.ErrLaunchWaits) {
 		t.Fatalf("first launch = %v, want wait for the pull request", err)
 	}
-	if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "the issue left the workflow"}); err != nil {
-		t.Fatalf("suspend the waiting reviewer: %v", err)
-	}
-	if c := machine.Claim(); c.State != supervise.StateSuspended || c.Locator != nil {
-		t.Fatalf("the claim after leaving = %+v, want suspended with no process", c)
+	// The issue leaves the workflow: the suspension is held, as one of any launching claim is, and
+	// the retry ends the wait in that suspension rather than a launch, even with the pull request
+	// recorded by then.
+	if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "the issue left the workflow"}); !errors.Is(err, supervise.ErrSuspendHeld) {
+		t.Fatalf("suspend the waiting reviewer = %v, want it held", err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 86, Branch: "legion/LEGION-208", HeadSHA: head, State: record.PullRequestOpen, Failing: []string{}})
 	}); err != nil {
 		t.Fatal(err)
 	}
-	clock.fire(30 * time.Second)
+	if n := clock.fire(30 * time.Second); n != 1 {
+		t.Fatalf("fired %d retries, want the one the wait armed", n)
+	}
 	machine.Wait()
+	if c := machine.Claim(); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByDaemon || c.Locator != nil {
+		t.Fatalf("the claim after its retry = %+v, want suspended by the daemon with no process", c)
+	}
 	if starts := rt.CallsOf("Spawn"); len(starts) != 0 {
 		t.Fatalf("launches after the issue left = %+v, want none", starts)
 	}

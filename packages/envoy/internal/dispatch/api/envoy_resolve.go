@@ -209,9 +209,13 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 // what the listener calls it, and why it cannot receive this mode. redirect is set only on a
 // target the listener refused while saying a Legion daemon takes a send to it (handoffRedirect) -
 // a stopped agent's session, or a role kept for its holder, which then names no session.
+// unheldRole is the role token of a Legion role no session holds whose project states no
+// answering (unheldRoleTarget), beside the listener's answer, which the target keeps as its
+// resolve error.
 type deliveryTarget struct {
 	sessionID, title, resolveError string
 	redirect                       *handoffRedirect[deliveryTarget]
+	unheldRole                     string
 }
 
 // handoffRedirect is a route's target where the listener's read refused the route and said a
@@ -252,23 +256,20 @@ func unknownSessionTarget(sessionID string, err error) deliveryTarget {
 // live holder that took the role meanwhile - which the attempt then records. The listener's
 // no-holder answer stays beside the target, for a delivery no keep may take (publishForRole).
 //
-// A Legion role token whose project states no answering keeps the answer
-// noLiveLegionRolePrefix names in place of the listener's text, so a comment's mention of a role
-// of its own issue is published for the role's first holder (unheldCommentRole).
+// A Legion role token whose project states no answering also names that role beside the answer
+// (deliveryTarget.unheldRole), so a comment's mention of a role of its own issue is published for
+// the role's first holder (unheldCommentRole); the answer itself, which every other delivery
+// records, is the listener's.
 func unheldRoleTarget(roleToken string, err error) deliveryTarget {
 	answer := deliveryTarget{resolveError: deliveryErrorText(err)}
 	if !dispatchenvoy.RoleAnswers(err) {
 		if _, _, _, ok := legionclaim.CutClaimToken(roleToken); ok {
-			answer.resolveError = noLiveLegionRolePrefix + " " + roleToken
+			answer.unheldRole = roleToken
 		}
 		return answer
 	}
 	return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
 }
-
-// noLiveLegionRolePrefix begins the answer of a Legion role no session holds whose project states
-// no answering (unheldRoleTarget).
-const noLiveLegionRolePrefix = "no live holder for Legion role"
 
 // advertisesDelivery reports whether target takes this delivery mode, by the rule the listener
 // applies to the same send (cmd/listener/api.go, stoppedDeliveryModeVerdict): its advertised

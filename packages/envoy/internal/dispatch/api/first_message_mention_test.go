@@ -11,6 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
+// A comment's mention of a Legion role of its own issue, which no session holds and whose project
+// states no answering, is published for the role's first holder (unheldCommentRole), and its
+// attempt reads queued for that holder with the kept copy's envelope, as main's kept mention of a
+// role reads (TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole).
 func TestAnUnheldLegionRoleMentionPublishesTheCommentForItsFirstHolder(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -44,8 +48,9 @@ func TestAnUnheldLegionRoleMentionPublishesTheCommentForItsFirstHolder(t *testin
 		"body": "Review this change.", "mentions": []map[string]any{{"target": "role:" + role}},
 	}))
 	deliveries := settledCommentDeliveries(t, database, comment.ID)
-	if len(deliveries) != 1 || deliveries[0].State != "sent" {
-		t.Fatalf("deliveries = %+v, want one sent delivery for the role's first holder", deliveries)
+	if len(deliveries) != 1 || deliveries[0].State != "queued" || deliveries[0].EnvelopeID == nil ||
+		*deliveries[0].EnvelopeID != "kept-first-message" {
+		t.Fatalf("deliveries = %+v, want one queued for the role's first holder with the kept copy's envelope", deliveries)
 	}
 	mu.Lock()
 	defer mu.Unlock()

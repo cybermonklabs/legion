@@ -1862,8 +1862,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   30 seconds for a reviewer waiting for its pull request. A timer's try that waits again logs
   **`supervise: a timer's relaunch waits again`** (WARN). A reviewer starts at the recorded head
   once its pull request is recorded; a first message sent to it meanwhile is kept by Envoy for its
-  keep (one hour at the default), and its sender gets a dead letter when the keep ends first. A
-  claim that waits is suspended when its issue leaves the workflow. Nothing to do.
+  keep (one hour at the default), and its sender gets a dead letter when the keep ends first. When
+  the issue leaves the workflow, the suspension is held and the next try suspends the claim instead
+  of launching it. Nothing to do.
 - **`supervise: this claim's launches failed launch_failure_limit times within the hour; it takes
   no turn of the wake pacing and is launched again when the oldest of those failures is an hour
   old`** (WARN) means a claim's role failed to start `launch_failure_limit` times within the last

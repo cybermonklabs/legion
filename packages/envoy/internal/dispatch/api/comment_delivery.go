@@ -38,7 +38,10 @@ import (
 // own answer gave, which the attempt records when the listener refuses the send, and for such a
 // role the role token the delivery is published on, which pins no session.
 // unanswered says the lookup was cut short by its bound while the request was still live
-// (resolveMentionTarget), so the listener has not said who holds the target.
+// (resolveMentionTarget), so the listener has not said who holds the target. unheldRole is the
+// role token of a Legion role no session holds whose project states no answering
+// (deliveryTarget.unheldRole), which a comment's mention of a role of its own issue is published
+// for (unheldCommentRole).
 type ResolvedMention struct {
 	Target       string
 	Delivery     string
@@ -49,6 +52,7 @@ type ResolvedMention struct {
 	attemptSessionID string
 	redirect         *handoffRedirect[ResolvedMention]
 	unanswered       bool
+	unheldRole       string
 }
 
 // mentionedSession is the session this mention delivers the comment to, as far as the comment's
@@ -112,7 +116,7 @@ func (s *server) resolveMentionTarget(
 func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMention {
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
-		title: found.title, attemptSessionID: found.sessionID,
+		title: found.title, attemptSessionID: found.sessionID, unheldRole: found.unheldRole,
 	}
 	if found.redirect != nil {
 		item.redirect = &handoffRedirect[ResolvedMention]{
@@ -311,7 +315,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 
 // unheldCommentRole is the Legion role a comment's mention is published for, kept for the role's
 // first holder (publishForRole), where no session holds the role and its project states no
-// answering (unheldRoleTarget's noLiveLegionRolePrefix answer): only a role of the comment's own
+// answering (unheldRoleTarget, ResolvedMention.unheldRole): only a role of the comment's own
 // issue and project, so a comment cannot leave a message for another issue's role. It is "" for
 // every other delivery, which a role whose project answers takes through its redirect instead.
 func unheldCommentRole(target ResolvedMention, route string, comment *model.Comment) string {
@@ -319,7 +323,7 @@ func unheldCommentRole(target ResolvedMention, route string, comment *model.Comm
 		return ""
 	}
 	role := routeRole(route)
-	if role == "" || target.ResolveError != noLiveLegionRolePrefix+" "+role {
+	if role == "" || target.unheldRole != role {
 		return ""
 	}
 	project, issue, _, ok := legionclaim.CutClaimToken(role)
