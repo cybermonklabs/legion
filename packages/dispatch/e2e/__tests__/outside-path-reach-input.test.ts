@@ -578,10 +578,11 @@ describe.concurrent("outside-path-reach.sh", () => {
         );
         if (directory === undefined || missing === undefined)
           throw new Error("two runs, two results");
-        // The path is the test's own temporary directory's, which may hold a space.
-        expect(verdict(directory)).toMatch(
-          /^UNKNOWN: OUTSIDE_PATH_TARGETS names .+, which this device could not read whole: .*read error: 0: Is a directory$/
+        // Bash 5.2 writes "read error: 0: Is a directory" and 5.3 "0: read error: Is a directory".
+        expect(verdict(directory)).toStartWith(
+          `UNKNOWN: OUTSIDE_PATH_TARGETS names ${scratch}, which this device could not read whole: `
         );
+        expect(verdict(directory)).toEndWith("Is a directory");
         expect(directory.code).toBe(2);
         expect(verdict(missing)).toEndWith(
           "which this device could not read whole: could not open it"
