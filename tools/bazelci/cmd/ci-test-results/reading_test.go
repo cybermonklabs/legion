@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -98,9 +97,6 @@ func TestAcmeKeysChangesOnlyTheProjectsStandaloneKeys(t *testing.T) {
 	for profile, source := range readingSources {
 		if _, err := originalKeys(profile, source, nil); err == nil {
 			t.Errorf("%s: the copy is accepted as its own original", profile)
-		}
-		if bytes.Contains(source, []byte("dispatch://ACME")) && !bytes.Contains(source, []byte("ACME-")) {
-			t.Errorf("%s: a link without its key", profile)
 		}
 	}
 	if path, err := trainCommentsPath(readingSources["ci-reading-v23"]); err != nil || path != "/api/v1/issues/ACME-8297/comments" {

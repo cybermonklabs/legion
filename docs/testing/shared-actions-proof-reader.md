@@ -48,6 +48,7 @@ Each embedded copy is the Dispatch version of `ci-reading.py` with one mechanica
 `report.txt` is the copy's own report.
 `reading.json` keeps it with the exit status and the state (`complete`, `stopped` at exit 3, `pending` at exit 4, else `failed`), the window the report's first line names, the reading's run time in seconds, and the pull requests merged into `main` in that window.
 Before anything is kept, a scan refuses the reading when a printed line holds an issue key, a hostname or a session id that the copy's own source does not spell.
+The Actions job cannot read the list of this deployment's projects, so the scan does not ask whose key it found: it refuses every key-shaped text the copy does not spell, which is at least every key of those projects that `check-private-names.sh` rule 6 would refuse.
 
 Version 23 reads the merge train's lines from the train issue's Dispatch comments.
 The public run reads no Dispatch: a manifest may bind `reading.train_lines`, a file of this repository at the manifest's commit, with its `path`, `sha256` and `bytes`, which the private adapter wrote.
