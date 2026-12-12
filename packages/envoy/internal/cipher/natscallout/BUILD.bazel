@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "natscallout",
@@ -80,6 +81,8 @@ go_test(
         "tokens_test.go",
     ],
     data = [
+        ":publishers_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
     embed = [":natscallout"],
@@ -563,5 +566,16 @@ go_test_part(
         "exclusive",
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# publishers_test.go runs go list -deps -export over these packages and parses their declared
+# types. The host go reads their transitive sources, not the binaries Bazel builds.
+# keep
+go_srcs(
+    name = "publishers_go_srcs",
+    deps = [
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/natsgrant",
     ],
 )
