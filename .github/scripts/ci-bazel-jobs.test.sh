@@ -660,6 +660,11 @@ AUDITED_GO_SCRIPTS = {
         'compile() runs its only Go command after cd "$daemon", the label checkout\'s packages/daemon. '
         "build invokes compile in a subshell only when the keyed binaries are absent; the run verbs "
         "execute those binaries directly, and key/tree_key run only git, path and hash commands"),
+    "scripts/e2e/broker-boot-recovery.sh": AuditedScript(
+        "43fb1086a913822a32c533281103fee46107c2eef09973852e98e12b75cb920b",
+        (("packages/daemon", 'go -C "$1/packages/daemon" test -c -tags e2e -o "$2" ./internal/daemon/'),),
+        "build_driver's -C moves into the given tree's packages/daemon, the daemon module, which "
+        "takes no base tag; its other Go command builds envoy's binaries and runs no test or vet"),
     "scripts/e2e/lib/live-daemon-proof.sh": AuditedScript(
         "dff5d4080c0d27143c3061cddf8f724a190d0ca02b732b9aa6eefbea94bfd053",
         (("packages/daemon", 'go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" '
