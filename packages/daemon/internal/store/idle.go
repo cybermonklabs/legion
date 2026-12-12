@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -636,7 +637,8 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 // outbox gave it: the ids of a release's own rows are the range its mark is read against
 // (IssueReleaseStop), and a resume a cancel queues takes its id from the same sequence, above every
 // row of the release it ends. A pause's stop rows and its notices are queued through it too
-// (queuePauseStopRow, queuePauseNotice).
+// (queuePauseStopRow, queuePauseNotice). Each row is handed to noticelog.Queued, which writes the
+// line `outbox notice queued` of a row of kind notice once the caller's transaction commits.
 //
 // project is the caller's project, its Dispatch key or its claim token's spelling, and a row keyed
 // by an issue of another project is refused (claim.KeyOfProject): only that project's daemon runs
@@ -653,6 +655,7 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 		values ($1, $2, $3, 0, now(), '', '') returning id`, row.Kind, issue, string(row.Payload)).Scan(&id); err != nil {
 		return 0, fmt.Errorf("queue the %s row of %s: %w", row.Kind, issue, err)
 	}
+	noticelog.Queued(ctx, id, row.Kind, issue, row.Payload)
 	return id, nil
 }
 

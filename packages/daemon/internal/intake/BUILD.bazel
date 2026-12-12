@@ -21,11 +21,14 @@ go_library(
         "settle.go",
         "status_change.go",
         "statuses.go",
+        "watched_workflows.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/intake",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
@@ -120,6 +123,7 @@ go_test(
         "wake_project_test.go",
         "wake_retry_test.go",
         "wake_test.go",
+        "watched_workflows_test.go",
         "withdrawn_decode_test.go",
         "write_id_test.go",
     ],
@@ -140,6 +144,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
@@ -174,6 +179,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_google_api//option",
         "@org_golang_x_sync//errgroup",
     ],
 )
