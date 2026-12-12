@@ -7,10 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nats.go/micro"
-
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -32,9 +30,6 @@ const (
 	// retryPause is the pause after a store attempt, or after an answer's publish, that failed at
 	// once, as one does while the connection reconnects or the stream elects its leader.
 	retryPause = 100 * time.Millisecond
-	// pullRetryWait is the wait after a pull of the durable that failed for any reason but the
-	// pull's own expiry, so a replica cut off from NATS does not pull in a busy loop.
-	pullRetryWait = time.Second
 )
 
 // sessionContext is the session and the context that a session verb's request subject,
@@ -77,7 +72,7 @@ func unavailableAnswer(requestID string) listenerwire.CatchupCatchupAnswer {
 // storeConfirmWait: the endpoint cannot tell which request a duplicate stands for, and a store it
 // could not confirm may still land, run and answer too. A request with no reply subject has no
 // one to answer, and is not stored.
-func (s *Service) serveCatchup(ctx context.Context, req micro.Request, request listenerwire.CatchupCatchupRequest) (listenerwire.CatchupCatchupAnswer, bool) {
+func (s *Service) serveCatchup(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupCatchupRequest) (listenerwire.CatchupCatchupAnswer, bool) {
 	receivedAt := s.now()
 	sid, cid, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbCatchup)
 	if !ok {
@@ -105,27 +100,27 @@ func (s *Service) serveCatchup(ctx context.Context, req micro.Request, request l
 	return unavailableAnswer(request.RequestID), true
 }
 
-// storeRequest stores data on subject of the work queue under the Nats-Msg-Id msgID, and reports
-// whether the stream confirmed a fresh store within storeConfirmWait of the call. Each attempt waits
-// storeAttemptWait for the stream's acknowledgement, and an attempt that times out or fails before
-// the stream answers is sent again under the same id. A refusal of the stream, a duplicate answer
-// and the end of the wait each report false at once; so does the end of ctx.
+// storeRequest stores data on subject of the work queue under the publication id msgID, its
+// Nats-Msg-Id (bus.Client.StoreMessage), and reports whether the stream confirmed a fresh store
+// within storeConfirmWait of the call. Each attempt waits storeAttemptWait for the stream's
+// acknowledgement, and an attempt that times out or fails before the stream answers is sent again
+// under the same id. A refusal of the stream (streamRefused), a duplicate answer and the end of the
+// wait each report false at once; so does the end of ctx.
 func (s *Service) storeRequest(ctx context.Context, subject, msgID string, data []byte) bool {
 	ctx, cancel := context.WithTimeout(ctx, storeConfirmWait)
 	defer cancel()
-	msg := &nats.Msg{Subject: subject, Header: nats.Header{jetstream.MsgIDHeader: []string{msgID}}, Data: data}
+	msg := bus.SubjectWrite{Subject: subject, Data: data}
 	for {
 		attempt, cancelAttempt := context.WithTimeout(ctx, storeAttemptWait)
-		ack, err := s.js.PublishMsg(attempt, msg, jetstream.WithExpectStream(topology.CatchupRequestsStream))
+		ack, err := s.store.StoreMessage(attempt, topology.CatchupRequestsStream, msg, bus.PublicationID(msgID))
 		cancelAttempt()
-		var refused *jetstream.APIError
 		switch {
 		case err == nil && ack.Duplicate:
 			s.logger.Info("catch-up answered a request unavailable: the queue answered its store as a duplicate", "subject", subject, "msg_id", msgID)
 			return false
 		case err == nil:
 			return true
-		case errors.As(err, &refused):
+		case streamRefused(err):
 			s.logger.Info("catch-up answered a request unavailable: the queue refused its store", "subject", subject, "msg_id", msgID, "error", err)
 			return false
 		}
@@ -144,64 +139,39 @@ func (s *Service) storeRequest(ctx context.Context, subject, msgID string, data 
 	}
 }
 
-// pull takes requests from the queue's durable for as long as ctx lasts: it waits for a free
-// reader, then asks the durable for one request, and runs each request it takes on a goroutine of
-// its own (run), which frees the reader as it ends. So a replica holds no request it cannot run,
-// and while every reader is busy a request waits in the stream for any replica with one free.
-func (s *Service) pull(ctx context.Context, durable jetstream.Consumer) {
-	defer s.runs.Done()
-	for {
-		select {
-		case s.readers <- struct{}{}:
-		case <-ctx.Done():
-			return
-		}
-		msg, err := durable.Next(jetstream.FetchContext(ctx))
-		if err != nil {
-			<-s.readers
-			if ctx.Err() != nil {
-				return
-			}
-			if !errors.Is(err, nats.ErrTimeout) {
-				s.logger.Warn("catch-up could not pull the queue's durable", "durable", topology.CatchupRequestsDurable, "error", err)
-				wait := time.NewTimer(pullRetryWait)
-				select {
-				case <-wait.C:
-				case <-ctx.Done():
-					wait.Stop()
-					return
-				}
-			}
-			continue
-		}
-		s.runs.Add(1)
-		go s.run(ctx, msg)
-	}
+// streamRefused reports whether err, the error of a stored write, is the stream's refusal of it
+// (bus.ErrStreamRefused, bus.ErrStreamFull or bus.ErrDuplicateInProcess): nothing was stored, so
+// the write is not sent again.
+func streamRefused(err error) bool {
+	return errors.Is(err, bus.ErrStreamRefused) || errors.Is(err, bus.ErrStreamFull) || errors.Is(err, bus.ErrDuplicateInProcess)
 }
 
-// run runs one request the durable delivered, on the reader pull took for it, which it frees as it
-// ends. While it lasts it keeps the request in progress (keepInProgress). A request whose receipt
-// time is more than Q (Settings.MaxQueueAge) ago on the service's clock is answered unavailable
-// with no read. Every other request runs its reads, an own-mailbox read or a merged read, all within
-// D (Settings.ReadBound) of the run's start (read), and the answer, its result or the refusal its
-// read met, is published within the minute after they end or given up (publishAnswer). The request
-// is acknowledged once its answer is published or given up, and handed back to the durable at once
-// when a stop ends the run before its answer is published, so another replica runs it.
-func (s *Service) run(ctx context.Context, msg jetstream.Msg) {
-	defer s.runs.Done()
-	defer func() { <-s.readers }()
+// run is the handler of the queue's consumption (consume): it runs one request the durable
+// delivered, on the reader the consumption took for it before its pull (bus.WithSlots), which the
+// consumption gives back once run's outcome is sent, so a replica holds no request it cannot run,
+// and while every reader is busy a request waits in the stream for any replica with one free.
+// While it lasts the consumption keeps the request in progress, every third of the durable's
+// AckWait. A request whose receipt time is more than Q (Settings.MaxQueueAge) ago on the service's
+// clock is answered unavailable with no read. Every other request runs its reads, an own-mailbox
+// read or a merged read, all within D (Settings.ReadBound) of the run's start (read), and the
+// answer, its result or the refusal its read met, is published within the minute after they end or
+// given up (publishAnswer). The request is acknowledged once its answer is published or given up
+// (bus.Done), and handed back to the durable at once when a stop ends the run before its answer is
+// published (handBack), so another replica runs it. A delivery that holds no queued request is
+// dropped for good (bus.Poison).
+func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
+	// The run ends as Stop begins, as every request's context does, not only at the stop of the
+	// consumption, which Stop makes once its endpoints are stopped.
+	ctx, cancel := serviceboot.FromStop(ctx, s.stop)
+	defer cancel()
 	s.activeReaders.Add(1)
 	defer s.activeReaders.Add(-1)
 	started := time.Now()
-	stopKeeping := s.keepInProgress(msg)
+	msg := delivery.Message
 	queued, err := queuedRequest(msg)
 	if err != nil {
-		stopKeeping()
-		s.logger.Error("catch-up dropped a queued request it cannot read", "subject", msg.Subject(), "error", err)
-		if err := msg.TermWithReason("not a catch-up queued request"); err != nil {
-			s.logger.Warn("catch-up could not drop an unreadable queued request", "subject", msg.Subject(), "error", err)
-		}
-		return
+		s.logger.Error("catch-up dropped a queued request it cannot read", "subject", msg.Subject, "error", err)
+		return bus.Poison("not a catch-up queued request")
 	}
 	var answer listenerwire.CatchupCatchupAnswer
 	switch age := s.now().Sub(queued.ReceivedAt); {
@@ -216,9 +186,7 @@ func (s *Service) run(ctx context.Context, msg jetstream.Msg) {
 		var refused *refusedError
 		switch {
 		case ctx.Err() != nil:
-			stopKeeping()
-			s.handBack(msg, queued)
-			return
+			return s.handBack(queued)
 		case errors.As(err, &refused):
 			answer = listenerwire.CatchupCatchupAnswer{RequestID: queued.Request.RequestID, Refusal: refused.refusal}
 		case err != nil:
@@ -230,86 +198,44 @@ func (s *Service) run(ctx context.Context, msg jetstream.Msg) {
 	}
 	published := s.publishAnswer(ctx, queued, answer)
 	if !published && ctx.Err() != nil {
-		stopKeeping()
-		s.handBack(msg, queued)
-		return
+		return s.handBack(queued)
 	}
 	if published {
 		s.hooks.answerPublished(ctx, queued)
 	}
-	stopKeeping()
-	ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
-	defer cancel()
-	if err := msg.DoubleAck(ackCtx); err != nil {
-		s.logger.Warn("catch-up could not acknowledge a request it answered or gave up", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "error", err)
-	}
+	return bus.Done()
 }
 
 // queuedRequest is the queued request msg holds, refused unless it decodes as one and names the
 // session and context of the queue subject it is stored on.
-func queuedRequest(msg jetstream.Msg) (listenerwire.CatchupQueuedRequest, error) {
-	queued, err := listenerwire.DecodeCatchup[listenerwire.CatchupQueuedRequest](msg.Data())
+func queuedRequest(msg bus.SubjectMessage) (listenerwire.CatchupQueuedRequest, error) {
+	queued, err := listenerwire.DecodeCatchup[listenerwire.CatchupQueuedRequest](msg.Data)
 	if err != nil {
 		return queued, err
 	}
-	if want := queueSubject(queued.SessionID, queued.ContextID); msg.Subject() != want {
-		return queued, fmt.Errorf("a queued request of session %s and context %s is stored on %s, not on its own subject %s", queued.SessionID, queued.ContextID, msg.Subject(), want)
+	if want := queueSubject(queued.SessionID, queued.ContextID); msg.Subject != want {
+		return queued, fmt.Errorf("a queued request of session %s and context %s is stored on %s, not on its own subject %s", queued.SessionID, queued.ContextID, msg.Subject, want)
 	}
 	return queued, nil
 }
 
-// keepInProgress sends an in-progress acknowledgement of msg every third of the durable's AckWait,
-// read at start, until the function it returns is called, which returns once the sending has
-// stopped. The server starts the AckWait clock when it sends the delivery and starts it again at
-// each such acknowledgement it processes, so it does not deliver a running request again.
-func (s *Service) keepInProgress(msg jetstream.Msg) (stop func()) {
-	period := s.ackWait / 3
-	if period <= 0 {
-		// The server reports the AckWait it applies, so only a durable read that named none
-		// comes here.
-		period = maxAckWait / 3
-	}
-	done := make(chan struct{})
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		timer := time.NewTimer(period)
-		defer timer.Stop()
-		for {
-			select {
-			case <-timer.C:
-				if err := msg.InProgress(); err != nil {
-					s.logger.Warn("catch-up could not keep a running request in progress", "subject", msg.Subject(), "error", err)
-				}
-				timer.Reset(period)
-			case <-done:
-				return
-			}
-		}
-	}()
-	return func() {
-		close(done)
-		<-stopped
-	}
+// handBack is the outcome of a request a stop ended before its answer was published: handed back
+// to the durable at once, unanswered (bus.Retry(0)), so another replica runs it. The consumption
+// logs a hand-back that fails to send, and the durable then delivers the request again at its
+// AckWait.
+func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest) bus.Outcome {
+	s.logger.Info("catch-up hands a request back at its stop", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID)
+	return bus.Retry(0)
 }
 
-// handBack hands msg back to the durable at once, unanswered, so another replica runs it: what a
-// stop does with a request whose answer it has not published.
-func (s *Service) handBack(msg jetstream.Msg, queued listenerwire.CatchupQueuedRequest) {
-	if err := msg.Nak(); err != nil {
-		s.logger.Warn("catch-up could not hand a request back at its stop", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "error", err)
-		return
-	}
-	s.logger.Info("catch-up handed a request back at its stop", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID)
-}
-
-// publishAnswer publishes answer on the stored reply subject of queued, on the answering
-// connection, within answerMinute of the call, which comes as the request's reads end, and reports
-// whether it did. Before it, it flushes the storage connection, so every frame the run published
-// has reached the server before its answer does. A publish that fails, as one does while the
-// connection reconnects, is tried again until the minute ends; at the minute's end, or at ctx's end,
-// the answer is given up and nothing more is published for the request, since an answer that late
-// can reach the library after it counted the attempt lost.
+// publishAnswer publishes answer on the stored reply subject of queued, through the answering
+// client, within answerMinute of the call, which comes as the request's reads end, and reports
+// whether it did. Before it, it flushes the storage client, so every frame the run sent has reached
+// the server before its answer does. A send that fails, as one does while the connection
+// reconnects, is tried again until the minute ends; once a send is taken, one flush confirms it,
+// and a flush that fails is logged, never sent again. At the minute's end, or at ctx's end, the
+// answer is given up and nothing more is published for the request, since an answer that late can
+// reach the library after it counted the attempt lost.
 func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, answer listenerwire.CatchupCatchupAnswer) bool {
 	within, cancel := context.WithTimeout(ctx, answerMinute)
 	defer cancel()
@@ -320,7 +246,7 @@ func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.Catchup
 	}
 	s.hooks.answerDue(within, queued)
 	if within.Err() == nil {
-		if err := s.store.FlushWithContext(within); err != nil {
+		if err := s.store.Flush(within); err != nil {
 			s.logger.Warn("catch-up could not confirm a request's frames before its answer", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "error", err)
 		}
 	}
@@ -332,9 +258,9 @@ func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.Catchup
 			}
 			return false
 		}
-		err := s.answer.Publish(queued.ReplySubject, body)
+		err := s.answer.Send(bus.SubjectWrite{Subject: queued.ReplySubject, Data: body})
 		if err == nil {
-			if err := s.answer.FlushWithContext(within); err != nil {
+			if err := s.answer.Flush(within); err != nil {
 				s.logger.Warn("catch-up could not confirm a request's answer reached NATS", "session", queued.SessionID, "context", queued.ContextID, "request_id", queued.Request.RequestID, "error", err)
 			}
 			return true

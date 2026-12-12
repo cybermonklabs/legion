@@ -332,10 +332,40 @@ func decodeSubjectsPage(data []byte) (subjectsPage, error) {
 	return page, nil
 }
 
-// storedKeys collects the keys under prefix that read's pages list, read from offset 0 on, as
-// StoredKeys documents.
+// storedKeys collects the keys under prefix that read's pages list, read from offset 0 on, each
+// page from a copy current with through, as StoredKeys documents.
 func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPage, error)) ([]string, error) {
 	var keys []string
+	checked := func(offset int) (subjectsPage, error) {
+		page, err := read(offset)
+		if err != nil {
+			return subjectsPage{}, err
+		}
+		return page, current(page, through)
+	}
+	err := everySubject(checked, ErrIncompleteKeyList, func(subject string, _ uint64) error {
+		key, ok := strings.CutPrefix(subject, prefix)
+		if !ok {
+			return fmt.Errorf("the stream listed subject %s, outside %s>", subject, prefix)
+		}
+		keys = append(keys, key)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// everySubject reads every page of a STREAM.INFO subject list through read, from offset 0 on, and
+// hands take each subject the pages list once, with the count of messages the page names for it,
+// in the order the pages list them. Each page after the first is asked at the offset of the last
+// subject taken, so it overlaps the page before by that subject; a page that starts past it, or
+// holds nothing, is asked again further back, one subject and then twice as far each time; and the
+// list ends at a page that reaches the end of its own store, as StoredKeys documents. A page short
+// of the end that lists fewer than two subjects cannot be a page of one sorted list: its error
+// wraps incomplete. read's error, a refusal of its page among them, ends the list with it.
+func everySubject(read func(offset int) (subjectsPage, error), incomplete error, take func(subject string, count uint64) error) error {
 	listed := map[string]struct{}{}
 	// last is the greatest subject taken so far, offset the page asked next, and back how far
 	// before the overlap the page is asked again when it starts past last.
@@ -343,10 +373,7 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 	for offset, back := 0, 1; ; {
 		page, err := read(offset)
 		if err != nil {
-			return nil, err
-		}
-		if err := current(page, through); err != nil {
-			return nil, err
+			return err
 		}
 		subjects := slices.Sorted(maps.Keys(page.State.Subjects))
 		if offset > 0 && (len(subjects) == 0 || subjects[0] > last) {
@@ -357,21 +384,19 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 			continue
 		}
 		for _, subject := range subjects {
-			key, ok := strings.CutPrefix(subject, prefix)
-			if !ok {
-				return nil, fmt.Errorf("the stream listed subject %s, outside %s>", subject, prefix)
-			}
-			if _, again := listed[key]; again {
+			if _, again := listed[subject]; again {
 				continue
 			}
-			listed[key] = struct{}{}
-			keys = append(keys, key)
+			listed[subject] = struct{}{}
+			if err := take(subject, page.State.Subjects[subject]); err != nil {
+				return err
+			}
 		}
 		if offset+len(subjects) >= page.Total {
-			return keys, nil
+			return nil
 		}
 		if len(subjects) < 2 {
-			return nil, fmt.Errorf("%w: a page at %d of %d subjects listed %d", ErrIncompleteKeyList, offset, page.Total, len(subjects))
+			return fmt.Errorf("%w: a page at %d of %d subjects listed %d", incomplete, offset, page.Total, len(subjects))
 		}
 		last = max(last, subjects[len(subjects)-1])
 		offset, back = offset+len(subjects)-1, 1
@@ -380,19 +405,30 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 
 // current refuses page when the copy of the stream that answered it may lack a key that held a
 // record at sequence through (ErrKeyListBehind): a copy that is not the stream's leader, by the
-// cluster it names, or one behind through, as StoredKeys documents.
+// cluster it names (answeredByLeader), or one behind through, as StoredKeys documents.
 func current(page subjectsPage, through uint64) error {
-	if page.Cluster == nil || page.Cluster.Leader == "" {
-		return fmt.Errorf("%w: the copy that answered names no leader of the stream", ErrKeyListBehind)
-	}
-	for _, peer := range page.Cluster.Replicas {
-		if peer != nil && peer.Name == page.Cluster.Leader {
-			return fmt.Errorf("%w: the copy that answered names %s, another peer, the stream's leader", ErrKeyListBehind, peer.Name)
-		}
+	if err := answeredByLeader(page.Cluster); err != nil {
+		return fmt.Errorf("%w: %w", ErrKeyListBehind, err)
 	}
 	if page.State.LastSeq < through {
 		return fmt.Errorf("%w: the copy that answered has stored through sequence %d, the list was asked through %d",
 			ErrKeyListBehind, page.State.LastSeq, through)
+	}
+	return nil
+}
+
+// answeredByLeader refuses a STREAM.INFO answer from a copy of the stream that is not its leader,
+// by the cluster that copy names in it (cluster): one that names no leader, as a member of a stream
+// with no leader does, or one that names the leader among its other peers, as StoredKeys documents.
+// A server that runs no cluster names itself as the leader and no peer.
+func answeredByLeader(cluster *jetstream.ClusterInfo) error {
+	if cluster == nil || cluster.Leader == "" {
+		return errors.New("the copy that answered names no leader of the stream")
+	}
+	for _, peer := range cluster.Replicas {
+		if peer != nil && peer.Name == cluster.Leader {
+			return fmt.Errorf("the copy that answered names %s, another peer, the stream's leader", peer.Name)
+		}
 	}
 	return nil
 }

@@ -2,10 +2,11 @@
 // answers each catch-up verb of a session context (envoy.catchup.v1.<verb>.session.<sid>.<ctx>),
 // a Legion daemon's trusted read (envoy.catchup.v1.read.daemon.<token>) and the operator's replay
 // (envoy.catchup.v1.replay.operator.<identity>), in two or more replicas whose endpoints share one
-// queue group. A replica runs on two connections, each under its own identity of the store
-// account: the answering connection takes the requests and publishes only their answers, on the
-// reply subjects of imported requests (_R_.>) and of direct ones (_INBOX_envoy.>); the storage
-// connection reads and writes the stores and publishes the frames, and no request is taken on it.
+// queue group. A replica runs on two connections, each a bus client (bus.Connect) under its own
+// identity of the store account, through whose operations it makes every NATS use: the answering
+// client takes the requests and publishes only their answers, on the reply subjects of imported
+// requests (_R_.>) and of direct ones (_INBOX_envoy.>); the storage client reads and writes the
+// stores and publishes the frames, and no request is taken on it.
 // The service creates no stream, bucket or durable: it reads each store it uses at start, and
 // starts once each exists.
 //
@@ -25,10 +26,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nats.go/micro"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -60,6 +57,8 @@ const (
 	// requestWait bounds each of Start's requests: a read of a store and the flush of the
 	// endpoints' subscriptions.
 	requestWait = 5 * time.Second
+	// budgetStream is the stream of the sender budget's bucket, whose state Start reads.
+	budgetStream = "KV_" + topology.SenderBudgetBucket
 )
 
 // Config is what a catch-up service runs on.
@@ -109,13 +108,12 @@ type Service struct {
 	// or a test's shorter one (hooks.retentionTTL).
 	retentionTTL time.Duration
 	// readers holds one token for each request this replica runs, and for the one pull that waits
-	// for a request while a reader is free: at most maxReaders.
+	// for a request while a reader is free: at most maxReaders. The queue's consumption puts one in
+	// before each pull (bus.WithSlots) and takes it back once that request's outcome is sent, and a
+	// replay holds one for its read.
 	readers chan struct{}
 	// activeReaders counts the requests this replica runs now, for the active-reader gauge.
 	activeReaders atomic.Int64
-	// runs counts the queue's puller and each run it started, so Stop waits for every request to
-	// be answered or handed back before it drains the connections.
-	runs sync.WaitGroup
 	// answersGivenUp counts the answers not published within the minute after their reads, and
 	// copiesRefused the stored items the frame builder refused, which no frame carries.
 	answersGivenUp *metrics.Counter
@@ -137,29 +135,22 @@ type Service struct {
 	deadLettered *metrics.Counter
 	owed         owedAges
 
-	// Start sets each of these before it serves the endpoints and starts the puller, and none
-	// changes after.
-	//
-	// ackWait is the queue durable's AckWait: a run keeps its request in progress every third of
-	// it.
-	ackWait time.Duration
-	// js is JetStream on the storage connection, and mailboxes, notifications and requests are the
-	// handles of ENVOY_MAILBOXES, of ENVOY_NOTIFICATIONS and of the queue's durable that Start read.
-	js            jetstream.JetStream
-	mailboxes     jetstream.Stream
-	notifications jetstream.Stream
-	requests      jetstream.Consumer
-	// budget is the sender budget the reserve and settle endpoints draw on, on js, of the
-	// Settings' rate and burst.
+	// Start sets budget before it serves the endpoints and starts the queue's consumption, and it
+	// does not change after: the sender budget the reserve and settle endpoints draw on, through the
+	// storage client, of the Settings' rate and burst.
 	budget *senderbudget.Budget
 
 	mu       sync.Mutex
 	health   listenerwire.Health
 	started  bool
 	stopping bool
-	answer   *nats.Conn
-	store    *nats.Conn
-	service  micro.Service
+	// answer and store are the answering and the storage clients; service is the NATS Services
+	// service on answer, and consumption the pull of the queue's durable on store, which Start makes
+	// and Stop ends.
+	answer      *bus.Client
+	store       *bus.Client
+	service     *bus.Service
+	consumption *bus.Consumption
 	// pageBytes is the byte bound of one stored-read page: Settings.PageBytes, or where that is
 	// unset the page budget of one source at the deployed source limit, which Start reads.
 	pageBytes int64
@@ -225,15 +216,15 @@ type startRefusal struct{ err error }
 func (r *startRefusal) Error() string { return r.err.Error() }
 func (r *startRefusal) Unwrap() error { return r.err }
 
-// Start dials the service's two connections, waits for both to connect and for each store the
+// Start connects the service's two clients, waits for both to connect and for each store the
 // service reads, then serves its endpoints and starts taking requests from the queue's durable
-// (pull), and returns nil once it does. Until then Health is starting and names what it waits for:
-// a connection, or a store that does not exist yet or whose read failed, which it reads again
+// (consume), and returns nil once it does. Until then Health is starting and names what it waits
+// for: a connection, or a store that does not exist yet or whose read failed, which it reads again
 // every second. No wait gives up, since the stores are their owners' to make. It refuses to start,
-// with an error naming what it refused, a queue durable whose AckWait is longer than 10 seconds,
-// and a Settings.PageBytes below the page budget of one source at the deployed source limit;
-// Health is unhealthy after a refusal. ctx bounds the start, and so does Stop. A service starts
-// once.
+// with an error naming what it refused, a queue durable whose AckWait is longer than 10 seconds, a
+// Settings.PageBytes below the page budget of one source at the deployed source limit, and a
+// sender-budget bucket that allows no per-message TTL; Health is unhealthy after a refusal. ctx
+// bounds the start, and so does Stop. A service starts once.
 func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.started {
@@ -254,60 +245,56 @@ func (s *Service) Start(ctx context.Context) error {
 }
 
 func (s *Service) start(ctx context.Context) error {
-	answer, err := s.dial(ServiceName+"-answer", AnswerCredentialsFileSetting, s.settings.AnswerCredentialsFile)
+	// The answering identity may not read ENVOY_NOTIFICATIONS' subjects, and makes no stored
+	// publish of an envelope, so its client reads none of them.
+	answer, err := s.connect(ServiceName+"-answer", AnswerCredentialsFileSetting, s.settings.AnswerCredentialsFile, bus.WithoutStreamSubjects())
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.answer = answer
 	s.mu.Unlock()
-	store, err := s.dial(ServiceName+"-store", StoreCredentialsFileSetting, s.settings.StoreCredentialsFile)
+	store, err := s.connect(ServiceName+"-store", StoreCredentialsFileSetting, s.settings.StoreCredentialsFile)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.store = store
 	s.mu.Unlock()
-	for _, conn := range []struct {
-		what string
-		conn *nats.Conn
+	for _, client := range []struct {
+		what   string
+		client *bus.Client
 	}{{"the answering connection", answer}, {"the storage connection", store}} {
-		s.report(listenerwire.HealthStarting, "waiting for "+conn.what+" to NATS")
-		if err := connected(ctx, conn.conn); err != nil {
+		s.report(listenerwire.HealthStarting, "waiting for "+client.what+" to NATS")
+		if err := connected(ctx, client.client); err != nil {
 			return err
 		}
 	}
-	js, err := jetstream.New(store)
-	if err != nil {
-		return fmt.Errorf("open JetStream on the storage connection: %w", err)
-	}
-	s.js = js
-	budget, err := senderbudget.New(js, senderbudget.Limit{PerMinute: s.settings.SenderMessagesPerMinute, Burst: s.settings.SenderMessageBurst}, s.now)
+	budget, err := senderbudget.New(store, senderbudget.Limit{PerMinute: s.settings.SenderMessagesPerMinute, Burst: s.settings.SenderMessageBurst}, s.now)
 	if err != nil {
 		return &startRefusal{err}
 	}
 	s.budget = budget
-	if err := s.awaitStores(ctx, js, store); err != nil {
+	if err := s.awaitStores(ctx, store); err != nil {
 		return err
 	}
 	if err := s.serveEndpoints(ctx, answer); err != nil {
 		return err
 	}
-	// The puller's context is the stop's alone, not the start's, which ends as Start returns.
-	pulling, stopPulling := serviceboot.FromStop(context.Background(), s.stop)
-	s.runs.Add(1)
-	go func() {
-		defer stopPulling()
-		s.pull(pulling, s.requests)
-	}()
+	if err := s.consume(ctx, store); err != nil {
+		return err
+	}
+	s.report(listenerwire.HealthHealthy, "")
 	return nil
 }
 
-// dial is a connection to Settings.NATSURLs as the identity whose user nkey seed the file at path
-// holds, the value of setting, made in the background (bus.Dial): nats.go connects it in place and
-// reconnects it for as long as it stays open. Its environment is the seed alone, so it reads no
-// other variable of the process.
-func (s *Service) dial(name, setting, path string) (*nats.Conn, error) {
+// connect is a bus client of Settings.NATSURLs as the identity whose user nkey seed the file at
+// path holds, the value of setting, connected in the background (bus.Connect,
+// bus.WithConnectInBackground): nats.go connects it in place and reconnects it for as long as it
+// stays open, and the client dials a new connection in place of one that closes. Its environment
+// is the seed alone, so it reads no other variable of the process. options are the client's own
+// beside the ones every client of the service takes.
+func (s *Service) connect(name, setting, path string, options ...bus.ConnectOption) (*bus.Client, error) {
 	contents, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s names a file that cannot be read: %w", setting, redact.File(err))
@@ -320,26 +307,28 @@ func (s *Service) dial(name, setting, path string) (*nats.Conn, error) {
 		}
 		return "", false
 	}
-	conn, err := bus.Dial(name, s.settings.NATSURLs, lookup,
-		bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(s.logger))
+	client, err := bus.Connect(s.settings.NATSURLs, append([]bus.ConnectOption{
+		bus.WithName(name), bus.WithEnvironment(lookup), bus.WithRemoteNATSAuthorization(true),
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(s.logger),
+	}, options...)...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", setting, err)
 	}
-	return conn, nil
+	return client, nil
 }
 
-// connected returns once conn is connected, or ctx's error once ctx ends first.
-func connected(ctx context.Context, conn *nats.Conn) error {
-	changed := conn.StatusChanged(nats.CONNECTED)
-	defer conn.RemoveStatusListener(changed)
-	if conn.IsConnected() {
-		return nil
-	}
-	select {
-	case <-changed:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+// connected returns once client is connected, or ctx's error once ctx ends first.
+func connected(ctx context.Context, client *bus.Client) error {
+	for {
+		changed := client.ConnectionChanged()
+		if client.Connected() {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
@@ -350,94 +339,118 @@ type storeRead struct {
 	read func(ctx context.Context) error
 }
 
-// awaitStores reads each store the service uses on js, in order, waiting for each until it exists:
-// ENVOY_MAILBOXES, whose handle every capture reads; ENVOY_NOTIFICATIONS, whose source limit sets
-// the stored-read page bound (takePageBytes); ENVOY_CATCHUP_REQUESTS and its durable, whose
-// handle the puller pulls and whose AckWait, at most maxAckWait, paces each run's in-progress
-// acknowledgements; and the buckets envoy_transfers, envoy_session_positions and
-// envoy_sender_budget. store is the connection js runs on, whose server's max_payload is the
-// source limit of a stream that sets none.
-func (s *Service) awaitStores(ctx context.Context, js jetstream.JetStream, store *nats.Conn) error {
-	stream := func(name string) func(context.Context) error {
+// awaitStores reads each store the service uses through store, the storage client, in order,
+// waiting for each until it exists (awaitStore): ENVOY_MAILBOXES, whose identity and tail every
+// capture reads; ENVOY_NOTIFICATIONS, whose source limit sets the stored-read page bound
+// (takePageBytes), with the server's max_payload as the source limit of a stream that sets none;
+// ENVOY_CATCHUP_REQUESTS and its durable, which the queue's consumption pulls and whose AckWait,
+// at most maxAckWait, paces each run's in-progress acknowledgements; and the buckets
+// envoy_transfers, envoy_session_positions and envoy_sender_budget, whose stream must allow the
+// per-message TTL every write of a sender's budget record carries.
+func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
+	exists := func(stream string) func(context.Context) error {
 		return func(ctx context.Context) error {
-			_, err := js.Stream(ctx, name)
-			return err
-		}
-	}
-	bucket := func(name string) func(context.Context) error {
-		return func(ctx context.Context) error {
-			_, err := js.KeyValue(ctx, name)
+			_, err := store.StreamStatus(ctx, stream, "")
 			return err
 		}
 	}
 	reads := []storeRead{
-		{"stream " + native.MailboxStream, func(ctx context.Context) error {
-			mailboxes, err := js.Stream(ctx, native.MailboxStream)
-			if err != nil {
-				return err
-			}
-			s.mailboxes = mailboxes
-			return nil
-		}},
+		{"stream " + native.MailboxStream, exists(native.MailboxStream)},
 		{"stream " + bus.Stream, func(ctx context.Context) error {
-			notifications, err := js.Stream(ctx, bus.Stream)
+			notifications, err := store.StreamStatus(ctx, bus.Stream, "")
 			if err != nil {
 				return err
 			}
-			s.notifications = notifications
-			return s.takePageBytes(notifications.CachedInfo().Config.MaxMsgSize, store.MaxPayload())
+			return s.takePageBytes(notifications.MaxMessageSize, store.MaxPayload())
 		}},
-		{"stream " + topology.CatchupRequestsStream, stream(topology.CatchupRequestsStream)},
+		{"stream " + topology.CatchupRequestsStream, exists(topology.CatchupRequestsStream)},
 		{"durable " + topology.CatchupRequestsDurable + " of stream " + topology.CatchupRequestsStream, func(ctx context.Context) error {
-			durable, err := js.Consumer(ctx, topology.CatchupRequestsStream, topology.CatchupRequestsDurable)
+			durable, err := store.ConsumerState(ctx, topology.CatchupRequestsStream, topology.CatchupRequestsDurable)
 			if err != nil {
 				return err
 			}
-			if wait := durable.CachedInfo().Config.AckWait; wait > maxAckWait {
+			if durable.AckWait > maxAckWait {
 				return &startRefusal{fmt.Errorf("the durable %s of stream %s has AckWait %s, longer than %s: a replica acknowledges its progress every third of AckWait, so another replica would take a stopped replica's request later than the service's bound allows",
-					topology.CatchupRequestsDurable, topology.CatchupRequestsStream, wait, maxAckWait)}
+					topology.CatchupRequestsDurable, topology.CatchupRequestsStream, durable.AckWait, maxAckWait)}
 			}
-			s.requests, s.ackWait = durable, durable.CachedInfo().Config.AckWait
 			return nil
 		}},
-		{"bucket " + native.TransfersBucket, bucket(native.TransfersBucket)},
-		{"bucket " + native.PositionsBucket, bucket(native.PositionsBucket)},
-		{"bucket " + topology.SenderBudgetBucket, bucket(topology.SenderBudgetBucket)},
-	}
-	for _, store := range reads {
-		waiting := ""
-		for {
-			readCtx, cancel := context.WithTimeout(ctx, requestWait)
-			err := store.read(readCtx)
-			cancel()
-			if err == nil {
-				break
-			}
-			if refused := (*startRefusal)(nil); errors.As(err, &refused) {
+		{"bucket " + native.TransfersBucket, exists(transfersStream)},
+		{"bucket " + native.PositionsBucket, exists(positionsStream)},
+		{"bucket " + topology.SenderBudgetBucket, func(ctx context.Context) error {
+			budget, err := store.StreamStatus(ctx, budgetStream, "")
+			if err != nil {
 				return err
 			}
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if !budget.AllowsMessageTTL {
+				return &startRefusal{fmt.Errorf("the bucket %s allows no per-message TTL: every write of a sender's budget record carries one (Nats-TTL), which its stream refuses, so no reservation could be counted",
+					topology.SenderBudgetBucket)}
 			}
-			why := fmt.Sprintf("waiting for %s, which does not exist", store.what)
-			if !errors.Is(err, jetstream.ErrStreamNotFound) && !errors.Is(err, jetstream.ErrConsumerNotFound) && !errors.Is(err, jetstream.ErrBucketNotFound) {
-				why = fmt.Sprintf("waiting for %s, whose read failed: %v", store.what, err)
-			}
-			if why != waiting {
-				waiting = why
-				s.report(listenerwire.HealthStarting, why)
-				s.logger.Warn("catch-up start waits for a store", "store", store.what, "reason", why)
-			}
-			timer := time.NewTimer(storeRetryWait)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			}
+			return nil
+		}},
+	}
+	for _, read := range reads {
+		if err := s.awaitStore(ctx, read); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// awaitStore makes store's read until it succeeds, each read bounded by requestWait, and every
+// storeRetryWait after one that fails: Health is starting meanwhile, naming the store as one that
+// does not exist (bus.ErrNoStream, bus.ErrNoConsumer) or one whose read failed. A startRefusal ends
+// the wait at once with its error, and so does ctx's end with ctx's.
+func (s *Service) awaitStore(ctx context.Context, store storeRead) error {
+	waiting := ""
+	for {
+		readCtx, cancel := context.WithTimeout(ctx, requestWait)
+		err := store.read(readCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if refused := (*startRefusal)(nil); errors.As(err, &refused) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		why := fmt.Sprintf("waiting for %s, which does not exist", store.what)
+		if !errors.Is(err, bus.ErrNoStream) && !errors.Is(err, bus.ErrNoConsumer) {
+			why = fmt.Sprintf("waiting for %s, whose read failed: %v", store.what, err)
+		}
+		if why != waiting {
+			waiting = why
+			s.report(listenerwire.HealthStarting, why)
+			s.logger.Warn("catch-up start waits for a store", "store", store.what, "reason", why)
+		}
+		timer := time.NewTimer(storeRetryWait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+}
+
+// consume starts the queue's consumption on store, the storage client: the pull of the durable
+// envoy-catchup of ENVOY_CATCHUP_REQUESTS (bus.Client.Consume), each pull gated on a free reader of
+// s.readers, the pool the operator's replays share (bus.WithSlots), whose handler runs each request
+// it takes (run). Its bind is a read of the durable, made again as a store's read is while it fails
+// (awaitStore). The consumption runs until Stop stops it.
+func (s *Service) consume(ctx context.Context, store *bus.Client) error {
+	return s.awaitStore(ctx, storeRead{"durable " + topology.CatchupRequestsDurable + " of stream " + topology.CatchupRequestsStream, func(ctx context.Context) error {
+		consumption, err := store.Consume(ctx, topology.CatchupRequestsStream, topology.CatchupRequestsDurable, s.run, bus.WithSlots(s.readers))
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.consumption = consumption
+		s.mu.Unlock()
+		return nil
+	}})
 }
 
 // takePageBytes sets the stored-read page bound from the deployed source limit: maxMsgSize, the
@@ -469,18 +482,16 @@ func (s *Service) takePageBytes(maxMsgSize int32, maxPayload int64) error {
 	return nil
 }
 
-// serveEndpoints adds the NATS Services service on answer with every endpoint of endpoints, each in
-// the one queue group every replica shares, flushes their subscriptions to the server, and reports
-// the service healthy.
-func (s *Service) serveEndpoints(ctx context.Context, answer *nats.Conn) error {
-	service, err := micro.AddService(answer, micro.Config{
+// serveEndpoints adds the NATS Services service on answer, the answering client, with every
+// endpoint of endpoints, each in the one queue group every replica shares, and flushes their
+// subscriptions to the server. The bus logs each asynchronous error of their subscriptions at
+// ERROR with the service's logger.
+func (s *Service) serveEndpoints(ctx context.Context, answer *bus.Client) error {
+	service, err := answer.AddService(bus.ServiceConfig{
 		Name:        ServiceName,
 		Version:     serviceVersion,
 		Description: "Envoy's catch-up service: a session context's catch-up verbs, a Legion daemon's trusted read and the operator's replay",
 		QueueGroup:  queueGroup,
-		ErrorHandler: func(_ micro.Service, err *micro.NATSError) {
-			s.logger.Error("catch-up endpoint subscription failed", "subject", err.Subject, "error", err.Description)
-		},
 	})
 	if err != nil {
 		return fmt.Errorf("add the NATS Services service %s: %w", ServiceName, err)
@@ -490,16 +501,15 @@ func (s *Service) serveEndpoints(ctx context.Context, answer *nats.Conn) error {
 	s.mu.Unlock()
 	served := s.endpoints()
 	for _, e := range served {
-		if err := service.AddEndpoint(e.name, s.serve(e), micro.WithEndpointSubject(e.subject)); err != nil {
+		if err := service.AddEndpoint(e.name, e.subject, s.serve(e)); err != nil {
 			return fmt.Errorf("add the endpoint %s on %s: %w", e.name, e.subject, err)
 		}
 	}
 	flushCtx, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
-	if err := answer.FlushWithContext(flushCtx); err != nil {
+	if err := answer.Flush(flushCtx); err != nil {
 		return fmt.Errorf("flush the endpoints' subscriptions: %w", err)
 	}
-	s.report(listenerwire.HealthHealthy, "")
 	s.logger.Info("catch-up serves its endpoints", "service", ServiceName, "endpoints", len(served), "queue_group", queueGroup)
 	return nil
 }
@@ -514,9 +524,10 @@ func (s *Service) report(status, why string) {
 	}
 }
 
-// Health is the service's health now: starting until Start serves the endpoints, naming what it
-// waits for; healthy while it serves them with both connections connected, and degraded while one
-// is not; unhealthy after Start refused to start; and degraded once Stop begins.
+// Health is the service's health now: starting until Start serves the endpoints and consumes the
+// queue, naming what it waits for; healthy while it serves them with both connections connected,
+// and degraded while one is not; unhealthy after Start refused to start; and degraded once Stop
+// begins.
 func (s *Service) Health() listenerwire.Health {
 	s.mu.Lock()
 	health, answer, store := s.health, s.answer, s.store
@@ -524,12 +535,12 @@ func (s *Service) Health() listenerwire.Health {
 	if health.Status != listenerwire.HealthHealthy {
 		return health
 	}
-	for _, conn := range []struct {
-		what string
-		conn *nats.Conn
+	for _, client := range []struct {
+		what   string
+		client *bus.Client
 	}{{"the answering connection", answer}, {"the storage connection", store}} {
-		if !conn.conn.IsConnected() {
-			return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: conn.what + " to NATS is not connected"}
+		if !client.client.Connected() {
+			return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: client.what + " to NATS is not connected"}
 		}
 	}
 	return health
@@ -564,13 +575,13 @@ func (s *Service) Handler() http.Handler {
 }
 
 // Stop drains the service: it reports that it stops, closes the stop channel, so Start, every
-// request's waits, the queue's puller and every run end at once (a stored read's wait answers its
-// page with its bound ended, and a run hands its request back to the durable, so another replica
-// takes it at once), and waits for Start to return; then it stops the endpoints, so no new request
-// reaches a handler, waits for each request's handler to answer and for each run to acknowledge its
-// request or hand it back to the durable, and drains both connections. ctx bounds it: at ctx's end
-// it closes both connections and returns ctx's error. A second Stop waits for the requests the
-// first left running.
+// request's waits and every run end at once (a stored read's wait answers its page with its bound
+// ended, and a run hands its request back to the durable, so another replica takes it at once),
+// and waits for Start to return; then it stops the endpoints, so no new request reaches a handler,
+// waits for each request's handler to answer, stops the queue's consumption, which pulls no more
+// and returns once each run has acknowledged its request or handed it back to the durable, and
+// drains both clients. ctx bounds it: at ctx's end it closes both clients and returns ctx's error.
+// A second Stop waits for the requests the first left running.
 func (s *Service) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.stopping {
@@ -588,7 +599,7 @@ func (s *Service) Stop(ctx context.Context) error {
 		}
 	}
 	s.mu.Lock()
-	service, answer, store := s.service, s.answer, s.store
+	service, consumption, answer, store := s.service, s.consumption, s.answer, s.store
 	s.service = nil
 	s.mu.Unlock()
 	var errs []error
@@ -599,22 +610,26 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 	answered := make(chan struct{})
 	go func() {
+		if consumption != nil {
+			// The bus logs each outcome that failed to send, and the durable delivers each such
+			// request again, as it does one a stopped replica did not answer.
+			_ = consumption.Stop()
+		}
 		s.handlers.Wait()
-		s.runs.Wait()
 		close(answered)
 	}()
 	select {
 	case <-answered:
 	case <-ctx.Done():
-		for _, conn := range []*nats.Conn{answer, store} {
-			if conn != nil {
-				conn.Close()
+		for _, client := range []*bus.Client{answer, store} {
+			if client != nil {
+				client.Close()
 			}
 		}
 		return errors.Join(append(errs, ctx.Err())...)
 	}
-	for _, conn := range []*nats.Conn{answer, store} {
-		if err := drain(ctx, conn); err != nil {
+	for _, client := range []*bus.Client{answer, store} {
+		if err := s.drain(ctx, client); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -631,27 +646,29 @@ func (s *Service) stopped() bool {
 	}
 }
 
-// drain drains conn, so the answers its handlers published reach the server before it closes, and
-// returns once it is closed, or closes it at ctx's end and returns ctx's error. A connection that
-// is not connected has nothing to deliver, and is closed at once.
-func drain(ctx context.Context, conn *nats.Conn) error {
-	if conn == nil {
+// drain drains client, so the answers its handlers published reach the server before its
+// connection closes (bus.Client.Drain), and returns once it is closed, or closes it at ctx's end
+// and returns ctx's error. The drain's own bound is ctx's deadline, or Settings.DrainLimit for a
+// ctx that has none. A client that is not connected has nothing to deliver, and is closed at once.
+func (s *Service) drain(ctx context.Context, client *bus.Client) error {
+	if client == nil {
 		return nil
 	}
-	closed := conn.StatusChanged(nats.CLOSED)
-	defer conn.RemoveStatusListener(closed)
-	if conn.IsClosed() {
+	if !client.Connected() {
+		client.Close()
 		return nil
 	}
-	if !conn.IsConnected() || conn.Drain() != nil {
-		conn.Close()
-		return nil
+	bound := s.settings.DrainLimit
+	if deadline, ok := ctx.Deadline(); ok {
+		bound = time.Until(deadline)
 	}
+	drained := make(chan error, 1)
+	go func() { drained <- client.Drain(bound) }()
 	select {
-	case <-closed:
-		return nil
+	case err := <-drained:
+		return err
 	case <-ctx.Done():
-		conn.Close()
+		client.Close()
 		return ctx.Err()
 	}
 }

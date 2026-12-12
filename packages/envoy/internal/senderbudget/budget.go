@@ -33,9 +33,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -86,10 +83,10 @@ type Limit struct {
 	Burst     int
 }
 
-// Budget is the sender budget of one Limit, read and written on one connection's JetStream.
+// Budget is the sender budget of one Limit, read and written through one bus client.
 type Budget struct {
-	js    jetstream.JetStream
-	limit Limit
+	client *bus.Client
+	limit  Limit
 	// every is how long the budget takes to gain one message back: a minute / Limit.PerMinute,
 	// as today's limit refills, and 0 with no rate.
 	every time.Duration
@@ -103,11 +100,11 @@ type Budget struct {
 	beforeWrite func(ctx context.Context, sender string, last uint64)
 }
 
-// New is the budget of limit on js, which reads the service's clock now, time.Now where nil. It
+// New is the budget of limit on client, which reads the service's clock now, time.Now where nil. It
 // refuses a limit outside today's bounds: a rate from 0 to bus.MaxSenderMessagesPerMinute, a burst
 // of at least 1 beside a rate, and none beside no rate; and a rate and burst whose refill time,
 // the TTL of every write of a record (recordTTL), is longer than maxRecordTTL.
-func New(js jetstream.JetStream, limit Limit, now func() time.Time) (*Budget, error) {
+func New(client *bus.Client, limit Limit, now func() time.Time) (*Budget, error) {
 	switch {
 	case limit.PerMinute < 0 || limit.PerMinute > bus.MaxSenderMessagesPerMinute:
 		return nil, fmt.Errorf("senderbudget: a rate of %d messages a minute, outside 0 to %d", limit.PerMinute, bus.MaxSenderMessagesPerMinute)
@@ -119,7 +116,7 @@ func New(js jetstream.JetStream, limit Limit, now func() time.Time) (*Budget, er
 	if now == nil {
 		now = time.Now
 	}
-	b := &Budget{js: js, limit: limit, now: now}
+	b := &Budget{client: client, limit: limit, now: now}
 	if limit.PerMinute > 0 {
 		ttl, ok := recordTTL(limit)
 		if !ok {
@@ -348,7 +345,7 @@ type state struct {
 	last   uint64
 }
 
-// read is sender's record, read at the leader of the bucket's stream (bus.LastBySubject). A key
+// read is sender's record, read at the leader of the bucket's stream (bus.Client.LastBySubject). A key
 // never written, deleted or purged holds a full budget refilled at now: a sender's first record.
 // So does a key whose record expired at its TTL (write), which holds no message, since the stream
 // places no marker there (topology.SenderBudgetFixedSettings). A record that does not decode, or
@@ -356,14 +353,14 @@ type state struct {
 // its sender.
 func (b *Budget) read(ctx context.Context, sender string, now time.Time) (state, error) {
 	fresh := listenerwire.CatchupBudgetRecord{SessionID: sender, Balance: uint64(b.limit.Burst), RefilledAt: now}
-	msg, err := bus.LastBySubject(ctx, b.js, budgetStream, keyPrefix+sender)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := b.client.LastBySubject(ctx, budgetStream, keyPrefix+sender)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return state{record: fresh}, nil
 	}
 	if err != nil {
 		return state{}, fmt.Errorf("senderbudget: read the budget of %s: %w", sender, err)
 	}
-	if op := msg.Header.Get(kvOperationHeader); op == kvDeleted || op == kvPurged {
+	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
 		return state{record: fresh, last: msg.Sequence}, nil
 	}
 	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](msg.Data)
@@ -391,11 +388,12 @@ const (
 
 // write stores record under its sender's key with no Nats-Msg-Id and with the per-message TTL
 // every write of a record carries (Budget.ttl, as Nats-TTL), conditional on last, the key's last
-// sequence the caller read (bus.PublishIfLastSubjectSequence), within attemptWait. On any answer
+// sequence the caller read (bus.Client.PublishIfLastSubjectSequence), within attemptWait. On any answer
 // but writeStored the caller reads the record again and decides on what it holds; a late landing
 // of an unconfirmed write is refused, since the caller's next write is conditional on the same
-// sequence or a later one. A refusal of the stream other than the condition's, such as a stream
-// that does not allow per-message TTLs, a record the codec refuses and the end of ctx are errors.
+// sequence or a later one. A refusal of the stream other than the condition's
+// (bus.ErrStreamRefused), such as a stream that does not allow per-message TTLs, a record the
+// codec refuses and the end of ctx are errors.
 func (b *Budget) write(ctx context.Context, record listenerwire.CatchupBudgetRecord, last uint64) (written, error) {
 	if b.beforeWrite != nil {
 		b.beforeWrite(ctx, record.SessionID, last)
@@ -404,13 +402,11 @@ func (b *Budget) write(ctx context.Context, record listenerwire.CatchupBudgetRec
 	if err != nil {
 		return writeRefused, fmt.Errorf("senderbudget: encode the budget record of %s: %w", record.SessionID, err)
 	}
-	msg := &nats.Msg{Subject: keyPrefix + record.SessionID, Header: nats.Header{}, Data: data}
-	msg.Header.Set(jetstream.MsgTTLHeader, b.ttl.String())
+	msg := bus.SubjectWrite{Subject: keyPrefix + record.SessionID, Header: map[string][]string{native.HeaderNatsTTL: {b.ttl.String()}}, Data: data}
 	attempt, cancel := context.WithTimeout(ctx, attemptWait)
-	_, err = bus.PublishIfLastSubjectSequence(attempt, b.js, budgetStream, msg, "", last)
+	_, err = b.client.PublishIfLastSubjectSequence(attempt, budgetStream, msg, "", last)
 	failedAtOnce := attempt.Err() == nil
 	cancel()
-	var refusal *jetstream.APIError
 	switch {
 	case err == nil:
 		return writeStored, nil
@@ -418,7 +414,7 @@ func (b *Budget) write(ctx context.Context, record listenerwire.CatchupBudgetRec
 		return writeRefused, nil
 	case ctx.Err() != nil:
 		return writeUnconfirmed, fmt.Errorf("senderbudget: write the budget of %s: %w", record.SessionID, ctx.Err())
-	case errors.As(err, &refusal):
+	case errors.Is(err, bus.ErrStreamRefused):
 		return writeRefused, fmt.Errorf("senderbudget: write the budget of %s: %w", record.SessionID, err)
 	}
 	if failedAtOnce {
@@ -430,4 +426,12 @@ func (b *Budget) write(ctx context.Context, record listenerwire.CatchupBudgetRec
 		}
 	}
 	return writeUnconfirmed, nil
+}
+
+// headerValue is the first value header holds under name, exactly as named, and "" for none.
+func headerValue(header map[string][]string, name string) string {
+	if values := header[name]; len(values) > 0 {
+		return values[0]
+	}
+	return ""
 }

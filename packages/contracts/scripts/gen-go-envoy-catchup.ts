@@ -1,12 +1,21 @@
 import { PROJECT_KEY_PATTERN } from "../src/dispatch-tools-constants";
 import {
+  CATCHUP_AUTHORITY_PART_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
+  CATCHUP_CONTEXT_CHANGE_KINDS,
+  CATCHUP_CONTEXT_CREATION_MAX_BYTES,
+  CATCHUP_CONTEXT_HEAD_MAX_BYTES,
+  CATCHUP_CONTEXT_LOSS_MARKS,
   CATCHUP_CONTEXT_RECORD_KINDS,
+  CATCHUP_CONTEXT_STATUSES,
+  CATCHUP_CONTEXT_SYNC_MAX_BYTES,
+  CATCHUP_CONTEXT_VALUE_VERSION,
   CATCHUP_DAEMON_READ_KIND,
   CATCHUP_DEAD_LETTER_DEDUPE_PREFIX,
   CATCHUP_DEAD_LETTER_NOTICE_SOURCE,
   CATCHUP_LIMITS,
   CATCHUP_OPERATOR_KIND,
+  CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
   CATCHUP_PASS_OUTCOMES,
   CATCHUP_QUEUED_REQUEST_MAX_BYTES,
   CATCHUP_RECORD_PROTOCOL,
@@ -41,10 +50,15 @@ import {
 // listenerwire/catchup.go decodes and encodes them by, all from src/envoy-catchup.ts and
 // src/envoy-catchup-shapes.ts.
 
-/** The Go type and constant prefix of each closed list. */
+/**
+ * The Go type of each closed list, which a field of that list holds: a type generated here, with
+ * its constant prefix, the name of its list of every word and its comment, or native's type of the
+ * same words.
+ */
 const LISTS: Record<
   CatchupClosedListName,
-  { type: string; prefix: string; all: string; words: readonly string[]; doc: string }
+  | { type: string; prefix: string; all: string; words: readonly string[]; doc: string }
+  | { native: string }
 > = {
   verb: {
     type: "CatchupVerb",
@@ -88,6 +102,30 @@ const LISTS: Record<
     words: CATCHUP_PASS_OUTCOMES,
     doc: "CatchupPassOutcome is how a project's read of one authority pass ended. Generated from CATCHUP_PASS_OUTCOMES.",
   },
+  project_visibility: {
+    native: "native.ProjectVisibility",
+  },
+  context_status: {
+    type: "CatchupContextStatus",
+    prefix: "CatchupStatus",
+    all: "AllCatchupContextStatuses",
+    words: CATCHUP_CONTEXT_STATUSES,
+    doc: "CatchupContextStatus is a context's registration status, which a head holds after its record and just before it: registered, retired, and unknown, a context with no head, only as the status before a registration. Generated from CATCHUP_CONTEXT_STATUSES.",
+  },
+  context_change_kind: {
+    type: "CatchupContextChangeKind",
+    prefix: "CatchupChange",
+    all: "AllCatchupContextChangeKinds",
+    words: CATCHUP_CONTEXT_CHANGE_KINDS,
+    doc: "CatchupContextChangeKind is the kind of a context's change, the newest of which its head holds. Generated from CATCHUP_CONTEXT_CHANGE_KINDS.",
+  },
+  context_loss_mark: {
+    type: "CatchupContextLossMark",
+    prefix: "CatchupLost",
+    all: "AllCatchupContextLossMarks",
+    words: CATCHUP_CONTEXT_LOSS_MARKS,
+    doc: "CatchupContextLossMark is the lost member of a head that a restore of envoy_context_records did not prove unchanged: kept, the replaced bucket's head, or stale, the restored head. Generated from CATCHUP_CONTEXT_LOSS_MARKS.",
+  },
 };
 
 /** The Go name of each catch-up bound; a bound added in TypeScript fails here until it has one. */
@@ -129,6 +167,7 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
 const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
   body: "catchupBody",
   record: "catchupRecord",
+  context_value: "catchupContextValue",
   record_part: "catchupRecordPart",
 };
 
@@ -162,8 +201,10 @@ const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
   body: "Compatibility: a field added later is optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's body.",
   record:
     "Compatibility: it carries protocol CatchupRecordProtocol, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field, which is optional, takes a new protocol version.",
+  context_value:
+    "Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know; a value that gains a field, which is optional, takes a new v.",
   record_part:
-    "Compatibility: that of the record that holds it, which refuses a field it does not know.",
+    "Compatibility: that of the record or context value that holds it, which refuses a field it does not know.",
 };
 
 const shapes = CATCHUP_SHAPES as Record<string, CatchupShape>;
@@ -176,8 +217,10 @@ function goType(type: CatchupFieldType, optional: boolean): string {
       return optional ? "*bool" : "bool";
     case "time":
       return "time.Time";
-    case "enum":
-      return LISTS[type.list].type;
+    case "enum": {
+      const list = LISTS[type.list];
+      return "native" in list ? list.native : list.type;
+    }
     case "object":
       return optional ? `*${type.shape}` : type.shape;
     case "list":
@@ -202,7 +245,7 @@ function renderStruct(name: string, shape: CatchupShape): string {
   const fields = shape.fields
     .map(
       (field) =>
-        `${comment(field.doc, "\t")}\n\t${field.go} ${goType(field.type, field.optional === true)} \`json:"${jsonTag(field)}"\``
+        `${comment(field.doc, "\t")}\n\t${field.go} ${goType(field.type, field.optional === true || field.nullable === true)} \`json:"${jsonTag(field)}"\``
     )
     .join("\n");
   return `${comment(`${name} is ${lowerFirst(shape.doc)} ${COMPATIBILITY[shape.kind]}`)}
@@ -252,14 +295,22 @@ function renderShapeTable(name: string, shape: CatchupShape): string {
   const fields = shape.fields
     .map((field) => {
       const optional = field.optional ? ", optional: true" : "";
-      return `\t\t{json: ${JSON.stringify(field.name)}, goName: ${JSON.stringify(field.go)}, ${renderFieldType(field.type)}${optional}},`;
+      const nullable = field.nullable ? ", nullable: true" : "";
+      return `\t\t{json: ${JSON.stringify(field.name)}, goName: ${JSON.stringify(field.go)}, ${renderFieldType(field.type)}${optional}${nullable}},`;
     })
     .join("\n");
   return `\t${JSON.stringify(name)}: {${head.join(", ")}, fields: []catchupField{\n${fields}\n\t}},`;
 }
 
-function renderList(name: CatchupClosedListName): string {
+/** The closed list `name`, whose Go type is generated here rather than native's. */
+function generatedList(name: CatchupClosedListName) {
   const list = LISTS[name];
+  if ("native" in list) throw new Error(`the closed list ${name} is ${list.native}`);
+  return list;
+}
+
+function renderList(name: CatchupClosedListName): string {
+  const list = generatedList(name);
   const constants = list.words
     .map((word) => `\t${list.prefix}${goWord(word)} ${list.type} = ${JSON.stringify(word)}`)
     .join("\n");
@@ -290,7 +341,7 @@ export function renderEnvoyCatchupGo(): string {
   const verbTypes = Object.entries(CATCHUP_VERB_TYPES)
     .map(
       ([verb, [request, answer]]) =>
-        `\t${LISTS.verb.prefix}${goWord(verb)}: {${JSON.stringify(request)}, ${JSON.stringify(answer)}},`
+        `\t${generatedList("verb").prefix}${goWord(verb)}: {${JSON.stringify(request)}, ${JSON.stringify(answer)}},`
     )
     .join("\n");
   const exports = CATCHUP_SESSION_EXPORTS.map(
@@ -312,7 +363,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-${(Object.keys(LISTS) as CatchupClosedListName[]).map(renderList).join("\n\n")}
+${(Object.keys(LISTS) as CatchupClosedListName[])
+  .filter((name) => !("native" in LISTS[name]))
+  .map(renderList)
+  .join("\n\n")}
 
 // The caller kind of a Legion daemon's trusted read, and the verb and caller kind of the
 // operator's replay, which the session export covers neither of. Generated from
@@ -323,11 +377,14 @@ const (
 	CatchupOperatorKind   = ${JSON.stringify(CATCHUP_OPERATOR_KIND)}
 )
 
-// CatchupRecordProtocol is the protocol version every catch-up record carries, and
+// CatchupRecordProtocol is the protocol version every catch-up record carries,
+// CatchupContextValueVersion the v every value of a context's records carries, and
 // CatchupUnavailableRetryAfterMs the retry_after_ms the endpoint answers unavailable with.
-// Generated from CATCHUP_RECORD_PROTOCOL and CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
+// Generated from CATCHUP_RECORD_PROTOCOL, CATCHUP_CONTEXT_VALUE_VERSION and
+// CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
 const (
 	CatchupRecordProtocol          = ${CATCHUP_RECORD_PROTOCOL}
+	CatchupContextValueVersion     = ${CATCHUP_CONTEXT_VALUE_VERSION}
 	CatchupUnavailableRetryAfterMs = ${CATCHUP_UNAVAILABLE_RETRY_AFTER_MS}
 )
 
@@ -350,6 +407,20 @@ ${Object.entries(LIMIT_NAMES)
 const (
 	CatchupBudgetRecordMaxBytes  = ${CATCHUP_BUDGET_RECORD_MAX_BYTES}
 	CatchupQueuedRequestMaxBytes = ${CATCHUP_QUEUED_REQUEST_MAX_BYTES}
+)
+
+// The encoded maxima of the values of a context's records, each the encoding with every field at
+// its longest and numbers of 20 digits, past which a decoder refuses, and the bytes of one
+// authority part. Generated from CATCHUP_CONTEXT_HEAD_MAX_BYTES, CATCHUP_CONTEXT_CREATION_MAX_BYTES,
+// CATCHUP_CONTEXT_SYNC_MAX_BYTES, CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES and
+// CATCHUP_AUTHORITY_PART_MAX_BYTES, whose comments give each derivation; catchup_live_test.go
+// builds the largest legal value of each. A topic text is at most CatchupTopicMaxBytes.
+const (
+	CatchupContextHeadMaxBytes            = ${CATCHUP_CONTEXT_HEAD_MAX_BYTES}
+	CatchupContextCreationMaxBytes        = ${CATCHUP_CONTEXT_CREATION_MAX_BYTES}
+	CatchupContextSyncMaxBytes            = ${CATCHUP_CONTEXT_SYNC_MAX_BYTES}
+	CatchupOwnerRetirementRequestMaxBytes = ${CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES}
+	CatchupAuthorityPartMaxBytes          = ${CATCHUP_AUTHORITY_PART_MAX_BYTES}
 )
 
 // CatchupRequestMaxBytes is not a final maximum: the encoding of a registration whose topics are at

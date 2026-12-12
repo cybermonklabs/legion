@@ -54,11 +54,13 @@ func (c *testClock) advance(d time.Duration) {
 
 // budgetRig is a catch-up cluster with every store the service reads, catch-up replicas that run
 // under one sender rate and burst on one clock, and the operator's JetStream, on which the test
-// reads the budget records.
+// reads the budget records, beside a bus client on the operator's connection, on which a test makes
+// a budget of its own.
 type budgetRig struct {
 	t       *testing.T
 	cluster *testnats.CatchupCluster
 	js      jetstream.JetStream
+	client  *bus.Client
 	clock   *testClock
 	// env is the sender rate and burst of the program's environment, empty for none.
 	env []string
@@ -73,14 +75,15 @@ func newBudgetRig(t *testing.T, perMinute, burst int) *budgetRig {
 		SessionIDs:        []string{senderA, senderB, senderC},
 	})
 	catchuptest.CreateStores(t, cluster)
-	js, err := jetstream.New(cluster.Connect(t, 0, cluster.Operator), testnats.RequestTimeout(t))
+	operator := cluster.Connect(t, 0, cluster.Operator)
+	js, err := jetstream.New(operator, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
 	clock := &testClock{}
 	at := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 	clock.at.Store(&at)
-	r := &budgetRig{t: t, cluster: cluster, js: js, clock: clock}
+	r := &budgetRig{t: t, cluster: cluster, js: js, client: &bus.Client{Conn: operator}, clock: clock}
 	if perMinute > 0 {
 		r.env = []string{bus.SenderMessagesPerMinuteEnvVar + "=" + strconv.Itoa(perMinute), bus.SenderMessageBurstEnvVar + "=" + strconv.Itoa(burst)}
 	}
@@ -122,7 +125,7 @@ func keySubject(sid string) string { return "$KV." + topology.SenderBudgetBucket
 // with its headers, and false when the key holds none.
 func (r *budgetRig) stored(sid string) (*jetstream.RawStreamMsg, bool) {
 	r.t.Helper()
-	msg, err := bus.LastBySubject(testnats.Context(r.t), r.js, budgetStream, keySubject(sid))
+	msg, err := senderbudget.LastBySubject(testnats.Context(r.t), r.js, budgetStream, keySubject(sid))
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return nil, false
 	}
@@ -477,7 +480,7 @@ func TestTheBurstBoundsBackToBackReservations(t *testing.T) {
 func TestASendWithNoSenderOrANonAgentSourceIsNotCharged(t *testing.T) {
 	r := newBudgetRig(t, 1, 1)
 	r.start(0)
-	budget, err := senderbudget.New(r.js, senderbudget.Limit{PerMinute: 1, Burst: 1}, r.clock.now)
+	budget, err := senderbudget.New(r.client, senderbudget.Limit{PerMinute: 1, Burst: 1}, r.clock.now)
 	if err != nil {
 		t.Fatalf("make the budget: %v", err)
 	}
@@ -564,7 +567,7 @@ func TestAReservationPastTheRecordsCapDropsTheOldestOpenReservation(t *testing.T
 		}
 	}
 
-	budget, err := senderbudget.New(r.js, senderbudget.Limit{PerMinute: 1, Burst: 3}, r.clock.now)
+	budget, err := senderbudget.New(r.client, senderbudget.Limit{PerMinute: 1, Burst: 3}, r.clock.now)
 	if err != nil {
 		t.Fatalf("make the budget: %v", err)
 	}
@@ -609,7 +612,7 @@ func TestEveryWriteOfARecordCarriesTheTTLOfOneRefill(t *testing.T) {
 		{senderA, senderbudget.Limit{PerMinute: 7, Burst: 2}, 18 * time.Second},
 		{senderB, senderbudget.Limit{PerMinute: 120, Burst: 1}, time.Second},
 	} {
-		budget, err := senderbudget.New(r.js, row.limit, r.clock.now)
+		budget, err := senderbudget.New(r.client, row.limit, r.clock.now)
 		if err != nil {
 			t.Fatalf("make the budget of %+v: %v", row.limit, err)
 		}
@@ -645,7 +648,7 @@ func TestEveryWriteOfARecordCarriesTheTTLOfOneRefill(t *testing.T) {
 // reservation counted after the expiry is the first one's duplicate, and it is charged again.
 func TestAnExpiredRecordReadsAsAFullBudget(t *testing.T) {
 	r := newBudgetRig(t, 0, 0)
-	budget, err := senderbudget.New(r.js, senderbudget.Limit{PerMinute: 60, Burst: 1}, r.clock.now)
+	budget, err := senderbudget.New(r.client, senderbudget.Limit{PerMinute: 60, Burst: 1}, r.clock.now)
 	if err != nil {
 		t.Fatalf("make the budget: %v", err)
 	}
@@ -678,7 +681,7 @@ func TestAnExpiredRecordReadsAsAFullBudget(t *testing.T) {
 // conditional on 0, the record holding the burst less its one charge and its one reservation.
 func TestAWriteOnARecordThatExpiresUnderItRetriesOnZero(t *testing.T) {
 	r := newBudgetRig(t, 0, 0)
-	budget, err := senderbudget.New(r.js, senderbudget.Limit{PerMinute: 120, Burst: 2}, r.clock.now)
+	budget, err := senderbudget.New(r.client, senderbudget.Limit{PerMinute: 120, Burst: 2}, r.clock.now)
 	if err != nil {
 		t.Fatalf("make the budget: %v", err)
 	}

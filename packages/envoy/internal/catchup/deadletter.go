@@ -10,10 +10,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nats.go/micro"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -50,7 +46,7 @@ const (
 // sequence that holds no data copy of the session is refused copy_not_found; a dead letter whose
 // reads or writes fail or do not end within deadLetterOperationWait is answered unavailable;
 // neither counts. A request with no reply subject has no one to answer, and is not taken.
-func (s *Service) serveDeadLetter(ctx context.Context, req micro.Request, request listenerwire.CatchupDeadLetterRequest) (listenerwire.CatchupDeadLetterAnswer, bool) {
+func (s *Service) serveDeadLetter(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDeadLetterRequest) (listenerwire.CatchupDeadLetterAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDeadLetterAnswer, bool) {
 		return listenerwire.CatchupDeadLetterAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
@@ -154,8 +150,8 @@ func (s *Service) refusedCopy(ctx context.Context, sid, requestID string, seq ui
 		return refusedCopy{}, err
 	}
 	notFound := refusedWith(listenerwire.CatchupRefusalCopyNotFound)
-	msg, err := bus.NextBySubject(ctx, s.js, native.MailboxStream, native.SessionMailboxPrefix+sid+".*", seq)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := s.store.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+sid+".*", seq)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return refusedCopy{}, notFound
 	}
 	if err != nil {
@@ -189,7 +185,7 @@ type storedDeadLetter struct {
 // subject that names the copy's publication digest (deadLetterOf), unless its nonce is taken, the
 // nonce a notice found another message under; else record, holding a fresh nonce where it names a
 // notice subject, stored with no Nats-Msg-Id conditional on the subject's last sequence
-// (bus.PublishIfLastSubjectSequence). So a retried refusal reads the subject for its record
+// (bus.Client.PublishIfLastSubjectSequence). So a retried refusal reads the subject for its record
 // before it stores, and stores none twice. A write that loses to a newer record of the subject
 // decides again on what the subject then holds; one whose acknowledgement does not come within
 // recordAttemptWait, or that fails otherwise, is resolved by the same read, which finds it by its
@@ -223,7 +219,7 @@ func (s *Service) storeDeadLetter(ctx context.Context, subject string, record li
 		}
 		s.hooks.recordWrites(ctx, subject)
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		seq, err := bus.PublishIfLastSubjectSequence(attempt, s.js, bus.Stream, &nats.Msg{Subject: subject, Data: data}, "", last)
+		seq, err := s.store.PublishIfLastSubjectSequence(attempt, bus.Stream, bus.SubjectWrite{Subject: subject, Data: data}, "", last)
 		failedAtOnce := attempt.Err() == nil
 		cancel()
 		switch {
@@ -252,8 +248,8 @@ func (s *Service) deadLetterOf(ctx context.Context, subject string, record liste
 	var found *storedDeadLetter
 	var last uint64
 	for next := uint64(1); ; {
-		msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, subject, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := s.store.NextBySubject(ctx, bus.Stream, subject, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return found, last, nil
 		}
 		if err != nil {
@@ -272,29 +268,24 @@ func (s *Service) deadLetterOf(ctx context.Context, subject string, record liste
 }
 
 // publishNotice publishes the notice of record (noticeEnvelope) on record.NoticeSubject, an
-// ordinary stored publish of ENVOY_NOTIFICATIONS whose Nats-Msg-Id is record.NoticeNonce, the
-// nonce the stored record holds, and reports whether the stream holds the notice. A publish whose
-// acknowledgement does not come within noticeAttemptWait is sent again under the same nonce, so
-// one that did land is answered as a duplicate. A duplicate answer is read, never taken as
-// stored: the message at the sequence it names is the notice when it is on the notice's subject
-// and names the same refused message (noticeAt); any other message took the nonce first, which
-// reports false. A refusal of the stream and ctx's end are errors.
+// ordinary stored publish of an envelope on ENVOY_NOTIFICATIONS (bus.Client.Store) whose
+// publication id, its Nats-Msg-Id, is record.NoticeNonce, the nonce the stored record holds, and
+// reports whether the stream holds the notice. A publish whose acknowledgement does not come within
+// noticeAttemptWait is sent again under the same nonce, so one that did land is answered as a
+// duplicate. A duplicate answer is read, never taken as stored: the message at the sequence it
+// names is the notice when it is on the notice's subject and names the same refused message
+// (noticeAt); any other message took the nonce first, which reports false. A refusal of the stream
+// (streamRefused) and ctx's end are errors.
 func (s *Service) publishNotice(ctx context.Context, record listenerwire.CatchupDeadLetterRecord, eventID string) (bool, error) {
 	letter, err := noticeEnvelope(record, eventID, s.now())
 	if err != nil {
 		return false, err
 	}
-	data, err := json.Marshal(letter)
-	if err != nil {
-		return false, fmt.Errorf("encode the dead letter's notice on %s: %w", record.NoticeSubject, err)
-	}
-	msg := &nats.Msg{Subject: record.NoticeSubject, Header: nats.Header{jetstream.MsgIDHeader: []string{record.NoticeNonce}}, Data: data}
 	for {
 		attempt, cancel := context.WithTimeout(ctx, noticeAttemptWait)
-		ack, err := s.js.PublishMsg(attempt, msg, jetstream.WithExpectStream(bus.Stream))
+		ack, err := s.store.Store(attempt, record.NoticeSubject, bus.PublicationID(record.NoticeNonce), letter)
 		failedAtOnce := attempt.Err() == nil
 		cancel()
-		var refusal *jetstream.APIError
 		switch {
 		case err == nil && !ack.Duplicate:
 			return true, nil
@@ -302,7 +293,7 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 			return s.noticeAt(ctx, ack.Sequence, letter)
 		case ctx.Err() != nil:
 			return false, fmt.Errorf("publish the dead letter's notice on %s: %w", record.NoticeSubject, ctx.Err())
-		case errors.As(err, &refusal):
+		case streamRefused(err):
 			return false, fmt.Errorf("publish the dead letter's notice on %s: %w", record.NoticeSubject, err)
 		}
 		s.logger.Info("catch-up sends a dead letter's notice again under its nonce: its store was not confirmed", "subject", record.NoticeSubject, "error", err)
@@ -312,18 +303,18 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 	}
 }
 
-// noticeAt reports whether ENVOY_NOTIFICATIONS holds letter at seq, read at the stream's leader: a
-// message on letter's topic there whose envelope is from letter's source under letter's dedupe
-// key, which names the refused message and its recipient.
+// noticeAt reports whether ENVOY_NOTIFICATIONS holds letter at seq, read at the stream's leader
+// (bus.Client.MessageAt): a message on letter's topic there whose envelope is from letter's source
+// under letter's dedupe key, which names the refused message and its recipient.
 func (s *Service) noticeAt(ctx context.Context, seq uint64, letter listenerwire.Envelope) (bool, error) {
-	msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, letter.Topic, seq)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := s.store.MessageAt(ctx, bus.Stream, seq)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("read the message at %d that the notice's duplicate answer names: %w", seq, err)
 	}
-	if msg.Sequence != seq {
+	if msg.Subject != letter.Topic {
 		return false, nil
 	}
 	var stored listenerwire.Envelope

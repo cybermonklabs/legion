@@ -4,6 +4,9 @@ import (
 	"context"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -64,3 +67,22 @@ func SetHooks(cfg *Config, h Hooks) {
 // ReadSettle is how long a waiting read waits, after a read that followed its setup or a
 // notification and found nothing, to read the store once more (readSettle).
 const ReadSettle = readSettle
+
+// LastBySubject and NextBySubject are the leader reads the service makes of a stream
+// (bus.Client.LastBySubject, NextBySubject), made on the connection of js, for a test that reads a
+// stream as the service reads it.
+func LastBySubject(ctx context.Context, js jetstream.JetStream, stream, subject string) (*jetstream.RawStreamMsg, error) {
+	return rawStreamMsg((&bus.Client{Conn: js.Conn()}).LastBySubject(ctx, stream, subject))
+}
+
+func NextBySubject(ctx context.Context, js jetstream.JetStream, stream, filter string, seq uint64) (*jetstream.RawStreamMsg, error) {
+	return rawStreamMsg((&bus.Client{Conn: js.Conn()}).NextBySubject(ctx, stream, filter, seq))
+}
+
+// rawStreamMsg is msg, a read's answer, in the form the tests read a stored message in, or err.
+func rawStreamMsg(msg bus.SubjectMessage, err error) (*jetstream.RawStreamMsg, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &jetstream.RawStreamMsg{Subject: msg.Subject, Sequence: msg.Sequence, Header: msg.Header, Data: msg.Data, Time: msg.Time}, nil
+}

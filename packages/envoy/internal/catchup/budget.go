@@ -4,8 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/nats-io/nats.go/micro"
-
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -25,7 +24,7 @@ const budgetOperationWait = 10 * time.Second
 // within senderbudget.MaxOpenReservations is logged with one warning naming the sender and how
 // many, and counted on envoy_catchup_sender_reservations_dropped_total. A request with no reply
 // subject has no one to answer, and is not taken.
-func (s *Service) serveReserve(ctx context.Context, req micro.Request, request listenerwire.CatchupReserveRequest) (listenerwire.CatchupReserveAnswer, bool) {
+func (s *Service) serveReserve(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupReserveRequest) (listenerwire.CatchupReserveAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupReserveAnswer, bool) {
 		return listenerwire.CatchupReserveAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
@@ -60,7 +59,7 @@ func (s *Service) serveReserve(ctx context.Context, req micro.Request, request l
 // publish's acknowledgement said (senderbudget.Budget.Settle), and is answered whether the charge
 // was given back. A settle whose reads or writes fail or do not end within budgetOperationWait is
 // answered unavailable. A request with no reply subject has no one to answer, and is not taken.
-func (s *Service) serveSettle(ctx context.Context, req micro.Request, request listenerwire.CatchupSettleRequest) (listenerwire.CatchupSettleAnswer, bool) {
+func (s *Service) serveSettle(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupSettleRequest) (listenerwire.CatchupSettleAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupSettleAnswer, bool) {
 		return listenerwire.CatchupSettleAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
