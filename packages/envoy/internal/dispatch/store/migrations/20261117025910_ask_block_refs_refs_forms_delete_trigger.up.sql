@@ -1,4 +1,6 @@
 -- 20261117025910_ask_block_refs_refs_forms_delete_trigger.up.sql
+-- replaces: 20261117025910_ask_block_refs_refs_forms_delete_trigger.up.sql sha256:9f319af2b22250d3160368dd652dade45de9d46e32044073b284f917beeee426
+-- replaces: 20261117025910_ask_block_refs_refs_forms_delete_trigger.up.sql sha256:3561112213247c967621574e4b70cd86fd6146ea4a65f5fab91b6b2ab9dbc2b2
 -- Every delete from ask_block_refs owes refs_forms_owed (20261117025900) each ask whose part edges
 -- it deleted, as 20261117025908 owes each comment, for that migration's reasons. A build that
 -- predates the forms 20261117025900 names re-indexes an ask's parts - its question, its options and
@@ -7,11 +9,21 @@
 -- resolution writes no column the asks trigger watches (20261117025902), and where the question
 -- names the same target elsewhere no refs row goes with them, so this delete is all such a
 -- re-index leaves to see. This build re-indexes an ask's parts only beside its question and settles
--- the row after both (refs.IndexAskParts), so only a delete by a build that does not settle this
+-- the row after both (the refs.PlanAskParts settlement rules below), so only a delete by a build that does not settle this
 -- table stays owed.
 -- A statement trigger over the deleted rows, whose insert keeps an owed row's enqueued_at, and a
 -- delete that cascades from the ask's own delete owes nothing (20261117025907's rules).
 -- Its own migration, so the transaction holds ask_block_refs' lock alone (0153's precedent).
+--
+-- If the question's references were reconciled first, `refs.PlanAskParts` is queued with
+-- `refs.ItemIndexing.SettlingForms`. An answer, resolution or owed ask-block index can instead
+-- queue the parts alone; it then reconciles the question after the parts and settles there.
+--
+-- Other settlement and drain ordering:
+-- `20261117025907_block_refs_refs_forms_delete_trigger.up.sql`.
+-- This migration touches no stored row.
+-- replaces: 20261117025910_ask_block_refs_refs_forms_delete_trigger.up.sql sha256:7cdac40ca442ef1e94e30dfe7dd0b9bf26310106ee886d7303d3986b2f185299
+
 create or replace function refs_forms_owe_deleted_ask_block_refs() returns trigger language plpgsql as $$
 begin
   insert into refs_forms_owed (kind, id)

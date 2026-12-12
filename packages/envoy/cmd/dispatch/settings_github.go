@@ -8,7 +8,10 @@ var _ = declareSettingGroup(settingGroup{
 				" The configured App handles GitHub activity for webhook redelivery, architecture sources and the web " +
 				"app."},
 		{Name: "DISPATCH_APP_PEM_B64", Required: "no",
-			Description: "GitHub App private key, as a PEM or the base64 of a PEM, which signs every App call: the web app's GitHub reads, the architecture import, webhook redelivery and the CI reconcile pass are off without one."},
+			Description: "GitHub App private key. With `DISPATCH_APP_CLIENT_ID` set, Dispatch reads a value containing `-----BEGIN` as PEM and base64-decodes any other nonempty value. A bad key stops startup with an error naming the setting, never the key." +
+				" If the client ID is unset, Dispatch reads `app.json` from its data directory (by default `~/.local/share/dispatch`)." +
+				" Without an App key Dispatch still starts, but the GitHub proxy returns `503 GITHUB_TOKEN_UNAVAILABLE` and saving a project's architecture source returns `409 SOURCE_ACCESS` for the missing key. Architecture import, webhook redelivery and the CI reconcile pass cannot use the App without the key." +
+				" With `DISPATCH_DEV_SIGNIN=1`, use only a throwaway key from this setting and a loopback `DISPATCH_GITHUB_API_BASE`; a key in `app.json` is refused."},
 		{Name: "DISPATCH_APP_ID", Required: "no",
 			Description: "The GitHub App's numeric ID."},
 		{Name: "DISPATCH_VERDICT_APP_ID", Required: "no",
@@ -26,6 +29,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_CANCEL_APP_PEM_B64", Required: "when `DISPATCH_MERGE_GROUP_CANCELS` or another `DISPATCH_CANCEL_APP_*` setting is set",
 			Description: "The cancel App's private key, as a PEM or the base64 of a PEM, read as `DISPATCH_APP_PEM_B64` is: a key that does not parse refuses startup, naming the variable and never the key. With `DISPATCH_DEV_SIGNIN=1` it must be a throwaway, and `DISPATCH_GITHUB_API_BASE` must name a loopback host."},
 		{Name: "DISPATCH_GITHUB_API_BASE", Default: "`https://api.github.com`", Required: "no",
-			Description: "GitHub API origin the App calls, an absolute http(s) URL with a host (a GitHub Enterprise base keeps its path, such as `/api/v3`); tests point it at a fake. `redeliver-webhooks` reads it too. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone; any other value that is no absolute http(s) URL with a host is refused too, printed only as the URL rule prints a URL."},
+			Description: "GitHub API origin the App calls, an absolute http(s) URL with a host (a GitHub Enterprise base keeps its path, such as `/api/v3`); tests point it at a fake. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone; any other value that is no absolute http(s) URL with a host is refused too, printed only as the URL rule prints a URL." +
+				" Both the server and `redeliver-webhooks` refuse an invalid value before connecting. With `DISPATCH_DEV_SIGNIN=1` and an App private key loaded, the server requires the URL to name `127.0.0.1`, `[::1]` or `localhost`."},
 	},
 })

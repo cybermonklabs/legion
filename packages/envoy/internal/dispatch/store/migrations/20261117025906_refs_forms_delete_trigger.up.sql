@@ -1,4 +1,5 @@
 -- 20261117025906_refs_forms_delete_trigger.up.sql
+-- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:d39092aeb5aab1cab0cdb8c07d0ba96b3d8220f4c305657bea339bb08e0ac913
 -- Every delete from refs owes refs_forms_owed (20261117025900) each source whose edges it deleted.
 -- An older build deletes the edges of the forms that migration names whenever it re-indexes a text
 -- with the grammar it knows, and not every such re-index is a write of the source row the four
@@ -13,13 +14,15 @@
 -- This build settles a source's row only once it has indexed the whole text, its blocks too, in
 -- the transaction that settles it, after every delete that index made: refs.replaceRefs settles
 -- after the block re-index the same write made before it, an ask's parts settle after its question
--- (refs.IndexAskParts), a gone source's re-index (refs.reindexText) and a document's removal
+-- (refs.PlanAskParts), a gone source's re-index (refs.planReindex and refs.reindexPlan.queue) and a document's removal
 -- (refs.ForgetDocument) settle after their delete, and rebuild-refs' orphan sweep settles the
 -- sources it found gone in the sweep's own transaction (refs.RebuildAll). A write that leaves the
 -- source's blocks for later - rebuild-refs' re-index of each source, a document version with no
 -- rendering - settles nothing of this table, and the source stays owed until this build's own
 -- block index of it. So only a delete by a build that does not settle this table, or one this
 -- build's whole index has not yet followed, leaves its source owed.
+-- A physical document removal settles this table after deleting the document's reference rows
+-- and before deleting the document's row.
 --
 -- A statement trigger over the deleted rows rather than a row trigger: a write's re-index deletes
 -- its edges in one statement (refs.replaceRefs), and the source it owes is the same for every row
@@ -36,6 +39,9 @@
 -- reads the id before the cast, so such a row is passed over rather than refused.
 -- Its own migration, so the transaction holds refs' lock alone, for milliseconds (0153's
 -- precedent).
+--
+-- The statement trigger calls `refs_forms_owe_deleted`. This migration touches no stored row.
+-- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:ab47fd6045044c969e1b519ce0d1a1a137fe31b9ad5302af1ac54566647d0190
 create or replace function refs_forms_owe_deleted() returns trigger language plpgsql as $$
 begin
   insert into refs_forms_owed (kind, id)

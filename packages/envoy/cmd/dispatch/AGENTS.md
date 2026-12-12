@@ -2,7 +2,8 @@
 
 `cmd/dispatch` builds `envoy-dispatch`, the Dispatch server; the web app has its own guide, `packages/dispatch/AGENTS.md`.
 `packages/envoy/ARCHITECTURE.md`, "The Dispatch server", holds what the server holds, where its settings and routes live, and where its state lives.
-`cmd/dispatch/README.md` has the commands, tests and operator details for migrations, rolling releases and error codes.
+The [server README](README.md) has the commands, tests and the index of the server guides.
+The [Dispatch store README](../../internal/dispatch/store/README.md) has the migration and rolling-release rules, and the [API errors guide](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md) says where the error codes are defined.
 The [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) lists the settings.
 The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) and [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) list the routes.
 
@@ -14,7 +15,7 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
   under jj `jj abandon @`, then `jj edit` of the merge's first parent, or `jj new` on it where it holds work), and refuses a tree that has changes, saying to commit them or stash them with `git stash -u` under git, or to describe them and run `jj new` under jj.
   Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>`).
 
-- Two builds serve one database while a release rolls (README, "Running more than one process" and "Two builds at once").
-  Remove a route only in the release after the one that stops calling it, and expand a migration in one release and contract it in the next (README, "Database migrations").
+- Two builds serve one database while a release rolls ([Running more than one process](../../../../docs/site/src/content/docs/dispatch/server/processes.md) and [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)).
+  Remove a route only in the release after the one that stops calling it, and expand a migration in one release and contract it in the next (see the [Dispatch store README](../../internal/dispatch/store/README.md)).
 
 - A deployment can run an older build than `main`, so a pull request whose behaviour needs a deployed server says so in its body.

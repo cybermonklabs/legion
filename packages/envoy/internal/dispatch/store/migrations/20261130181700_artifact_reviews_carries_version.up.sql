@@ -1,3 +1,5 @@
+-- replaces: 20261130181700_artifact_reviews_carries_version.up.sql sha256:daac10551ff1047e0e1d3edd053584564244ce9e9fbf09fc7ceeec09b115d268
+-- replaces: 20261130181700_artifact_reviews_carries_version.up.sql sha256:1a71e3774cac3e007ac0a781362270a6e7ae079e0f9b542a2b872569467d3846
 -- 20261130181700_artifact_reviews_carries_version.up.sql — the version of the approval that a
 -- review Dispatch carried stands for, on the review's row.
 --
@@ -11,7 +13,7 @@
 --
 -- The column is nullable and added with no default and no check, so the ALTER writes only the
 -- catalog: it reads no row and rewrites none, and holds artifact_reviews' ACCESS EXCLUSIVE lock
--- for the catalog write alone; the runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the
+-- for the catalog write alone; the runner's lock_timeout (pgmigrate.LockTimeout) bounds the
 -- wait for the lock. The default 0 is a second statement: set once the column exists, it changes
 -- only what a later insert that leaves the column out writes, so every earlier row still reads
 -- null.
@@ -85,10 +87,9 @@
 -- The functions read the reviews of the review's own document alone, by artifact_id, which the
 -- indexes of 0014 and 0120 key first.
 --
--- Every statement here is one the census admits as catalog-only (cmd/dispatch/README.md,
--- "Pre-deploy census": an alter table of add column with no default, set default and a not valid
--- check; a create function in sql and in plpgsql; a create trigger), so the migration is exempt
--- from the census's table size limit, and it holds the table's lock for catalog writes alone. A
+-- Every statement here changes the catalog alone: add a column with no default, set its default,
+-- add a not valid check, create functions in sql and plpgsql, and create a trigger.
+-- No existing row is read or rewritten; the table's lock covers catalog writes alone. A
 -- trigger runs only on later writes, never on the rows already there. The migration is additive,
 -- so rolling Dispatch back past it is an image rollback alone: the release before inserts over
 -- this schema unchanged, and the trigger fills every review it writes. The identifier is the UTC

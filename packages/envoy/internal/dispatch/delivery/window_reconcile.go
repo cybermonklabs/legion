@@ -851,7 +851,7 @@ const windowPullSelection = `number state updatedAt headRefOid headRefName baseR
 // none the window can read whole (windowApprovalCheckOf), and leaves the check unread. An App has
 // one suite at a commit unless it creates more, and the runs' filter (CheckRunType LATEST, by the
 // check's name) answers one run in a suite, so a second suite or run is rare. What GitHub prices
-// the selection at is measured in cmd/dispatch/README.md.
+// the selection at is measured in docs/site/src/content/docs/dispatch/server/merge-window.md.
 const windowApprovalCheckPage = 2
 
 // windowApprovalCheckSelection is what the list and the direct read also ask of each pull

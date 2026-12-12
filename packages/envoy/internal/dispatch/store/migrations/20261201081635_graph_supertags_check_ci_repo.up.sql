@@ -1,11 +1,13 @@
+-- replaces: 20261201081635_graph_supertags_check_ci_repo.up.sql sha256:f9999474e1e1a60aee9eba8f5bff652ae61110bdd3ce704ffad1b4e27fff9e57
+-- replaces: 20261201081635_graph_supertags_check_ci_repo.up.sql sha256:a1ec6a4473548a8bec262b27c9607a70792009e01ee7aa34d94f3ca1095d3b48
 -- 20261201081635_graph_supertags_check_ci_repo.up.sql
 --
--- The block schema moves from version 13 to 14. `pmdoc/schema/blocks.json` gives the type `check`
+-- The block schema moves from version 13 to 14. `pmdoc/schema/blocks.json` gave the type `check`
 -- one attribute after `program`: `ci_repo`, a string that names one GitHub repository as
--- `owner/repo`, an attribute a build reads from version 14 and creates from version 15, and
--- declares version 14. A build of this release reads and validates a stored check that carries
--- one and refuses to put one into a document that holds none (pmdoc's refuseUncreatable); the next
--- release creates it.
+-- `owner/repo`, an attribute a build read from version 14 and created from version 15, and
+-- declared version 14. A build of this release reads and validates a stored check that carries
+-- one and refuses to put one into a document that holds none (pmdoc's refuseUncreatable); later
+-- raises moved its creation to version 17 (20261210181500).
 --
 -- This migration requires 20261201075933_graph_supertags_plan_role applied first, for the order of
 -- the versions: that migration moves every block type from 12 to 13 and adds `plan_role`, the
@@ -33,26 +35,14 @@
 -- that handles its version (20261109051232): without this one a binary built for version 14
 -- installs version 13, which declares no `ci_repo`.
 --
--- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
--- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
--- bounded write, so this migration writes each node and its tuples as literal rows, with no `on
--- conflict`, and each type or attribute node it changes by an update of its primary key to a
--- literal. It needs the census's size exemptions, which a pending `create extension` takes from
--- every later pending migration, so, as 20261127114415 does, it sorts above
--- 20261125125703_btree_gin, whose release note requires its release to be applied before any
--- release that holds a later migration. It also sorts above
--- 20261129073743_pull_request_window_facts, whose `create sequence`, a statement of a kind off the
--- census's keep-on list, takes the same exemptions from every later pending migration while it is
--- pending. Over a store where 20261129073743 is pending, the census therefore refuses this
--- migration where graph_nodes or graph_tuples is above its limit, so this migration's release
--- note, as 20261201075933's does, requires legion-envoy-v35.69.0, the first release that holds
--- 20261129073743, to be applied first. No migration sorts between 20261201075933 and this one. The
--- rows are stated here rather than read from the file, since a migration states what the database
--- held at one version and must not change when the file does;
+-- It is written after the store's backfill, as 20261123080000 is, and writes each node and its
+-- tuples as literal rows, with no `on conflict`, and each changed type or attribute node by an
+-- update of its primary key to a literal. No migration sorts between 20261201075933 and this one.
+-- The rows are stated here rather than read from the file, since a migration states what the
+-- database held at one version and must not change when the file does;
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
--- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, and
--- TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it after
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file after a
+-- backfill, and TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it after
 -- 20261201075933 over a backfilled store of the release before (releaseBeforePlanRole in
 -- cmd/dispatch/supertag_nodes_test.go). The runner applies the file once, in one transaction, and
 -- the triggers of 20261109051232 announce the change at its commit; its inserts are not
@@ -70,7 +60,7 @@
 -- (pgmigrate.Reconcile), and installs a store schema above its own version at its own version
 -- (pmdoc.Install's asOfVersion), so it serves its own version, 13 or below, which leaves `ci_repo`
 -- out, and keeps serving. No build of this release puts `ci_repo` into a document that holds none,
--- so a document holds one only where a build that creates it, at version 15 or later, wrote it. A
+-- so a document holds one only where a build that creates it, at version 17 or later, wrote it. A
 -- build of a release before reads such a document as holding an element it does not know
 -- (pmdoc.ErrUnknownElement), which the document routes answer 409 DOC_NEWER_CONTENT. It creates
 -- none of `decision`, `reading`, their attributes, `ask`'s `shaped` and `plan_role` at its version,
@@ -81,10 +71,11 @@
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 14,
 -- "creatable_since": 15}`, with its name, its store name and its position beside it. `ci_repo` is
 -- the name of no base attribute, so its store name is its own name
--- (pmdoc/schemanodes/schemanodestest.StoreName). The position is the attribute's place among its
+-- (pmdoc/schemanodes.StoreName). The position is the attribute's place among its
 -- type's attributes, counted from 0: serves, surface, run, when and negative_control hold 0 to 4
 -- (the seed), ci_check 5 (20261113230000), and subject and program 6 and 7 (20261125125701), so
 -- ci_repo holds 8.
+
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'check/ci_repo', 'attribute', 'project', 'live',
         '{"kind": "string", "since": 14, "creatable_since": 15, "name": "ci_repo", "store_name": "ci_repo", "position": 8}'::jsonb,

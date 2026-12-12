@@ -1,5 +1,11 @@
 package main
 
+// Background work is classified at each start in this command. Woken loops run on a wake,
+// retry or due time and may also run at startup. Boot passes and fills start at boot and may
+// retry unfinished work without becoming recurring passes. Timers that stay check for work on a recurring
+// schedule even without a notification. Held duties keep a renewable hold across passes or
+// deliveries. Per-process workers serve one process's own connections or memory. Synchronous
+// boot repairs marked unleased are idempotent and can run safely in concurrent boots.
 func main() {
 	startup := prepareStartup()
 	defer startup.cancel()
@@ -11,8 +17,11 @@ func main() {
 	defer closeStream()
 	startup.openDatabase()
 	startup.prepareServices()
+	// Boot pass (unleased).
 	restoreDecidedWordings(startup.ctx, startup.documentService, decidedWordingRestoreTimeout)
+	// Boot fill (unleased).
 	fillReviewContentHashes(startup.ctx, startup.database.Pool, reviewContentHashFillTimeout)
+	// Boot pass (unleased).
 	renameRepositories(startup.ctx, startup.database.Pool, startup.renamePairs, startup.renamesErr, repoRenamePassTimeout)
 	startup.startServiceTokens()
 	startup.configureRuntime()

@@ -78,9 +78,10 @@ func (c catalogTrigger) writes() string {
 // that runs priority_members_mark_exclusive, on the same table, with the same timing and events, the
 // same columns and the same WHEN condition: the twin marks the transaction on the very writes that
 // queue the deferred trigger, so the transaction's first trigger at its commit takes the lock
-// exclusive and no later one asks to raise a shared hold (cmd/dispatch/README.md, "Database
-// migrations", the paragraphs of the lock of priority_members). Each twin must twin such a
-// trigger, so no write marks a transaction that queues no exclusive trigger. A trigger added later
+// exclusive and no later one asks to raise a shared hold
+// (migrations/20261206010101_priority_members_fields_trigger.up.sql, the lock comment).
+// Each twin must twin such a trigger, so no write marks a transaction that queues no exclusive trigger.
+// A trigger added later
 // whose function reaches the lock exclusive, through priority_members_recompute or another
 // function, fails here until its twin is created. It holds the analysis to what it must find: the
 // three deferred triggers of 20261203101732 and 20261203101733 and the four of issue_resolved

@@ -18,6 +18,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	// does, since event ids are not commit order; it takes no lease: each of its pages holds the
 	// suggestion_outcome_cursor row for update, which is what keeps two processes from judging one
 	// page twice.
+	// Woken loop.
 	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
 	// dispatch://INFRA-2915: the per-issue Legion facts, computed once and stored as rows of
 	// issue_facts, so the board reads rows and computes nothing but the close of each open part
@@ -29,6 +30,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	// transaction, so two processes woken by one commit must not run a pass at once. It reads the
 	// event log up to the safe horizon of the same events.Horizon the suggestion sweep above
 	// reads, for the same reason.
+	// Woken loop.
 	go legionfacts.Run(ctx, legionfacts.Deps{
 		Pool:         database.Pool,
 		Build:        processBuild(),
@@ -48,5 +50,6 @@ func (state *startupState) startLateBackgroundLoops() {
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
+	// Timer that stays.
 	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
 }

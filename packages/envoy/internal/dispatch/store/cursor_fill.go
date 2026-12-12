@@ -62,10 +62,10 @@ const cursorFillXidPoll = 50 * time.Millisecond
 
 // lockPriorityMembersQuery takes, exclusive, the one transaction-scoped advisory lock shared by the
 // triggers of priority_members and issue_resolved and by every boot fill's batches, so a batch runs
-// after every writer that held the lock before it and beside none (cmd/dispatch/README.md,
-// "Database migrations", says which writer takes it in which mode). Migration 20261203101732's
-// priority_members_lock spells the key, which both recompute functions take through the same
-// function.
+// after every writer that held the lock before it and beside none. The lock comment in
+// migrations/20261206010101_priority_members_fields_trigger.up.sql says which writer takes it in
+// which mode. Migration 20261203101732's priority_members_lock spells the key, which both
+// recompute functions take through the same function.
 const lockPriorityMembersQuery = `select public.priority_members_lock()`
 
 // fillNextKeysQuery reads the next keyset page of issues above the cursor.

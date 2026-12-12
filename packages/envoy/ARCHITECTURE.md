@@ -65,7 +65,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   A `/api/v1` file holds one `declareRoute(routeDecl{...})`; a `/api/v2` file holds one `declareRow` of a `routeRow` (`internal/dispatch/api/routes_table.go`).
   New routes use `/api/v2` row files, `route_api_v2_<path>+<method>.go`, except test hooks.
 
-- Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
+- Two processes serve one database, and while a release rolls they are of two builds (`docs/site/src/content/docs/dispatch/server/processes.md` at the repository root, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.

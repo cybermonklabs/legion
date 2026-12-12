@@ -24,7 +24,7 @@ import (
 // TestWindowReconcileLive runs the production Pass, with its waits, against GitHub through gh
 // and gh's configured credential, and writes each read's first answer, every call and the pass's
 // log lines to DISPATCH_WINDOW_LIVE_DIR: the answers delivery/testdata/window_*.json hold, and the
-// measurement cmd/dispatch/README.md's "Merge window" gives. The reconcile's client holds the
+// measurement docs/site/src/content/docs/dispatch/server/merge-window.md gives. The reconcile's client holds the
 // local fixture's installation token, which reaches only the local proxy: each read the proxy
 // passes on, and each read of the closed-pull control and the stack schema, is a gh subprocess,
 // which sends GitHub whatever credential gh is configured with, never the fixture's token. No App
@@ -161,7 +161,7 @@ func TestWindowReconcileLive(t *testing.T) {
 		// deadline (windowPassTimeout) ends a pass still reading past its 4 minutes with that
 		// deadline's error, which fails the row. The time read here is the row's own verdict on
 		// those 4 minutes, which holds whatever windowPassTimeout is, and the log line's
-		// measurement, the one cmd/dispatch/README.md gives.
+		// measurement (docs/site/src/content/docs/dispatch/server/merge-window.md, complete passes).
 		start := testwait.Now()
 		if err := r.Pass(ctx); err != nil {
 			t.Fatalf("%s complete Pass: %v", repo, err)

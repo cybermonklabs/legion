@@ -451,13 +451,9 @@ An `anthropic` group's `_ENDPOINT` is https, or http to a host inside the cluste
 The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
-Every caller of one model deployment in a Dispatch process shares one quota, which `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` sets as `name=tokens_per_minute,…`.
-Each call holds its prompt's estimated tokens and its whole reply bound, 32,768 tokens, before it is sent.
-Dispatch does not start when the group's `_TOKENS_PER_MINUTE`, or its deployment's quota, is not more than the least a call is charged: that bound and the shortest system prompt of a rewrite or a definition.
-So set well more: the group makes at most about ceiling / (bound + prompt) calls a minute.
-Nor does Dispatch start when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota of the answerer's deployment, is not more than the least an answerer call is charged: its rules and its search tool, which every call sends.
+The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the answerer.
 
-The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and the server's guide (`packages/envoy/cmd/dispatch/README.md`, "Rewrite and Define") says what each part does.
+The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
 
 ## Health check
 
@@ -616,7 +612,7 @@ counts.
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
-It answers in the Prometheus text format.
+It serves counters and gauges in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried, `unanswered` a forward NATS took
@@ -633,6 +629,11 @@ here rather than with the failures above, and its event's back-off is logged at 
 (`dispatch outbox: event waits for its role's holder`). An event that reaches the dead-letter
 threshold logs at ERROR however it was held.
 
+`envoy_dispatch_document_replacements_unguarded_total` counts whole-document uploads that replaced an existing document without naming its version token.
+`envoy_dispatch_file_replacements_unguarded_total` counts file and picture uploads that replaced an existing file or picture without naming its version token.
+`envoy_dispatch_result_roles_named_total` counts result writes that name a role, with `held="yes"` when Dispatch stored that role and `held="no"` otherwise.
+`envoy_dispatch_search_record_failures_total` counts search records Dispatch could not store, without affecting the search response.
+
 A copy of a comment's mention waits until every earlier event of its issue that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the
 mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
@@ -641,9 +642,9 @@ session, or the role itself, and, where the listener keeps the copy, the first s
 the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
 it shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
 `envoy_dispatch_mention_send_held_oldest_seconds` is how long the oldest of them has waited.
-`envoy_dispatch_outbox_fallback_copies_held` and
+When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` are the same for the copies the outbox
-holds for a mention whose send did not settle. The four carry no label: an issue key is private,
+holds for a mention whose send did not settle. These gauges carry no label: an issue key is private,
 and anyone who reaches the port reads this endpoint. A copy that waits a minute logs one WARN
 that names the owner, the earlier event and that event's last publish error. The cause is the
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
@@ -688,9 +689,14 @@ before. It holds:
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
   and `ci_reconcile` (three of the loops above), `webhook_intake` (the delivery intakes), `api`
-  (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
+  (the API and the GitHub proxy), `merge_window` (the merge window's reconcile and evaluator,
+  including the reads that confirm the conflict worker's token mints), `merge_group_cancel` (the
+  merge-group cancel's worker), `rate_reading` (the reading itself) and `other` (anything
   else). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token;
-  today it calls with the App's own credential alone.
+  today it calls with the App's own credential alone. The merge-group cancel calls with the
+  cancel App's tokens, so its calls count under the cancel App's installations, which the reading
+  never prints, since it lists the primary App's installations alone; the cancel's `dispatch:
+  merge group cancel request` lines carry those calls and their rate headers instead.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names
@@ -700,8 +706,10 @@ send nothing while one holds, and may ban an integration that goes on. So once G
 of this server's calls with an installation's token with a secondary limit, the server sends that
 installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
 at most an hour), and the line carries the hold as its `error`. A reading that fails carries
-`error` in place of the counters: for example, when GitHub refuses the installation's token, does
-not answer, or a counter resets before the server reads its own-call counts. A zero-used answer
+`error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
+refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read
+gets no answer or an answer without the counter, `GET /rate_limit` is refused, or a counter resets
+before the server reads its own-call counts. A zero-used answer
 is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset
 more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic.
 For the reading's own conflicting answer, it carries `counter`, raw `core_used`, `core_limit`
@@ -713,9 +721,12 @@ Accepted resets cannot extend the window beyond five minutes after its first res
 accepted answer's own reset schedules its last-minute reading. A new window starts only after
 the stored reset passes. An `error` holds at
 most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
-from. So a reading logs a line for each installation listed. A list that fails, or that holds no
-installation, logs one line with its `error` and no `permissions`. A reading that fails keeps the
-resets the server read before, so the reading before those resets is still taken.
+from. So a reading logs a line for each installation listed. A list that fails logs one error line
+for each installation the server's last answered list held, with that list's owner, permissions
+and installation count and `before_reset` from the resets the server knows. A list that holds no
+installation, or that fails while the server holds no installation from an earlier list, logs one
+line with its `error` and no `permissions`. A reading that fails keeps the resets the server read
+before, so the reading before those resets is still taken.
 
 GitHub counts every caller of an installation together. Its used counts are REST requests or
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several

@@ -7,8 +7,31 @@
 // user agent it came from, the status, the time it took and the bytes of body it wrote, and how
 // much of that time went to the database, to waits for a pooled connection and to reads of the
 // listener's session list (Timing). The Host is how an operator sees which of the server's
-// addresses each caller still uses before one is retired. A request refused before any route read
-// it writes the same line (Refused).
+// addresses each caller still uses before one is retired. [Refused] writes the same fields for a
+// request whose forwarded address the router rejects before routing.
+//
+// The line is an INFO write to the process logger, with no access-log setting. In the server the
+// write goes synchronously to stderr, so a blocked log pipe stalls the request. Match Message
+// whole: the previous-shared-token warning starts with the same words.
+//
+// The API routes in both versions, the document and live websockets, the sign-in routes and the
+// GitHub REST proxy write a line. So does a 404 for an unmatched server path, including a server
+// path called with a method no route serves. Dashboard pages and assets, load balancer checks
+// on /healthz, startup and liveness checks on /livez, and /metrics scrapes write none.
+//
+// Before a route runs, the 403 cookie-origin refusal (including a cookie write at a former
+// address), the 421 host refusal in local sign-in mode, and ServeMux's 307 for an unclean path or
+// a missing trailing slash write none. The 410 for a path under /api/v1 once DISPATCH_API_V1_END
+// takes effect writes one, under the route that would have served it or under "unmatched".
+// The 400 FORWARDED_FOR_INVALID refusal writes one under [RefusedRoute].
+//
+// The four timing fields are on every line, immediately after bytes and before the optional
+// fields, and read zero when nothing was counted. The priorities production check
+// (packages/dispatch/e2e/acceptance/priorities-production.sh) reads user_agent, status, elapsed_ms and bytes
+// as adjacent fields; nothing goes between them.
+//
+// A websocket's heartbeat resolves its caller again on a context [Detached] from the line,
+// so the line names the caller the socket was admitted as.
 //
 // A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
@@ -28,9 +51,9 @@
 // read's inbox_state and inbox_page are words the route chose from its parsed query, never the
 // query's text. The text in the line a caller wrote - the method, the path, the Host, the session
 // id a bearer names, the address a proxy forwarded, the user agent and the page's build - is each
-// clipped to fieldBytes (Clip). A search's record names the caller the line names (Caller), and
-// keeps the same cut of the text it shares with it where a database column can store that text;
-// where it cannot, the record replaces first and then cuts (searchorigin).
+// clipped to fieldBytes without keeping a partial rune (Clip). A search's record names the same
+// caller (Caller) and keeps the same cut of shared text a database column can store. Where it
+// cannot, the record replaces first and then cuts (searchorigin).
 package accesslog
 
 import (
@@ -382,10 +405,10 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 // wherever it resolves a caller, and the last resolution wins: a bearer is noted by what its
 // token proved and then by the session it named, which is the caller a reader wants. A session
 // named after a credential of its own keeps that credential as the line's `credential`:
-// `token:<owner>`, `service:<subject>`, `broker-token:<person>` (`broker-token:service:<service>`
-// for a broker token that names no person) or `shared-token`. For the first
-// three that session is text the caller wrote, except under a broker-issued token, where the
-// token itself names it.
+// `token:<owner>`, `service:<subject>`, `broker-token:<writer>` or `shared-token`.
+// A broker writer is a person, `service:<service>`, or a results token's
+// `ci-results:<repository>/<workflow>` run session (api.brokerTokenActor).
+// For the first three the session is caller-written except when the broker token proves it.
 func Note(ctx context.Context, kind, id string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -488,8 +511,12 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
-// NoteFilePickerUpload records the ID and version Dispatch committed for a marked upload
-// to a conversation. The line names them only on a signed-in person's successful request.
+// NoteFilePickerUpload records the ID and version Dispatch committed for a marked conversation
+// upload from POST /api/v1/agents/{session_id}/artifacts. Its multipart body must carry exactly
+// one upload_source equal to file-picker; no other upload route notes this source. The line
+// names upload_source, artifact_id and artifact_version only on a signed-in person's 201.
+// A keyed replay notes them only when its metadata was kept and the kept response writes without
+// error (api.replayStoredAnswer). It names the original version even if a newer one now exists.
 func NoteFilePickerUpload(ctx context.Context, artifactID string, version int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -512,9 +539,11 @@ func FilePickerUpload(ctx context.Context) (artifactID string, version int) {
 	return rec.uploadArtifactID, rec.uploadArtifactVersion
 }
 
-// NoteDirectMessage records the stored message ID a direct Send answers. liveView reports
-// the fixed source marker, never the raw header. The line names them only on a signed-in
-// person's successful request.
+// NoteDirectMessage records the stored message ID a direct Send on v1 or v2 answers, as
+// dispatch_message_id; a keyed replay names that same message. liveView reports exactly one
+// Dispatch-Message-Source header equal to live-view, never raw header text. A replay notes
+// message_source only when both the original and the retry carried that marker
+// (api.replayAgentMessage). The fields appear only on a signed-in person's 201.
 func NoteDirectMessage(ctx context.Context, messageID string, liveView bool) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -583,6 +612,9 @@ func NoteCut(ctx context.Context, source CutSource) {
 // NoteInboxDismissed records how many Inbox threads its request dismissed, as inbox_dismissed; 0
 // is written, and a later call replaces the earlier. The line names it only on a signed-in
 // person's successful request.
+// Dismiss and restore requests note zero when they dismiss none. A marks request that only
+// moves read marks or snoozes notes no dismissal count (api.writeMarksIn). A keyed replay notes
+// none because it runs no handler.
 func NoteInboxDismissed(ctx context.Context, n int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -669,6 +701,7 @@ func NoteInboxPage(ctx context.Context, page InboxPage) {
 // NoteInboxGated records how many rows an Inbox read answered with an approval gate, as
 // inbox_gated; 0 is written, and a later call replaces the earlier. The line names it only on a
 // signed-in person's successful request.
+// GET /api/v1/inbox and GET /api/v1/me/replies note it; GET /api/v2/me/threads does not.
 func NoteInboxGated(ctx context.Context, n int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -750,6 +783,196 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+// Field names in the order write emits them.
+const (
+	// fieldMethod is the request's HTTP method.
+	fieldMethod = "method"
+
+	// fieldRoute is the route pattern (for example, /api/v1/issues/{key}), grouping requests
+	// regardless of the IDs in their paths. "unmatched" covers paths the router reserves for
+	// the server that no route serves. /auth/start and /auth/callback keep their patterns when
+	// they answer a former host with a 404. [RefusedRoute] covers FORWARDED_FOR_INVALID:
+	// the line has the usual fields, with an anonymous caller and the peer's address.
+	fieldRoute = "route"
+
+	// fieldPath is the request's escaped path (a%2Fb stays a%2Fb), without the query string.
+	fieldPath = "path"
+
+	// fieldCallerKind is how authentication resolved the caller. The Kind constants distinguish
+	// a signed-in user, a session a bearer named in its actor or a broker token proved, a
+	// personal agent token, a service-account token, a broker token, the shared agent token,
+	// and an anonymous request (public, unauthenticated, refused or unmatched).
+	fieldCallerKind = "caller_kind"
+
+	// fieldCaller is the caller's identity: a person's lowercase email, the session ID, the
+	// personal token's owner, the service account's subject or the identity the broker token
+	// names (KindBrokerToken). Shared-token and anonymous callers name nobody.
+	fieldCaller = "caller"
+
+	// fieldHost is the Host the client wrote, with its case and port, not a forwarded header.
+	// It shows which canonical, served or former address a caller still uses, including the
+	// address a Google sign-in callback came back to beside the person it signed in. Move an
+	// address to DISPATCH_FORMER_ORIGINS, then remove it, only once its callers no longer need it.
+	fieldHost = "host"
+
+	// fieldAddress is the caller's address as auth.ForwardedAddress reads it. The router
+	// resolves it once under DISPATCH_TRUSTED_PROXY_RANGES. From a trusted proxy it is the
+	// second-to-last entry in the one X-Forwarded-For line (before the forwarding rule's
+	// address), grouped by /64 for IPv6; entries to its left are not used. A refused header
+	// leaves the peer's address. From any other peer it is the rightmost entry, or the peer's
+	// address if there is none.
+	fieldAddress = "address"
+
+	// fieldPeer is the connection's own address without its port: unlike a forwarded address
+	// on a direct connection, it cannot be set by an HTTP header.
+	fieldPeer = "peer"
+
+	// fieldUserAgent is User-Agent. With the caller's address it distinguishes callers that
+	// share a credential.
+	fieldUserAgent = "user_agent"
+
+	// fieldStatus is the response status. A panic before a status was written logs 500 even
+	// though net/http closes the connection or resets the stream without sending a status.
+	// A failure caused by the client closing the request logs [StatusClientClosed] instead
+	// and is not logged as a server fault; a half-closed client can still read the error.
+	// This can be a page navigating away, a page or proxy timing out, or a client leaving during
+	// a commit whose outcome is unknown. Compare fieldElapsedMS with the dashboard's
+	// REQUEST_DEADLINE_MS to tell a slow request from a caller that moved on. A cancellation by
+	// Dispatch is not a client close: api's writeHandlerError (handler_errors.go) decides its
+	// status and log line. A keyed write runs independently of the client and keeps the status it
+	// answered.
+	fieldStatus = "status"
+
+	// fieldElapsedMS is the request's duration in milliseconds, up to the connection ending
+	// for a websocket.
+	fieldElapsedMS = "elapsed_ms"
+
+	// fieldBytesWritten is the number of response body bytes written. A websocket upgrade
+	// logs switching protocols and no bytes; the socket writes its frames after hijacking.
+	fieldBytesWritten = "bytes"
+
+	// fieldDatabaseMS is the sum in milliseconds of statements sent on the request's context
+	// (store.requestTimer). A query includes reading and scanning until its rows close and a
+	// batch runs through closing its results. Concurrent statements can add up to more than
+	// the request's duration. The roster's listener fetch and store write, background work
+	// such as broadcast delivery, answer runs and display-tree storage (api.detachedFrom),
+	// and websocket heartbeat checks use other contexts and add nothing.
+	fieldDatabaseMS = "db_ms"
+
+	// fieldDatabaseCalls counts the statements timed for db_ms: each single statement
+	// including begin and commit, each query in a batch and each copy. A pgx prepare done
+	// for a statement is part of that statement's time, not another call.
+	fieldDatabaseCalls = "db_calls"
+
+	// fieldDatabaseWaitMS sums the milliseconds each pool acquire took, including opening
+	// a connection and time spent on failed acquires. It is not included in db_ms.
+	fieldDatabaseWaitMS = "db_wait_ms"
+
+	// fieldRosterWaitMS is the time in milliseconds spent reading the listener's session
+	// list (api.readRouteRoster) for route status and agents lists: the time to read the
+	// shared copy and any wait for a refresh when it is missing or expired (api.routeRosterTTL).
+	// The statement reading the shared copy also counts in db_ms and db_calls. A request
+	// that does not read a roster, such as an issue list that needs no route or claim state,
+	// records zero.
+	fieldRosterWaitMS = "roster_wait_ms"
+
+	// fieldCredential appears only when a session was noted with a credential, in the forms
+	// documented by Note. The broker token proves its session; other session IDs are caller-written.
+	fieldCredential = "credential"
+
+	// fieldMessageID is the server-assigned message ID noted by NoteDirectSend or NoteDeliveryAccept.
+	fieldMessageID = "message_id"
+
+	// fieldEnvoyEnvelopeID is the settled attempt's server-assigned envelope ID, when NoteDirectSend has one.
+	fieldEnvoyEnvelopeID = "envoy_envelope_id"
+
+	// fieldEnvoyStoredAt is the parsed store time noted by NoteDeliveryAccept, omitted when zero.
+	fieldEnvoyStoredAt = "envoy_stored_at"
+
+	// fieldPluginReceiptToAcceptMS is NoteDeliveryAccept's validated elapsed duration in milliseconds,
+	// emitted only with fieldEnvoyStoredAt.
+	fieldPluginReceiptToAcceptMS = "plugin_receipt_to_accept_ms"
+
+	// fieldSearchKey counts repeated route searches without query text.
+	// api.searchRequestKey in internal/dispatch/api/search.go owns its hash inputs and encoding.
+	fieldSearchKey = "search_key"
+
+	// fieldSearchShape names the result statement chosen; api.searchShape* in
+	// internal/dispatch/api/search.go owns the values. "meaning-every" searches all projects,
+	// "meaning-scoped" searches selected projects after the project fill, and "meaning-joined"
+	// uses joins for filters or before the fill.
+	// "keyword" also covers a present-time search restricted to comments or documents on an
+	// embedder-enabled server while every meaning slot is held; with a slot free, such a search
+	// runs the meaning statement and names one of the "meaning-*" shapes.
+	fieldSearchShape = "search_shape"
+
+	// fieldSearchFallback names a keyword read beside or after the meaning statement without
+	// replacing its shape. api.searchFallback* in internal/dispatch/api/search.go owns its values.
+	fieldSearchFallback = "search_fallback"
+
+	// fieldCut records only the source of a past-time read, never its timestamp. A read-only
+	// token's cut ("token") wins over a query cut ("as_of"). Present-time reads (including
+	// GET /api/v1/whoami and GET /api/v2/me with a cut token) and requests refused before
+	// serving a cut omit the field.
+	fieldCut = "cut"
+
+	// fieldWebBuild is a dashboard page's entry chunk (contracts.DashboardEntryChunkPattern)
+	// or its Vite build ID. Dashboard reads, writes, uploads and build checks send it in
+	// contracts.DispatchWebBuildHeader. The live socket can send contracts.LiveSocketWebBuildParam
+	// instead because browsers cannot set the header on a websocket; the header wins and no
+	// other route reads that query parameter. This field grants no authority. Without a build
+	// name, as with agents, the CLI or older dashboard pages, it is omitted.
+	fieldWebBuild = "web_build"
+
+	// fieldRequestID is the timing ID sent in contracts.DispatchTimingIDHeader for an eligible
+	// person's response (startResponse). Aborted, closed or cancelled requests omit it.
+	fieldRequestID = "request_id"
+
+	// fieldUploadSource marks the file-picker upload NoteFilePickerUpload recorded, only on a
+	// signed-in person's 201. NoteFilePickerUpload also defines when a keyed replay notes it.
+	fieldUploadSource = "upload_source"
+
+	// fieldArtifactID is the committed upload's artifact ID recorded by NoteFilePickerUpload.
+	fieldArtifactID = "artifact_id"
+
+	// fieldArtifactVersion is the committed upload's original version recorded by NoteFilePickerUpload,
+	// even when a newer version exists.
+	fieldArtifactVersion = "artifact_version"
+
+	// fieldDispatchMessageID is the stored message ID NoteDirectMessage recorded for a direct Send
+	// on v1 or v2, including a keyed replay, only on a signed-in person's 201.
+	fieldDispatchMessageID = "dispatch_message_id"
+
+	// fieldMessageSource is the live-view marker NoteDirectMessage recorded, never raw header text.
+	// A replay notes it only when both the original and retry carried that marker.
+	fieldMessageSource = "message_source"
+
+	// fieldInboxDismissed is the number of threads NoteInboxDismissed recorded as dismissed,
+	// including zero, only on a signed-in person's successful request.
+	fieldInboxDismissed = "inbox_dismissed"
+
+	// fieldInboxState is the replies read's state recorded by NoteInboxState, only on a
+	// signed-in person's successful request.
+	fieldInboxState = "inbox_state"
+
+	// fieldInboxPage is the replies read's page recorded by NoteInboxPage, without a cursor or
+	// offset, only on a signed-in person's successful request.
+	fieldInboxPage = "inbox_page"
+
+	// fieldInboxGated is the number of rows NoteInboxGated recorded with an approval gate,
+	// including zero, only on a signed-in person's successful request.
+	fieldInboxGated = "inbox_gated"
+
+	// fieldInboxQuoted is the number of rows NoteInboxQuoted recorded as comments anchored to
+	// document text, including zero, only on a signed-in person's successful request.
+	fieldInboxQuoted = "inbox_quoted"
+
+	// fieldAborted is true only when the handler panics, as an artifact download does if
+	// streaming from its store fails after it starts the response. The line is still written
+	// and the panic still reaches net/http.
+	fieldAborted = "aborted"
+)
+
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
@@ -777,66 +1000,63 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			status = http.StatusInternalServerError
 		}
 	}
-	// The four timings come right after bytes and before every field a line may leave out, on
-	// every line: a production look reads user_agent, status, elapsed_ms and bytes as one run of
-	// adjacent fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes
-	// between them.
+	// Keep the fixed fields in the declaration order above, before every optional field.
 	attrs := []any{
-		"method", Clip(r.Method),
-		"route", rec.route,
-		"path", Clip(r.URL.EscapedPath()),
-		"caller_kind", kind,
-		"caller", Clip(id),
-		"host", Clip(r.Host),
-		"address", Clip(address),
-		"peer", peerAddress(r),
-		"user_agent", Clip(r.UserAgent()),
-		"status", status,
-		"elapsed_ms", elapsed.Milliseconds(),
-		"bytes", rec.written,
-		"db_ms", time.Duration(rec.timing.database.Load()).Milliseconds(),
-		"db_calls", rec.timing.statements.Load(),
-		"db_wait_ms", time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
-		"roster_wait_ms", time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
+		fieldMethod, Clip(r.Method),
+		fieldRoute, rec.route,
+		fieldPath, Clip(r.URL.EscapedPath()),
+		fieldCallerKind, kind,
+		fieldCaller, Clip(id),
+		fieldHost, Clip(r.Host),
+		fieldAddress, Clip(address),
+		fieldPeer, peerAddress(r),
+		fieldUserAgent, Clip(r.UserAgent()),
+		fieldStatus, status,
+		fieldElapsedMS, elapsed.Milliseconds(),
+		fieldBytesWritten, rec.written,
+		fieldDatabaseMS, time.Duration(rec.timing.database.Load()).Milliseconds(),
+		fieldDatabaseCalls, rec.timing.statements.Load(),
+		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
+		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 	}
 	if credential != "" {
-		attrs = append(attrs, "credential", credential)
+		attrs = append(attrs, fieldCredential, credential)
 	}
 	if messageID != "" {
-		attrs = append(attrs, "message_id", messageID)
+		attrs = append(attrs, fieldMessageID, messageID)
 	}
 	if envelopeID != "" {
-		attrs = append(attrs, "envoy_envelope_id", envelopeID)
+		attrs = append(attrs, fieldEnvoyEnvelopeID, envelopeID)
 	}
 	if !storedAt.IsZero() {
-		attrs = append(attrs, "envoy_stored_at", storedAt.Format(time.RFC3339Nano), "plugin_receipt_to_accept_ms", elapsedMs)
+		attrs = append(attrs, fieldEnvoyStoredAt, storedAt.Format(time.RFC3339Nano), fieldPluginReceiptToAcceptMS, elapsedMs)
 	}
 	if searchKey != "" {
-		attrs = append(attrs, "search_key", searchKey)
+		attrs = append(attrs, fieldSearchKey, searchKey)
 	}
 	if searchShape != "" {
-		attrs = append(attrs, "search_shape", searchShape)
+		attrs = append(attrs, fieldSearchShape, searchShape)
 	}
 	if searchFallback != "" {
-		attrs = append(attrs, "search_fallback", searchFallback)
+		attrs = append(attrs, fieldSearchFallback, searchFallback)
 	}
 	if word := cut.word(); word != "" {
-		attrs = append(attrs, "cut", word)
+		attrs = append(attrs, fieldCut, word)
 	}
 	if build := pageBuild(rec.route, r); build != "" {
-		attrs = append(attrs, "web_build", Clip(build))
+		attrs = append(attrs, fieldWebBuild, Clip(build))
 	}
 	if rec.browserTimingID != "" && kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
-		attrs = append(attrs, "request_id", rec.browserTimingID)
+		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
 	}
 	if kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {
-			attrs = append(attrs, "upload_source", contracts.DispatchFilePickerUploadSource, "artifact_id", uploadArtifactID, "artifact_version", uploadArtifactVersion)
+			attrs = append(attrs, fieldUploadSource, contracts.DispatchFilePickerUploadSource, fieldArtifactID, uploadArtifactID, fieldArtifactVersion, uploadArtifactVersion)
 		}
 		if directMessageID != "" {
-			attrs = append(attrs, "dispatch_message_id", directMessageID)
+			attrs = append(attrs, fieldDispatchMessageID, directMessageID)
 			if liveViewMessage {
-				attrs = append(attrs, "message_source", contracts.DispatchLiveViewMessageSource)
+				attrs = append(attrs, fieldMessageSource, contracts.DispatchLiveViewMessageSource)
 			}
 		}
 	}
@@ -845,23 +1065,23 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	// handler noted.
 	if kind == KindUser && status >= http.StatusOK && status < http.StatusMultipleChoices && !aborted {
 		if inboxDismissedSet {
-			attrs = append(attrs, "inbox_dismissed", inboxDismissed)
+			attrs = append(attrs, fieldInboxDismissed, inboxDismissed)
 		}
 		if word := inboxState.word(); word != "" {
-			attrs = append(attrs, "inbox_state", word)
+			attrs = append(attrs, fieldInboxState, word)
 		}
 		if word := inboxPage.word(); word != "" {
-			attrs = append(attrs, "inbox_page", word)
+			attrs = append(attrs, fieldInboxPage, word)
 		}
 		if inboxGatedSet {
-			attrs = append(attrs, "inbox_gated", inboxGated)
+			attrs = append(attrs, fieldInboxGated, inboxGated)
 		}
 		if inboxQuotedSet {
-			attrs = append(attrs, "inbox_quoted", inboxQuoted)
+			attrs = append(attrs, fieldInboxQuoted, inboxQuoted)
 		}
 	}
 	if aborted {
-		attrs = append(attrs, "aborted", true)
+		attrs = append(attrs, fieldAborted, true)
 	}
 	slog.Info(Message, attrs...)
 }

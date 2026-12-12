@@ -1,3 +1,4 @@
+-- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:44f417a0d0ee8b54555f541339ac18c16a27b86253dca24fe3578163d0663e06
 -- 20261206140100_refs_forms_store_relay_trigger.up.sql
 -- Every delete from refs_forms_owed (20261117025900) relays each row it removes into
 -- refs_store_forms_owed (20261206140000), whoever sends the delete.
@@ -34,6 +35,29 @@
 -- (20261117025901-20261117025904), so the wait is bounded by the runner's lock timeout and tried
 -- again, as every trigger migration's is. It touches no row.
 -- kept for one release: store-forms-ref-repair
+--
+-- This release clears the row in the statement that follows its delete from `refs_forms_owed` in
+-- every transaction that indexes a source's whole text, the one that clears the Decisions page's
+-- queues, as one more delete of that statement (`refs.queueSettleSourceOwed` and
+-- `ItemIndexing.queueRecordIndexed`), so a write of this release costs no statement more, only
+-- the insert and the delete of one row; `rebuild-refs`' orphan sweep clears the rows of every gone
+-- source. Where a physical document removal clears the store-forms queue, its delete shares the
+-- statement that clears the reference backoff and the relayed queues, adding no statement there
+-- either. The shared settlement order is described in refs/refs.go and refs/item_blocks.go.
+-- The duty that drains `refs_forms_owed` drains this queue too, one pass in each tick after the
+-- live queue of the Decisions page and before its bootstrap queue, with a cursor, a memo of the
+-- documents it found live ahead and a log line of its own (`queue=refs_store_forms_owed`), and it
+-- indexes each document with this build's own pass (`docs.drainFormsDocument`).
+-- The duty's current lease, `refs-forms-result` (`docs.RefsFormsLease`), differs from
+-- `refs-forms-decisions` and `refs-forms`, the leases of older builds that predate this queue.
+-- A process of either older build serves a period of its own forms duty without draining it.
+-- Under a shared name, this build's process would find that period served and skip its pass.
+-- So in a roll forward or back, the queue would wait while such a process kept serving each period
+-- first.
+-- After a rollback to either older build the relay keeps writing a row for each source that
+-- build settles, which a build that reads the store forms drains.
+-- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:05ac619f399f213016365f861a54fbc4fa6667a9eb83d2004c8ba5b59120c250
+
 create or replace function refs_store_forms_relay() returns trigger language plpgsql as $$
 begin
   insert into refs_store_forms_owed (kind, id)

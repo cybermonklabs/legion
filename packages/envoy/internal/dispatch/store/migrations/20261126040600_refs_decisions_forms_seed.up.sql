@@ -1,3 +1,4 @@
+-- replaces: 20261126040600_refs_decisions_forms_seed.up.sql sha256:690929601415733cdb45bf90c90424491847f7276ced71e568c6984a967574f3
 -- 20261126040600_refs_decisions_forms_seed.up.sql
 -- Owes an index with the reading of an issue's Decisions page (20261126040000) to every text
 -- already stored: each comment, each ask, each issue message and each document with a markdown
@@ -30,6 +31,28 @@
 -- The queue holds rows only from this statement, so a drain that finds it empty is finished, and
 -- stops reading it (docs.formsDrain).
 -- kept for one release: decisions-ref-repair
+--
+-- TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed holds this separation.
+-- Clearing both queues follows the delete from refs_forms_owed in a separate statement
+-- (20261126040100_refs_forms_decisions_relay_trigger.up.sql).
+-- The written table is new and the inserts are new work, not a rewrite.
+-- replaces: 20261126040600_refs_decisions_forms_seed.up.sql sha256:1f4a0dffa933ed99e6e0aa2da745c1faa6916f0b39ecca821ee44809c02db672
+--
+-- docs.Service.RunRefsFormsReconciliation and docs.newFormsDrains
+-- (internal/dispatch/docs/refs_forms.go) own the queues, their order and the tick's scheduling.
+-- The first bootstrap pass that runs without an error and leaves it empty ends its drain,
+-- logs that once and reads it no more for the process's life. An empty seed costs one read and count.
+-- Its lease is `refs-forms-result` (docs.RefsFormsLease), which no earlier build takes: the
+-- result forms queue's relay migration, `20261211023100_refs_forms_result_relay_trigger.up.sql`, says why.
+-- The duty reserves the one connection of the lease pool the forms drain holds (`refs forms` in
+-- `cmd/dispatch/startup_leases.go`), so the pool is no larger.
+-- During a roll a process of the release before still drains `refs_forms_owed` with the grammar it
+-- knows, so each row it takes is relayed here and indexed again by this build, which costs work
+-- and loses nothing.
+-- A row is re-indexed only while it holds the `enqueued_at` it was listed with, under the source's
+-- owner lock (`refs.StillOwed`, `docs.Service.indexOwedDocument`), so a write that lands between
+-- the listing and the lock leaves the row for the next pass.
+
 insert into refs_decisions_forms_seed_owed (kind, id)
 select 'comment', id from comments
 union all

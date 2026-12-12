@@ -1,15 +1,12 @@
+-- replaces: 20261203111020_graph_supertags_ask_waits_on_person.up.sql sha256:3d8bda40777c8adcc12a6c28a1c3943539d3fc3d0a7477d4a127eca2ae050c84
 -- The server installs its block schema from the store, not from blocks.json. Mark ask as the
 -- type that waits on a person's answer so the server opens, settles and carries it as an ask.
 -- This is a server rule; no editor element changes, so the schema stays at version 15.
 --
 -- Only a migration writes a type node. Set the ask node's full attributes as left by
 -- 20261201193844_graph_supertags_version_15 with waits_on_person added, and append the tuple
--- that states the new value. Both are bounded writes, by primary key and as a literal row,
--- so the pre-deploy census can admit them after the graph store's backfill. As with the
--- plan_role migration, apply legion-envoy-v35.69.0 first so the pending create sequence
--- in 20261129073743_pull_request_window_facts does not take away the bounded-write exemption.
--- For the same reason, apply the first release that holds 20261202010918_pull_request_link_reads
--- first: it creates the sequence pull_request_link_read_generations.
+-- that states the new value. The update names its node by primary key and the insert writes a
+-- literal row, preserving the other nodes and tuples written by the graph store's backfill.
 --
 -- The release before ignores the JSON field and already treats ask, and only ask, as waiting
 -- on a person. Roll back the image alone: leave the new node value and tuple in the store.

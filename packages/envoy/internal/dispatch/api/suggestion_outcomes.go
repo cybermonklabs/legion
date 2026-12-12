@@ -438,21 +438,21 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 // whether the agent acted on a suggestion (cited it, or updated the suggested issue directly) or
 // overrode it (kept working on what it filed instead). It stops when ctx is done.
 //
-// It is a woken loop (duty.RunWoken): one pass at start, then a pass when wake is signalled - in
-// the server, the pglisten.Hub wake on EventsChannel, which every event commit announces
-// whichever process made it, and which the hub also signals after each successful LISTEN, so what
-// was written while the listener had no connection is caught up then - and when a pass asks for
-// one: once what it held back for being under a minute old is a minute old
-// (judgeSuggestionPage), once the gap the safe horizon left open may have closed
-// (suggestionOutcomePass), and a minute after a pass that failed. Passes start at least a minute
-// apart, and each reads page after page until it has caught up (sweepSuggestionOutcomePages). A
-// nil wake leaves the loop with its start pass and the passes those ask for. With nothing
-// written, nothing due and the horizon current it holds no timer and makes no statement.
+// It runs at startup, on the shared wake for EventsChannel (dispatch_events, migration 0107), and
+// when the last pass left work due. Starts are at least suggestionOutcomeSchedule.minGap apart;
+// that is also the retry delay after a failure or an event above the safe horizon. A commit that
+// was holding the horizon back sends its own wake when it lands. Later pages defer events and
+// suggestions younger than suggestionOutcomeSchedule.settle so an agent's related writes judge
+// together. The pass asks to run again when the deferred input settles.
 //
-// It reads the event log only up to the safe horizon of horizon, the server's one events.Horizon
-// (api.Background's EventHorizon, the Horizon the live event feed reads through too): event ids
-// are not commit order, so a cursor moved by an uncapped `id > cursor` read could pass an event
-// that was still committing and never judge by it (judgeSuggestionPage).
+// Each pass shares the event stream relay's horizon and reads it once (events.Horizon.SafeOrAwait).
+// With no proven position, Await waits for event writers open at the call or cancellation.
+// Event IDs are not commit order; the cap keeps the cursor from passing an uncommitted event.
+// With a null cursor the first page judges all pending suggestions. Later pages read up to
+// suggestionOutcomePage events and that many unswept suggestions (write_suggestions.swept,
+// migration 0155). They judge newly recorded suggestions against all their events and other
+// pending suggestions only when a page event names their source issue, source document or
+// suggested issue (touchedSuggestions).
 //
 // It takes no lease (duty.WokenLoop.Lease empty), as the embedding queue takes none: every page
 // runs in a transaction holding the suggestion_outcome_cursor row `for update`

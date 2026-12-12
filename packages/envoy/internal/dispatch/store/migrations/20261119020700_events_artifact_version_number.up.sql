@@ -15,13 +15,11 @@
 --
 -- It is built `concurrently`, outside the runner's transaction: a plain build would hold SHARE on
 -- events, which blocks every write, for the length of a read of the table. A concurrent build
--- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, and the census exempts
--- it from its table size limit on that ground (pgmigrate's concurrentIndex), while no earlier
--- pending migration runs a DO block: it sorts before versions the release before it applied, so
--- that release's deployments hold it pending with this release's other backfill indexes alone
--- (store's TestCensusAdmitsTheBackfillIndexes). A failed build leaves an INVALID index of this
+-- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on.
+-- A failed build leaves an INVALID index of this
 -- name, which the runner drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.
 -- It is a performance index: no constraint and no later migration depends on it.
+-- replaces: 20261119020700_events_artifact_version_number.up.sql sha256:132a906d323d612c7c7cd56f943db985430f6ecba2c662582498fdbbcd962d64
 create index concurrently if not exists events_artifact_version_number
     on events ((payload->>'artifact_id'), (payload->'version'->>'number'), id)
     where type = 'artifact.version';

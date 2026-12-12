@@ -1,3 +1,6 @@
+-- replaces: 20261203101732_priority_members.up.sql sha256:82d269c1695ce4f5b990b10c435be8a446c70bfe83ce0f4f2478126722237273
+-- replaces: 20261203101732_priority_members.up.sql sha256:90ba7fa92bbdc0d8022340fe24932cc63ca116f62ad6a077b93b7c02383eeb11
+--
 -- 20261203101732_priority_members.up.sql — the stored projection of `advances` priority
 -- membership, the function that writes it, and the deferred constraint triggers on
 -- `issues.parent_key` that keep it equal to that source. The trigger on its other source,
@@ -13,9 +16,8 @@
 --
 -- Live and gone priorities are both kept here: reads narrow to the live priorities' ids
 -- (`prioritystore.List`), so restoring a priority needs no recompute and deleting one touches no
--- row here. No foreign key is declared to `issues` or `priority_nodes`: a `references` clause
--- would make the pre-deploy census size those tables and would lock them on every projection
--- write.
+-- row here. No foreign key is declared to `issues` or `priority_nodes`, so a projection write
+-- takes no referenced-row lock on either.
 --
 -- `priority_members_recompute` is the table's one writer, for the triggers and for the boot fill
 -- (store.FillPriorityMembers); no Go code writes a row and no script reconciles it. The triggers
@@ -23,7 +25,7 @@
 --   - `issues` (here): after insert with a non-null `parent_key`, and after update of `parent_key`
 --     when `old.parent_key is distinct from new.parent_key`, recompute every priority for the moved
 --     issue's subtree. An event append's update of `issues` does not name `parent_key`, so the
---     hot write path fires no trigger and pays nothing.
+--     membership insert/parent triggers do not fire; the later issues_priority_members_pair trigger still follows event appends.
 --   - `priority_tuples` (20261203101733): after insert of an `advances` fact
 --     (`from_kind = 'issue'`, `kind = 'advances'`, `to_kind = 'priority'`), recompute that
 --     priority for the stating issue's subtree.
@@ -42,9 +44,8 @@
 -- issue walk in the server, so a cycle committed by a raced reparent still terminates with the
 -- exact same membership as the walk.
 --
--- Locks and pre-deploy census: every statement here is a `set`, `create table`, `create index`,
--- `create function` or `create trigger`, so the pre-deploy census exempts this migration from
--- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- Locks: every statement here is a `set`, `create table`, `create index`, `create function` or
+-- `create trigger`; no existing row is read or rewritten.
 -- `create constraint trigger` takes SHARE ROW EXCLUSIVE on `issues` (waits for writers only, never
 -- for readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this migration
 -- locks no other existing table. It holds the lock of `issues` alone because a priority write
@@ -56,6 +57,40 @@
 -- The fill's progress table and row live in migration 20261203101734, after both triggers, both so
 -- these migrations stay catalog-only and so the progress row's `pg_current_xact_id()` is strictly
 -- after the transactions that committed the triggers.
+--
+-- `20261203101732_priority_members`, `20261203101733_priority_members_tuples` and
+-- `20261203101734_priority_members_fill` store the `advances` walk for `GET /api/v1/priorities`.
+-- This migration creates `priority_members_issue` on `issue_key`.
+--
+-- `TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders` in `internal/dispatch/store`
+-- checks the two writer lock orders.
+-- `TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables` checks the migration locks:
+-- both trigger migrations change only the catalog, and the fill-progress migration locks
+-- only its own table.
+--
+-- Fill scheduling, batching, progress and retry behavior:
+-- 20261203101734_priority_members_fill.up.sql.
+--
+-- Once `done` is true, the full and summary reads of `GET /api/v1/priorities` and `GET
+-- /api/v2/priorities` take their members from `priority_members` (`priorityReadQuery`,
+-- `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`). Until then and at a cut
+-- (`as_of`) for reads that support it, they use the walking statements.
+-- `TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api` compares both
+-- paths byte for byte. Each process reads the record on its first live priority read, at most once
+-- a second thereafter while not done, and caches a done result for its life.
+--
+-- `graphcensus.CensusPriorityMembers` compares the table with the read's own
+-- `prioritystore.AdvancesMemberWalk` in one read-only repeatable-read transaction. Its summary is
+-- one line: `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N
+-- only_in_walk=N`. It prints up to 20 rows of each kind of difference, then `census:
+-- priority_members ok` or `census: priority_members REFUSED (N difference(s))`. Tests run it; the
+-- `census` subcommand does not.
+--
+-- A rollback to the preceding release leaves the table, functions, triggers and progress row in
+-- place. That release neither reads nor fills the table, but its writes fire the triggers to keep
+-- the rows current. When the newer release restarts, an interrupted fill resumes at its cursor.
+-- replaces: 20261203101732_priority_members.up.sql sha256:f82b80ad2566e8c65e4ade35025b7d8a9f7e49d68f1bb2cd07bab7e1f788a945
+
 set local lock_timeout = '500ms';
 
 create table priority_members (

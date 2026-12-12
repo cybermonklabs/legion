@@ -1,17 +1,15 @@
 -- 20261105145243_artifact_versions_issues_search_trigger.up.sql
+-- replaces: 20261105145243_artifact_versions_issues_search_trigger.up.sql sha256:44baf1b23bde4c5fe03b56922cbcf298d485dc0c7213070cb844714be94ff1cb
 -- Keeps 20261105145242's issue keyword vector current: a new version of an issue's primary
 -- document re-indexes that issue, so a word a spec gains is found from the write that adds it.
 -- 0140's shape, which enqueues the issue's embedding from the same event, for the same reason the
 -- issues trigger cannot do this itself: 0057's trigger reads an update of the issue's key or its
 -- title, and a spec edit writes neither.
 --
--- A function and a trigger and nothing else, as 20261101182454 is, and its own migration for that
--- migration's reason: artifact_versions is 5.2 GiB, far above the largest table a migration may
--- touch (pgmigrate.CensusTableLimit), and a migration made only of statements that change the
--- catalog and read no row is exempt from that limit (pgmigrate.tableSizeExemption). The re-index
--- of the rows already stored is an update, which is not such a statement, so it ships in
--- 20261105145242 instead and this migration's transaction holds artifact_versions' SHARE ROW
--- EXCLUSIVE alone: a version write waits for the commit, a read does not.
+-- A function and a trigger and nothing else, as 20261101182454 is. Separating this catalog work
+-- from 20261105145242's stored-row re-index holds artifact_versions' SHARE ROW EXCLUSIVE alone:
+-- a version write waits for the commit, while a read does not. artifact_versions measured
+-- 5.2 GiB when this migration was written.
 --
 -- It is the second of the two, so that a version an older build writes between the two commits
 -- meets no function the database does not have yet; what it costs is that such a version does not
@@ -31,6 +29,16 @@
 -- Writing search fires 20261101182522's issues_search_term_queue, which is what should happen: the
 -- issue's vector changed, and the related-terms refresh must count it again. It fires no other
 -- trigger of issues, since 0057's and 0073's each read an update of the key or the title.
+--
+-- Together with `20261105145242_issues_search_spec`, this migration puts the primary document in
+-- the issue's keyword vector (`internal/dispatch/api/search.go`), as `0140` did for the embedding.
+--
+-- The `artifact_versions_issues_search` trigger runs `after insert` on `artifact_versions` and uses
+-- `0140`'s join to the primary artifact. `20261124034909_artifact_versions_issues_search_latest`
+-- later restricted the update to an inserted version with no higher version with markdown visible.
+--
+-- The trigger runs only on versions written after it.
+-- replaces: 20261105145243_artifact_versions_issues_search_trigger.up.sql sha256:5e968714153006d090fc3c3f6dfc8aa596bd0a9a21e2d106279d74e74bbb9b16
 create function artifact_versions_issues_search() returns trigger language plpgsql as $$
 declare
   v_key text;

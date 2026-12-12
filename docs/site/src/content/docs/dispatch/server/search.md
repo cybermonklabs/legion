@@ -1,0 +1,393 @@
+---
+title: Search
+---
+## Search
+
+Migration 0010 added stored generated `search` columns.
+Migrations `0057`–`0061` made them plain columns that a `BEFORE INSERT OR UPDATE` trigger per table fills (`issues_search`, `artifact_versions_search`, `comments_search`, `asks_search`, `messages_search`), so no application code writes or refreshes a search vector.
+Every indexed text, headline, and duplicate-title comparison passes through `search_text` (0056), which puts a space after every sixteenth underscore-joined segment.
+A document's markdown, and so an issue's spec, passes through `search_document_text` (`20261121060636`), which removes the ask blocks and then applies `search_text`:
+removed after it, a block between two runs joined them into one run that nothing broke, which the text-search parser read again from each letter, so 41,000 bytes of `a_` runs between ask blocks took 5 s per vector.
+The document and issue triggers, the related-item check and the duplicate check each call it, so the text each compares with a stored vector is built as every vector written since that migration was.
+A query is not normalised and is limited to 1,000 characters.
+The [store's keyword search contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) says how a search matches and ranks a question's words, its operators included: by BM25 at the present (`internal/dispatch/api/search_bm25.go`), any plain word matching, and at a past time by the AND of its words, ranked by `ts_rank_cd` (`internal/dispatch/api/search_as_of.go`).
+Neither runs a second search over fewer of the question's words when the first finds nothing, so the answer's `query.broadened` is false in every answer; the answer still carries the member because a client that requires it can still be running (`model.SearchQueryReading`).
+
+Three filters narrow every leg of a search beside `project`, each in the arm itself rather than over the page, so a filtered search reads its own matches as deep as any other search reads (`searchRowFilters`):
+`status` is the status of the issue a row belongs to, and a row whose kind has no issue — a project document, and a comment or ask on one — matches no status at all;
+`author` is the actor that wrote the item the row names, matched on its id (a person's login or a session's id), an issue's and a document's being their creator;
+and `updated_since` (RFC 3339) is when the item itself was last written, not when anything on its issue moved, since an issue's `updated_at` moves whenever anything on it does.
+The answer carries the filters it applied (`filters`), as it carries how it read the words.
+
+A search carrying `number_project`, `status`, `author`, `updated_since` or `keywords_only` is sent to `GET /api/v1/search/results`, which answers exactly what `GET /api/v1/search` answers and is served by the same handler.
+It has a path of its own because a build released before those members answers it `404 no route`, where it answers `GET /api/v1/search` with the members dropped: unnarrowed rows under the filters a person chose, which is the wrong answer rather than a refusal, and the two builds of a rolling release serve at once.
+`GET /api/v1/search` still reads all ten members and `as_of` (the four it declares, and six more: those five and `kind`), so a page served by an earlier release that sends a filter there is still answered narrowed; what moved is the declared contract, and so every generated client, which offers those six and `as_of` on the results route alone.
+
+**A search answers only items of the projects its caller may read.**
+Every arm of every search statement, the keyword arms and the meaning arms, of the present and at a past time alike, holds its rows to the projects the caller's credential may read now: `access.Resolve` over the request's live credential, bound once as the statement's `q.viewer` and tested by `access.ProjectClause` (`searchReadable`, `internal/dispatch/api/search.go`).
+A search or related check without a resolved viewer fails before it reads, rather than silently answering no project results (`requireSearchViewer`).
+The author rule (`refs.VisibleEnd`) compares a node reserved for its author with the actor a write records, which carries no credential and holds no project, so the two are read apart: the recorded actor for the author rule, the live credential for the projects.
+Each arm tests its own row's project inside its own select, beside its project scope and before its candidate limit, so an item of a project the caller may not read takes no place in a meaning arm's candidates, in a page, in `total` or in `reachable`, and a search at a past time reads what it would read were that project never written.
+The issue arm's walk tests the project label each vector carries, and takes labelled vectors alone; the vectors the label fill has not reached are a branch of their own that reads each one's issue and tests its project before that branch's own limit (`meaning_issue_unlabelled`), so the answer is the same whatever the fill has labelled.
+That branch reads only while the label fill has not recorded itself done or the walk came back short, so a full walk of a labelled corpus reads no other vector.
+The ask and message arms drop a window whose label names a project the caller may not read before they read its owner (`searchLabelReadable`), so a reader of fewer projects does not read every owner twice when a walk its projects no longer fill falls back to its exact read.
+Each test is written as a null test of its value (`searchPlanNeutral`), which the planner prices as passing nearly every row, and a meaning arm that joins its owner tests it on the joined row (`searchJoinedReadable`), not on the owner's scan, so a statement keeps the plan, and the index reads, it has without the tests (`TestTheProjectAccessTestsKeepEachStatementsPlan` holds each statement to them on a corpus of a few thousand rows a table).
+The issue arm also tests, over the issues it reads by key above its limit, each issue's own project, so no answer rests on a vector's label alone.
+A search naming several projects binds only those of them the caller may read (`projectArgument`), so it reads none of the rows of the others; one naming none the caller may read binds them as named, and every arm answers nothing.
+A search at a past time reads the caller's access as it stands today, never the access tables at the cut.
+A search of the present scores its keyword candidates on the statistics of every item its `bm25` indexes hold (`search_items_bm25`, `search_items_name_bm25`), the items of projects the caller may not read among them, so such a project, though none of its items is answered or counted, can move the order of the items the caller reads and which of them the lists keep.
+A row of no project, a comment or an ask on an agent conversation's file, passes by its owner's rule (`access.OwnedRowClause`, the rule `access.ItemOwnerClause` states, over the owner the arm has joined: `searchOwnedReadable`): to the conversation's own session whatever project is private, and to the readers the session and content rules admit (`access.PartyClause`).
+A search at a past time reads that rule over the document as the cut gives it, and the rule's own reads, of the session's ties and projects, as they stand today.
+The present's meaning ask arm tests that rule above its candidate limit, over its candidates alone (`searchMeaningAskOwnerRule`), and inside its walk lets an ask of no project through: the rule's reads are no walk of an index, and inside the walk they kept it off `embeddings_cosine_ask_part`.
+So an ask of no project the caller may not read can take a place among the arm's candidates, though it is never answered.
+A personal token reads what its own list lets it read, and that list names no project at this release, so it reads no private project, its own person's among them.
+
+Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
+The document arms' selection rules are described in [the search implementation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search.go).
+An issue's vector includes its key, title and latest primary document, so words found only in its spec can still find it, below a match in its key or title.
+The vector's weights are owned by `issue_search_vector`, and `ts_rank_cd`, which reads them, ranks every keyword arm of a search at a past time; BM25, which ranks a search of the present, reads the item's text in `search_items` and no weight.
+The spec is read as the document arm reads that same document, through `search_document_text`.
+A new spec version refreshes the issue's keyword index and schedules embedding work.
+The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines enqueueing.
+An ask hit's excerpt is cut from that same indexed text (the question, then `ask_search_suffix`), never from the options' raw JSON, and the hit carries `ask`, where the ask stands when the search ran:
+`open`, `answered` with its latest answer, or `resolved` with its resolution and, when anyone answered it, the last answer it had, which for an ask that document settlement retracted while it was answered is read from its `ask.answered` events, since its row keeps none.
+Live document text takes up to the 2 s settle delay to appear in search results.
+
+Every trigger builds its vector with `search_vector` (0087; the issues trigger's through `issue_search_vector`, `20261105145242`, which bounds the key, the title and the spec joined and cuts the spec's half alone).
+Postgres holds at most 1,048,575 bytes of lexemes and positions in one vector.
+Prose stays far below that, since its words repeat, but text of words no two alike passes it well inside a document's 1 MiB:
+about 700 KB of `w000001 w000002 …`, or 475 KB of UUIDs.
+`search_vector` indexes a text whole when its vector fits, and otherwise the longest of its first half, quarter, eighth, … that fits, cut between two words, so keyword search finds such a document, comment, ask or message by the whole words in that opening part and not by the words after it;
+a text with no whitespace before the cut is found by none of its own.
+An issue's key is always indexed whole.
+Meaning search, where an embedder is configured (below), ranks by the embedding of a window of neighbouring blocks, not by the text's search vector, so it can still return such a text for a query whose words the vector does not hold, and it names the block of the window that ranks highest for the query (`block_id` on the hit).
+
+**A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows.**
+Comments and documents have no vector index of their own kind, as issues, asks and messages have (migrations `20261206023335` to `20261206023337`).
+A comment or document meaning arm would read every vector of its kind or walk `embeddings_cosine`, which holds every kind's vectors; on a production-sized corpus that read alone outlasts the [meaning statement's bound](/legion/dispatch/reference/limits/).
+Until those kinds have their own indexes, present-time search and the related-item check leave their meaning arms out (`searchMeaningUnindexedKinds` in `internal/dispatch/api/search.go`).
+They find issues, asks and messages by meaning and words, but comments and documents by words alone: one that shares no word with the query is not found until those kinds have an index of their own.
+Each comment and document its kind's keyword arm keeps takes its meaning term from its own windows (`searchOwnWindowLegs`): the cosine of its nearest window at or above the floor, weighted as a meaning hit's, and that window's best block as `block_id`, which a document hit's `href` links as `#b-<block>`.
+It takes those candidates in keyword-rank order and reads their windows through each window's owner, within a budget of vectors for each kind (`contracts.SearchOwnWindowDocumentWindows`, `contracts.SearchOwnWindowCommentWindows`).
+A window counts, for the term and for the budget, only where the reader may see every block it covers, by the same check that decides which covered block a hit names, so a hidden block changes nothing that reader's search answers.
+That check reads the rows of windows the reader may not see beside the budget's, though never their vectors.
+A candidate whose visible windows do not fit in what earlier candidates of its kind left, and every later candidate of the same kind, scores on its words alone and carries no `block_id`, so an issue, ask or message matched by meaning can rank above it; each kind has its own walk and budget, so a document that does not fit stops no comment's term.
+Which candidates take the term depends on the query, the corpus and the reader alone, never on `offset` or `limit`, so the pages of one query over an unchanged corpus walk one order.
+A match within the budget scores and names the block its kind's meaning arm would give it, wherever that arm kept its nearest window and the reader may see every block of it.
+The [answerer's searches](/legion/dispatch/server/answering-a-question/) use these same present-time statements (`goingSearch`), so they too find comments and documents by their words alone and rank them so.
+A search whose `kind` names only comments, documents or both runs this meaning statement when one of the process's meaning slots is free, under that slot; while every slot is held it answers by its keyword statement, unmarked and with no embedding call.
+With no embedder, it still answers `degraded: embedder_unavailable`.
+Any other interactive search that finds every slot held waits up to 2 s for one (`meaningSlotWait`), and where none comes free answers by its keyword statement alone, marked `degraded: embedder_unavailable`, or `503 SEARCH_BUSY` where that statement finds nothing (`runKeywordBusy`); the answerer waits for a slot within its own deadline.
+A search at a past time (`as_of`) is unchanged: it still reads comment and document windows by meaning.
+
+The [issue heap migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261205093459_issues_fillfactor.up.sql) owns the fillfactor rationale, HOT/GIN behavior and measurements.
+
+**A search at a past time reads the keyword table.**
+The [store's keyword-table contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) describes the versioned text, the fill's reach, `store.TextVersionsAt` and its `search` and `match_search` columns.
+The [spec-vector migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261202072449_search_text_versions_spec.up.sql) owns the narrowing and rollback procedure.
+`GET /api/v1/search` and `GET /api/v1/search/results` [search at a past time](/legion/dispatch/server/reads-at-a-past-time/#search-at-a-cut) through the relation.
+
+**The search table holds every searchable item.**
+`search_items` (migrations `20261201082431` and `20261201082432`) holds one row for each item the five keyword arms search, kept current by a [worker](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_items.go) and written once by a fill for the items stored before it; the [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) describes its rows and their writers, the indexes a search of the present reads and their build, and the `503 SEARCH_ITEMS_NOT_FILLED` that search answers until they are ready (`prepareSearchOfThePresent`).
+
+Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` names:
+AWS Bedrock (`bedrock`, the default, on the AWS SDK's own region and credentials) or Azure AI Foundry (`azure`, the `DISPATCH_AZURE_*` settings, with the deployment's API key or a keyless sign-in that exchanges a federated token with Microsoft Entra).
+Bedrock with no AWS region logs `dispatch: meaning search unavailable` and leaves meaning search off;
+then, and whenever the query's embedding fails, a search answers by keyword alone with `degraded: embedder_unavailable`.
+A local harness embeds without a model service:
+`DISPATCH_DEV_EMBEDDER=1`, which the server reads only beside `DISPATCH_DEV_SIGNIN=1`, hashes a text's words into a vector in the process (`embed/dev.go`), so two texts rank near each other by the words they share and nothing else.
+Each vector records its embedder's identity in `embeddings.model`, `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure, and search compares a query vector only with stored vectors of its own identity.
+An issue's embedding text joins its title with its latest primary document version, or uses its title alone while the document is blank.
+The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines enqueueing.
+Other embedded content uses windows of its blocks.
+No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
+So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows appear one reconciliation tick after the write rather than within it.
+A search at a past time reads those windows by meaning; until comments and documents have vector indexes of their own, a search of the present reads only the windows of the comments and documents its keyword arms find, within each kind's window budget (above).
+A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
+The [block-index tick](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/block_index.go) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
+A new spec version schedules embedding work again.
+This lets meaning search and the related-item check below find an issue with a terse title by what its spec says.
+With an embedder configured, Dispatch repairs embedding coverage automatically, so a deployment needs no manual backfill.
+The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines repair timing, identity checks and coordination.
+Only the block index decides which windows exist.
+A repair that invented a window could embed text no reader can reach.
+A server with no embedder runs no pass.
+Before repair drops another identity's vectors or re-admits its dead rows, the configured embedder must answer successfully:
+an embedding this process's queue made has succeeded, or, when none has yet and such rows exist, the pass embeds a short fixed canary text and it succeeds.
+Until then the pass leaves those vectors and dead rows as they are and logs one WARN naming the identity, the canary's error and how many of each it left, so a misnamed Azure deployment (which answers `404 DeploymentNotFound`) or a refused credential drops nothing, and a throttled canary waits too;
+a pass with no such rows calls the embedder not at all.
+Repair continues to check for identity changes while the process runs.
+The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines the retry schedule and how repairs coordinate with live writes and other processes.
+The search coverage report describes embedding freshness, failures and the oldest wait for work.
+It distinguishes kinds that search does not index from covered kinds with nothing left to embed.
+The report counts the items of every project, so it answers only a caller that may read every project, and `404 NOT_FOUND` to any other, before reading any count.
+This includes a restricted member or a login with no `people` row that cannot see every public project, even while no project is private.
+The coverage report includes a session count from `route_roster`.
+The [HTTP API reference](/legion/dispatch/reference/api/) defines the report and its retryable refusals.
+The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines coverage storage, readiness and read bounds.
+
+Coverage reconciliation checks source rows, including writes made with triggers disabled or under `session_replication_role = replica`.
+The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) documents the reconciliation schedule, bounds and diagnostics.
+
+The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:
+past it the statement does not finish, so its counts are unknown, not zero, and the route answers `503 SEARCH_COVERAGE_TIMEOUT` in words that say so, to be asked again later.
+The bound is the database's own so that it ends the statement while its caller still waits (the coverage probe gives up at 30 s), which then gets that answer rather than a cut connection and a `500`;
+and it holds where the caller's own cancel cannot arrive: pgx answers a caller's context that ends mid-statement by sending Postgres a CancelRequest, which needs a connection of its own, and a saturated server may refuse one.
+Embedding repair logs coverage when the report is available.
+Unfilled counts are logged at INFO, and other report failures at WARN.
+A report failure alone does not repeat completed repair work.
+The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines repair reporting.
+The `backfill-embeddings` subcommand, which did the pass's first job by hand, is gone, with its checkpoint table (0119).
+
+One embedder identity is active at a time, the one row of `embedder_active` (migration `20261101030538_embedder_active`, `internal/dispatch/embedqueue/active.go`).
+Each process registers its embedder's identity in `server_processes` (`embedder_identity`), and the active identity stays active while any live process carries it, so a restart or a roll of the processes that carry it keeps it.
+When no live process carries it, the identity of the earliest-started live process that carries one becomes active (a compare-and-set, logged at INFO with both identities);
+with none, the identity of the process that looks, and with no row yet, the first process to look records its own.
+A process's embedding queue, and so its coverage pass, starts only once the process has registered, so two processes that start at once with different embedders agree on one identity.
+When an embedder is configured, the boot goroutine logs `dispatch: starting embedding queue` immediately before launching the queue.
+Its order against `dispatch: registered this server process` is therefore observable even if the queue goroutine runs later.
+A process that looked before it registered would be in no live row, so two of them starting at once with different embedders, while no live process carried an identity, would each find its own active and drop the other's vectors.
+Background embedding and identity repair act only for the active embedder identity.
+A process with another identity defers that background work, but still embeds search queries with its own identity.
+It finds only vectors of that identity, so it can answer by keyword alone without degradation or an error.
+Its coverage report also uses its own identity.
+The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines identity handover.
+Two processes reserving with different token ceilings take no more than one process with the larger ceiling would.
+
+Moving a deployment to another place or Azure deployment is a release like any other.
+While both builds serve, the processes of the old identity keep it active and embed, and the processes of the new one answer meaning search by text alone.
+Once the last process of the old identity has left the registry, the new identity becomes active:
+its pass drops every vector the old identity made, and search finds by meaning only what the new identity has embedded, and the coverage route counts the rest as lacking, until the pass and the queue have re-embedded it at the place's background pace;
+a new place that cannot embed leaves the old vectors in the database, unused by search, until it can.
+A model change on Azure takes a new deployment name, since the identity names the deployment, not the model behind it.
+
+### Ranking and paging
+
+Every match is ranked on one list across the kinds, by one score; no kind has a list of its own.
+A search of the present fuses its three lists by reciprocal rank fusion (`searchBM25FusedSQL`), each one list across every kind: the body and title lists in BM25 order and the meaning list by cosine similarity, each hit placed in each list among that list's distinct hits and scored the sum of 1/(60 + place) over the lists that hold it (`searchFusionK`), so a hit more lists hold is above one fewer lists hold at the same places.
+A search at a past time weighs each leg's own score onto one scale instead — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity ([`searchKeywordWeight` 1, `searchMeaningWeight` 0.4](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search.go)) — and divides the sum by 61 (`searchFusionK` + 1), the scale `rank` is published on, so a row both legs find scores the sum of both, which is above what either leg alone gives it.
+No kind is ranked ahead of another, in the legs or in the page: a kind leads only by scoring highest, and a search of the present scores an issue a hair (`searchIssueAboveItsDocument`) above the best of its own documents that are hits, since the issue's text holds its spec's.
+Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
+An issue the query names by key leads the page, the named issues in the order of their keys, with a score above any sum the lists or legs can reach (`searchOwnKeyLead`).
+A query that is one issue key is read in each form a person writes it (`searchKeyForms`): `INFRA-1042`, `infra-1042`, `INFRA 1042` with a space where the hyphen is, and the number alone.
+Only the first two match an issue's own vector, which holds its key as one hyphenated lexeme (`'infra' <-> '-1042'`), so the statement is given the keys themselves (`q.own_keys`) and its issue arm matches an issue named by key as well as one its tsquery finds.
+The number alone names the issue of that number in the project the request reads it in, or in every project at once, and then every one of them heads the list, in project order, before any other row.
+That project is `project` when the request narrows by one, since an issue the filter leaves out cannot be on the page whatever else a request says, and otherwise `number_project`, the project of the page the search was made from.
+`number_project` narrows nothing: a search carrying it answers every project's rows, as a search carrying nothing does, and the answer's `filters` never echoes it.
+It is the one thing the page a person searches from decides, so the bar can search everything from an issue page and still put that issue first for its own number.
+The forms are read in Go rather than by a pattern inside the statement, because the statement then matches a list of keys against the issues primary key, which an index answers, where a pattern tested over every row of `issues` is a scan of that table on every search.
+A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
+Each leg keeps its best `contracts.SearchKindDepth` (100) hits of each kind, and `reachable` counts the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
+A search at a past time's `total` counts every match of every kind, and a search of the present's counts up to a cap, with `total_capped` saying it stopped there, as the [store's keyword search contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) says.
+Meaning search can walk a vector index for each kind.
+For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
+If the walk already covers the qualifying rows, its scored rows are reused; otherwise an exact sort replaces it.
+The scope check reads at most one more qualifying row than the walk returned, without scoring the vectors.
+The exact sort computes each row's vector distance once.
+The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
+A short walk does not reduce those arms' candidate count below the exact sort's count.
+Meaning statements inline the one-row query-parameter CTE and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
+Window arms that join an owner before the candidate limit use a primary-key lookup, so a join does not compare every window with every owner.
+This changes no candidate limit or ranking; keyword-only statements keep their existing query-parameter evaluation and plan-cache policy.
+The related-item check's cross-project ask read uses the same fallback.
+`?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
+a request naming no kind searches every kind, as the route always has.
+The filter runs in the one CTE both statements open with, before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.
+The named kinds are written into the statement as literal SQL from the server's own list of five, never bound, so the statement's parameters are the ones the related-item check's own statements number on from.
+A kind the index does not hold is `400 INVALID_QUERY`: a party and a component are read from their own routes, not from this index.
+A ranking or latency change is measured on a restored copy of the production corpus:
+`packages/envoy/scripts/corpus-copy.sh` restores one, `search-smoke.sh` prints what a searcher sees for a list of queries from any build, and `search-latency-compare.sh` runs `TestSearchLatencyOnCorpus` from a base checkout and this one alternately and gates on the difference (`packages/envoy/scripts/README.md`, "Measuring search on a copy of the corpus").
+
+### Search records
+
+**Each search keeps a record** (`search_records`, [migration `20261130120654`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261130120654_search_records.up.sql)).
+The [access log](/legion/dispatch/server/access-log/) holds no query text, so the record is what says, for 90 days, what a search asked, where it came from, why it fell back to keywords and how long each of its steps took.
+Every search `runSearch` handles stores exactly one: each search of `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results`, whose path is the record's `source`, and each search the [answerer](/legion/dispatch/server/answering-a-question/) makes for an answer run, whose `source` is `answerer`.
+A route search's id is made at its handler's entry, before the search runs, and each of the three routes' answers carries it as `search_id`, a member a client built before it ignores and an answer of a build before it does not carry.
+A record names the search's authenticated origin (`caller_kind` and `caller_id`, from `searchorigin.Caller`), and its `client`, the request's `User-Agent`, each cut to 256 bytes as the line cuts it (`accesslog.Clip`); where either holds text a database column cannot store, every run of bytes that are not UTF-8, and every U+0000, is replaced by U+FFFD before the cut (`text.StorableReplacement`), so a `User-Agent` such as Latin-1's `é` still stores its record;
+an answerer search names the caller and the client of the request that asked the question (`searchorigin.ForAnswerRun`).
+It holds the words, made storable the same way and cut to their first 1,000 UTF-16 units (`contracts.SearchQueryMax`, the longest query a search route takes), with `words_cut` true where the search's words were longer, as an answerer search's can be: a question holds up to 2,000 units and the model's later queries have no bound, and the cut keeps every row within 9,000 bytes and changes nothing the search ran or answered.
+It holds in `filters` what the search narrowed by, each left out where it named none: the first 10 projects it names with `project_count`, how many it names, `number_project`, `status`, `author`, the window's `since` and `until`, the kinds, and `as_of`, the cut of a search at a past time.
+It holds `keywords_only`, `page_limit`, `page_offset`, `total` (null where the search failed), `broadened` (false, since no search runs a second statement over fewer of its words, and true only in a record an older build stored of a search it broadened), and `shape`, the statement's shape as the request line names it (`keyword`, `keyword-busy`, `meaning-every`, `none` and the rest).
+It holds the ranked results as each result's kind and id in rank order, with no title, snippet or other text, so the largest row stays under 9,000 bytes.
+`fallback_reason` is why the meaning half fell back to keywords, read from the contexts and not from the error's text, and null where it did not:
+`no_embedder`; `embed_timeout`, the query embedding's own 3 s bound ended it; `embed_cancelled`, the search's own context ended while it embedded, as when a person types on in the command bar or an answer run's deadline passes; or `embed_failed`, an embedder's error or a wrong number of vectors.
+The fifth, `meaning_timeout`, is a meaning statement that reached its bound followed by the one keyword read after it (`runMeaningSearchWithFallback`): at the present the statement's 15 s bound and a read of at most 1 s, at a cut 9 s and 6 s (`searchKeywordBudgetAtACut`), and with `DISPATCH_SEARCH_HEDGE_AFTER` set a search of the present runs the read beside the statement instead (`runHedgedMeaningSearch`); whatever that read found, the search that answers the read's hits with `degraded: "meaning_timeout"` and the one that answers `503 SEARCH_TIMEOUT` because it found none both hold it, and a search with under 1 ms left for the read runs none and holds no reason.
+A search that found all four meaning slots held through its 2 s wait and answered by its keyword half alone holds none: the record names that fallback by its `shape`, `keyword-busy`, and its `meaning_slot` step, which ends `timed_out`.
+Its answer with hits carries `degraded: "embedder_unavailable"`, the value an embedder failure's answer carries, which every released client reads as keyword-only, and one with none is `503 SEARCH_BUSY`, so the record's `shape` is what tells a busy search (`keyword-busy`) from one whose embedder failed (`keyword-degraded`).
+The access log's `search_shape` is `keyword-busy` for this fallback too, at a past time as at the present.
+`embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none: a keyword-only one, one that fell back, and one that ran no statement.
+`steps` lists each step that ran, in order, as `{name, us, outcome}`: `keys`, `numnode`, `meaning_slot` (an interactive search's wait for a meaning slot, listed only where all four were held when it came: `ok` where one came free within 2 s, `timed_out` where none did and it searched by keywords alone, `canceled` where its own context ended first), `embed`, `statement`, `keyword_fallback` (the keyword read right after a meaning statement its bound ended, whose own step ends `timed_out`), `post_marks`, and on a route `asks_at_cut` and `display`; a record an older build stored can also hold `rarest_words` and `broadened_statement`, the steps of its second search over the question's rarest words.
+No two overlap, so their sum is at most `total_us`, which for a route search is its handler's whole time, and `embed_us` is the `embed` step's.
+`status` is `ok`, `timed_out` (a statement its bound ended, which a route answers `503 SEARCH_TIMEOUT`), `canceled` (the search's own context ended) or `failed`, a failure after `runSearch` answered included;
+`http_status` is the status the route wrote, 499 where the request's access-log line names 499 (a failure that was its client's own close, `accesslog.MarkedClosedByClient`), and null for an answerer search.
+`pipeline_version` is the first 16 hex characters of the SHA-256 of what a search rests on beside the data, the build's commit, the embedder's identity and the embedded text's version (`searchPipelineInputs`), which the server computes once as it starts, so a reader of two days of records tells one pipeline's searches from another's.
+
+A route search's record is stored once its handler has written its answer, with the status it wrote, and an answerer search's when `runSearch` returns, each in one insert on the server's background work, which a shutdown waits for (`storeSearchRecord`).
+So no answer waits on the insert, a search whose client went away still stores its record, and a [search at a past time](/legion/dispatch/server/reads-at-a-past-time/#search-at-a-cut) stores its own current time.
+A request refused before `runSearch` takes it, a `400` of its parameters or `409 AS_OF_SEARCH_NOT_FILLED`, stores none.
+A record that cannot be stored is counted in `envoy_dispatch_search_record_failures_total` on [`/metrics`](/legion/dispatch/running-dispatch/#metrics) and logged at WARN with its id, its source and the store's error (`dispatch: a search's record could not be stored; the search answered as it would have`), and the search answers as it would have.
+The three search routes stay reads (`readWritesNothing`), so a read-only token still searches and its searches are recorded too: the record's insert is one of the writes a read may make (`read_classes.go`).
+
+A signed-in caller reads the records it may see through `GET /api/v1/search-records`, one row of the table served at `/api/v2/search-records` too, so `dispatch api` reads it at `/api/v1`.
+It lists the records whose `searched_at` is in `[from, to)`, oldest first, a page of `limit` (1 to 500, 100 by default) at a time from a position, `after` or `before` an item's `searched_at,id`, with the exact `total` the window and the filters keep.
+`from` and `to` are required and at most 24 hours apart (`searchRecordsWindowMax`): a request without both, or with a wider window, is `400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS`, so no read counts or scans more than one day of records.
+`searched_at` is when a search began, and its record is stored once it has answered, up to 30 s after that answer (`searchRecordStoreTimeout`), so a read that pages to the end of a window ends that window at least the search's own time plus 30 s before now to miss no record still being stored.
+`caller_kind`, `client_prefix` (the client's start, compared as written), `source`, `keywords_only`, `fallback_reason` (`none` for the records that hold no reason, `keyword-busy` searches among them) and `status` each keep the records they name, and `real_callers=true` keeps the searches of real callers alone.
+Each item carries every column of its record, `less_embed_us` (`total_us` less `embed_us`), `real_caller`, its results by rank, and the hits a person opened from it, oldest first.
+A real caller is the answerer, a person (`caller_kind` `user`) or an agent session, told by its client: one that starts with `dispatch/`, `pi-envoy/`, `claude-envoy/`, `codex-envoy/` or `Bun/` (`realCallerClientPrefixes`), and not `dispatch-client/`, the search quality probe's `dispatch-search-quality/` or the Go and Python defaults test clients send.
+One statement holds the rule (`realCallerSQL`), which the filter and each item's `real_caller` both read, so it is decided when a record is read and not when it is stored: a client the list gains reads as an agent session's in the records already stored too.
+A reader reads a record under the rules that hold every other record (`searchRecordSeenSQL`): a record whose filters name projects (the projects it keeps and its `number_project`) only where the reader sees each of them (`access.ProjectClause`, `access.HiddenPrivateProjectClause`), and one whose search named more projects than the 10 it keeps only where the reader sees every project of the deployment, judged at the read, since the record cannot name the rest; a record that names none only where the reader is no restricted member (`access.OpenClause`); a record whose caller names a person - a browser (`user`), a personal agent token (`token`, by its owner) or a broker token acting for a person (`broker-token`, by that person, not `service:` or a results token's `ci-results:` session) - only where the reader may see that person (`access.PersonClause`); and a record of a session only where the reader may see that session (`access.SessionClause`); any other caller adds no rule.
+A record the reader may not see is neither listed nor counted in `total`.
+A listed record shows its words, filters, caller and client, but a result or an opened hit names its kind, id, `dispatch://` address, owner and title only where the reader may see it: its node resolves for the reader (`refs.TargetNodes`) and the reader sees its project (`access`).
+Every other, one gone since the search included, is listed by its rank alone.
+The route answers the present alone (`asOfNoHistory`): it takes no `as_of`, and refuses a read-only token that carries a cut `403 AS_OF_TOKEN_NOT_SERVED`.
+
+The dashboard's command bar reports each result a person opens from it through `POST /api/v1/search-records/{id}/opened-hits`, or its `/api/v2` path: the `search_id` of the answer the bar's list shows, and the hit's `kind`, `id` and `rank`, its 1-based place in that answer's `results` plus the answer's `offset`, not its place on screen.
+Dispatch stores one row of `search_opened_hits` for each request it takes, and only for the caller's own search where the record holds that hit at that rank:
+another caller's search is `403 SEARCH_RECORD_NOT_YOURS`, a hit the record does not hold at that rank `409 OPENED_HIT_NOT_AT_RANK`, and an id no record has `404 SEARCH_RECORD_NOT_FOUND`, and each stores nothing.
+A search stores its record after its answer, so a hit opened at once can arrive first and be refused as unknown;
+the bar then sends it once more a second later under a new `Idempotency-Key`, since Dispatch [keeps a `4xx` under its key](/legion/dispatch/server/keyed-writes/) and would answer the first key with that refusal again.
+
+A record is kept 90 days after its search, its opened hits with it: each pass of the [maintenance sweep](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go) deletes, in one statement, the 1,000 oldest records whose `searched_at` is more than 90 days before the database's clock, oldest first, and their opened hits by cascade (`sweepSearchRecords`).
+A pass that finds more leaves them to the next a minute later, so the sweep deletes up to 1.44 million records a day.
+
+### Snippets
+
+Search snippets are escaped text with `<mark>` elements that the server inserts around matches: `ts_headline` writes each match between a start and a stop character of the hit's sentinel pair, and `markSnippet` writes `<mark>` for each start and `</mark>` for each stop of that pair after escaping the snippet.
+A snippet is cut from the text `ts_headline` read, the stored text through `search_text` (above), not read from `ts_headline`'s answer alone, so a tag that `ts_headline` writes as a space, or leaves out, stands in the snippet as that text holds it: an HTML tag, or everything from an HTML comment's `<!--` to the next `-->`, inside a code span or outside one.
+`ts_headline` leaves out a token longer than 2,047 bytes on PostgreSQL 18.7 and one of 2,047 bytes or more on 18.6, so a tag of exactly 2,047 bytes is a space on 18.7 and left out on 18.6, and Dispatch reads both.
+Where an edge of the cut `widenSnippet` widens falls inside such a tag, that cut widens over the whole tag, so it never starts or ends inside one.
+The cut's balancing reads code spans and tags in one scan from the left, and the one that starts first hides what it holds: a code span is a run of backticks closed by the next run of its length, and a backtick that a backslash escapes opens none; a tag is what PostgreSQL's text-search grammar reads at a `<` outside a code span, so `<!-->` runs to the next `-->`.
+It takes no delimiter, link syntax or backtick out of such a span, save the destination of a cut link (`](<a.md>)`), which goes with the link's other syntax; it takes no byte out of a tag that PostgreSQL's grammar reads in the cut, one whose `<` stands inside a code span included, save a tag that a cut link's destination holds whole; it reads a `*`, `_` or `~` that a backslash escapes as text, and a `[` or `]` that a backslash escapes as no link's syntax; and no removal it makes sets two runs of backticks side by side.
+A snippet draws code only where its source draws code, whatever branch answers it: one parse of the hit, with byte offsets, gives the places the source draws as code, and each code text the answer draws must stand at such a place, byte for byte.
+A headline that starts in a code block is answered as that block's whole lines, and a cut as the balanced cut, or as the cut as it stands where balancing would mark fewer matches (a mend that drops a link destination holding the matched word: the balancing takes no match out); where that answer fails the check, the snippet is the run of the source's top-level blocks that holds the cut, with nothing taken out; the block's lines and the run are not widened, so either can start or end inside a tag that PostgreSQL's grammar reads, and holds its bytes there as the text writes them.
+A snippet whose tree, read in the hit's mode, would mark fewer of the headline's matches than the tree of the whole hit falls back the same way, to that run of blocks, or to the whole source where the run fails either check.
+A hit's sentinel pair is the first of eight pairs of private-use characters, U+E000 and U+E001 to U+E00E and U+E00F (`searchSentinelLateralSQL`), of which the up to 4,000 characters of the stored text that `ts_headline` reads hold neither character; the snippet and its tree are read with that pair, so a U+E000 or U+E001 that the stored text holds counts as no match and stays in the snippet as written.
+Where the lines a headline cuts from a code block start below the block's first line, that line is put in front of them only where the source's display read opens a fenced block on it; otherwise the cut lines are answered alone.
+A hit costs at most three display reads: the answer, the hit and the run.
+A match inside a block of HTML is marked in `snippet_tree` too.
+`snippet_tree` leaves unmarked a match inside any attribute (such as a fenced code block's info string, a link's address or an image's alt text), because the tree marks no attribute, and, in a body, a match inside an HTML comment, because a body draws no comment; `snippet` marks them.
+These are the exceptions.
+Where the headline is empty, as for a window that holds only a tag that `ts_headline` leaves out, the snippet is empty.
+Where the server's own parser cut the headline differently than Dispatch reads it, the headline is shown alone, unless its text stands at another place of the source as `ts_headline` writes it, and the tags it crosses stay as `ts_headline` wrote them: where the database's ctype reads a character of a tag otherwise (a letter that a newer Unicode added and the server's glibc does not know), or where the headline's cut of the source crosses another token that `ts_headline` leaves out.
+Where the characters `ts_headline` reads hold a character of every sentinel pair, the headline is cut with U+E000 and U+E001 and shown alone, its tags as `ts_headline` wrote them, and a U+E000 or U+E001 that the stored text holds becomes a `<mark>` or a `</mark>` there.
+A numeric character reference that names a private-use character can make the snippet the whole source.
+
+### The near-copy check
+
+Native issue creation rejects a near copy of an open issue of the same project with `409 POSSIBLE_DUPLICATE` and up to five candidates;
+`force` bypasses that refusal, and external references skip the check.
+An issue title is at most 1,000 characters (`contracts.IssueTitleMax`, UTF-16 units after trimming), on creation and on a retitle, and a longer one is `400 CAP_EXCEEDED` before the near-copy check runs.
+The check scores the project's issues whose status is not `done`, less the new issue's ancestors (its parent and every issue above it), on the share of the new text's rarest words that a candidate's title vector and its primary document's latest vector hold together:
+the terms are the related-item check's own (`pickRelatedTerms`, `api/related_terms.go`), and the statement drives from them into `issues.search` and `document_search`, so each term is one probe of a GIN index and no candidate's spec vector is read more than once per term.
+Every lexeme an issue key contributes is dropped from those terms, so a spec that cites the nearest issue it ruled out is not refused for citing it.
+Because no key is scored, titles filed from one template, one for each issue they concern, would score as copies of each other;
+so the scoring statement leaves a candidate out when both titles name issue keys (`[A-Z][A-Z0-9]{1,9}-[0-9]+`, which also reads a word such as `SHA-256`) and the new title names neither the candidate's own key nor any key the candidate's title names (`duplicateNamesAnotherIssue`, a condition inside the statement, before its limit of five candidates).
+A key in a spec does not count.
+A text whose picked terms number fewer than `duplicateMinTerms` (3), or that holds no more than three lexemes of its own, is not scored at all:
+a share of one or two terms is 1.0 against any issue that holds them.
+Such a text is judged by equality instead (`duplicateEqualLexemesQuery`):
+the gate refuses an open issue of the project, outside the new issue's ancestors, whose title lexemes and whose primary document's lexemes are exactly the new title's and the new spec's as Dispatch would store it, and it names nothing else.
+A candidate at or above `duplicateRefuseScore` refuses the create once the refusal's row in `near_copy_checks` is known to be written;
+when that row cannot be written, the create goes in unchecked and its `201` names the candidate in `advice.suggestions.near_copy_check` (below);
+the closest one at or above `duplicateNudgeScore` and below the refusal is named to the filer as `advice.suggestions.likely_duplicate`, which refuses nothing.
+Both bars are set by `TestNearCopyRefusalReplay` over a frozen export of a project's history (`packages/envoy/scripts/near-copy-replay.sh`), and a change to the term picker or to the scoring statement invalidates that calibration.
+A candidate's snippet is its title as written, escaped, with a word marked where its lexemes, or the lexemes of one of its parts, are among the terms the check matched against that candidate (`candidateSnippet`).
+The statement reads the title's tokens with `ts_parse` over `search_text` of it, numbered in the parser's order, each with the lexemes the `english` configuration gives it, so a title is never cut or balanced, a tag the title holds stands in it as written, one over 2,047 bytes included, and a U+E000 or U+E001 it holds is a character like any other.
+The parser reads a compound, such as `near-copy` or an address, and then its parts, and the snippet writes a compound once; a space `search_text` added is left out, and where the tokens do not write the title byte for byte, the snippet is the title as written with no mark.
+The `POSSIBLE_DUPLICATE` message quotes a candidate's whole title.
+The check runs once for every create, forced or not, in a read transaction of its own bounded by `duplicateGateTimeout` (2 s) on the context and by `statement_timeout` inside it:
+one bound, because with two, a read that ends between the two deadlines would refuse an unforced create while recording for a forced one that the check did not answer.
+A create whose check does not answer is written either way, forced or not, and the `201` says so in `advice.suggestions.near_copy_check`:
+the create went in without the near-copy check an unforced create otherwise meets.
+A forced one also records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
+
+Each answer the gate gives a create is one row of `near_copy_checks` (`api/near_copy_checks.go`), read through `GET /api/v1/near-copy-checks` and `GET /api/v1/near-copy-checks/{id}`:
+`refused`, `forced`, `nudged`, `passed` or `not_made`, with the reason a check was not made (`bound`, `failed` or `unrecorded`), the candidates it read with their scores, and, for a refused create alone, the spec it refused.
+Each row also holds how long the create waited on the gate's read, its transaction's rollback included (`read_ms`), and the step the read was in when it answered or ended (`read_stage`: `connect`, taking a pool connection and opening the read transaction; `terms`, picking the new text's rarest words; `keys`, reading the lexemes the project's issue keys give; or `score`, scoring the project's open issues, which every answered read ends in), so a `bound` or `failed` row says at which step its read was waiting;
+both are null on a row written before Dispatch recorded them (`20261125005337_near_copy_checks_read_time`).
+A refusal is answered only once its row is known to be written, so every `409 POSSIBLE_DUPLICATE` has its row;
+otherwise the refusal refuses nothing, and the create goes in as `not_made`, reason `unrecorded`, its row written in its own transaction under the id the refusal used, so it replaces a refused row whose insert landed unseen.
+Every other create's row is written after the commit, bounded to one second (`nearCopyRecordTimeout`), and tried once more in the background for up to 30 s (`retryRecord`) when a timeout or a lock stopped it, as a `related_checks` row is;
+a row that still cannot be written is logged, and the create stands.
+
+### The related-item check
+
+`POST /api/v1/issues`, `POST /api/v1/issues/{key}/asks` and `POST /api/v1/artifacts/{id}/asks` run the related-item check once the write has committed, and so does each ask block a document edit (`POST /api/v1/artifacts/{id}/edits`) adds, on the block's question (the check replaced LEGION-550's 300 ms keyword suggestions).
+The check never refuses the write, but the response waits for it, at most 5 s (`relatedCheckAllowance`);
+an edit's blocks are checked together under that one bound, the first five of them, and each block past five is answered as not made.
+It searches the write's own project in two stages started together:
+
+- Stage 1 picks the text's rarest words and runs a keyword statement of its own over them (`relatedKeywordQuery`), whose arms read each kind's own table rather than the search table.
+  Each lexeme is scored by its count in the text times its idf, BM25's `ln(1 + (N − df + 0.5)/(df + 0.5))`, where df is how many of the project's searchable items hold it and N how many items the project has.
+  At most 25 are kept, highest score first;
+  a lexeme no other item holds, one held by more than a tenth of the project's items and more than 10, a number and a hash are dropped, and a word whose df would take the chosen words' summed df past 3,000 is skipped for the next by score, which bounds how many rows the OR of them matches and so its time.
+  The query's keyword arms are ranked by idf-weighted coordination, the sum of the idf of the chosen words an item holds plus a thousandth of `ts_rank_cd` to order items holding the same words, so an item holding three of the text's rare words outranks one repeating one of them (`relatedCoordinationRank`).
+  The check fuses its lists by reciprocal rank, as a search of the present fuses its own (`relatedFusedSQL`).
+
+- Stage 2, when an embedder is configured, embeds the text and runs a meaning statement that fuses the same keyword arms with the nearest vectors (`searchQueryMeaningBody`).
+  If it answers within 3 s of the check's start, its result is the check's (searched by meaning and keywords);
+  otherwise stage 1's is (searched by keywords only, with the reason).
+  If stage 1 has not answered when the 5 s end, the check was not made, for time (reason `timeout`);
+  if the request that ran it ends first (its client leaving, for a write sent without an `Idempotency-Key`;
+  for a keyed write, which no client's leaving ends, the keyed run's own 10-minute bound), it was not made, cancelled (reason `cancelled`), which says nothing of the search's time.
+
+df and N come from `search_term_stats` and `search_term_totals` (`0139`), which the term-statistics refresh (`api.RunSearchTermStatsRefresh`, lease `search-term-stats`) keeps up to date for every project at boot and every 10 minutes; the check only reads them.
+Each pass applies what changed: the triggers of `20261101182522` queue every item whose search text a write changed, with the vector it held before, and a pass subtracts that vector, adds what the item holds now, and moves the item count by the items that appeared less those that were there
+— the counts a rebuild from every item would write, for a fraction of its work.
+A pass counts a project from its items again where no pass of this build has counted it:
+a project created since the last pass, a project whose row another writer touched (`20261101182515`), and every project on the first pass after this release is deployed.
+A pass drains a project's whole queue, every row its own snapshot sees, before it moves `refreshed_at`;
+a change committed after that snapshot waits for the next pass, so no change is applied twice and none is lost.
+Each project a pass changes is logged on a line of its own, with `mode=step` or `mode=full` and how many items it applied.
+A word written since the last pass is counted live, at most 50 per check, and a project with no statistics yet starts a refresh of its own in the background and has every word counted live meanwhile.
+
+The result, under `advice.suggestions` (for an ask block, in `advice.decision_block_checks`, one `{block_id, question, suggestions}` per block in document order), always says what the check did.
+`outcome` is `found`, `none` or `not_made`;
+`search` is `meaning_and_keywords` or `keywords_only`, with `search_note` saying why keywords only, and is absent when the check was not made;
+`missing` is the reason exactly when it was not made (the text holds no word to search for, the search behind it did not answer within 5s, the request that ran it ended before the check finished, the search behind it failed, …), so a client built before `outcome` still says so;
+and `search_query` is two or three of the words it used, spelled as the title spells them, for a reader's own `dispatch search`.
+`related` holds the three items most like what was filed, one per issue or document, each ask item carrying `ask`, where it stands (`open`;
+`answered`, with its latest answer, who gave it, when and the options chosen;
+or `resolved`, with the resolution and the last answer a person gave before it, if any).
+`other_projects` rides beside `related`, never inside it, on a write that asks a person a question: an ask, a new ask block, and `POST /api/v1/projects/{key}/related`.
+It holds at most two answered question asks of projects other than the one asked for, each carrying its `ask` state, its answer and the project it stands in (`owner.project`), found by meaning alone and offered with no claim that they answer the question.
+An ask is offered only when it is a question, somebody answered it, the answer carries text, and it scores at or above the meaning floor the meaning search already uses.
+An issue create and the `GET` form answer none, so a client that predates the field reads what it read before, and the dashboard's new-issue dialog is unchanged.
+The leg runs beside the asking project's own meaning query, on a connection of its own, and reuses the one embedding the check already made.
+The check waits for it at most 300 ms after that query answered, and never past the meaning search's own allowance, holding the asking project's answer while it waits, so the wait never costs the check its meaning result;
+a leg that is slower than that, that fails, or that finds nothing leaves the asking project's result whole, with no cross-project item and no reason recorded.
+An issue create forced past the near-copy refusal also names those issues in `title_matches`, and its `issue.created` event records them under `forced.past`;
+an unforced create names its likely duplicate in `likely_duplicate` instead, and never fills `title_matches`.
+The search leaves out everything the write's owner holds
+— the new issue and its spec, or the issue or project document an ask or a block sits on and everything inside it
+— so nothing is ever suggested that the writer already has.
+Up to three open issues take the places before any item of another kind, and everything a `done` issue owns comes last, since an issue is what a filer can act on and keyword search otherwise puts an issue already closed as a duplicate above the open issue it was closed into.
+`GET` and `POST /api/v1/projects/{key}/related` (`dispatch related`) both run the check on a title and a text and write nothing; the `POST` form answers `other_projects` and the `GET` form does not.
+The check offers only items of the projects its caller may read now, every statement of it binding that caller's viewer as search's statements do (A search answers only items of the projects its caller may read, above):
+the writer's for a write's check, read as the check's first read under its allowance and inside its time (`relatedCheckOf`, `relatedInput.viewer`; once for all of an edit's blocks), and the reader's for the related routes.
+So `other_projects` offers no answered question of a project the caller may not read, and, as the check's other statements, none reserved for its author (`refs.VisibleKind`, bound as a credential that proves no author).
+`GET` and `POST /api/v1/projects/{key}/related` and `POST /api/v2/projects/{key}/related-searches` answer a private project the caller may not read `404 PROJECT_NOT_FOUND`, with the body a project nobody holds answers, before they read anything of it.
+A write's check whose caller's access cannot be read is not made: it says the search behind it failed, or, where the read did not answer within the allowance, that the read of the caller's access did not answer within it.
+
+Every check of a write is recorded in `related_checks` (`0139`):
+its outcome, how it searched, the reason, the words, and its keyword, meaning and total milliseconds.
+`meaning_ms` is the whole meaning stage, so for a question's check it holds the wait for the other projects' answers too, up to 300 ms after the asking project's own query answered.
+The row is written once the write that ran the check has committed, in a transaction of its own.
+`GET /api/v1/related-checks` counts them by source, outcome, search mode and reason, with the keyword and total times' p50, p95, maximum and how many took more than 300 ms, within `[from, to)` and, when given, one project and one source kind.
+It also answers `other_project_offers`, how many ask creates of the window offered at least one answered question of another project: a count of writes and not of items, read from `write_suggestions` under the same filters, and zero for a source kind no such row carries.
+The two records are written at different moments and only the check's own row is retried, so a count at a window's edge can name one fewer write than the window's total:
+
+```bash
+printf 'Authorization: Bearer %s' "$(cat "$DISPATCH_TOKEN_FILE")" | curl -sf -H @- "$DISPATCH_URL/api/v1/related-checks?project=<KEY>&from=<time>&to=<time>"
+```
+
+Every suggestion an issue's or an ask's check offers is recorded in `write_suggestions`, whose `outcome` the server's outcome sweep (`api.RunSuggestionOutcomeSweep`) advances from `ignored` to `acted_on` (the suggested item was cited from the source, or the suggested issue was updated directly) or `overridden` (the source got further activity instead)
+— a count of how often the suggestion was right, without refusing anything on its strength.
+Each item of `other_projects` is recorded there too, under the role `other_project` and with its rank, which migration `20261111212235_write_suggestions_other_project` admits beside `related` and `decision`;
+only an ask create writes such a row, because the table keys a row by the ask the check ran for and an ask block's check holds the document block's own id and no ask id.
+No check writes the role `decision` any more, and the rows written under it before stay as they are.
+The [sweep](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/suggestion_outcomes.go) is woken by event commits and judges a suggestion once the events that can resolve it are a minute old, reading only the events written since its last pass;
+a pending suggestion nothing writes to costs it nothing.
+

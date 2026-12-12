@@ -212,10 +212,13 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // runs from being read. A rate limit ends the heads and the runs alike, and its caller's end and
 // its bound end the pass where it stands. Its counts are on the pass's one line (report).
 //
-// The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
-// that same interval, and the pass is bound at it: a pass too big for one interval ends on that
-// bound, and the heads and the runs it did not reach stay for the next. A test's PassDeadline ends
-// the pass in that bound's place.
+// PassTimeout bounds the pass; its caller owns the loop and its lease.
+// On timeout the pass logs where it stopped and leaves untouched heads and runs for a later pass.
+// A rate-limit record can finish after that timeout (githubapp.LimitRecordTimeout).
+// A test's PassDeadline ends the pass in that bound's place.
+//
+// Pass binds bus.CIStateBucket (envoy_ci_state) through cistore.OpenWriter. It never creates the bucket.
+// Only completed suites allowed by contracts.GithubSuiteCanHold can enter the record.
 //
 // Each pass is one attempt at reading GitHub (githubreads), recorded through GitHubReads when it
 // ends: the GitHub client notes on it each request and each failure no caller takes as data, and
@@ -544,7 +547,7 @@ func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head
 // listener settles on. A write that changed only what the snapshot leaves out, an App id restored
 // among it, repaired nothing and names nothing. before and after are the record as the bucket held
 // it under the writes' key before them and after them; the snapshots are taken only here, so a
-// read that changed nothing costs no hash. packages/envoy/cmd/dispatch/README.md ("CI reconcile")
+// read that changed nothing costs no hash. docs/site/src/content/docs/dispatch/server/ci-reconcile.md
 // gives operators the line, which names the head as its row does, as the start read's line does
 // (readStart).
 func (r *Reconciler) noteRepair(head unreadHead, before, after headRecord) {

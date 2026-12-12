@@ -1,3 +1,4 @@
+-- replaces: 20261203183106_issue_role_holders_by_session.up.sql sha256:2d108b540f3c78ba8cfcb9e91c0c2f15278c1c51edaa952a21d92f9062b0aff7
 -- 20261203183106_issue_role_holders_by_session.up.sql — each session that holds a role of an issue,
 -- two sessions of one role among them, with the claim it holds the role by, beside the
 -- one-row-per-role issue_role_holders the release before reads and writes.
@@ -45,17 +46,38 @@
 --
 -- The new table holds no row at this schema and the migration fills it from issue_role_holders,
 -- which it only reads, and the function and the trigger are catalogue writes: nothing existing is
--- refused or rewritten, and the census answers 0. It cannot name the table, the function or the
--- trigger, which do not exist when the census is taken. The migration takes SHARE ROW EXCLUSIVE on
+-- refused or rewritten. The migration takes SHARE ROW EXCLUSIVE on
 -- issue_role_holders first, then the create holds issues in SHARE ROW EXCLUSIVE through its foreign
 -- key: the order a writer takes them, so the roll and an old server's write cannot deadlock. The
 -- fill reads one row of issue_role_holders for each role a daemon published. The identifier is the
 -- UTC moment this file was created, as every migration past the numbered series is named.
+-- replaces: 20261203183106_issue_role_holders_by_session.up.sql sha256:920ee6b55481804c2ea1d6951cc3814f20826c931d57b3452804d29a82d1cec0
 --
--- The contract half ends the dual write and the trigger, drops issue_role_holders' own key and
--- serves the v1 routes from issue_role_session_holders, no earlier than the release after every
--- running Dispatch server and every daemon that publishes role holders runs this one.
+-- `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set` and the
+-- previous fold a publication's event names read issue_role_session_holders and fold it to one
+-- session per role (api/issue_role_holders.go, readIssueRoleHolders). The release that moved those
+-- reads added no migration: the dual write, the transaction marker, the trigger and its function,
+-- both tables and issue_role_holders' primary key stay as this file made them, and
+-- issue_role_holders stays the copy the architect status-write exception (owningArchitectSQL) and
+-- the daemon_proven probe read. The contract half ends the dual write and the trigger and drops
+-- issue_role_holders' own key, no earlier than every running Dispatch server runs a release that
+-- reads nothing from issue_role_holders and every daemon that publishes role holders runs this
+-- release or a later one.
 --
+-- It serves the by-session set, with each holder's claim and `works_step`, at `PUT` and `GET
+-- /api/v2/issues/{key}/role-holder-session-set`, a new route the previous release does not serve;
+-- `/api/v1/issues/{key}/role-holders` and `/api/v2/issues/{key}/role-holder-set`, which the
+-- previous release serves too, keep their one-session-per-role shape and answer the fold (see the
+-- [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and
+-- the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)).
+-- There is no deploy order: a publication of a role two sessions hold to
+-- `/api/v2/issues/{key}/role-holder-session-set` that a server of the previous release does not
+-- serve is answered with its router's `404 NO_ROUTE`, which a publisher must read as a wait, so
+-- Dispatch and its callers deploy in either order.
+-- The `role-holder-set` and `/api/v1` routes, which the previous release serves with its own
+-- handler, keep their one-session-per-role shape; a claim member sent to them is dropped in
+-- silence (the decode ignores a field the shape does not declare), and two sessions of one role
+-- are refused a coded `400`.
 -- There is no down file. The way back is the one transaction that closes this header, run against
 -- Dispatch's database with this release's servers stopped,
 -- through psql '<DATABASE_URL>' -X -v ON_ERROR_STOP=1, and before the way back of any earlier
@@ -69,6 +91,7 @@
 -- drop table issue_role_session_holders;
 -- delete from schema_migrations where version = 20261203183106;
 -- commit;
+
 lock table issue_role_holders in share row exclusive mode;
 
 create table issue_role_session_holders (

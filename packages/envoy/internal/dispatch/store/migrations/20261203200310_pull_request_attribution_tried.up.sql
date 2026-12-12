@@ -27,7 +27,7 @@
 -- and update of the table and reads none of this one, and its writes run the replaced trigger,
 -- which logs what they change as before. The repository rename pass copies a row through its
 -- jsonb, every column included, so a pull request under a new name keeps its attribution_tried_at.
--- The census answers 0.
+-- replaces: 20261203200310_pull_request_attribution_tried.up.sql sha256:64d7bfb021e31c3e742b3d0dbf0990fe26c4d21da68f1ce6f2ffab0384c60d24
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving:
 --

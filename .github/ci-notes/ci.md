@@ -2394,8 +2394,9 @@ No selector or limit-owner list needs an edit.
 ### Why a job of its own guards the Dispatch server README
 
 The Dispatch server README links to the generated settings and API references instead of copying their lists.
-The guard refuses a README edit when the same change adds a setting, an API route, a test hook, or a path outside the route table.
+The guard refuses a README edit when the same change adds a setting, an API route, a test hook, a path outside the route table, or a migration.
 Otherwise, README edits are allowed.
+When the change that adds a guide page also adds one of those identities, link the page from the README in a separate change.
 
 The guard runs in `readme-guard`, the second job of `.github/workflows/ci-job-envoy-go-build.yaml`, on a runner of its own.
 When the README changed it builds the base and the head servers with the host Go, on a runner of its own, so that the two builds take no cores from envoy-go-build's Bazel tests and darwin vet.
@@ -2405,12 +2406,18 @@ Its first steps check out the tree, write the base and read whether the change e
 A failure of the job fails the envoy-go-build job of ci.yaml, so ci-ok fails with it, and its last step reports ci-ok for envoy-go-build as the first job's does.
 
 The guard uses the same base commit as the migration check (`.github/scripts/edited-migrations-base.sh`).
-If the README is unchanged, the guard exits without building either server.
-If the README changed, it builds the base and current servers and compares the identities their commands print, not their descriptions or source files.
+On every run but the bypass check's dispatch of main, the guard judges the whole range from that base to the tree as one change.
+A merge group's base is main's commit under the group, so the group's entries and every entry queued ahead of it are judged as one change: a pull request that edits the README, queued behind one that adds a route, is refused in its group, though each passed its own pull request's run.
+On the bypass check's dispatch of main (`main-bypass-check.yaml`), whose base is the commit main held before a push the merge queue never tested, the range can hold several merged changes, so the guard judges each first-parent commit of the range against its own first parent, as its pull request's run judged it, and a commit that adds an identity and edits the README is still refused.
+The job's base step passes `--require-ancestor` so that this run's checkout holds the parent of each of those commits, and its README step there asks whether any of those commits edits the README, since a later commit that restores the README does not excuse an earlier one.
+If the README is unchanged, the guard exits without asking Git for added migrations or building either server.
+If the README changed, the guard lists added migrations from Git before it builds either server.
+It then builds the base and current servers and compares the identities their commands print, not their descriptions or source files.
 The base is built in a separate Git worktree, not from the head's Bazel graph.
+On the bypass check's dispatch of main, the guard builds two servers for each commit that edits the README, that commit's first parent and the commit itself, each in a worktree of its own except the newest commit, which it builds in the checkout; it builds nothing for a commit that leaves the README alone.
 A build without `-trimpath` keys each package's cache entry on its directory, so the base's build compiles again each envoy package the server imports: 135 of its 137, after a head build the cache held whole (measured in an issue pod).
 Building both sides with `-trimpath` would let the base reuse the head's packages, but the go-envoy entry the job restores holds builds without it, so the head's build would then compile the whole closure of the server, 982 packages; the builds stay without it.
-If the base server has no `mounted-paths` command, the guard reports that it compared only settings and API routes.
+If the base server has no `mounted-paths` command, the guard reports that it skipped comparing mounted paths.
 
 The first job's unit runs `//packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test`, which a change to the README reaches through its data.
 `.github/go-legs.yaml` lists that package under `elsewhere: envoy-go-build`, so the native Envoy unit legs do not run it again.
@@ -3004,8 +3011,8 @@ of it waiting, with the runner's four cores 91% idle.
 The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
 an envoy-dispatch of an earlier build and one of this tree against one Postgres and one NATS,
 which is what a rolling release runs, and drives each build's CLI, stored documents, document
-socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
-build only under the `twobuild` tag and are a job of their own for the reason
+socket and bus traffic against the other (see [Two builds at once](../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)).
+They build only under the `twobuild` tag and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
 each, and the earlier builds are built here first. Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names

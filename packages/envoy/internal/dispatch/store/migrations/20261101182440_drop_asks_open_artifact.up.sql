@@ -1,4 +1,5 @@
 -- 20261101182440_drop_asks_open_artifact.up.sql
+-- replaces: 20261101182440_drop_asks_open_artifact.up.sql sha256:c3caa3ad8bf8ad4d8843d9dfde17579fc66d6b584763e39bdd22172518494873
 -- asks_open_artifact, `asks (artifact_id) where state = 'open' and artifact_id is not null`
 -- (0009), was built for the one read that lists a document's open asks
 -- (api/asks.go listArtifactAsksQueryOpen). That read uses asks_artifact_id (0032) instead, which
@@ -12,4 +13,9 @@
 -- `drop index` takes `ACCESS EXCLUSIVE` on asks for the instant it unlinks the index, inside
 -- the runner's one transaction, so every read and write of an ask waits behind it for that
 -- moment; it reads no row of the table and rewrites none.
+--
+-- The expand-then-contract rule for rolling releases is in
+-- `internal/dispatch/store/README.md`. Nothing needs rebuilding, and a rollback past the drop
+-- is an image rollback alone: no release depends on the dropped index.
+-- replaces: 20261101182440_drop_asks_open_artifact.up.sql sha256:92fc5e14af8620e929bda77c5dd8c01b4fe163733650b7619a3f7dc2b92552cc
 drop index asks_open_artifact;

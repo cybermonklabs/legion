@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "pgmigrate",
     srcs = [
+        "doc.go",
         "edits.go",
         "identity.go",
         "lock.go",

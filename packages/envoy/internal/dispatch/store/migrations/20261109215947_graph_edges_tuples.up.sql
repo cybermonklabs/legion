@@ -1,4 +1,5 @@
 -- 20261109215947_graph_edges_tuples.up.sql
+-- replaces: 20261109215947_graph_edges_tuples.up.sql sha256:cd4e8feb49b4ceff428b2ebf44dbf82ed234c9cd7d5284fd9114622f11c97443
 --
 -- The view reads the store. `graph_edges` gains one arm over the current tuples, and each row of
 -- the four arms whose relations the node and tuple store now writes decides which arm answers it.
@@ -100,6 +101,24 @@
 -- transaction, so a reference read waits behind it. The arm list re-stated is
 -- `20261105014808`'s, with the four `node_kind is null` tests and the tuple arm added, and it
 -- is the arm list a later migration re-states from. Nothing here refuses or rewrites a row.
+--
+-- The tuple's `at` becomes `created_at`, and its `legacy_source_seq` becomes `source_seq`.
+-- The current view also projects an ask's `anchored_to`, `owned_by`, `followed_by` and `shaped`
+-- after `20261125163554_graph_edges_asks_and_tuple_arm_filter`.
+--
+-- `refs.BacklinkCounts` uses the same split for the four arms this migration moved: it reads
+-- rows without a node from their tables and counts current tuples only when the matching row
+-- names its node. Counts and lists use the same tests for those relations and for visibility.
+--
+-- `refs.Edges` for a document's links out and `refs.BlockLinks` use the same pointer target test
+-- through `refs.blockRefListed`. A row that names no node uses the `to_types` its index copied.
+--
+-- `TestGraphEdgesLosesEveryArmOverAMovedKind` reads the arm list with `pg_get_viewdef` and
+-- compares the whole view with the previous release's view over the same rows. It also reads
+-- the four moved arms and the tuple arm before and after backfill, alongside rows written as the
+-- previous release wrote them, and after simulated rollback deletes and rewrites rows. For each
+-- stage it checks backlink counts for the test's node kinds and targets. After rollback it
+-- checks that the store census reports the deleted rows.
 
 -- What a block's pointer may point at, read from the schema rather than from the row: the
 -- `targets` of the attribute node the link's kind names, or null where the attribute declares

@@ -1,3 +1,4 @@
+-- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:2915c466d8cf4094d05071660ca0b9cd58b597fa119c87f7b96f4bcbcb2f35e0
 -- 20261126040100_refs_forms_decisions_relay_trigger.up.sql
 -- Every delete from refs_forms_owed (20261117025900) relays each row it removes into
 -- refs_decisions_forms_owed (20261126040000), whoever sends the delete.
@@ -14,6 +15,9 @@
 -- (refs.queueSettleSourceOwed, ItemIndexing.queueRecordIndexed, refs.ForgetDocument): a statement
 -- trigger fires at the end of its statement, so a delete of the relayed row in the statement that
 -- relays it would run before the relay and leave the row for good.
+-- The trigger is refs_forms_owed_decisions_relay; refs_decisions_forms_relay is its function.
+-- TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed pins the separate-statement order.
+-- A write of this release costs one statement more and the insert and delete of one row.
 --
 -- A statement trigger over the deleted rows rather than a row trigger, as 20261117025906's: a
 -- write settles one row, and the orphan sweep thousands, and the statement inserts once. A
@@ -37,6 +41,27 @@
 -- (20261117025901-20261117025904), so the wait is bounded by the runner's lock timeout and tried
 -- again, as every trigger migration's is. It touches no row.
 -- kept for one release: decisions-ref-repair
+-- The drain of this queue indexes each such document with this build's own pass, at the version it
+-- stands at (`docs.drainFormsDocument`), so it also states the typed facts of a version the
+-- release before indexed: that release accepts a `decision`, a `reading` or an ask's `shaped` in a
+-- document that already holds that element, tags each block's node `block`, writes none of their
+-- values or typed tuples, and deletes the `decided_by` and `from_ask` rows of every decision it
+-- re-indexes.
+-- The pass gives each such node its type's supertag, values and tuples, and moves an ask's
+-- `shaped` row and tuple from the ask block's node to the ask's node
+-- (`TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain`, and the two-build
+-- `TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick`).
+-- It names the author of a decision or a reading no write recorded, as that release records the
+-- authors of ask blocks alone, by the one writer of the first version that holds the block where
+-- that writer is a session (`docs.blockAuthors`); a block whose first version several people
+-- wrote, or one person, takes none, since that writer is not always the block's author and a
+-- person named so would make the decision theirs, which waits for nobody's review.
+-- After a rollback to the release before the relay keeps writing a row for each source that
+-- release settles, which the next release drains.
+-- The relay and the deletes after it come out once no build that settles `refs_forms_owed` without
+-- clearing this queue can be in the fleet.
+-- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:6e999a39fa463b55bf734556b966549191dd97784f6aac6b3566d0eb32995fad
+
 create or replace function refs_decisions_forms_relay() returns trigger language plpgsql as $$
 begin
   insert into refs_decisions_forms_owed (kind, id)

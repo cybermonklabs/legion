@@ -4,7 +4,7 @@
 // runs: the build that serves now (the previous build) and the build that rolls in beside it (this
 // tree). Each row starts one envoy-dispatch of each build, on one database at this tree's schema
 // that the builds migrated in production's order (laneDatabase: the previous build boots on it,
-// which is the SQL half of the rule in cmd/dispatch/README.md) and one NATS server, with one
+// which is the SQL half of the rule in internal/dispatch/store/README.md) and one NATS server, with one
 // signing key, and drives the surface the other build's clients use: the CLI
 // (twobuild_cli_test.go), the stored documents and the document
 // socket (twobuild_documents_test.go), the messages and subscription settings on the bus

@@ -265,6 +265,7 @@ func healthzHandler(database *store.Store, d clock.Deadline, natsClient *bus.Cli
 		var filesOK *bool
 		filesProbed := make(chan struct{})
 		if fileStore != nil {
+			// Request-scoped probe, joined before the response; not a process background loop.
 			go func() {
 				defer close(filesProbed)
 				reachable := true

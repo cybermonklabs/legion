@@ -14,7 +14,8 @@
 --
 -- The table is new and holds no row; the index serves the prune. The release before this one
 -- neither reads nor writes it, so a delivery it applies and this release then sees again writes
--- its effects again, once. The census answers 0.
+-- its effects again, once.
+-- replaces: 20261203075924_applied_deliveries.up.sql sha256:122e566b73da957245b56bba79871bfee8ddca403dfa79912597468704b4f6fb
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving:
 --

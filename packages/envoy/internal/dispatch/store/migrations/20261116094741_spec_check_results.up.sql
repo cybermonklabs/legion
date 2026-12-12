@@ -1,4 +1,6 @@
 -- 20261116094741_spec_check_results.up.sql
+-- replaces: 20261116094741_spec_check_results.up.sql sha256:5356fef3c095ed30edaa36d6c15bcf3b595861725c7a48eafc274ccaca75739c
+-- replaces: 20261116094741_spec_check_results.up.sql sha256:bc79a2499618c4e68c5565f2c2ce845c4bbaf8a6fb40cc0311f8c4f4d7bb5018
 --
 -- One row per result a CI job wrote for a check of the spec files of its commit
 -- (POST /api/v1/projects/{key}/results, with a results token the secrets broker minted for the
@@ -18,13 +20,22 @@
 --   session           the session of the token, its workflow's own.
 --   recorded_at       when the row was written.
 -- Nothing updates or deletes a row: a result is a record of one run, and another run, another
--- attempt or another leg is another row. One writer inserts them (insertSpecCheckResult). The
+-- attempt or another leg is another row. One writer inserts them (specresults.Insert). The
 -- table has no foreign key, so no delete elsewhere removes a row and no write here locks another
 -- table; the route has already found the project the token names.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0, and rolling back past it is an image rollback alone.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
+-- replaces: 20261116094741_spec_check_results.up.sql sha256:1a1b3fce6c0d6ae0fdb733d15fe64fb1da7b612763c6752e466ab63a452538f8
+--
+-- Dispatch can also write results from its own CI run read since
+-- `20261201131239_spec_check_run_reads`. Such a result has session `dispatch:ci-results-read`
+-- rather than the token's workflow session.
+--
+-- `spec_check_results_commit` on `(project_key, commit_sha, check_id)` serves the read of one
+-- project's results at one commit.
+
 create table spec_check_results (
     id uuid primary key default gen_random_uuid(),
     seq bigint generated always as identity unique,

@@ -1,6 +1,8 @@
+-- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:7d0862fd0d3d22c5e20560430470f404a6035a05ab7d84313a1b78a65e7a5723
+-- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:52b32192184ce040f0ab0a06f4651d2c7fb0e4136cc41d7d2fba784829d2a891
 -- 20261201193844_graph_supertags_version_15.up.sql
 --
--- The block schema moves from version 14 to 15. `pmdoc/schema/blocks.json` declares version 15,
+-- The block schema moves from version 14 to 15. `pmdoc/schema/blocks.json` declared version 15,
 -- the version of the release that holds the typed-node pass, the pass that writes the nodes of a
 -- `decision` block, of a `reading` block and of an ask's `shaped`. So this release creates them:
 -- 20261201081635_graph_supertags_check_ci_repo leaves the block types `decision` and `reading`,
@@ -14,12 +16,12 @@
 -- 20261201075933_graph_supertags_plan_role adds, read from version 13, and `check`'s attribute
 -- `ci_repo`, which 20261201081635 adds, read from version 14. A raise of the version by a change
 -- that is not an element's writer sets that element's `creatable_since` to the new version plus one
--- where it stands at the new version or below, and this release writes neither: the file creates
--- each from version 16. This migration moves the `creatable_since` of the type node `plan_role` and
--- of the attribute node `check/ci_repo` from 15 to 16 and leaves their `since` as it was: a store at
--- version 15 whose nodes kept 15 would have every build of this release create them. `plan_role`'s
--- attributes `type` and `model` carry no element versions and follow their type, so their nodes
--- stay as 20261201075933 wrote them.
+-- where it stands at the new version or below, and this release writes neither: the file then
+-- created each from 16 (20261210181500 moves both to 17). This migration moves the `creatable_since`
+-- of the type node `plan_role` and the attribute node `check/ci_repo` from 15 to 16 and leaves their
+-- `since` as it was: a store at version 15 whose nodes kept 15 would have every build of this
+-- release create them. `plan_role`'s attributes `type` and `model` carry no element versions and
+-- follow their type, so their nodes stay as 20261201075933 wrote them.
 --
 -- A type is a node of the store, and the server installs the schema it builds from those nodes,
 -- not the file, so the change reaches a store only as a migration, in the release of the binary
@@ -40,28 +42,16 @@
 -- `check/ci_repo` would exist for its update to move. It sorts above 20261201081635, so the runner,
 -- which applies the pending migrations in ascending order, runs it after that one on every store.
 --
--- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
--- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
--- bounded write, so this migration writes each tuple as a literal row, with no `on conflict`, and
--- each type or attribute node it changes by an update of its primary key to a literal, and it reads
--- no row to write one. It needs the census's size exemptions, which a pending `create extension`
--- takes from every later pending migration, so, as 20261127114415 does, it sorts above
--- 20261125125703_btree_gin, whose release note requires its release to be applied before any
--- release that holds a later migration. It also sorts above
--- 20261129073743_pull_request_window_facts, whose `create sequence`, a statement of a kind off the
--- census's keep-on list, takes the same exemptions from every later pending migration while it is
--- pending. Over a store where 20261129073743 is pending, the census therefore refuses this
--- migration where graph_nodes or graph_tuples is above its limit, so this migration's release note,
--- as 20261201075933's and 20261201081635's do, requires legion-envoy-v35.69.0, the first release
--- that holds 20261129073743, to be applied first. The migrations that sort between 20261201081635
--- and this one, 20261201082431_search_items, 20261201082432_search_items_queue and
+-- It is written after the store's backfill, as 20261123080000 is, and writes each tuple as a
+-- literal row, with no `on conflict`, and each changed type or attribute node by an update of its
+-- primary key to a literal, reading no row to write one. The intervening migrations
+-- 20261201082431_search_items, 20261201082432_search_items_queue and
 -- 20261201131239_spec_check_run_reads, write no supertag or attribute node. The rows are stated
 -- here rather than read from the file, since a
 -- migration states what the database held at one version and must not change when the file does;
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
--- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, and
--- TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it after
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file after a
+-- backfill, and TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it after
 -- 20261201075933 and 20261201081635 over a backfilled store of the release before 20261201075933
 -- (releaseBeforePlanRole in cmd/dispatch/supertag_nodes_test.go), where the three are the pending
 -- type migrations.
@@ -77,8 +67,8 @@
 -- and leaves `ci_repo` out, and a build of version 14 reads both. Each reads a document this build
 -- writes with a decision, a reading or an ask's `shaped`, and creates none of them, since their
 -- `creatable_since`, 15, is above its version. None of them creates `plan_role` or `ci_repo`, whose
--- `creatable_since` is 16, and neither does this build, so a document holds one only where a build
--- of version 16 or later wrote it. The way back is the image alone, and the store stays at version
+-- `creatable_since` is 17, and neither does this build, so a document holds one only where a build
+-- of version 17 or above wrote it. The way back is the image alone, and the store stays at version
 -- 15: a build of version 12, 13 or 14 leaves a version schema_migrations records and it has no file
 -- of as it is (pgmigrate.Reconcile) and installs the store's schema at its own version, as above. A
 -- later return to this release finds the migration recorded and runs nothing.
@@ -95,13 +85,14 @@
 -- event; and a writer of its own, so a reader of the store can tell its rows from the seed's and
 -- from the earlier type migrations'.
 
--- The version. A bounded write sets a column to a literal, so each node is set to its whole
--- attributes: what 20261201081635 left on it, with the version at 15 in place of 14, and on
+-- The version. Each node's attributes are replaced with a literal containing what
+-- 20261201081635 left on it, with the version at 15 in place of 14, and on
 -- `plan_role` its `creatable_since` at 16 in place of 15. `decision` and `reading` keep the
 -- `creatable_since` 15 that 20261201081635 gave them. Nothing but a migration writes a type node,
--- so that is what each holds, and this rewrites nothing but those values (the census says why). No
+-- so that is what each holds, and this rewrites nothing but those values. No
 -- two carry the same value, so each is a statement of its own. A supertag that declares no block
 -- type carries no version and is left alone.
+
 update graph_nodes
 set attributes = '{"block_type": true, "content": "block+", "render": "host", "version": 15, "position": 0}'::jsonb
 where kind = 'supertag' and id = 'callout';

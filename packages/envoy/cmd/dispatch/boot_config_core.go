@@ -219,8 +219,11 @@ func apiV1End(env settingValues) (time.Time, error) {
 	return end, nil
 }
 
-// searchFillOff reads DISPATCH_SEARCH_FILL: on, or unset, starts the keyword fill, and off defers
-// it. Any other value refuses the boot, naming the variable.
+// searchFillOff reads DISPATCH_SEARCH_FILL once at boot. On or unset resumes textversions.Run
+// at its saved cursor. Off takes no hold and starts no writer; boot logs searchFillDeferredLine
+// with searchFillTableRows. Any other value refuses boot, naming the variable.
+// Present-time search does not read these tables. Search at a cut uses Store.TextVersionsAt
+// and requires the fill to reach the cut (api.search).
 func searchFillOff(env settingValues) (bool, error) {
 	switch value := env.get("DISPATCH_SEARCH_FILL"); value {
 	case "", "on":

@@ -25,8 +25,8 @@
 -- the step reaches it, oldest merge first. The release before this one neither reads nor writes
 -- it, and reads the time rule it replaces. The index on deploys is a plain create index in the
 -- runner's transaction: it holds SHARE on deploys while it builds, so a deploy write waits for
--- the build and no read does; deploys holds one row for each deploy recorded, which the census's
--- table limit bounds. The census answers 0.
+-- the build and no read does; deploys holds one row for each deploy recorded.
+-- replaces: 20261203080541_pull_request_deploys.up.sql sha256:657353a3f2a599fca819c1a7d760778412e491e0377707c2e881406c338e2f66
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving:
 --

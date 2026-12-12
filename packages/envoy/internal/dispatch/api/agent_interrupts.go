@@ -246,6 +246,9 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	}
 }
 
+// recordLateAgentStop accepts only a valid reply received before cutoff while the server is
+// serving. Its separate INFO line uses logAgentStop's correlation fields and withdrawal counts;
+// elapsed_ms ends at acceptance of the reply, before any withdrawal write or registry lookup.
 func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, frame agentstream.Frame, press *pressTime, started, cutoff time.Time) {
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
 	clock := s.clock()
@@ -269,6 +272,16 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 
 type withdrawalCounts struct{ recorded, skipped int }
 
+// logAgentStop writes one INFO "dispatch: agent stop" line for each call to the live stream
+// relay, or "dispatch: late agent stop answer" for recordLateAgentStop. The ordinary call runs
+// after the relay result and any withdrawal write, in detached work that the HTTP response does
+// not wait for. elapsed ends when the relay answers or the HTTP wait ends, before database writes
+// and this listener-registry lookup.
+//
+// Both lines name the target session, caller kind, person, acting session, registered plugin
+// and version, turn, outcome and withdrawn_recorded/withdrawn_skipped counts. A failed relay
+// answer adds cause; registry and withdrawal-write failures add session_plugin_error and
+// record_error respectively. Neither failure changes the relay answer.
 func (s *server) logAgentStop(ctx context.Context, message string, actor model.Actor, sessionID, turnID, outcome, cause string, elapsed time.Duration, counts withdrawalCounts, recordError bool) {
 	callerKind, actingSession := "person", ""
 	if actor.Act != nil {

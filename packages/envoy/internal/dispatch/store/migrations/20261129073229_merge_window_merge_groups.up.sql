@@ -1,4 +1,5 @@
 -- 20261129073229_merge_window_merge_groups.up.sql
+-- replaces: 20261129073229_merge_window_merge_groups.up.sql sha256:d2e78c6430c709004a5e51e15da634f7cfb774121f8a85dfc981e113d481cac4
 --
 -- The merge window's merge groups: each merge-group commit GitHub's merge queue asked checks of,
 -- which the window lets land until GitHub destroys it.
@@ -18,8 +19,9 @@
 --                 delivery nor a queue read older than the event records the group open again.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`).
+-- replaces: 20261129073229_merge_window_merge_groups.up.sql sha256:d6dc0691d204c7262d3168ad16c0a4d9492d4295abdb30d13bb38d6b998edd72
 create table merge_window_merge_groups (
     repo text not null,
     head_sha text not null,

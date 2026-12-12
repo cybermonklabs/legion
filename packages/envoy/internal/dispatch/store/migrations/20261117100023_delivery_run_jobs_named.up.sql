@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261117100023_delivery_run_jobs_named.up.sql sha256:c128495607cb5e4fd425db5117bf29267b24395aa752982b442605b2c511493e
 -- 20261117100023_delivery_run_jobs_named.up.sql
 --
 -- The index behind the read of the deploy runs' named jobs (dispatch://INFRA-2916, R14). A deploy
@@ -17,15 +18,24 @@
 -- one more index entry for each job a write records, and an update of a job's started_at,
 -- completed_at, apply_step or apply_step_conclusion, which no other index holds, is no longer a
 -- HOT update: it writes an entry of every index of the table, as an update of its conclusion
--- already did (delivery_run_jobs_failed's predicate reads it).
+-- already did (delivery_run_jobs_failing's predicate reads it, 20261211100639).
 --
 -- It is built `concurrently`, outside the runner's transaction, because delivery_run_jobs is the
 -- table every job listing the intake and the reconcile store writes. A plain build holds SHARE on
 -- it for one read of the table, which blocks every one of those writes until it ends. A concurrent
 -- build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two
--- passes over the table and a wait for the transactions already open, each wait bounded at five
--- seconds and tried again as the runner tries every lock wait (pgmigrate.ExecNonTransactional). A
+-- passes over the table and a wait for the transactions already open, each wait bounded by
+-- pgmigrate.IndexBuildLockTimeout and tried again as the runner tries every lock wait
+-- (pgmigrate.ExecNonTransactional). A
 -- failed build leaves an INVALID index of this name on delivery_run_jobs, which the runner drops
 -- with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+--
+-- `delivery_run_jobs_named` keys `delivery_run_jobs` on `(repo, name, run_id)` with `include
+-- (started_at, completed_at, conclusion, apply_step, apply_step_conclusion)`. The named read is
+-- `delivery.ListRunJobsForRuns`.
+--
+-- The first-line `-- pgmigrate:non-transactional` marker directs `internal/pgmigrate`.
+-- This non-unique index refuses and rewrites no row.
+-- replaces: 20261117100023_delivery_run_jobs_named.up.sql sha256:92ea0dda1f73565730482fe0f4607b56474eef0f2b999cbfdee5ec573810800c
 create index concurrently if not exists delivery_run_jobs_named on delivery_run_jobs (repo, name, run_id)
     include (started_at, completed_at, conclusion, apply_step, apply_step_conclusion);

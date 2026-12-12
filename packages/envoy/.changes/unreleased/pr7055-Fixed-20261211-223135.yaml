@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The Dispatch server README guard judges each merged change alone on the bypass check's run of
+  main. That run compares main's tip with the commit main held before a push the merge queue
+  never tested, and the guard judged the whole range as one change, so a route merged in one pull
+  request and a README edit merged in another were refused together although each had passed its
+  own pull request's run. On that run the guard now checks each first-parent commit of the range
+  against its own first parent, and still refuses a commit that adds an identity and edits the
+  README. Pull-request, scheduled and merge-group runs judge what they judged before.
+time: 2026-12-11T22:31:35Z
+custom:
+    Issue: pr7055

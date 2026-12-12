@@ -129,9 +129,7 @@ type editNoticeSchedule struct {
 	minGap time.Duration
 }
 
-// editNoticeSweepSchedule is the server's pace: five seconds between sweeps, the period of the
-// timer this loop replaced, so under load it sweeps no more often than that timer did, and a
-// notice goes at most five seconds after its quiet window ends.
+// editNoticeSweepSchedule sets the production minimum gap between sweeps.
 var editNoticeSweepSchedule = editNoticeSchedule{minGap: 5 * time.Second}
 
 // dueEditNotices lists the documents whose quiet window has ended, oldest first. It is read with no
@@ -178,18 +176,17 @@ const nextEditNoticeDue = `
 
 // RunEditNotices sends each document's edit notice once its quiet window ends: one
 // artifact.human_edited event, which reaches the sessions the document credits and its issue's
-// route (outbox.addAuthorRoutes). It is a woken loop (duty.RunWoken) under the edit-notices
-// lease: one sweep at start, then a sweep when wake is signalled - in the server, the
-// pglisten.Hub wake on EditNoticesChannel, which a trigger on document_edit_notices notifies each
-// time a writer gives a notice a due time, and which the hub also signals after each successful
-// LISTEN - and at the earliest due time of any notice, which each sweep reads after it sends
-// (nextEditNoticeDue). Sweeps start at least five seconds apart, so a notice goes within five
-// seconds of its due time, and a notice still due after a sweep - past a full batch, or one whose
-// send failed - is swept again five seconds later. With no notice due or pending it holds no
-// timer and makes no statement. A nil wake leaves the loop with its start and its due times.
+// route (outbox.addAuthorRoutes). The document_edit_notices trigger wakes the sweep on
+// EditNoticesChannel when a person's settled version opens or moves a quiet window, whichever
+// build wrote it. A held window names no editor, has no due time and neither wakes the loop nor
+// keeps its timer armed. The sweep takes editNoticeLease and sends up to editNoticeBatch due
+// notices before reading the earliest due time left (nextEditNoticeDue, using the
+// document_edit_notices_due index). A notice left due, whether beyond the batch or after a
+// failed send, is retried as soon as editNoticeSweepSchedule.minGap allows. The gap is not a
+// delivery deadline. A nil wake leaves the startup sweep and its own due times.
 //
-// The window is a row, not a timer, so a notice still pending when a process stops is sent by
-// the next sweep of any process: each process's boot sweep reads the earliest due time.
+// The window is a row, not a timer, so a notice pending when a process stops can be sent by
+// another process: each startup sweep also reads the earliest due time.
 func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	s.runEditNotices(ctx, leases, wake, editNoticeSweepSchedule)
 }

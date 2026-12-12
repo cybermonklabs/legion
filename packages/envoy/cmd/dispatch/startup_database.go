@@ -58,6 +58,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
 	}
+	// Boot pass.
 	if err := database.Migrate(ctx); err != nil {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
@@ -66,6 +67,7 @@ func (startup *startupState) openDatabase() {
 	// The indexes a search of the present reads on search_items are built here, after the
 	// migrations, where the table is small, and otherwise by a background task once the process
 	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
+	// Boot pass.
 	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 
 	// A test process told to creates the elements its manifest stages for the next version. The
@@ -83,6 +85,7 @@ func (startup *startupState) openDatabase() {
 	// own, started beside the other woken loops in startStoreLoops. Each opens the pool's
 	// transactions, so each marks its context for the pool's nested-acquire guard
 	// (store.WithTransactionTracking).
+	// Boot pass.
 	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
@@ -95,6 +98,7 @@ func (startup *startupState) openDatabase() {
 	// this boot is what moves them when none was alive, and its drain's notification wakes every
 	// hub listening by then. A drain that fails is logged and the boot goes on: the hub drains
 	// before each read, and each Legion facts pass after its commit.
+	// Boot pass.
 	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
 		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
 	} else if moved > 0 {
@@ -143,6 +147,7 @@ func (startup *startupState) openDatabase() {
 	// search with documents missing. The rolling deploy keeps that correct - the release
 	// before this one serves every request until this process has filled the table and begins
 	// serving.
+	// Boot fill.
 	if filled, err := database.FillDocumentSearch(ctx); err != nil {
 		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
 		os.Exit(1)
@@ -158,6 +163,7 @@ func (startup *startupState) openDatabase() {
 	// The old build reads titles from events, and the trigger stores the titles the old pods write.
 	// A failed fill exits this pod, stops the rollout and leaves the old pods serving: with the
 	// table unfilled, delivery.ResolveSessionTitles would name every earlier session by its id.
+	// Boot fill.
 	if filled, err := database.FillSessionTitles(ctx); err != nil {
 		slog.Error("dispatch: fill session_titles for the events stored before this release", "error", err)
 		os.Exit(1)
@@ -173,6 +179,7 @@ func (startup *startupState) openDatabase() {
 	// (net.Listen), which serves the Legion board's PhaseWorkOf. On failure exit so the old pods
 	// keep serving under RollingUpdate until the fill finishes; the old build reads events and
 	// never reads issue_sessions.
+	// Boot fill.
 	if filled, err := database.FillIssueSessions(ctx); err != nil {
 		slog.Error("dispatch: fill issue_sessions for the events stored before this release", "error", err)
 		os.Exit(1)
@@ -195,6 +202,7 @@ func (startup *startupState) openDatabase() {
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
+		// Boot fill.
 		if err := decisionStep.Boot(ctx); err != nil {
 			slog.Error("dispatch: the decisions step's backfill", "error", err)
 			os.Exit(1)

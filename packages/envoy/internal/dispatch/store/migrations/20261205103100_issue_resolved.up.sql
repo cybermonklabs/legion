@@ -1,3 +1,4 @@
+-- replaces: 20261205103100_issue_resolved.up.sql sha256:cddee5ef51515bb7532bb7fa976fb293825c84d90392faa22d560ac62dabaf36
 -- 20261205103100_issue_resolved.up.sql — the stored projection of what each issue resolves by
 -- its parent chain (its repository, whether that walk ran out of depth, its priority and the
 -- priority's source, and the owner of its component attachment), the function that writes it, and
@@ -77,9 +78,8 @@
 -- `issue_resolved_recompute` refuses to run outside READ COMMITTED because under REPEATABLE READ or
 -- SERIALIZABLE its reads would not see a commit made while it waited for the lock.
 --
--- Locks and pre-deploy census: every statement here is a `set`, `create table`, `create function`
--- or `create trigger`, so the pre-deploy census exempts this migration from
--- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- Locks: every statement here is a `set`, `create table`, `create function` or `create trigger`;
+-- no existing row is read or rewritten.
 -- `create constraint trigger` takes SHARE ROW EXCLUSIVE on `issues` (waits for writers only, never
 -- for readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this migration
 -- locks no other existing table: the trigger on `issue_components` is a migration of its own, so no
@@ -89,6 +89,38 @@
 -- The fill's progress table and row live in migration 20261205103102, after both triggers, both so
 -- these migrations stay catalog-only and so the progress row's `pg_current_xact_id()` is strictly
 -- after the transactions that committed the triggers.
+--
+-- replaces: 20261205103100_issue_resolved.up.sql sha256:c9c322178fc99764936da9f413ae72400a056b0bf0e631b5e792fa43c4f84139
+-- TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables in internal/dispatch/store
+-- checks the split locks. The recompute writes only rows it changes.
+-- Fill operation and logging: 20261205103102_issue_resolved_fill.up.sql.
+--
+-- Once both fills' records read `done`, a listing of the present that names an `advances` key
+-- (`GET /api/v1/issues` and `GET /api/v2/issues`, unpaged or paged, pinned or not) sends the
+-- resolved text, which takes each row's repository, priority and component owner from
+-- `issue_resolved` and climbs no listed row's chain; only the priority filter keeps its own walk
+-- from its candidates (`issuePriorityFilterTerms`), as in every text (`listingResolved` in
+-- `internal/dispatch/api/issue_queries.go`).
+-- Until then it sends what the release before sends: the stored text once `priority_members`' fill
+-- is done, which walks each row's chain for its other values, else the walking text; a listing
+-- that names no `advances` key, and a listing at a cut (`as_of`), keep the walking texts, since
+-- the table holds the present alone.
+-- The texts answer the same bytes (`TestAPriorityListAnswersAsTheMergeBaseAnswers`,
+-- `TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill`,
+-- `TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns`).
+-- A process reads the record at its first such listing, again at most once a second while it reads
+-- not done, and keeps a done answer for its life.
+-- `graphcensus.CensusIssueResolved` compares the table with the listing's walks
+-- (`refs.IssueChainTerm` and the terms over it) in one repeatable-read transaction: it prints
+-- `census: issue_resolved table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`,
+-- up to 20 rows of each kind of difference, and then `census: issue_resolved ok` or `census:
+-- issue_resolved REFUSED (N difference(s))`.
+-- The tests run it; the `census` subcommand does not.
+-- A rollback to the release before leaves the table, its function, its triggers and the progress
+-- row in place: that release neither reads nor fills the table, its writes still fire the
+-- triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this
+-- release boots again.
+
 set local lock_timeout = '500ms';
 
 create table issue_resolved (

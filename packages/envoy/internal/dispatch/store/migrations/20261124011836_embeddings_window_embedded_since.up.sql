@@ -1,4 +1,6 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:c81755f8cc839088f4b9444762cfee5018100df832e57f2b16c2598f0ec56905
+--
 -- 20261124011836_embeddings_window_embedded_since.up.sql — the index of the window rows embedded
 -- at their current text, keyed so that the coverage counts read the oldest one another model
 -- embedded from its first entry, built concurrently.
@@ -23,21 +25,20 @@
 -- costs. Postgres evaluates the regexes at each insert and update of a row, not at each read, so
 -- the blank test stays exact.
 --
--- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment runs
--- one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md), so the old pod has stopped before this build starts and the
--- build's time is downtime. The build reads the rows 20261118011208's read, which took 3.9 to
--- 5.8 s on a synthetic corpus of production's size on the builds Job scripts/coverage-scale.sh
--- runs (8 CPUs, 16 GiB, 2026-11-18); this index stores dead, model and pending_since in each entry
--- beside kind, and this half holds most window rows, so it is much larger than that index and its
--- build writes more. TestCoverageStatementScale (embedqueue) builds the window indexes from their
--- migration files at each scale it measures and logs each build's time.
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- The build reads the rows 20261118011208's
+-- read, which took 3.9 to 5.8 s on a synthetic corpus of production's size on the builds Job
+-- scripts/coverage-scale.sh runs (8 CPUs, 16 GiB, 2026-11-18); this index stores dead, model and
+-- pending_since in each entry beside kind, and this half holds most window rows, so it is much
+-- larger than that index and its build writes more. TestCoverageStatementScale (embedqueue)
+-- builds the window indexes from their migration files at each scale it measures and logs each
+-- build's time.
 --
--- Why it is exempt from the census's size limit. A migration whose first line is
--- `-- pgmigrate:non-transactional` holding exactly one non-unique
--- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction and
--- is exempt from the size limit (pgmigrate/nontransactional.go, concurrentIndex, and
--- pgmigrate/census.go, Census). What the build takes on embeddings is SHARE UPDATE EXCLUSIVE,
+-- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
+-- runner's transaction. It takes SHARE UPDATE EXCLUSIVE on embeddings,
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
 -- over the table and a wait for every older snapshot between them.
 --
@@ -49,6 +50,14 @@
 -- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
 -- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
 -- the probe reads the half's rows another way and answers the same age, slower.
+--
+-- This is one of the four migrations that replace both coverage window indexes: both replacements
+-- are built before the old indexes are dropped in the same release.
+-- Building or dropping an index refuses and rewrites no row.
+-- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:b543ff3e8a1fecb31eb6d139068eba69d3c8ba7657c4187044fd3f69f05e1ef4
+--
+-- `coverageRead` in `internal/dispatch/embedqueue` defines the current coverage read paths. A
+-- lock-timeout retry can also clean up an invalid index, rather than waiting for a later boot.
 create index concurrently if not exists embeddings_window_embedded_since
     on embeddings (kind, dead, model, pending_since)
     where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash;
