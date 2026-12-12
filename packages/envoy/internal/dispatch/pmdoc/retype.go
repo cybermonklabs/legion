@@ -23,7 +23,7 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 
 	targetPath, _, found := findBlock(doc, blockID)
 	if !found {
-		return nil, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
+		return nil, missingBlock(doc, blockID)
 	}
 	target := nodeAtPath(doc, targetPath)
 	_, typed := typedBlock(target.Type)
@@ -31,8 +31,7 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 		return nil, fmt.Errorf("%w: %w: block %q is a %s; retype accepts a paragraph or a typed block", ErrSchema, ErrBlockNotRetypable, blockID, target.Type)
 	}
 
-	out := cloneNode(doc)
-	body := nodeAtPath(out, targetPath)
+	out, body := pathCopy(doc, targetPath)
 	children := body.Children
 	if !typed {
 		body.Attrs = body.Attrs.withoutID()
@@ -47,7 +46,10 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 	}
 	retyped := &Node{Type: typeName, Attrs: Attrs{BlockID: Some(blockID), Block: attrs}, Children: children}
 	replaceNodeAtPath(out, targetPath, retyped)
-	if err := validateTransformed(out, doc); err != nil {
+	if err := validateChanged(out, targetPath[0]); err != nil {
+		return nil, err
+	}
+	if err := refuseUncreatable(out.Children[targetPath[0]:targetPath[0]+1], func() *Node { return doc }); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -108,7 +110,7 @@ func SetBlockAttributes(doc *Node, blockID string, attributes map[string]any) (*
 	out := cloneNode(doc)
 	target := nodeAtPath(out, targetPath)
 	patchBlockValues(target, attributes)
-	if err := validateTransformed(out, doc); err != nil {
+	if err := validateTransformed(out, doc, nil); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -149,7 +151,7 @@ func SetBlockBody(doc *Node, blockID string, children []*Node, attributes map[st
 		target.Children = append(target.Children, cloneNode(child))
 	}
 	patchBlockValues(target, attributes)
-	if err := validateTransformed(out, doc); err != nil {
+	if err := validateTransformed(out, doc, nil); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -172,9 +174,9 @@ func patchBlockValues(target *Node, attributes map[string]any) {
 	}
 }
 
-func validateTransformed(out, doc *Node) error {
+func validateTransformed(out, doc *Node, layout *Layout) error {
 	if err := out.Validate(); err != nil {
 		return err
 	}
-	return refuseUncreatable(out.Children, func() *Node { return doc })
+	return refuseUncreatableInLayout(out.Children, func() *Node { return doc }, layout)
 }

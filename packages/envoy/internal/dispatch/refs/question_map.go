@@ -285,8 +285,12 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	}
 	var blocks []pmdoc.QuestionBlock
 	if queued {
-		cache.recordParse()
-		if blocks = pmdoc.QuestionBlocks(markdown); len(blocks) == 0 {
+		var recorded bool
+		if blocks, recorded = pending.PendingQuestionBlocks(doc); !recorded {
+			cache.recordParse()
+			blocks = pmdoc.QuestionBlocks(markdown)
+		}
+		if len(blocks) == 0 {
 			return QuestionMapMeta{}, nil
 		}
 	}

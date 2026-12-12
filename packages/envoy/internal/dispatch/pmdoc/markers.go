@@ -147,6 +147,10 @@ func (at TextblockAt) OneLine() bool {
 // SetHeadingLevel returns a copy of doc with the level of the heading whose own text begins at
 // position set to level. A `replace` that carried a heading marker through `find` is renaming the
 // heading, so a different level in its replacement is how the caller says "and make it that one".
+//
+// It copies the path to that heading and shares every node off it with doc, as an operation on a
+// document does (pathCopy): doc is left as it was, and a block of a sparse document no edit read
+// stays the stand-in it is.
 func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 	var target []int
 	walk(doc, func(node *Node, path []int, pos, _ int) bool {
@@ -159,13 +163,12 @@ func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 	if target == nil {
 		return nil, fmt.Errorf("%w: heading at position %d", ErrTargetNotFound, position)
 	}
-	out := cloneNode(doc)
-	heading := nodeAtPath(out, target)
+	out, heading := pathCopy(doc, target)
 	attrs := attrsOf[HeadingAttrs](heading.Attrs.Core)
 	attrs.Level = Some(float64(level))
 	heading.Attrs.Core = attrs
 	heading.Attrs = heading.Attrs.withoutCarried("level")
-	if err := out.Validate(); err != nil {
+	if err := validateRemoval(doc, out, target); err != nil {
 		return nil, err
 	}
 	return out, nil

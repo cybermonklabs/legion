@@ -46,7 +46,7 @@ func TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt(t *testing.T) {
 	if err := crdt.ApplyUpdateV1(unrelated, crdt.EncodeStateAsUpdateV1(alpha.Doc, nil), nil); err != nil {
 		t.Fatalf("copy the peer's document: %v", err)
 	}
-	after := docspeer.Transact(unrelated, typeParagraph(unrelated, "after"))
+	after := docspeer.Transact(unrelated, typeParagraph("after"))
 
 	fragment := alpha.Doc.GetXmlFragment(fragmentName)
 	var editErr error

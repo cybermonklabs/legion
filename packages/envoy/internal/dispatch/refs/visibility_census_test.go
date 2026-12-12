@@ -195,6 +195,7 @@ var readsWithoutAViewer = map[string]string{
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
 	"CurrentBlockText":     nodeDetail,
 	"CurrentItemBlockText": nodeDetail,
+	"DeriveBlockIndex":     serverWork + " - a version write streams the document's index and keeps only the rows its version changes",
 	"DecisionFacts":        serverWork + " - a version write's read phase reads what the store and the asks rows hold of the version's decisions, readings and ask blocks",
 	"DocumentCopiedFrom":   serverWork + " - a settlement's read phase reads which blocks of its document hold a copied_from, to retract it from each that is no longer an ask block",
 	"DocumentIsCited":      noNode,
@@ -240,6 +241,7 @@ var readsWithoutAViewer = map[string]string{
 		"to end the bootstrap queue's drain, and the count names no node",
 	"PendingDocument.Scope": serverWork + " - the document a source whose row is only queued belongs to, which the index-time " +
 		"resolver reads for no person",
+	"ReadBlockIndexOver": serverWork + " - a version write reads the whole index over its transaction's earlier queued indexing",
 	"PinnedParent": nodeDetail + " - the lens read names the lenses on a document, a block of one, a block of a comment or a part of an ask " +
 		"it read through Node by the address a lens names that node at, its own pinned to a version of its document or a revision of its item",
 	"PlanBlocks":        serverWork + " - a version write's read phase plans its block index against what the store holds of the document",

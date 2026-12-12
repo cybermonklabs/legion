@@ -136,13 +136,17 @@ func openApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.
 // (recordPendingApproval), so the carry that follows in the same version write reads the request
 // as this move leaves it.
 func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool, origins text.Origins) error {
-	return moveApprovalAsk(ctx, tx, broker, artifactID, version, markdown, nil, mover, nil, bySettlement, origins)
+	return moveApprovalAsk(ctx, tx, broker, artifactID, version, renderedTree{markdown: markdown}, nil, mover, nil, bySettlement, origins)
 }
 
-// moveApprovalAsk is MoveApprovalAsk with tree, the tree markdown was rendered from where the
-// caller holds it (nil where it does not, and the keep-turn rule parses markdown when it needs a
-// tree), and keptEditor, the editor a settlement on the document's closed issue kept, set by a
-// settlement's version that adds none of that editor's text and so names SettlementActor as mover
+// moveApprovalAsk is MoveApprovalAsk with rendered, the rendering the version is written from
+// where the caller holds one - its markdown, and the tree, block offsets and layout of the
+// render that wrote it, which the keep-turn rule compares through
+// (changesAskAttributesAlone: it parses the markdown where the rendering carries no tree) - and
+// read, which answers the top-level blocks of that version the edit never read, which its tree
+// stands in for (Service.carryBlockReader); and keptEditor, the editor a settlement on the
+// document's closed issue kept, set by a settlement's version that adds none of that editor's
+// text and so names SettlementActor as mover
 // (versionWrite.keptEditor). A request that names a version before the one this version follows
 // was moved by none of the versions between, so each was written while the issue was closed
 // (versionWrite.closedIssue), and its move names keptEditor, as the reopen's move to such a
@@ -156,7 +160,7 @@ func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 // writes at most one version of the document (a settlement's) or none (the reopen's follow). The
 // rule compares with that version, the one the request names, whatever versions a closed issue's
 // settlements wrote since, which moved no request.
-func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
+func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error), mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
 	ask, err := openApprovalAsk(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -177,11 +181,11 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	}
 	keepsTurn := false
 	if bySettlement && moved.RequestedVersion == moved.Version {
-		if keepsTurn, err = restoresApprovedText(ctx, tx, artifactID, moved.Version, markdown); err != nil {
+		if keepsTurn, err = restoresApprovedText(ctx, tx, artifactID, moved.Version, rendered.markdown); err != nil {
 			return err
 		}
 		if !keepsTurn {
-			if keepsTurn, err = changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, markdown, tree); err != nil {
+			if keepsTurn, err = changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, rendered, read); err != nil {
 				return err
 			}
 		}

@@ -28,7 +28,7 @@ func TestAPeerApplyErrorStillStoresWhatTheRoomParked(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			writer := newDocumentCopy(crdt.WithClientID(7))
-			writer.Transact(typeParagraph(writer, "base"))
+			writer.Transact(typeParagraph("base"))
 			text := writer.GetXmlFragment(fragmentName).Children()[0].(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText)
 			predecessor := crdt.EncodeStateAsUpdateV1(writer, nil)
 			before := writer.StateVector()
@@ -44,7 +44,7 @@ func TestAPeerApplyErrorStillStoresWhatTheRoomParked(t *testing.T) {
 			state.unsettled = true
 			service.rooms.Store("r", state)
 			room := newDocumentCopy()
-			room.Transact(typeParagraph(room, "seed"))
+			room.Transact(typeParagraph("seed"))
 			rendering := service.keepRendering("r", room, room.OpenUpdateLog(), nil, nil, nil)
 			instance := &roomInstance{}
 			rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, changed bool, asks map[string]struct{}) (bool, bool, bool) {

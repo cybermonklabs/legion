@@ -4,6 +4,105 @@
 // API calls write rows and the marks projection, while agent quote anchors are
 // marked by Go. Markdown is canonically rendered from the tree for reads and
 // versions.
+//
+// # Live writes
+//
+// A live mutation and an edit batch run their callbacks inside
+// crdt.Doc.Speculate, which already holds the document's write lock. A
+// callback takes the speculation's *crdt.Transaction, never the document
+// handle or a transaction of its own, and reads and changes the tree through
+// txn.GetXmlFragment and rewriteInTransaction. rewriteLive opens a transaction
+// of its own, so only callers outside a speculation use it: a settlement's
+// reconciliation and the block-id backfill.
+//
+// An operation's whole read inside its speculation (treeInTransaction) uses
+// pmdoc.ReadUnshared, the document reader, which is lock-free under the
+// transaction's lock: it treats text embeds and refuses content by the rules
+// a read outside a transaction keeps. rewriteInTransaction and rewriteLive
+// read with pmdoc.ReadInTransaction, the updater's stricter text-delta walk.
+//
+// # Agent edits
+//
+// An agent edit's batch reads the document as a sparse document
+// (sparseBatch): a stand-in for each top-level block, filled where an
+// operation needs the block. An operation that names a block id, an `into`
+// target included, fills that block while it resolves (batchTree.needBlock),
+// so the batch compares the blocks an operation inserted with the input as
+// those fills left it, never with the ids the input held before resolution.
+// A fragment an operation parses takes the staged elements of untouched
+// blocks from the rendering's layout (pmdoc.Layout.ParseSparseFragment) and
+// those of changed blocks from the current tree, so deleting the last block
+// holding a staged element also removes the permission to write it.
+//
+// Database-backed table-anchor checks run before the Yjs transaction
+// (prevalidateLiveOperations), and the transaction re-derives the table-mark
+// snapshots they keep before it writes. A failed batch that returned no tree,
+// where the write holds no rendering, reads the restored input in a second
+// speculation and classifies its schema error against that input, as an
+// operation on the whole tree does. Once the batch has made every comparison
+// against its input, the tree it keeps is rebased
+// (pmdoc.RebaseSparseDocument), so its stand-ins name their positions in the
+// document the write left and the version's later block reads address that
+// state.
+//
+// The incremental updater (pmdoc.UpdateDocumentBlocks) writes only the blocks
+// the batch touched, and the record of what the write inserted
+// (recordInsertedText), which the lost-edit check reads, covers those blocks.
+// A kept block keeps its Yjs items when an operation inserts or deletes a
+// block before it, so a concurrent deletion lands beside the batch without
+// removing text the batch wrote. A layout holding a block the transaction
+// reader refuses sends the write to the whole updater (pmdoc.UpdateDocument),
+// and the record then covers every text that updater inserts, including text
+// it rewrites in a block no operation named.
+//
+// The room records with each top-level block the transaction reader's refusal
+// of it, taken where the block is read or classified at load or commit
+// (transactionRefused), and the record follows the block through splices
+// (roomRendering.touch). A conditional id repair refuses with the first
+// recorded refusal in document order (pmdoc.Layout.TransactionReaderError)
+// and reads no block again to classify it.
+//
+// # Versions
+//
+// A version comparison reads a stored version's markdown only where its byte
+// length can match the rendering or its renderer stamp is another build's
+// (readVersionText); a caller that passes no rendering reads no text, only
+// whether the version stores markdown.
+//
+// A room keeps a re-read cache (rereadCache) of its latest version's and its
+// approved version's rendering. When a newer version commits, the room
+// releases the latest slot's older rendering, whether or not a comparison of
+// the new version needs a re-read (rereadCache.advanceLatest). The approved
+// slot is independent, since an approval may still name that older version.
+//
+// The rendering a write read (Ledger.ReadRendering, the room's own string)
+// also stands in for the stored version before the one the write makes: the
+// version's row is asked whether its markdown is that text by its byte length
+// and its SHA-256, which Postgres computes where the text is, so the API's
+// named-version diff and a spliced version insert read no text the
+// transaction already holds. Such an insert sends only the changed byte run
+// (spliceOfStoredVersion). Postgres applies overlay to
+// convert_to(markdown, 'UTF8'), not to the text, because Go's splice
+// positions count bytes and a text overlay's positions count characters; the
+// run starts and ends on UTF-8 boundaries (spliceRun). Every other insert
+// sends the whole markdown as its last parameter, so encoding a later
+// parameter cannot grow a buffer that holds the document (versionInsert).
+//
+// A version's ask strip over a whole tree places each ask block by its
+// top-level holder in that tree (askBlockNodes): rendered block offsets omit
+// empty paragraphs, so they cannot number those holders.
+//
+// # Reads and display trees
+//
+// A text-only read of a current resident room borrows the room's markdown and
+// builds none of the block paths and tokens a blocks read needs (Text). A
+// layout holding a block the transaction reader refuses takes the ordinary
+// resident read instead, which keeps that reader's refusal (heldDocument).
+//
+// A document version's write stores its markdown, its authors, the document
+// update it stands at and its render stamp, and no display tree. The API's
+// display reader builds a document's display tree from the markdown it
+// answers, in the mode the request reads, and stores it on a read miss.
 package docs
 
 import (

@@ -619,6 +619,12 @@ var appKeyPEM = sync.OnceValues(func() (string, error) {
 // stamped from, so the wait it reads and records is exactly the one the stand-in names. Each call
 // it sends ends at the test's give-up and not at githubapp.RequestTimeout's 20 s of the wall
 // clock, so only the test's own step or its give-up ends a call the stand-in holds (stall).
+//
+// It sends through a clone of the default transport, its own, whose idle connections close when
+// the test ends. On http.DefaultTransport itself, a sibling test's server's Close
+// (httptest.Server.Close) closes the idle connections too, and breaks a request that has just
+// taken one: docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md. The
+// HTTP client is the first of the defaults, so an option a caller adds still comes after it.
 func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
 	text, err := appKeyPEM()
@@ -626,7 +632,10 @@ func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option
 		f.t.Fatalf("generate App key: %v", err)
 	}
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
-	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	f.t.Cleanup(transport.CloseIdleConnections)
+	defaults := []githubapp.Option{githubapp.WithHTTPClient(&http.Client{Transport: transport}),
+		githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
 		githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(f.t))}
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append(defaults, options...)...)
 	if err != nil {

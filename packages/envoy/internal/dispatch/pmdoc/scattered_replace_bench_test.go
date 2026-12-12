@@ -68,11 +68,6 @@ func scatteredSeed(markdown string) (*crdt.Doc, *crdt.YXmlFragment, error) {
 	return doc, fragment, updateDocument(doc, fragment, tree)
 }
 
-// alternatingDocument is a document of blocks blocks, headings and paragraphs in turn.
-func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
-	return scatteredSeed(strings.Repeat("#\n\na\n\n", blocks/2))
-}
-
 func scatteredReplacement(t testing.TB, markdown string) ValidDocument {
 	t.Helper()
 	tree, err := ParseRendering(markdown)

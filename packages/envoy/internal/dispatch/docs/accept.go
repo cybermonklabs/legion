@@ -321,7 +321,7 @@ func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
 		return back
 	}
 	back := pmdoc.ReadBackBlock(block)
-	countBlockReadBack()
+	countBlockReadBack(block.ID())
 	backs[block] = back
 	return back
 }

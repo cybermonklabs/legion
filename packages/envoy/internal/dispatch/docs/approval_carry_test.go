@@ -349,7 +349,7 @@ func TestCarryVerdictOverTheApprovedAndTheNewVersion(t *testing.T) {
 		{"nothing a case takes out: neither version holds the attributes", prose + ownBare + ownBody + "\n" + openBare + openBody, prose + ownBare + ownBody + "\n" + openBare + openBody, false},
 		{"approved bytes this build does not render so", strings.Replace(approvedText, "# Rollout\n\n", "Rollout\n=======\n\n", 1), prose + ownBare + ownBody + "\n" + openBare + openBody, false},
 	} {
-		change, carried, err := carryVerdict(carryInput{approved: parse(test.approved), approvedText: test.approved, version: parse(test.version)})
+		change, carried, err := compareTheBlockCarryToWhole(t, carryInput{approved: parse(test.approved), approvedText: test.approved, version: parse(test.version)})
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
@@ -433,7 +433,7 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 		if rendered, err := pmdoc.Render(parse(test.approved)); err != nil || rendered != test.approved {
 			t.Fatalf("%s: the approved version renders %q (%v), want itself: the verdict compares stored bytes", test.name, rendered, err)
 		}
-		change, carried, err := carryVerdict(carryInput{
+		change, carried, err := compareTheBlockCarryToWhole(t, carryInput{
 			approved: parse(test.approved), approvedText: test.approved, version: parse(test.version), approverAnswered: test.approverAnswered,
 		})
 		if err != nil {
@@ -564,7 +564,7 @@ func TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks(t *testing.T) 
 		if rendered, err := pmdoc.Render(parse(test.approved)); err != nil || rendered != test.approved {
 			t.Fatalf("%s: the approved version renders %q (%v), want itself: the verdict compares stored bytes", test.name, rendered, err)
 		}
-		change, carried, err := carryVerdict(carryInput{approved: parse(test.approved), approvedText: test.approved, version: parse(test.version), answered: test.answered})
+		change, carried, err := compareTheBlockCarryToWhole(t, carryInput{approved: parse(test.approved), approvedText: test.approved, version: parse(test.version), answered: test.answered})
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}

@@ -302,7 +302,7 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		nodes, _, _ := uniqueBlocks(second.blocks)
 		scope := facts.typedScope()
 		var full []blockPair
-		for _, pair := range facts.pairs(blockPairs(nodes, second.located, facts.withTies(second.pointers))) {
+		for _, pair := range facts.pairs(blockPairs(everyBlock(nodes), second.located, facts.withTies(second.pointers))) {
 			if slices.Contains(scope.kinds, pair.kind) && slices.Contains(scope.blocks, pair.blockID) {
 				full = append(full, pair)
 			}

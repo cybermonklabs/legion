@@ -28,6 +28,9 @@ import "fmt"
 // with (wantsDocument).
 type ValidDocument struct {
 	doc *Node
+	// layout supplies the staged elements of unread top-level stand-ins for transforms over a
+	// sparse document (Layout.ValidateSparseDocument). Whole-tree validation leaves it nil.
+	layout *Layout
 }
 
 // ValidateDocument is doc as a ValidDocument once doc is a document (its type is doc) and

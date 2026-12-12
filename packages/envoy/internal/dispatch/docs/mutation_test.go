@@ -953,8 +953,8 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 			return err
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
-			return service.applyLive(ctx, artifactID, closer, func(doc *crdt.Doc, _ pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-				_, err := rewriteLive(doc, nil, func(*pmdoc.Node) bool { return false })
+			return service.applyLive(ctx, artifactID, closer, func(txn *crdt.Transaction, _ pmdoc.ValidDocument) error {
+				_, err := rewriteInTransaction(txn, func(*pmdoc.Node) bool { return false })
 				return err
 			})
 		}},
@@ -971,8 +971,8 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 				if answered = unchanged.write(ctx); answered != nil && !errors.Is(answered, ygws.ErrNoChanges) {
 					return answered
 				}
-				if write := joinedLiveWrite(ctx, artifactID); write == nil || write.fork == nil {
-					return errors.New("the write let the transaction's fork go")
+				if write := joinedLiveWrite(ctx, artifactID); write == nil || !write.opened || write.finished {
+					return errors.New("the write let the transaction's read point go")
 				}
 				return nil
 			}); err != nil {

@@ -180,7 +180,7 @@ func (f TypedFacts) pairs(pairs []blockPair) []blockPair {
 // decision's from_ask, paired as the block index pairs a pointer (pointerPairs), and its
 // decided_by (pairs).
 func (f TypedFacts) typedPairs() []blockPair {
-	paired, _ := pointerPairs(f.nodes, slices.Concat(f.shaped, f.ties))
+	paired, _ := pointerPairs(everyBlock(f.nodes), slices.Concat(f.shaped, f.ties))
 	return f.pairs(paired)
 }
 

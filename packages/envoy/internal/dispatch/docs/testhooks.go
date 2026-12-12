@@ -25,10 +25,13 @@ import (
 // nothing else. One test at a time holds it, and clears it in a cleanup.
 var blockReadBacksCounted atomic.Pointer[atomic.Int64]
 
-// countBlockReadBack counts one read-back of a document-level block on the count a test installed.
-func countBlockReadBack() {
+// countBlockReadBack counts a document-level block's read-back and attributes its render to id.
+func countBlockReadBack(id string) {
 	if count := blockReadBacksCounted.Load(); count != nil {
 		count.Add(1)
+	}
+	if recordsBlockWork() {
+		currentBlockWork().renderedReadBack(id)
 	}
 }
 

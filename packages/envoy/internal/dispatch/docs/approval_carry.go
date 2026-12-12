@@ -217,7 +217,7 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 // own queued writes leave them (loadAskBlocks, openApprovalAsk). The answer and the review are
 // written through write, so a transaction whose writes are queued runs them in its write phase,
 // after the version they carry to.
-func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, steps decisionStepCases, sink func(model.Event)) error {
+func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error), steps decisionStepCases, sink func(model.Event)) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
 	}
@@ -227,13 +227,54 @@ func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID strin
 	if err != nil || newest == nil || newest.State != "approved" {
 		return err
 	}
-	return s.carryStandingApproval(ctx, tx, artifactID, version.Number, rendered, *newest, steps, sink)
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, version.Number, rendered, read, *newest, s.origins, steps, sink)
 }
 
-// carryStandingApproval is carryApproval once newest, the document's newest review, is known to be
-// an approval (carryNewestApproval). It hands sink the events it appends, as carryApproval does.
+// carryStandingApproval is carryApproval once newest, the document's newest review, is known to
+// be an approval (carryNewestApproval), for the one caller that knows it already and holds no
+// reader of its own: the closed issue's version follow (followVersion), whose version it parsed
+// from the stored text, so its tree stands in for no block. It hands sink the events it appends,
+// as carryApproval does.
 func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
-	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, s.origins, steps, sink)
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered, s.carryBlockReader(ctx, artifactID, rendered.tree), newest, s.origins, steps, sink)
+}
+
+// carryBlockReader answers the top-level blocks of the version written that the edit never read,
+// which tree stands in for (pmdoc.StandIn): the blocks a carry case neutralises are re-rendered
+// for the verdict's comparison (carryInput.versionSum), and a flagged block the edit left alone
+// stands in the tree the write hands the carry. They are read from the state this transaction's
+// write of the document left, inside one speculation that restores it, as the version's ask
+// strip reads its own (readTopLevelBlocks).
+//
+// It reads each block once however many case sets the verdict compares: the sets neutralise the
+// same blocks, and a stored version never changes under them.
+func (s *Service) carryBlockReader(ctx context.Context, artifactID string, tree *pmdoc.Node) func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
+	read := map[int]*pmdoc.Node{}
+	return func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
+		var unread map[int]struct{}
+		for top := range tops {
+			if _, held := read[top]; held {
+				continue
+			}
+			if unread == nil {
+				unread = make(map[int]struct{}, len(tops))
+			}
+			unread[top] = struct{}{}
+		}
+		if len(unread) == 0 {
+			return read, nil
+		}
+		write := joinedLiveWrite(ctx, artifactID)
+		if write == nil {
+			return nil, fmt.Errorf("%w: the carry verdict reads %d top-level blocks the edit never read, and the transaction holds no write of %s", pmdoc.ErrStandIn, len(unread), artifactID)
+		}
+		blocks, err := s.readTopLevelBlocks(ctx, write, tree, unread)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(read, blocks)
+		return read, nil
+	}
 }
 
 // CarryUploadedApproval is carryApproval for the route that writes a document version itself
@@ -265,7 +306,7 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 			return skipUnreadableVersion(logger, artifactID, number, err)
 		}
 	}
-	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, tree, *newest, origins, decisionStepCases{}, eventSink(ctx))
+	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, renderedTree{tree: tree, markdown: markdown}, nil, *newest, origins, decisionStepCases{}, eventSink(ctx))
 }
 
 // carryNewestApproval carries newest, the document's newest review and an approval of version A,
@@ -287,12 +328,13 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 // approvalOrigin, which reads newest's stored carry alone, is read before the verdict, which closes
 // the reason. gate is the form gate every carry asks (writeCarriedReview), and logger the carrying
 // service's, which its lines go to (logTo).
-func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
-	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
+func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error), newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
+	tree := rendered.tree
+	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, rendered, read)
 	if err != nil || !agrees {
 		return err
 	}
-	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown)
+	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, rendered.markdown)
 	if err != nil {
 		return err
 	}
@@ -300,27 +342,41 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 		reason, origin := restoredReason(newest)
 		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origin, origins, sink)
 	}
-	if len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
+	if len(shown.nodes) == 0 && !holdsRenderedDecision(rendered) && !holdsMarkedCheck(rendered) {
 		return nil
 	}
-	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
-	if err != nil || !readable {
-		return err
+	var input carryInput
+	if steps.restore || steps.conversion || rendered.layout == nil {
+		approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
+		if err != nil || !readable {
+			return err
+		}
+		answered, err := answeredAskBlocks(ctx, tx, shown, approved)
+		if err != nil {
+			return err
+		}
+		input = carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, answered: answered}
+		if steps.restore {
+			input.restored = restoredAskBlocks(approved, tree, steps.restored, steps.restoredShaped)
+		}
+	} else {
+		var readable bool
+		input, readable, err = approvedCarryVersion(ctx, logger, tx, artifactID, newest.Version)
+		if err != nil || !readable {
+			return err
+		}
+		approved, err := input.approvedSide()
+		if err != nil {
+			return err
+		}
+		input.answered, err = answeredCarryAskBlocks(ctx, tx, shown, approved.closing)
+		if err != nil {
+			return err
+		}
 	}
-	answered, err := answeredAskBlocks(ctx, tx, shown, approved)
-	if err != nil {
-		return err
-	}
-	input := carryInput{
-		approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree,
-		approverAnswered: approverAnswers(shown, newest), answered: answered,
-		// kept for one release: decisions-step
-		decided: decidedAskBlocks(shown), steps: steps,
-	}
-	// kept for one release: decisions-step
-	if steps.restore {
-		input.restored = restoredAskBlocks(approved, tree, steps.restored, steps.restoredShaped)
-	}
+	input.version, input.approverAnswered = tree, approverAnswers(shown, newest)
+	input.decided, input.steps = decidedAskBlocks(shown), steps
+	input.markdown, input.offsets, input.layout, input.read = rendered.markdown, rendered.offsets, rendered.layout, read
 	origin := approvalOrigin(newest)
 	if origin != newest.Version {
 		input.carriedTo = newest.Version
@@ -395,8 +451,11 @@ type versionAsks struct {
 // and the owner only for one holding a block no row indexes; the carry opens no ask from what it
 // reads, so it takes no copy lock. What it read of the blocks is answered beside the verdict
 // (versionAsks).
-func asksAgreeWithTheirNodes(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (versionAsks, bool, error) {
-	nodes, readable := askNodes(tree)
+func asksAgreeWithTheirNodes(ctx context.Context, tx pgx.Tx, artifactID string, rendered renderedTree, readBlocks func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (versionAsks, bool, error) {
+	nodes, readable, err := versionAskNodes(rendered, readBlocks)
+	if err != nil {
+		return versionAsks{}, false, err
+	}
 	if !readable || len(nodes) == 0 {
 		return versionAsks{}, readable, nil
 	}
@@ -528,6 +587,80 @@ func holdsDecision(tree *pmdoc.Node) bool {
 		return !held
 	})
 	return held
+}
+
+// versionAskNodes is the ask node of the version rendered by block id, with whether each id is
+// held once, as askNodes answers them of a tree the edit filled. A version an agent edit wrote
+// stands in for every top-level block the edit never read (pmdoc.StandIn), whose ask blocks a
+// walk of that tree reaches not at all, so such a version is read from its rendering instead:
+// the ask blocks its offsets name (renderedAskBlocks), placed among its top-level blocks
+// (topLevelBlocksOf), each block the tree stands in for read from the write's own state (read,
+// Service.carryBlockReader), and the ask node found inside the block that holds it
+// (askBlockNodeOf). No block the write left alone is read for an ask it does not hold.
+//
+// Every ask block of a written version carries a block id, which the write stamps before it
+// renders (stampAskBlockIDs, pmdoc.EnsureBlockIDs), so the offsets name them all; a rendering
+// whose offsets cannot be placed among its tree's blocks, or whose ask block its block does not
+// hold, is a rendering that does not describe the tree, which the refusal says.
+func versionAskNodes(rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (map[string]*pmdoc.Node, bool, error) {
+	if rendered.layout != nil {
+		nodes, readable := rendered.layout.CarryAskNodes()
+		return nodes, readable, nil
+	}
+	if !holdsUnreadBlock(rendered.tree) {
+		nodes, readable := askNodes(rendered.tree)
+		return nodes, readable, nil
+	}
+	blocks := renderedAskBlocks(rendered.offsets)
+	if len(blocks) == 0 {
+		return nil, true, nil
+	}
+	placed, tops := topLevelBlocksOf(rendered.offsets, blocks)
+	if tops != len(rendered.tree.Children) {
+		return nil, false, fmt.Errorf("the carry placed the version's ask blocks among %d top-level blocks, against the tree's %d", tops, len(rendered.tree.Children))
+	}
+	holders := make(map[string]int, len(blocks))
+	var unread map[int]struct{}
+	for _, block := range blocks {
+		if _, repeated := holders[block.id]; repeated {
+			// An id held twice is one settlement reads no block under, as askNodes has it.
+			return nil, false, nil
+		}
+		top, found := placed[block.id]
+		if !found {
+			return nil, false, fmt.Errorf("the carry placed no top-level block for the version's ask block %s", block.id)
+		}
+		holders[block.id] = top
+		if rendered.tree.Children[top].Unfilled() {
+			if unread == nil {
+				unread = make(map[int]struct{}, len(blocks))
+			}
+			unread[top] = struct{}{}
+		}
+	}
+	var filled map[int]*pmdoc.Node
+	if len(unread) > 0 {
+		if read == nil {
+			return nil, false, fmt.Errorf("%w: the carry reads %d top-level blocks the edit never read, and its caller reads none", pmdoc.ErrStandIn, len(unread))
+		}
+		var err error
+		if filled, err = read(unread); err != nil {
+			return nil, false, err
+		}
+	}
+	nodes := make(map[string]*pmdoc.Node, len(holders))
+	for id, top := range holders {
+		holder := rendered.tree.Children[top]
+		if holder.Unfilled() {
+			holder = filled[top]
+		}
+		node := askBlockNodeOf(holder, id)
+		if node == nil {
+			return nil, false, fmt.Errorf("the carry found no ask block %s in top-level block %d of the version", id, top)
+		}
+		nodes[id] = node
+	}
+	return nodes, true, nil
 }
 
 // copyAgreesWithItsSource reports whether node, a copy of source's ask on another document,
@@ -725,7 +858,11 @@ func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, ear
 	if err != nil {
 		return false, err
 	}
-	return stored != nil && holdsRendering(*stored, stamp, markdown), nil
+	if stored == nil {
+		return false, nil
+	}
+	version := rereadVersion{artifactID: artifactID, number: earlier, stored: *stored, cause: wholeCauseApprovedVersion, approved: true}
+	return holdsVersionRendering(ctx, tx, version, stamp, markdown), nil
 }
 
 // carriedAtNamedVersion reports whether the version this carry approves is the version the open
@@ -786,15 +923,8 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 	return nodes, true
 }
 
-// approvedVersion is the tree of the stored version number of artifactID, the markdown it is
-// stored with, whether another renderer version stored that markdown or none stamped it
-// (pmdoc.OtherRenderer), and whether that version could be read: a version outside the Proof
-// schema is logged, to logger, and not readable, a number below 1, before the document's first
-// version, is no version and not readable either, and a version holding an element this build does
-// not know is an error (skipUnreadableVersion). A version that stores no markdown is not readable:
-// a document holds one from before an upload made a file or an image that document (the api
-// package's storeArtifact), and an approval of it - a plan review of a plan stored as a file -
-// approved no text, so it carries nothing.
+// approvedVersion reads a stored version's tree for the decisions lifecycle.
+// Ordinary version writes use approvedCarryVersion and keep only its render records.
 func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
 	if number < 1 {
 		return nil, "", false, false, nil

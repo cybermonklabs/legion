@@ -34,27 +34,33 @@ func walk(doc *Node, visit func(n *Node, path []int, pos, end int) bool) {
 	if doc == nil || visit == nil {
 		return
 	}
-	// Every subtree is measured once, before the first visit, so the walk is linear in its nodes
-	// rather than in nodes times depth. walkedCount sizes the slice exactly, so it is allocated once
-	// and never grown.
-	sizes := make([]int, 0, walkedCount(doc))
+	// Every subtree is measured once, before the first visit. The same first pass counts the
+	// nodes and the deepest path, so both the sizes and the visitor's reusable path are allocated
+	// once rather than growing (and copying) a separate path for each branch.
+	count, depth := walkedDimensions(doc)
+	sizes := make([]int32, 0, count)
 	measure(doc, &sizes)
-	walkNode(doc, nil, 0, sizes, 0, visit)
+	walkNode(doc, make([]int, 0, depth), 0, sizes, 0, visit)
 }
 
-func walkNode(node *Node, path []int, pos int, sizes []int, index int, visit func(n *Node, path []int, pos, end int) bool) (int, bool) {
-	end := pos + sizes[index]
-	if !visit(node, path, pos, end) {
+func walkNode(node *Node, path []int, pos int, sizes []int32, index int, visit func(n *Node, path []int, pos, end int) bool) (int, bool) {
+	end := pos + int(sizes[index])
+	// The root's path is nil, as it was before paths shared their backing storage.
+	visitedPath := path
+	if len(visitedPath) == 0 {
+		visitedPath = nil
+	}
+	if !visit(node, visitedPath, pos, end) {
 		return 0, false
 	}
 	index++
-	if isOpaqueNodeType(node.Type) {
+	if isOpaqueNode(node) {
 		return index, true
 	}
 
 	childPos := pos + boundaryTokens(node.Type)/2
 	for childIndex, child := range node.Children {
-		size := sizes[index]
+		size := int(sizes[index])
 		var ok bool
 		if index, ok = walkNode(child, append(path, childIndex), childPos, sizes, index, visit); !ok {
 			return 0, false
@@ -72,7 +78,7 @@ func nodeSize(node *Node) int {
 // of every node the walk descends to below it, in pre-order, which is the order walk visits them:
 // node's slot is reserved before its children are measured and filled once their sizes are summed.
 // nodeSize and walk share this one rule, so a node's size is the same wherever it is asked for.
-func measure(node *Node, sizes *[]int) int {
+func measure(node *Node, sizes *[]int32) int {
 	slot := 0
 	if sizes != nil {
 		slot = len(*sizes)
@@ -81,6 +87,8 @@ func measure(node *Node, sizes *[]int) int {
 	size := 0
 	switch {
 	case node == nil:
+	case node.Unfilled():
+		size = node.standInSize()
 	case isOpaqueNodeType(node.Type):
 		size = opaqueNodeSize(node.Type, node.Text)
 	default:
@@ -90,23 +98,32 @@ func measure(node *Node, sizes *[]int) int {
 		}
 	}
 	if sizes != nil {
-		(*sizes)[slot] = size
+		(*sizes)[slot] = int32(size)
 	}
 	return size
 }
 
-// walkedCount is how many nodes walk visits from node down, node included: measure's descent,
-// counted without measuring, so walk sizes its slice once. A wrong count would cost only a regrowth
-// of the slice, never a wrong size.
-func walkedCount(node *Node) int {
-	count := 1
-	if node == nil || isOpaqueNodeType(node.Type) {
-		return count
+// walkedDimensions is how many nodes walk visits from node down, node included, and the longest
+// path it gives a visitor: measure's descent, counted without measuring. Both counts set capacity
+// alone; an underestimate costs a regrowth, never a different range or path.
+func walkedDimensions(node *Node) (count, depth int) {
+	count = 1
+	if node == nil || isOpaqueNode(node) {
+		return count, 0
 	}
 	for _, child := range node.Children {
-		count += walkedCount(child)
+		children, childDepth := walkedDimensions(child)
+		count += children
+		depth = max(depth, childDepth+1)
 	}
-	return count
+	return count, depth
+}
+
+// isOpaqueNode reports whether node is one walk visits without entering its children: a node of an
+// opaque type, or an unfilled stand-in, which holds none of its block's content and stands for all
+// of it (sparse.go).
+func isOpaqueNode(node *Node) bool {
+	return node.Unfilled() || isOpaqueNodeType(node.Type)
 }
 
 // isOpaqueNodeType reports whether a node of nodeType is one walk visits without entering its

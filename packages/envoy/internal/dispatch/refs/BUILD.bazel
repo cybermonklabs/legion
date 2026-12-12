@@ -82,6 +82,7 @@ go_test(
         "backlink_reasoning_test.go",
         "base_attribute_event_test.go",
         "block_changed_version_test.go",
+        "block_derive_test.go",
         "block_parent_test.go",
         "block_ref_target_bound_test.go",
         "block_stale_links_test.go",

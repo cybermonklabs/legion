@@ -2,7 +2,7 @@ package docs
 
 // The class recorder of the commit classification tests (commit_classification_test.go) has two
 // bodies with one API: this file, the head's, and
-// testdata/infra7452base/delivery_record_test.go.base, which a run of the head's shared tests on
+// testdata/child-base/delivery_record_test.go.base, which a run of the head's shared tests on
 // the base tree copies in place of this file. This one records each delivery from the hook every
 // drain hands each entry to (commitHooks.afterClassDelivered), with the entry's commit note, and
 // the class each delivery queued from the hook queueUpdateClass runs (OnClassQueuedForTest). A

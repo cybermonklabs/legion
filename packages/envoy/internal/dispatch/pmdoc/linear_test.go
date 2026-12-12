@@ -711,12 +711,8 @@ func searchSnippetCostRows() []searchSnippetCostRow {
 // Inserting contiguous children one at a time is quadratic if ygo walks to each index.
 // A rebuild writes the stored rendering whole, whatever its block count.
 //
-// Replacing every other block requires a separate delete and insert at each index. ygo finds each
-// index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker, in the pinned
-// fork), which the run before left beside it, so those calls grow linearly, as the growth leaf
-// "replacing every other heading with a paragraph" holds. A traversal of the live fragment for
-// each replaced block makes the write quadratic. The test counts the items Update reaches and
-// compares Update's statement count with ygo's count for the same edits.
+// Replacing scattered blocks is linear with ygo's child markers. The proof retains both
+// the item bound and the statement comparison against ygo's equivalent delete/insert calls.
 func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 	runLinearRow(t)
 }
@@ -863,4 +859,9 @@ func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree 
 // (BenchmarkUpdateReplacingEveryOtherBlock's scatteredSeed).
 func updateDocument(doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) error {
 	return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) })
+}
+
+// alternatingDocument is the shared scattered-replacement fixture.
+func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
+	return scatteredSeed(strings.Repeat("#\n\na\n\n", blocks/2))
 }

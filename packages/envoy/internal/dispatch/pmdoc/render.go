@@ -107,13 +107,23 @@ type renderer struct {
 	// and wroteBlankEmptyCode records one written with a line between them (emptyCodeWrittenBare).
 	bareEmptyCode, wroteBlankEmptyCode bool
 	// spanBudget is how many more empty cells the tables' spans may add: maxSpanCells, or none in
-	// a spanless render (renderSpanless).
-	spanBudget   int
-	err          error
-	blockOffsets []BlockOffset
+	// a spanless render (renderSpanless), and spansCutShort records that the budget ran out while
+	// a table asked for more: a span's tail or a rowspan's cover tableGrid shortened, or a gap it
+	// stopped filling. While nothing was cut short, every block writes what it writes with any
+	// budget that lasts, which is what lets a splice continue the render (Layout.finish).
+	spanBudget    int
+	spansCutShort bool
+	err           error
+	blockOffsets  []BlockOffset
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
-	layout *Layout
+	layout                      *Layout
+	carryStart                  int
+	carryFlips                  []uint32
+	carryRecording, carryOpaque bool
+	// carryEscapes is present only while recording a leaf's membership-dependent escapes.
+	carryEscapes      *[]carryEscape
+	carryBlockEscapes []carryEscape
 }
 
 // BlockOffset identifies one rendered block in byte offsets of the markdown, with the
@@ -144,9 +154,10 @@ func Render(doc *Node) (string, error) {
 // at a time (ReadBackBlock) reads it so. It runs once for each block a write changed, where a
 // budget for each render would let a write across many tables add maxSpanCells cells for every one
 // of them; a render of the whole document, the one a write stores or reads back (NewMisread),
-// spends one budget in all.
+// spends one budget in all. Its document holds that one block alone, so it is no render of a
+// whole document (renderBlockAlone).
 func renderSpanless(doc *Node) (string, error) {
-	r, err := render(doc, 0)
+	r, err := renderBlockAlone(doc, 0)
 	if err != nil {
 		return "", err
 	}
@@ -194,11 +205,31 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 	return renderDocument(doc, spanCells, true, false)
 }
 
-// renderDocument is render, validating doc first only when validate says so and recording the
-// renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
-// the tree it validated once already. A nil or non-doc tree is refused either way, every refusal
-// of the renderer's own runs either way, and a panic is an ErrPanic either way.
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+// renderBlockAlone is the render of a document made to hold one top-level block and nothing the
+// block does not hold - the read-back of that block alone (ReadBackBlock, blockPaddingCounts,
+// readBackBlock) - which is no render of a whole document: it calls neither the count the
+// edit-cost probe keeps (observeWholeRender) nor the hook a process installs (OnWholeRender),
+// both of which renderDocument calls and both of which count whole documents alone.
+func renderBlockAlone(doc *Node, spanCells int) (*renderer, error) {
+	return renderTree(doc, spanCells, true, false)
+}
+
+// renderDocument is render of a whole document, validating doc first only when validate says so
+// and recording the renderer's layout as well when recordLayout says so: ValidDocument's
+// rendering passes false for the tree it validated once already. A nil or non-doc tree is
+// refused either way, every refusal of the renderer's own runs either way, and a panic is an
+// ErrPanic either way.
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
+	observeWholeRender()
+	// Every render of a whole document passes here, so this is where they are counted
+	// (OnWholeRender).
+	countWholeRender()
+	return renderTree(doc, spanCells, validate, recordLayout)
+}
+
+// renderTree is renderDocument of a tree that is a whole document or one block read back alone
+// (renderBlockAlone).
+func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
 	// The renderer reads back what it writes (blockKinds, parseInlineWithDefinitions).
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
@@ -206,6 +237,9 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 			return nil, fmt.Errorf("%w: Render wants a doc, got nil", ErrSchema)
 		}
 		return nil, fmt.Errorf("%w: Render wants a doc, got %q", ErrSchema, doc.Type)
+	}
+	if err := wholeDocumentStandIn(doc, "a render"); err != nil {
+		return nil, err
 	}
 	if validate {
 		if err := doc.Validate(); err != nil {
@@ -308,20 +342,30 @@ func (labels footnoteLabelSet) refersTo(label string) bool {
 	return labels.keys[FootnoteLabelKey(label)] || labels.lowered[strings.ToLower(label)]
 }
 
+// newFootnoteLabelSet is an empty label set, which add fills.
+func newFootnoteLabelSet() footnoteLabelSet {
+	return footnoteLabelSet{keys: make(map[string]bool), lowered: make(map[string]bool)}
+}
+
+// add records one footnote definition's label in the set.
+func (labels *footnoteLabelSet) add(label string) {
+	labels.keys[FootnoteLabelKey(label)] = true
+	labels.lowered[strings.ToLower(label)] = true
+	runeCount := 0
+	for range label {
+		runeCount++
+	}
+	labels.longestRuneCount = max(labels.longestRuneCount, runeCount)
+	labels.hasBracket = labels.hasBracket || strings.Contains(label, "[")
+}
+
 func definedFootnoteLabels(doc *Node) footnoteLabelSet {
-	labels := footnoteLabelSet{keys: make(map[string]bool), lowered: make(map[string]bool)}
+	labels := newFootnoteLabelSet()
 	var walk func(*Node)
 	walk = func(node *Node) {
 		if node.Type == "footnote_definition" {
 			if label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get(); ok {
-				labels.keys[FootnoteLabelKey(label)] = true
-				labels.lowered[strings.ToLower(label)] = true
-				runeCount := 0
-				for range label {
-					runeCount++
-				}
-				labels.longestRuneCount = max(labels.longestRuneCount, runeCount)
-				labels.hasBracket = labels.hasBracket || strings.Contains(label, "[")
+				labels.add(label)
 			}
 		}
 		for _, child := range node.Children {
@@ -339,6 +383,9 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 			r.writeSyntax("\n" + strings.TrimRight(prefix, " ") + "\n")
 		}
 		r.otherListMarker = otherMarkers[i]
+		if r.layout != nil {
+			r.beginCarryBlock()
+		}
 		spans := r.spanBudget
 		r.block(n, prefix)
 		if r.layout != nil {
@@ -399,6 +446,7 @@ func listItemMarker(ordered bool, number int, other bool) string {
 }
 
 func (r *renderer) block(n *Node, prefix string) {
+	observeBlockRender()
 	start := r.b.Len()
 	blockOffset := -1
 	if n.Type != "doc" && !isInlineNodeType(n.Type) {
@@ -545,26 +593,8 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 }
 
-// loosenessReadsSpread reports whether goldmark's looseness reads list's and its items' spread as
-// list holds them (parseList): an item is spread exactly where it writes more than one block, an
-// empty paragraph beside other blocks writing nothing, and the list only where no item is.
-func loosenessReadsSpread(list *Node) bool {
-	anySpread := false
-	for _, item := range list.Children {
-		written := 0
-		for _, child := range item.Children {
-			if child.Type != "paragraph" || len(child.Children) > 0 {
-				written++
-			}
-		}
-		spread := listSpread(item).Value()
-		if spread != (written > 1) {
-			return false
-		}
-		anySpread = anySpread || spread
-	}
-	return !anySpread || !listSpread(list).Value()
-}
+// loosenessReadsSpread delegates to renderReadsLoose.
+func loosenessReadsSpread(list *Node) bool { return renderReadsLoose(list) }
 
 // holdsOnlyAnEmptyParagraph reports whether container n holds nothing but one empty paragraph,
 // which both parsers read an empty container as holding (emptyParagraphFirst).
@@ -626,6 +656,12 @@ func (r *renderer) list(n *Node, prefix string) {
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + prefix)
 		}
 		marker := listItemMarker(n.Type == "ordered_list", orderedListNumber(start, index), other)
+		if r.carryRecording && len(r.scopes) == 0 {
+			r.carryFlips = append(r.carryFlips, uint32(r.b.Len()-r.carryStart+len(marker)-2))
+			if opensWithUnwrittenParagraph(item) && item.Children[1].Type == "hr" {
+				r.carryOpaque = true
+			}
+		}
 		r.writeSyntax(marker)
 		// A task item whose first paragraph is empty is written as the plain item, checked or not:
 		// the same list with the emptied item's box removed. No form of the marker alone reads back
@@ -669,19 +705,8 @@ func spreadElsewhere(blocks []*Node) bool {
 	return false
 }
 
-// itemWritesOnly reports whether block is the one block item writes, an empty paragraph it opens
-// with writing nothing (opensWithUnwrittenParagraph): no blank line between two of item's blocks
-// is written there, so a spread item is spread by a line inside block alone.
-func itemWritesOnly(item, block *Node) bool {
-	if item == nil || !listSpread(item).Value() {
-		return false
-	}
-	children := item.Children
-	if opensWithUnwrittenParagraph(item) {
-		children = children[1:]
-	}
-	return len(children) == 1 && children[0] == block
-}
+// itemWritesOnly delegates to renderItemWritesOnly.
+func itemWritesOnly(item renderNode, block renderNode) bool { return renderItemWritesOnly(item, block) }
 
 func opensWithUnwrittenParagraph(item *Node) bool {
 	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
@@ -717,39 +742,9 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 	for index, child := range blocks {
 		afterParagraph := index > 0 && blocks[index-1].Type == "paragraph"
 		if index > 0 {
-			blanks := 0
-			previous := blocks[index-1]
-			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child) ||
-				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
-				blanks = 1
-			}
-			if isList(previous) {
-				if after, exact := r.blanksAfterList(previous, child); exact {
-					blanks = after
-				}
-			} else if previous.Type == "footnote_definition" && r.scope().quotes > 0 && !quoteListOrDefinition(child) {
-				// In a quote the blank lines after a footnote definition are the definition's, an
-				// empty definition's own line being one of them (definitionSpreadBlanks). A spread
-				// item writes what spreads it where no blank line between two of its other blocks
-				// does, and a tight one writes one only to keep a block that cannot open on the
-				// line after a paragraph off the definition's, and none after a definition ending
-				// in a list no line continues (endsInClosedList) or an empty one.
-				own := 0
-				if holdsOnlyAnEmptyParagraph(previous) {
-					own = 1
-				}
-				switch {
-				case spread && !spreadElsewhere(blocks):
-					blanks = definitionSpreadBlanks(child) - own
-				case spread || own == 0 && !opensAfterParagraphAlone(child) && !endsInClosedList(previous):
-					blanks = 1
-				}
-			}
+			blanks, quote := r.itemSeparation(blocks[index-1], child, spread, spreadElsewhere(blocks))
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
-			// A quote on the line after a paragraph opens there, and a list opening it whose first
-			// item cannot interrupt a paragraph would not: a quote line first leaves the list its
-			// own line.
-			if blanks == 0 && afterParagraph && opensWithListThatCannotInterrupt(child) {
+			if quote {
 				r.writeSyntax(">\n" + indent)
 			}
 		}

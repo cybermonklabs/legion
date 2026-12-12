@@ -231,7 +231,7 @@ func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
 	q store.Queryer,
 	stale bool,
-	nodes []model.ArtifactBlock,
+	nodes versionNodes,
 	texts blockTexts,
 	version VersionBlocks,
 	now time.Time,
@@ -381,19 +381,29 @@ func (b *BlockIndexing) planBlockNodes(
 // blockFarEnd is one far end a block's part_of points at now.
 type blockFarEnd struct{ kind, id string }
 
+// blockFarEndOf is the far end the part_of of a block of the document refKey names points at:
+// the node of the block that holds it, and the document's own artifact address for a block no
+// block holds (parent "").
+func blockFarEndOf(refKey, parent string) blockFarEnd {
+	if parent == "" {
+		return blockFarEnd{kind: "artifact", id: refKey}
+	}
+	return blockFarEnd{kind: BlockNodeKind, id: blockNodeAddress(refKey, parent)}
+}
+
 // planBlockParents plans the parent of every block of the version and its projection into
 // document_blocks (queueBlockParents). It answers the tuples it states, which PlanBlocks appends
 // to the pass's write as it appends the reference pass's, and where each block sits once the
 // indexing is written, for a later indexing of the document in the same transaction (Held).
 //
-// It reads the parent each block holds in the store, over every block of the document and not
-// the changed ones alone, so a block another block now holds, whose own text no version changed,
-// gets its new parent here. It states a tuple only where the render disagrees with what the store
-// asserts: one retraction for the parent that changed, one assertion for the new one. A re-index
-// of a document nothing moved states nothing, which is what keeps a second pass from asserting a
-// parent twice, since no code may update or delete a tuple row. A block an earlier indexing of
-// this transaction placed (BlockIndex.placed) is compared with where that indexing put it, which
-// the store holds only once the write phase has run.
+// It places the blocks blockPlacements names - every block of the document for a whole pass, and
+// for a derived one the blocks the version changed and the blocks it moved - and states a tuple
+// only where the render disagrees with what the store asserts: one retraction for the parent
+// that changed, one assertion for the new one. A re-index of a document nothing moved states
+// nothing, which is what keeps a second pass from asserting a parent twice, since no code may
+// update or delete a tuple row. A block an earlier indexing of this transaction placed
+// (BlockIndex.placed) is compared with where that indexing put it, which the store holds only
+// once the write phase has run.
 //
 // The comparison is the read's own (heldBlockParentDifferences): the parent the render gives
 // travels with the probe, so a document nothing moved reads back no row at all rather than one
@@ -412,21 +422,21 @@ func (b *BlockIndexing) planBlockParents(
 	ctx context.Context,
 	q store.Queryer,
 	index BlockIndex,
-	nodes []model.ArtifactBlock,
-	fits []bool,
+	nodes versionNodes,
 	askParents map[string]string,
 	only map[string]struct{},
 	writer model.Actor,
 ) ([]graphstore.UncausedTuple, map[string]blockFarEnd, error) {
 	placement := maps.Clone(index.placed)
-	if len(nodes) == 0 {
+	if len(nodes.blocks) == 0 {
 		return nil, placement, nil
 	}
-	placed, parents := placeBlocks(nodes, fits)
+	places := b.placements(index, askParents)
+	placed, parents := placeBlocks(nodes, places)
 	if only != nil {
 		kept := 0
 		for position, block := range placed {
-			if _, own := only[nodes[block].ID]; own {
+			if _, own := only[nodes.id(block)]; own {
 				placed[kept], parents[kept] = block, parents[position]
 				kept++
 			}
@@ -450,13 +460,14 @@ func (b *BlockIndexing) planBlockParents(
 		asks = make([]*string, len(placed))
 	}
 	for position, block := range placed {
-		b.placedIDs[position] = nodes[block].ID
-		wanted[position] = blockFarEnd{kind: "artifact", id: refKey}
+		b.placedIDs[position] = nodes.id(block)
+		parent := ""
 		if parents[position] >= 0 {
-			b.placedParents[position] = &nodes[parents[position]].ID
-			wanted[position] = blockFarEnd{kind: BlockNodeKind, id: blockNodeAddress(refKey, nodes[parents[position]].ID)}
+			b.placedParents[position] = &nodes.blocks[parents[position]].ID
+			parent = nodes.id(parents[position])
 		}
-		if ask, held := askParents[nodes[block].ID]; held {
+		wanted[position] = blockFarEndOf(refKey, parent)
+		if ask, held := askParents[nodes.id(block)]; held {
 			asks[position] = &ask
 			wanted[position] = blockFarEnd{kind: graphstore.KindAsk, id: ask}
 		}
@@ -506,6 +517,79 @@ func (b *BlockIndexing) planBlockParents(
 		tuples = append(tuples, parentTuple(address, wanted[position].kind, wanted[position].id, b.versionAt, writer, true))
 	}
 	return tuples, placement, nil
+}
+
+// blockPlacements is which blocks of a version a pass states a part_of for: every node of it for
+// a whole pass, which compared nothing and so knows nothing of what moved, and for a derived
+// pass (DeriveBlockIndex) the blocks whose place in the document that read found moved since the
+// index was written -
+//
+//   - every block while this build drains its mark or replaces another release's index,
+//     unless the derived scan already verified its projected parent against the graph;
+//   - readings in answered asks whose ask block the version changed: their store parent is the
+//     ask the block shows, which only the block's own text (its state, its copy source) moves,
+//     and parent_block_id names the block either way, so the derived read cannot see the change;
+//   - the blocks the version changed, which the pass writes rows for anyway, a block whose row
+//     names no node among them (its row learns the address of its node in the projection);
+//   - the blocks the version holds in another block than the index does, which the derived read
+//     found as it streamed: it reads each row's parent_block_id beside its state and compares it
+//     with the block the version's own blocks hold that row's block in (blockHolders), so a
+//     block moved between containers with no byte of its text changed is among them;
+//   - the blocks an earlier indexing of this transaction placed elsewhere than this version
+//     holds them (BlockIndex.placed): that indexing's rows are not written, so the stored row
+//     the stream compared is the one it is about to replace, and where it put the block decides.
+//
+// Every other placement stands as the index holds it, and the pass neither writes its row nor
+// reads what the store says of it. Placing a block the store already places the same way writes
+// no row and states nothing (queueBlockParents, heldBlockParentDifferences), so the set may be
+// wider than what moved and is never narrower.
+type blockPlacements struct {
+	all     bool
+	refKey  string
+	derived map[string]struct{}
+	moved   map[string]struct{}
+	asks    map[string]string
+	allAsks bool
+	placed  map[string]blockFarEnd
+}
+
+// places reports whether the pass states the part_of of the block id, whose parent in this
+// version is parent ("" for a block the document itself holds).
+func (p blockPlacements) places(id, parent string) bool {
+	if p.all {
+		return true
+	}
+	if _, reading := p.asks[id]; reading && parent != "" {
+		if p.allAsks {
+			return true
+		}
+		if _, askChanged := p.derived[parent]; askChanged {
+			return true
+		}
+	}
+	if _, changed := p.derived[id]; changed {
+		return true
+	}
+	if far, queued := p.placed[id]; queued {
+		return far != blockFarEndOf(p.refKey, parent)
+	}
+	_, moved := p.moved[id]
+	return moved
+}
+
+// placements is the blocks this pass places (blockPlacements). A whole read or an
+// owed/stale stand without a graph comparison places every node. A derived scan
+// that compared the graph retains every mismatch as moved; the planner also
+// compares all answered readings, whose graph parent is not their projected block.
+// A current incremental pass compares only changed/moved blocks and readings
+// whose ask block changed.
+func (b *BlockIndexing) placements(index BlockIndex, askParents map[string]string) blockPlacements {
+	derived, held := index.derivedIDs()
+	unproved := index.stand.owed || index.stand.stale()
+	if !held || unproved && !index.derived.parentsCompared {
+		return blockPlacements{all: true}
+	}
+	return blockPlacements{refKey: b.refKey, derived: derived, moved: index.movedBlocks(), placed: index.placed, asks: askParents, allAsks: unproved}
 }
 
 // queueBlockParents queues the projection of every placed block's parent into document_blocks.
@@ -995,32 +1079,48 @@ func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
 // writer appends cannot drift.
 func PlaceBlocks(refKey string, blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, placed, parents []int) {
 	nodes, _, _ = uniqueBlocks(blocks)
-	fits, _ := blockFits(refKey, nodes)
-	placed, parents = placeBlocks(nodes, fits)
+	placed, parents = placeBlocks(versionNodes{blocks: nodes, refKey: refKey}, blockPlacements{all: true})
 	return nodes, placed, parents
 }
 
-// placeBlocks is PlaceBlocks over a version's unique blocks and whether each one's address fits
-// the store's key. A block whose address is no key of the store is no node of it: nothing is
-// stated about the block itself, and a block it holds is placed in the nearest block above it
-// that is a node, or in the document.
-func placeBlocks(nodes []model.ArtifactBlock, fits []bool) (placed, parents []int) {
-	held := blockParents(nodes)
-	placed = make([]int, 0, len(nodes))
-	parents = make([]int, 0, len(nodes))
-	for index := range nodes {
-		if !fits[index] {
+// placeBlocks is PlaceBlocks over a version's nodes, read where they stand (versionNodes): the
+// position among the version's blocks of each block the pass places, in document order, and
+// beside each the position of the block that holds it, -1 for a block the document holds. A
+// block whose address is no key of the store is no node of it: nothing is stated about the block
+// itself, and a block it holds is placed in the nearest block above it that is a node, or in the
+// document. places says which of them this pass states a part_of for (blockPlacements), which is
+// every node for a whole pass.
+//
+// It walks the version's blocks once, keeping the blocks open above the one it stands at: each
+// block ends where its own range ends, so a block the stack's top no longer holds is popped
+// before the block is placed. Nothing it holds grows with the document's blocks, only with their
+// nesting.
+func placeBlocks(nodes versionNodes, places blockPlacements) (placed, parents []int) {
+	open := make([]int, 0, 8)
+	for position := range nodes.blocks {
+		if !nodes.node(position) {
 			continue
 		}
+		for len(open) > 0 && nodes.blocks[open[len(open)-1]].To <= nodes.blocks[position].From {
+			open = open[:len(open)-1]
+		}
 		parent := -1
-		for above := held[index]; above >= 0; above = held[above] {
-			if fits[above] {
-				parent = above
+		for above := len(open) - 1; above >= 0; above-- {
+			if nodes.fits(open[above]) {
+				parent = open[above]
 				break
 			}
 		}
-		placed = append(placed, index)
-		parents = append(parents, parent)
+		if nodes.fits(position) {
+			held := ""
+			if parent >= 0 {
+				held = nodes.id(parent)
+			}
+			if places.places(nodes.id(position), held) {
+				placed, parents = append(placed, position), append(parents, parent)
+			}
+		}
+		open = append(open, position)
 	}
 	return placed, parents
 }
@@ -1033,26 +1133,4 @@ func parentTuple(address, toKind, toID string, at time.Time, writer model.Actor,
 		ToKind: toKind, ToID: toID,
 		At: at, Who: writer, Asserted: asserted,
 	}}
-}
-
-// blockParents names, for each block, the index of the tightest block of the same document
-// that holds it, or -1 for a block at the document's top level. blocks are in document order,
-// each parent before its children, which is the order innermostBlocks walks too; over a
-// block's own From that helper answers the block itself, because it pushes every block
-// starting at or before the offset before it reads the top of its stack, so the parent is the
-// entry below the block on the stack and not the top of it.
-func blockParents(blocks []model.ArtifactBlock) []int {
-	parents := make([]int, len(blocks))
-	stack := make([]int, 0, 8)
-	for index, block := range blocks {
-		for len(stack) > 0 && blocks[stack[len(stack)-1]].To <= block.From {
-			stack = stack[:len(stack)-1]
-		}
-		parents[index] = -1
-		if len(stack) > 0 {
-			parents[index] = stack[len(stack)-1]
-		}
-		stack = append(stack, index)
-	}
-	return parents
 }

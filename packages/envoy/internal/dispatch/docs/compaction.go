@@ -28,7 +28,8 @@ type compactRule struct {
 	// keep is, when positive, how many of the newest rows at or below the head stand after the
 	// compaction, the fold point the oldest of them (the keep-N rule, PgVersioned.Compact). Zero
 	// is the tail rule: the fold point is the newest row at or below the head that is older than
-	// compactTail on the database's clock, so nothing younger is touched.
+	// compactTail on the database's clock and stands below every row of the document younger than
+	// compactTail, so nothing younger is touched.
 	keep int
 }
 
@@ -45,9 +46,21 @@ func (r compactRule) foldPointSQL() (string, any) {
 			order by version desc offset $2 limit 1
 		)`, r.keep - 1
 	}
-	return `select max(version) from doc_updates
+	// The tail rule's fold point is capped below the document's lowest young row, not only taken
+	// from among the old ones: a row's age is its own transaction's, and a writer whose
+	// transaction began earlier can commit its row above a younger one - a block-id backfill that
+	// waited on the document's lock behind a live write stamped at its commit
+	// (Ledger.stampAppendedRows). Folding into such an old row would fold the young rows below it
+	// away, which the rule promises not to touch. A document with no young row is capped by
+	// nothing and folds into its newest eligible row, as it always has.
+	return `with young as (
+			select min(version) as lowest from doc_updates
+			where artifact_id = $1 and created_at >= now() - make_interval(secs => $2)
+		)
+		select max(version) from doc_updates, young
 		where artifact_id = $1 and version <= ` + headVersion + `
-			and created_at < now() - make_interval(secs => $2)`, compactTail.Seconds()
+			and created_at < now() - make_interval(secs => $2)
+			and (young.lowest is null or version < young.lowest)`, compactTail.Seconds()
 }
 
 // compactOutcome is what one compaction of a room did, for the caller that decides when to try the

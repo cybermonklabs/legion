@@ -547,7 +547,8 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 	for _, id := range facts.typed {
 		only[id] = struct{}{}
 	}
-	parents, placed, err := d.blocks.planBlockParents(ctx, q, index, facts.nodes, facts.fits, facts.askParents, only, writer)
+	nodes := versionNodes{blocks: facts.nodes, refKey: facts.document.RefKey}
+	parents, placed, err := d.blocks.planBlockParents(ctx, q, index, nodes, facts.askParents, only, writer)
 	if err != nil {
 		return err
 	}

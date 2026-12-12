@@ -101,6 +101,10 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	written := string(r.b.Bytes()[from:])
+	var firstEscapes []carryEscape
+	if r.carryEscapes != nil {
+		firstEscapes = slices.Clone((*r.carryEscapes)[r.carryEscapeFrom(from):])
+	}
 	// segments is the run's segments, nil where it holds no cut or its first writing reads back
 	// under a reader: only a run no writing reads back under inlineMarkdown is spelled by segment
 	// (spellBySegment), and only its search reads groups of segments.
@@ -166,6 +170,10 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	r.b.Truncate(from)
 	r.b.WriteString(written)
+	if r.carryEscapes != nil {
+		r.cutCarryEscapes(from)
+		*r.carryEscapes = append(*r.carryEscapes, firstEscapes...)
+	}
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a

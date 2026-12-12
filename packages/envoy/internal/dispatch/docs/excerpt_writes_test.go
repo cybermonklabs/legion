@@ -601,8 +601,8 @@ func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
 }
 
 // The check that a version too large to cut writes no mention row and its drains write only the
-// rows whose excerpt changed (dispatch://INFRA-7808/artifact/verification-md#b-cf-large-once, in
-// docs), on both a fresh head database (absent server_processes.excerpts_owed_by_document) and a
+// rows whose excerpt changed, on both a fresh head database (absent
+// server_processes.excerpts_owed_by_document) and a
 // database upgraded from main 8684184e's original 20261205112557 migration where main's code
 // registered a process before the head's carry migration ran. On each schema, one database is
 // served by a real registered head process alone; the other holds a live earlier build beside it:
@@ -1154,7 +1154,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 				`, candidate)); err != nil {
 					return err
 				}
-				_, err := replaceVersionRefs(ctx, tx, candidate, 2, at, located, nil, test.excerpts, true)
+				_, err := replaceVersionRefs(ctx, tx, candidate, 2, at, located, nil, test.excerpts, true, nil, false)
 				return err
 			}); err != nil {
 				t.Fatalf("joined computed replacement: %v", err)
@@ -1292,7 +1292,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 					`, candidate)); err != nil {
 						return err
 					}
-					_, err := replaceVersionRefs(ctx, tx, candidate, 3, at, located, nil, test.excerpts, true)
+					_, err := replaceVersionRefs(ctx, tx, candidate, 3, at, located, nil, test.excerpts, true, nil, false)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -1436,7 +1436,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					for j, ref := range citations {
 						located[j] = text.Located{Ref: ref}
 					}
-					change, err := replaceVersionRefs(ctx, tx, document, version, at, located, nil, cuts[i], true)
+					change, err := replaceVersionRefs(ctx, tx, document, version, at, located, nil, cuts[i], true, nil, false)
 					if err != nil {
 						return err
 					}

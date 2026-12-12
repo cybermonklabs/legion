@@ -1,0 +1,197 @@
+package main
+
+// The outcome table lists the edit-cost tests and benchmarks and the result each tree must give.
+// Parity tests pass in both trees. New-behaviour tests fail on a named EDITCOST-EXPECTED row at
+// the base, and pass at the acceptance head. Head-only tests require production symbols or
+// accounting absent at the base. Benchmarks require a passing package and are measured separately.
+// A baseline head contains no production change, so its new-behaviour tests must still fail.
+// Existing tests and child-cost tests not listed here must pass wherever they run.
+type testKind int
+
+const (
+	parity testKind = iota
+	newBehaviour
+	headOnly
+	benchmark
+)
+
+func (k testKind) String() string {
+	switch k {
+	case parity:
+		return "parity"
+	case newBehaviour:
+		return "new behaviour"
+	case headOnly:
+		return "head only"
+	case benchmark:
+		return "benchmark"
+	}
+	return "unknown"
+}
+
+// plannedTest names a test, its package and kind, and the exact row its base failure emits.
+// Subtests names the only subtests allowed to fail at the base, in their original spelling.
+type plannedTest struct {
+	Name     string
+	Pkg      string
+	Kind     testKind
+	Row      string
+	Subtests []string
+}
+
+const (
+	docsPkg      = "./internal/dispatch/docs/"
+	pmdocPkg     = "./internal/dispatch/pmdoc/"
+	apiPkg       = "./internal/dispatch/api/"
+	dispatchPkg  = "./cmd/dispatch/"
+	agentEditPkg = "./internal/dispatch/accesslog/agentedits/"
+	verdictPkg   = "./scripts/edit-cost-job/verdict/"
+)
+
+// plannedTests is every test and benchmark the verdict holds to an outcome, by area.
+var plannedTests = []plannedTest{
+	// Document edits and allocation.
+	{"BenchmarkAgentEdit", docsPkg, benchmark, "", nil},
+	{"TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks", docsPkg, newBehaviour, "fork reads warm", nil},
+	{"TestAnEditsPointerCheckAllocatesInProportion", docsPkg, newBehaviour, "pointer check allocation 100 blocks against 10,000", nil},
+	{"TestAGuardedEditRendersWholeAndSaysSo", docsPkg, parity, "", nil},
+	{"TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged", docsPkg, parity, "", nil},
+	{"TestTheGrowthWeighAnswersFromTheLayout", docsPkg, parity, "", nil},
+	{"TestADecodableStatePastTheClockThresholdIsNotCopied", docsPkg, newBehaviour, "stored state copy a decodable state past the clock threshold", nil},
+	{"TestARefusedContentDocumentTakesTheWholePath", docsPkg, headOnly, "", nil},
+	{"TestEveryTextContentTypeHasAFlagRow", docsPkg, headOnly, "", nil},
+	{"TestAStoredAskAttributeIsStrippedBySplice", docsPkg, parity, "", nil},
+	{"TestTheAskWordingDigestMatchesAsTheWordingMatch", docsPkg, parity, "", nil},
+	{"TestAnApprovalCarriesOverAnUntouchedMarkedCheck", docsPkg, parity, "", nil},
+	{"TestAListItemSelectorEditsWithoutAWholeRead", docsPkg, parity, "", nil},
+	{"TestARepeatedPhraseReadsOnlyTheChosenOccurrence", docsPkg, parity, "", nil},
+	// The base already meets this bound, so no base seam fails it.
+	{"TestARepeatedPhraseAllocatesNothingPerUnselectedMatch", docsPkg, headOnly, "", nil},
+	{"TestAnEarlierOperationsReadBackRefusalStands", docsPkg, parity, "", nil},
+	{"TestARepeatedBlockIDIsJudgedOverTheWholeDocument", docsPkg, parity, "", nil},
+	{"TestAMoveInPlaceIsNamedWithoutReadingUntouchedBlocks", docsPkg, parity, "", nil},
+	{"TestTheLayoutsAddedBytesOnTheProseFixture", docsPkg, headOnly, "", nil},
+	{"TestAnAgentEditLogsItsPath", docsPkg, headOnly, "", nil},
+	{"TestTheRecorderSeesAWholeRenderOnEveryPath", docsPkg, headOnly, "", nil},
+	// Read points.
+	{"TestALaterOperationSeesTheEarlierOnes", docsPkg, parity, "", nil},
+	{"TestALaterOperationOverABlockChangedSinceTheReadIsReleased", docsPkg, newBehaviour, "the release of a later operation a browser edit of the block the second operation targets", nil},
+	{"TestALaterStructuralOperationAfterAStructuralCommitIsReleased", docsPkg, newBehaviour, "the release of a later operation a structural commit between two structural operations", nil},
+	{"TestABrowserEditOfAnotherBlockBetweenTwoOperationsLandsBesideThem", docsPkg, parity, "", nil},
+	{"TestABrowserEditParkedBeforeTheWriteStaysOutOfItsVersion", docsPkg, parity, "", nil},
+	{"TestALaterOperationOnTheWritesStoredStateSeesItsOwnText", docsPkg, parity, "", nil},
+	{"TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened", docsPkg, newBehaviour, "the release of a cold write's later operation the browser edited the block the second operation targets", nil},
+	{"TestTheReadPointTakesItsStateVectorWithItsPosition", docsPkg, parity, "", nil},
+	{"TestTheReadPointClockIsTheReadPointsWhenACommitFollows", docsPkg, headOnly, "", nil},
+	{"TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion", docsPkg, parity, "", nil},
+	{"TestSuccessiveFormattedOperationsStoreTheBasesText", docsPkg, parity, "", nil},
+	{"TestAConditionalTableEditReadsOnlyItsTable", docsPkg, parity, "", nil},
+	{"TestAMixedConditionalBatchGivesTheBasesFirstError", docsPkg, parity, "", nil},
+	{"TestTableDeletesCheckTheirAnchorsAsTheBaseDoes", docsPkg, parity, "", nil},
+	{"TestAReplacedRoomIsNotTheReadPoint", docsPkg, newBehaviour, "the release of an operation after the room was replaced a commit of the replacement room to the second operation's target", nil},
+	{"TestAFailedRoomRefusesTheWritesNextOperation", docsPkg, parity, "", nil},
+	{"TestARefusalBeforeTheMutationAbandonsNothing", docsPkg, parity, "", nil},
+	{"TestAFreshReadFollowsAnAbandonBeforeAnyAppend", docsPkg, parity, "", nil},
+	{"TestAMarginOperationAfterABrowserCommitLands", docsPkg, parity, "", nil},
+	{"TestABrowserEditOfAFootnoteDefinitionBetweenTwoOperationsLandsBesideThem", docsPkg, parity, "", nil},
+	{"TestAFirstOperationThatChangesNothingKeepsTheRoomsUnstoredText", docsPkg, parity, "", nil},
+	// Inventories, shadow, replay, indexing and carry.
+	{"TestEveryRouteThatOpensTwoLiveOperationsIsListed", docsPkg, parity, "", nil},
+	{"TestAWindowCommitIsMeasuredOnTheStoredPrefix", docsPkg, parity, "", nil},
+	{"TestAWindowClassWhosePrefixWasFoldedStandsAsObserved", docsPkg, newBehaviour, "a window class whose prefix was folded stands as observed the stored class", nil},
+	{"TestAgentEditsStoreTheBasesVersions", docsPkg, parity, "", nil},
+	{"TestAgentEditsRecordNoWholeWork", docsPkg, headOnly, "", nil},
+	{"TestAgentEditsTouchOnlyTheirBlocks", docsPkg, headOnly, "", nil},
+	{"TestAnEditsIndexWritesWhatTheWholeIndexWrites", docsPkg, parity, "", nil},
+	{"TestAnEditsIndexAllocatesInProportion", docsPkg, newBehaviour, "the index allocation the warm edit's index", nil},
+	// These rows require the head's owed-index accounting and deferral rules.
+	{"TestAnOwedIndexIsPaidInsideTheEditsTransaction", docsPkg, headOnly, "", nil},
+	{"TestAnOwedIndexAboveTheWriteBoundIsReconciled", docsPkg, headOnly, "", nil},
+	{"TestAMarginCommitOnANonIncrementalLayoutRendersNothing", docsPkg, headOnly, "", nil},
+	{"TestACarryReadsNoUntouchedBlock", docsPkg, headOnly, "", nil},
+	{"TestTheBlockCarryEqualsTheWholeCarry", docsPkg, headOnly, "", nil},
+	{"TestAColdWritesLossVerdictLoadsNothingWhenTheHeadIsItsOwn", docsPkg, parity, "", nil},
+	{"TestTheProseFixturesMeasureAsPlanned", docsPkg, parity, "", nil},
+	{"TestTheTailRuleTouchesNoYoungerRow", docsPkg, newBehaviour, "the tail rule touches no younger row a young row below an old row of a higher version", nil},
+	{"TestALiveWritesRowsAreStampedAtTheCommit", docsPkg, newBehaviour, "a live write's rows are stamped at the commit bare path", nil},
+	{"TestTreesAtVersionsRenderEachVersionsMarkdown", docsPkg, headOnly, "", nil},
+	// Per-block primitives.
+	{"TestTheStreamedTokenEqualsTokenJSON", pmdocPkg, parity, "", nil},
+	{"TestBlockReadsEqualTheWholeRead", pmdocPkg, parity, "", nil},
+	{"TestTheLocatorsAnswerWhatTheWholeTreeAnswers", pmdocPkg, parity, "", nil},
+	{"TestTouchedBlockParseEqualsTheWholeParse", pmdocPkg, parity, "", nil},
+	{"TestPathCopyOperationsEqualTheWholeOperations", pmdocPkg, parity, "", nil},
+	{"TestPathCopyOperationsShareUntouchedNodes", pmdocPkg, newBehaviour, "TestPathCopyOperationsShareUntouchedNodes/replace-beside-untouched-paragraphs", nil},
+	{"TestTheStreamedAnchorQuotesEqualFindMarks", pmdocPkg, parity, "", nil},
+	{"TestTheIndexedIdsAreTheRenderedOffsets", pmdocPkg, parity, "", nil},
+	{"TestEveryEditOperationHasABlockPath", pmdocPkg, parity, "", nil},
+	{"TestSpliceEqualsTheWholeRender", pmdocPkg, parity, "", nil},
+	{"TestTheSpliceDecidesAsPlanned", pmdocPkg, newBehaviour, "TestTheSpliceDecidesAsPlanned/already-charged-table", nil},
+	{"TestLayoutReadBackPaddingIsTheParsersCount", pmdocPkg, parity, "", nil},
+	{"TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict", pmdocPkg, parity, "", nil},
+	{"TestTheBlocksDecideReadBackAsTheWholeDocument", pmdocPkg, parity, "", nil},
+	{"TestTheBlocksMentionsEqualTheWholeScan", pmdocPkg, parity, "", nil},
+	{"TestTheBlocksSinceEqualsDocumentSince", pmdocPkg, parity, "", nil},
+	{"TestThePrimitivesAllocateInProportion", pmdocPkg, newBehaviour, "TestThePrimitivesAllocateInProportion/the-streamed-token-on-a-1-MiB-document", nil},
+	// Each subtest named here is one of R1's decline cases - a first front-matter node the parser
+	// does not read whole as closed front matter, or two labels the parser reads as one - which
+	// the base's room splice takes and the head's declines.
+	{"TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender", pmdocPkg, newBehaviour, "TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender", []string{
+		"a first front-matter node with no closing fence that a later rule closes",
+		"a first front-matter node with no opener",
+		"a first front-matter node with text after its closing fence",
+		"no splice: a paragraph and a rule inserted beside an unclosed first front matter",
+		"no splice: an unclosed front matter inserted first",
+		"no splice: the closer of the first front matter deleted in place",
+		"no splice: the first front matter closed in its own block",
+		"folded labels: the two definitions reversed",
+		"folded labels: one definition deleted",
+	}},
+	{"TestTheReadBackRendersNoWholeDocument", pmdocPkg, headOnly, "", nil},
+	{"TestEveryVerbatimWriterIsFlagged", pmdocPkg, headOnly, "", nil},
+	{"TestTheFragmentParseReadsFrontMatterOnlyAtTheStart", pmdocPkg, headOnly, "", nil},
+	{"TestTheNarrowedVerbatimRuleIsSound", pmdocPkg, headOnly, "", nil},
+	{"TestEveryReadingRefusalIsClassed", pmdocPkg, headOnly, "", nil},
+	{"TestNarrowedVerbatimBlocksMarksWhatDoesNotReadBack", pmdocPkg, headOnly, "", nil},
+	// Routes and the measurement command.
+	{"BenchmarkAgentEditRoute", apiPkg, benchmark, "", nil},
+	{"TestDocumentEditReadBackNamesEachTopLevelChange", apiPkg, parity, "", nil},
+	{"TestAReleasedWriteAnswersServiceUnavailable", apiPkg, parity, "", nil},
+	{"TestACommitErrorAnswersAServerError", apiPkg, parity, "", nil},
+	{"TestAgentEditShareCountsAndSharesTheFlaggedEdits", dispatchPkg, newBehaviour, "TestAgentEditShareCountsAndSharesTheFlaggedEdits/the counted line set's exit status", nil},
+	{"TestAgentEditSharePrintsItsFilter", dispatchPkg, newBehaviour, "TestAgentEditSharePrintsItsFilter/the filter's exit status", nil},
+	{"TestTheAgentEditTallyCountsEachPathAndCause", dispatchPkg, newBehaviour, "TestTheAgentEditTallyCountsEachPathAndCause/the tally's exit status", nil},
+	{"TestAgentEditShareDiagnosticCountsTheUnknownStates", dispatchPkg, newBehaviour, "TestAgentEditShareDiagnosticCountsTheUnknownStates/the fixture's exit status", nil},
+	{"TestAgentEditShareReadsTheAccessLogLines", agentEditPkg, headOnly, "", nil},
+	{"TestTheVerdictReadsEachCapturedOutcome", verdictPkg, headOnly, "", nil},
+	{"TestTheReplayRenameIsABijectionOverMintedIds", verdictPkg, headOnly, "", nil},
+	{"TestTheVerdictRequiresTheExpectedRow", verdictPkg, headOnly, "", nil},
+	{"TestTheVerdictJudgesEachSubtest", verdictPkg, headOnly, "", nil},
+	{"TestTheReplayComparesTaskProgress", verdictPkg, headOnly, "", nil},
+}
+
+var planned = func() map[string]plannedTest {
+	byName := make(map[string]plannedTest, len(plannedTests))
+	for _, test := range plannedTests {
+		byName[test.Name] = test
+	}
+	return byName
+}()
+
+// expectation is the outcome one tree must give a test. Subtests is the test's row inventory of
+// the only failing subtests permitted at the base, in their original spelling; a passing
+// expectation retains it too, so a missing expected subtest cannot pass.
+type expectation struct {
+	Pass     bool
+	Row      string
+	Subtests []string
+}
+
+func expect(name, tree, mode string) expectation {
+	test, known := planned[name]
+	return expectation{
+		Pass:     !known || test.Kind != newBehaviour || tree == "head" && mode == "acceptance",
+		Row:      test.Row,
+		Subtests: test.Subtests,
+	}
+}
