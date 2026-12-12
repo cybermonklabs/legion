@@ -1875,13 +1875,27 @@ go_test(
         "testdata/priorities-read-corpus.sql",
         "testdata/expert_press_baseline.json",
     ],
+    # The two service keys reach the tests through .bazelrc's test:ci forwarding, or from the
+    # runtime.bazelrc that `runtime-inputs services --bazelrc` writes, never through env_inherit:
+    # Bazel takes an env_inherit variable from the client environment over that file's value, and
+    # setup-bazel writes the identities of no services into the client environment.
+    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # daily-compare: the scheduled run on main compares its cached and fresh results
+    # (bazel-cache daily).
     tags = [
+        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
+    ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
-    # //packages/envoy/scripts:database_skips_go_srcs).
+    # //packages/envoy/scripts:database_skips_go_srcs, over api_test_inner, the go_test this
+    # target runs with its tools).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/agentloop",
@@ -2035,6 +2049,7 @@ go_test(
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
+# Each writes api_test's tags whole, since a part inherits every tag of api_test but daily-compare.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2042,6 +2057,11 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[0]),
+    ],
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -2053,6 +2073,12 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
+    tags = [
+        "daily-compare",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["postgresql"],
 )
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
