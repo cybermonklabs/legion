@@ -52,7 +52,9 @@ import (
 // no event. It also answers true while events_inbox_owed holds an older build's ask assignment
 // change or a comment or issue message edit or delete. The other passes cannot find these
 // writes through row markers. The result is also true while a document from that build owes
-// an identity pass (blockIdentitiesOwed), because its fence write appends no event.
+// an identity pass (blockIdentitiesOwed), because its fence write appends no event, and while
+// read_state_deletes_owed holds a delete that build made of a row whose mark this release stated,
+// whose event names no ask, root or reply (catchUpReadStateDeletes).
 //
 // The read collects the ids the events name, kind by kind, and reads only those rows and their
 // nodes, through each row's unique key and the node's, so a tick whose events name only rows that
@@ -122,8 +124,9 @@ var eventsOweObjectPass = `
 // block-index tick's catch-up owes (rollPasses), each kind read by its own owed test, the pass's,
 // narrowed to the rows the arrays of named name, through the key or the index each kind's rows are
 // read by; and of the queues of the events an older build's outbox recorded, which no event names
-// (publishedDeliveriesQueued), and of the events of that build's writes that change no row's marker
-// (inboxEventsQueued), each read through its key.
+// (publishedDeliveriesQueued), of the events of that build's writes that change no row's marker
+// (inboxEventsQueued), and of that build's deletes of a marked read-state row
+// (readStateDeletesQueued), each read through its key.
 // kept for one release: inbox-roll-catch-up
 func rollOwedByEvents() string {
 	named := func(array, as string) string { return `any((select named.` + array + ` from named)::` + as + `[])` }
@@ -145,6 +148,8 @@ func rollOwedByEvents() string {
 		`exists (select 1 ` + inboxEventsQueued + `)`,
 		// kept for one release: block-identities-stated
 		`exists (select 1 ` + blockIdentitiesOwed + `)`,
+		// kept for one release: inbox-roll-catch-up
+		`exists (select 1 ` + readStateDeletesQueued + `)`,
 	}
 	for _, table := range readStateTables {
 		terms = append(terms, `exists (select 1 `+table.owed()+` and user_threads_login(r.login) = `+named("logins", "text")+`)`)

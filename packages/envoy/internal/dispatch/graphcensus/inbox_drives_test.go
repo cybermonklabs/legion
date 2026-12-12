@@ -24,10 +24,12 @@ import (
 )
 
 // The drives of the inbox's writers that no site of a package importing this one runs: the
-// backfill's passes over the rows an older build wrote, the outbox's settles of an abandoned
-// mention and an expired kept delivery, and the refs grammar's re-index of older text.
+// backfill's passes over the rows an older build wrote, the block-index tick's retraction of a mark
+// an older build deleted the row of, the outbox's settles of an abandoned mention and an expired
+// kept delivery, and the refs grammar's re-index of older text.
 const (
 	inboxBackfillDrive      = "graphcensus/backfill_inbox.go#backfillInbox, over the rows an older build wrote"
+	retractDeletedMarkDrive = "graphcensus/backfill_read_state_deletes.go#retractDeletedMark"
 	settleAbandonedDrive    = "outbox/mentions.go#settleAbandoned"
 	settleKeptDeliveryDrive = "outbox/role_expiry_notices.go#settleKeptDelivery"
 	reindexOwedDrive        = "refs/rebuild.go#queue"
@@ -43,6 +45,8 @@ const (
 // it reads off graph_tuples is the inbox's passes' own. The settle runs over a database of its own:
 // the outbox publishing a comment whose mention's attempt was opened past the sweep's window and
 // never claimed. The re-index drives run over that same database after it.
+// The retraction runs over a database of its own: alice's snooze of an ask an older build opened,
+// which this build stated and the release before then deleted the row of.
 // The kept-delivery expiry drive has its own database and reads the stored copy and notice.
 func inboxDrives(t *testing.T) []StoreDrive {
 	t.Helper()
@@ -51,6 +55,7 @@ func inboxDrives(t *testing.T) []StoreDrive {
 	database := writes.database
 	var comment olderWrite
 	var owedComment string
+	deletes := newInboxCensus(t)
 	abandoned := storetest.Open(t)
 	kept := storetest.Open(t)
 	var keptLane outbox.KeptLaneReader
@@ -157,6 +162,21 @@ func inboxDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindDeliveryAttempt, graphstore.AttemptDuplicate}:    {"delivery_attempt"},
 			{graphstore.KindDeliveryAttempt, graphstore.TupleDeliveredTo}:    {"delivery"},
 		},
+	}, {
+		// The block-index tick's catch-up of the queued delete (catchUpReadStateDeletes): the
+		// retraction of alice's snoozed, from her node.
+		Name: retractDeletedMarkDrive, Database: deletes.writes.database,
+		Sites: []string{retractDeletedMarkDrive, "graphstore/from_person.go#FromPerson"},
+		Ready: func(t *testing.T) {
+			snoozed := snoozeAsks(t, deletes, "alice")
+			unsnoozeAsTheReleaseBefore(t, deletes.writes, "alice", snoozed.asks["alice"])
+		},
+		Drive: func(t *testing.T) {
+			if taken, _, err := catchUpReadStateDeletes(ctx, deletes.writes.database); err != nil || taken != 1 {
+				t.Fatalf("catch up alice's deleted snooze: took %d queued delete(s): %v", taken, err)
+			}
+		},
+		Counts: map[StoredKind][]string{{graphstore.KindPerson, graphstore.TupleSnoozed}: {"snooze"}},
 	}, {
 		Name: settleAbandonedDrive, Database: abandoned,
 		Sites: []string{settleAbandonedDrive, "outbox/publisher.go#recordBatch"},

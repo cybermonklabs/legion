@@ -2,7 +2,7 @@
  * The optimistic writes over the reads of the open asks (`openAsksKey`): every project's read the
  * Inbox, the margin, the Agents page and the Machines page share, and each project's own. Every
  * write that moves an open ask on the press - a hand-on, a snooze, an answer or a decline -
- * moves it in each of them as well as in the one read (`one-read-cache.ts`), puts each back
+ * moves it in each of them as well as in the one read (`one-read-cache.ts`), puts it back
  * where the server refuses the write, and reads them again once the server has decided it. The
  * helpers over both at once (`inboxAsksKeys`, `cancelInboxAsks`, `inboxAsksSnapshot`,
  * `patchInboxAsks`, `restoreInboxAsks`) take each step in the order every such write takes it.
@@ -19,7 +19,7 @@ import {
   type MeInboxSnapshot,
   meInboxSnapshot,
   patchMeInboxAsks,
-  restoreMeInbox,
+  restoreMeInboxAsk,
 } from "./one-read-cache";
 
 /** Every cached read of the open asks as it stood before a write moved it, for the rollback. */
@@ -58,13 +58,28 @@ export function patchOpenAsks(
   );
 }
 
-/** Puts every read `snapshot` holds back as it was. */
-export function restoreOpenAsks(
-  queryClient: QueryClient,
-  snapshot: OpenAsksSnapshot | undefined
-): void {
-  for (const [key, data] of snapshot ?? []) {
-    queryClient.setQueryData(key, data);
+/** Puts the row of `ask` back in each read of the open asks `snapshot` held it in, as it stood
+ *  there: over the row standing now, or - where the write took it out - before the first row that
+ *  stood after it then and stands still, else at the end. Every other row stays as it is now. A
+ *  read `snapshot` held no row of `ask` in is one the write did not change, and stays too. */
+function restoreOpenAsk(queryClient: QueryClient, snapshot: OpenAsksSnapshot, ask: string): void {
+  for (const [key, before] of snapshot) {
+    const saved = before?.find((row) => row.id === ask);
+    const current = queryClient.getQueryData<InboxRow[]>(key);
+    if (before === undefined || saved === undefined || current === undefined) continue;
+    if (current.includes(saved)) continue;
+    if (current.some((row) => row.id === ask)) {
+      queryClient.setQueryData<InboxRow[]>(
+        key,
+        current.map((row) => (row.id === ask ? saved : row))
+      );
+      continue;
+    }
+    const after = new Set(before.slice(before.indexOf(saved) + 1).map((row) => row.id));
+    const next = current.findIndex((row) => after.has(row.id));
+    const rows = [...current];
+    rows.splice(next === -1 ? rows.length : next, 0, saved);
+    queryClient.setQueryData<InboxRow[]>(key, rows);
   }
 }
 
@@ -73,9 +88,11 @@ export function invalidateOpenAsks(queryClient: QueryClient): Promise<void> {
   return queryClient.invalidateQueries({ queryKey: openAsksKey });
 }
 
-/** Every cached read an Inbox ask row is drawn from as it stood before a write moved the row: the
- *  reads of the open asks and those of the one read, for the rollback. */
+/** Every cached read an Inbox ask row is drawn from as it stood before a write moved the row of
+ *  `ask`, the one ask the write moves: the reads of the open asks and those of the one read, for
+ *  the rollback, which puts back that row alone (`restoreInboxAsks`). */
 export interface InboxAsksSnapshot {
+  readonly ask: string;
   readonly openAsks: OpenAsksSnapshot;
   readonly oneRead: MeInboxSnapshot;
 }
@@ -92,11 +109,11 @@ export function cancelInboxAsks(queryClient: QueryClient): Promise<unknown> {
   return Promise.all([cancelOpenAsks(queryClient), cancelMeInbox(queryClient)]);
 }
 
-/** Every cached read of the open asks, then every cached read of the one read, for a write to put
- *  back (`restoreInboxAsks`). */
-export function inboxAsksSnapshot(queryClient: QueryClient): InboxAsksSnapshot {
+/** Every cached read of the open asks, then every cached read of the one read, before a write
+ *  moves the row of `ask`, for the rollback (`restoreInboxAsks`). */
+export function inboxAsksSnapshot(queryClient: QueryClient, ask: string): InboxAsksSnapshot {
   const openAsks = openAsksSnapshot(queryClient);
-  return { openAsks, oneRead: meInboxSnapshot(queryClient) };
+  return { ask, openAsks, oneRead: meInboxSnapshot(queryClient) };
 }
 
 /** Leaves each ask row of the open asks' reads, then of the one read's, as `edit` leaves it; each
@@ -110,11 +127,15 @@ export function patchInboxAsks(
   patchMeInboxAsks(queryClient, edit, joined);
 }
 
-/** Puts every read `snapshot` holds back as it was: the open asks' reads, then the one read's. */
+/** Puts the row of the ask `snapshot` names back as it stood in each read `snapshot` holds: the
+ *  open asks' reads (`restoreOpenAsk`), then the one read's (`restoreMeInboxAsk`). Every other row,
+ *  entry, page and count stays as it is now, so a write made while this one was out keeps what it
+ *  did. */
 export function restoreInboxAsks(
   queryClient: QueryClient,
   snapshot: InboxAsksSnapshot | undefined
 ): void {
-  restoreOpenAsks(queryClient, snapshot?.openAsks);
-  restoreMeInbox(queryClient, snapshot?.oneRead);
+  if (snapshot === undefined) return;
+  restoreOpenAsk(queryClient, snapshot.openAsks, snapshot.ask);
+  restoreMeInboxAsk(queryClient, snapshot.oneRead, snapshot.ask);
 }

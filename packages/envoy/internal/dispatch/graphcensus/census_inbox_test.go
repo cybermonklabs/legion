@@ -410,12 +410,8 @@ func TestTheThreadCensusCountsEachNarrowingAsAFigure(t *testing.T) {
 	}
 }
 
-// The five read-state tables, through user_ask_snooze: a row the backfill marked, whose mark stands at
-// the sentinel, is the release before's, and a row a route marked under its event this release's;
-// a row with no marker is the unmarked class; a mark whose row a build of the release before
-// deleted - the log holds that build's deleting event, under which no tuple of this release stands
-// - is a figure of its own; and a mark with no row and no such event, and a marked row whose mark
-// the store does not hold, are differences in each direction.
+// A legacy unsnooze identifies no ask in its event, so it cannot excuse a standing mark whose
+// projection is gone.
 func TestTheReadStateCensusTellsItsPopulationsAndAnOlderDelete(t *testing.T) {
 	f := newInboxCensus(t)
 	askA, askB, askC, askD, askE := newUUID(t, f), newUUID(t, f), newUUID(t, f), newUUID(t, f), newUUID(t, f)
@@ -428,7 +424,6 @@ func TestTheReadStateCensusTellsItsPopulationsAndAnOlderDelete(t *testing.T) {
 			ask, actorJSON(t, bob))
 	}
 	until := f.at().Add(24 * time.Hour)
-	// askA: the backfill's mark; askB: a route's, under its event; askC: a row no marker marks.
 	f.state(t, nil, []graphstore.Tuple{tuple(graphstore.KindPerson, "alice", graphstore.TupleSnoozed, graphstore.KindAsk, askA, until, graphstore.NoEvent)})
 	snoozed := f.event(t, "user_state.updated", alice, map[string]any{"login": "alice", "changed": []string{"snoozed"}})
 	f.state(t, nil, []graphstore.Tuple{tuple(graphstore.KindPerson, "alice", graphstore.TupleSnoozed, graphstore.KindAsk, askB, until, snoozed)})
@@ -436,45 +431,105 @@ func TestTheReadStateCensusTellsItsPopulationsAndAnOlderDelete(t *testing.T) {
 		insert into user_ask_snooze (login, ask_id, snoozed_until, tuples_stored_at)
 		values ('alice', $1::uuid, $3, $3), ('alice', $2::uuid, $3, $3), ('alice', $4::uuid, $3, null)
 	`, askA, askB, until, askC)
-	// askD: bob snoozed it through this release, then a build of the release before unsnoozed it,
-	// deleting the row and stating nothing.
+	report, _ := f.census(t, "over the marked and unmarked snooze rows")
+	requireKindAgrees(t, report, "user_ask_snooze", 1, 1)
 	bobSnoozed := f.event(t, "user_state.updated", bob, map[string]any{"login": "bob", "changed": []string{"snoozed"}})
 	f.state(t, nil, []graphstore.Tuple{tuple(graphstore.KindPerson, "bob", graphstore.TupleSnoozed, graphstore.KindAsk, askD, until, bobSnoozed)})
 	f.event(t, "user_state.updated", bob, map[string]any{"login": "bob", "changed": []string{"snoozed"}})
 
-	report, _ := f.census(t, "over the snoozes")
-	kind := requireKindAgrees(t, report, "user_ask_snooze", 1, 1)
+	report, printed := f.census(t, "after an older unsnooze left bob's mark without its row")
+	kind := censusKind(t, report, "user_ask_snooze")
 	if kind.Unmarked != 1 {
 		t.Errorf("user_ask_snooze reads %d unmarked row(s), want askC's", kind.Unmarked)
 	}
-	if got := narrowed(t, kind, "left_by_an_older_delete"); got != 1 {
-		t.Errorf("user_ask_snooze reads %d mark(s) an older build's delete left standing, want bob's of askD", got)
+	if kind.Rows != 2 || kind.Nodes != 3 || kind.RowDifferences != 0 || kind.NodeDifferences != 1 ||
+		!strings.Contains(printed, "user_ask_snooze difference at person:bob snoozed -> ask:"+askD) {
+		t.Errorf("user_ask_snooze reads %d rows, %d nodes and %d/%d differences, want two rows, three nodes and bob's missing askD row as one node difference:\n%s",
+			kind.Rows, kind.Nodes, kind.RowDifferences, kind.NodeDifferences, printed)
+	}
+	marks := &StoreReport{Kinds: []KindReport{kind}}
+	var verdict strings.Builder
+	marks.Write(&verdict)
+	if !marks.Refused() || !strings.Contains(verdict.String(), "census: store REFUSED (1 difference(s))") {
+		t.Errorf("the snooze kind's census does not refuse bob's missing askD row:\n%s", verdict.String())
 	}
 
-	// carol's snooze of askE, whose row is gone with no event to say who deleted it, and alice's
-	// row of askB with its mark taken out of the store: one difference each way.
 	f.state(t, nil, []graphstore.Tuple{tuple(graphstore.KindPerson, "carol", graphstore.TupleSnoozed, graphstore.KindAsk, askE, until, graphstore.NoEvent)})
 	f.exec(t, `delete from graph_tuples where from_kind = 'person' and from_id = 'alice' and kind = 'snoozed' and to_id = $1`, askB)
-	report, printed := f.census(t, "with a stray mark and a lost one")
+	report, printed = f.census(t, "with a stray mark and a lost one")
 	kind = censusKind(t, report, "user_ask_snooze")
-	if kind.RowDifferences != 1 || kind.NodeDifferences != 1 ||
+	if kind.RowDifferences != 1 || kind.NodeDifferences != 2 ||
 		!strings.Contains(printed, "user_ask_snooze difference at user_ask_snooze alice "+askB) ||
+		!strings.Contains(printed, "user_ask_snooze difference at person:bob snoozed -> ask:"+askD) ||
 		!strings.Contains(printed, "user_ask_snooze difference at person:carol snoozed -> ask:"+askE) {
-		t.Errorf("user_ask_snooze reads %d and %d differences, want alice's row of askB with no tuple and carol's mark of askE with no row",
+		t.Errorf("user_ask_snooze reads %d and %d differences, want alice's row of askB with no tuple and bob's askD and carol's askE marks with no rows",
 			kind.RowDifferences, kind.NodeDifferences)
 	}
-	if got := narrowed(t, kind, "left_by_an_older_delete"); got != 1 {
-		t.Errorf("user_ask_snooze reads %d mark(s) an older build's delete left standing, want bob's alone", got)
+	marks.Kinds[0] = kind
+	verdict.Reset()
+	marks.Write(&verdict)
+	if !marks.Refused() || !strings.Contains(verdict.String(), "census: store REFUSED (3 difference(s))") {
+		t.Errorf("the snooze kind's census does not refuse its missing row and marks:\n%s", verdict.String())
 	}
 }
 
-// An Agent thread's dismissal is a user_agent_thread_dismissed row, and the route of the release
-// before that deletes one - "Move to Inbox" on an Agent row - appends user_agent_state.updated
-// (dismissInboxAgentThreads at 99e9da45abf1), the type every write of a person's Agent state
-// appends and this release's dismissal and restore of one state their marks under. alice's
-// dismissal is a row this release marked under that event; erin dismissed the same root through
-// this release and a build of the release before put it back, deleting her row and stating
-// nothing. Her mark is the figure left_by_an_older_delete, and no difference.
+// A legacy unsnooze names no ask in its event, so an event for askA cannot prove that the
+// missing projection of the same person's snooze of askB was another legacy deletion.
+func TestTheSnoozeCensusDoesNotExcuseAMissingRowAfterAnotherAsksUnsnooze(t *testing.T) {
+	f := newInboxCensus(t)
+	askA, askB := newUUID(t, f), newUUID(t, f)
+	f.state(t, []graphstore.Node{
+		f.node(graphstore.KindAsk, askA, "CENS"), f.node(graphstore.KindAsk, askB, "CENS"),
+	}, nil)
+	f.exec(t, `
+		insert into asks (id, issue_key, author, question, state)
+		values ($1::uuid, 'CENS-1', $3, 'Ship A?', 'open'), ($2::uuid, 'CENS-1', $3, 'Ship B?', 'open')
+	`, askA, askB, actorJSON(t, bob))
+	until := f.at().Add(24 * time.Hour)
+	f.state(t, nil, []graphstore.Tuple{
+		tuple(graphstore.KindPerson, "alice", graphstore.TupleSnoozed, graphstore.KindAsk, askB, until, graphstore.NoEvent),
+	})
+	f.exec(t, `
+		insert into user_ask_snooze (login, ask_id, snoozed_until, tuples_stored_at)
+		values ('alice', $1::uuid, $3, null), ('alice', $2::uuid, $3, $3)
+	`, askA, askB, until)
+	before, _ := f.census(t, "before either snooze row is removed")
+	beforeKind := requireKindAgrees(t, before, "user_ask_snooze", 1, 0)
+	if beforeKind.Unmarked != 1 {
+		t.Fatalf("user_ask_snooze reads %d unmarked row(s), want askA's older row", beforeKind.Unmarked)
+	}
+
+	f.exec(t, `delete from user_ask_snooze where login = 'alice' and ask_id = $1::uuid`, askB)
+	f.writes.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+		removed, err := tx.Exec(ctx, `delete from user_ask_snooze where login = 'alice' and ask_id = $1::uuid`, askA)
+		if err != nil {
+			return model.Event{}, err
+		}
+		if removed.RowsAffected() != 1 {
+			return model.Event{}, errors.New("the older unsnooze did not remove askA's row")
+		}
+		return model.Event{
+			ProjectKey: new("CENS"), Type: "user_state.updated", Actor: alice,
+			Payload: map[string]any{"login": "alice", "changed": []string{"snoozed"}},
+		}, nil
+	})
+
+	report, printed := f.census(t, "after askB's row is lost and the same person unsnoozes askA on an older build")
+	kind := censusKind(t, report, "user_ask_snooze")
+	if kind.RowDifferences != 0 || kind.NodeDifferences != 1 ||
+		!strings.Contains(printed, "user_ask_snooze difference at person:alice snoozed -> ask:"+askB) {
+		t.Errorf("user_ask_snooze reads %d row and %d node differences after alice unsnoozed askA; want askB's missing row to remain one node difference:\n%s",
+			kind.RowDifferences, kind.NodeDifferences, printed)
+	}
+	marks := &StoreReport{Kinds: []KindReport{kind}}
+	var verdict strings.Builder
+	marks.Write(&verdict)
+	if !marks.Refused() || !strings.Contains(verdict.String(), "census: store REFUSED (1 difference(s))") {
+		t.Errorf("the snooze kind's census does not refuse askB's missing row:\n%s", verdict.String())
+	}
+}
+
+// An Agent state event names a session, not the root whose dismissal a restore deleted.
 func TestTheAgentDismissalCensusTellsAnOlderRestore(t *testing.T) {
 	f := newInboxCensus(t)
 	erin := model.Actor{Kind: "user", ID: "erin"}
@@ -491,14 +546,24 @@ func TestTheAgentDismissalCensusTellsAnOlderRestore(t *testing.T) {
 	f.exec(t, `
 		insert into user_agent_thread_dismissed (login, message_id, dismissed_at, tuples_stored_at) values ('alice', $1::uuid, $2, $2)
 	`, root, dismissedAt)
+	report, _ := f.census(t, "over alice's marked Agent dismissal")
+	requireKindAgrees(t, report, "user_agent_thread_dismissed", 0, 1)
 	erinDismissed := f.event(t, "user_agent_state.updated", erin, map[string]any{"login": "erin", "session_id": "s1"})
 	f.state(t, nil, []graphstore.Tuple{tuple(graphstore.KindPerson, "erin", graphstore.TupleDismissed, graphstore.KindMessage, root, f.at(), erinDismissed)})
 	f.event(t, "user_agent_state.updated", erin, map[string]any{"login": "erin", "session_id": "s1"})
 
-	report, _ := f.census(t, "over the Agent dismissals")
-	kind := requireKindAgrees(t, report, "user_agent_thread_dismissed", 0, 1)
-	if got := narrowed(t, kind, "left_by_an_older_delete"); got != 1 {
-		t.Errorf("user_agent_thread_dismissed reads %d mark(s) an older build's restore left standing, want erin's", got)
+	report, printed := f.census(t, "after an older restore left erin's dismissal without its row")
+	kind := censusKind(t, report, "user_agent_thread_dismissed")
+	if kind.Rows != 1 || kind.Nodes != 2 || kind.RowDifferences != 0 || kind.NodeDifferences != 1 ||
+		!strings.Contains(printed, "user_agent_thread_dismissed difference at person:erin dismissed -> message:"+root) {
+		t.Errorf("user_agent_thread_dismissed reads %d rows, %d nodes and %d/%d differences, want alice's row and erin's missing row as one node difference:\n%s",
+			kind.Rows, kind.Nodes, kind.RowDifferences, kind.NodeDifferences, printed)
+	}
+	marks := &StoreReport{Kinds: []KindReport{kind}}
+	var verdict strings.Builder
+	marks.Write(&verdict)
+	if !marks.Refused() || !strings.Contains(verdict.String(), "census: store REFUSED (1 difference(s))") {
+		t.Errorf("the Agent dismissal kind's census does not refuse erin's missing row:\n%s", verdict.String())
 	}
 }
 

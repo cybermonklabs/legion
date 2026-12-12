@@ -16,16 +16,17 @@
 
 import { expect, test } from "bun:test";
 import {
+  INBOX_DISMISSED_PAGE,
   meInboxAsks,
   meInboxThreads,
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
 } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 
 import { answerRequests } from "../__tests__/network";
-import { issueAsk } from "../features/inbox/inbox-fixture";
+import { issueAsk, oneReadAnswer, oneReadEntry } from "../features/inbox/inbox-fixture";
 import { agentConversation, meInboxListRows } from "../features/inbox/one-read-rows";
 import {
   AGENT_CONVERSATION,
@@ -101,7 +102,8 @@ function serveTheReleaseBefore(
     }),
     http.get("/api/v1/me/replies", ({ request }) => {
       asked.push(pathOf(request));
-      return Response.json(replies(new URL(request.url).searchParams));
+      const answer = replies(new URL(request.url).searchParams);
+      return answer instanceof Response ? answer : Response.json(answer);
     }),
     http.get("/api/v1/messages/:id", ({ params, request }) => {
       asked.push(pathOf(request));
@@ -208,6 +210,7 @@ test("what the reader dismissed is read a page at a time from the release before
   const newest = replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" });
   const older = agentRow("message-1", { dismissed_at: "2026-10-11T01:00:00Z" });
   const cursor = "2026-10-12T01:00:00Z,c1";
+  const inboxCursor = "MjAyNi0xMC0xMlQwMTowMDowMFoKY29tbWVudApjMQ";
   const asked = serveTheReleaseBefore((query) =>
     query.get("cursor") === cursor
       ? repliesAnswer([older], { limit: 200 })
@@ -221,7 +224,7 @@ test("what the reader dismissed is read a page at a time from the release before
 
   // Each row at its dismissal, the first page naming the cursor the second was read from, and the
   // second, the last, naming none.
-  expect(dismissed.pageParams).toEqual([undefined, cursor]);
+  expect(dismissed.pageParams).toEqual([undefined, inboxCursor]);
   expect(dismissed.pages.map((page) => [page.entries, page.limit, page.next_cursor])).toEqual([
     [
       [
@@ -233,7 +236,7 @@ test("what the reader dismissed is read a page at a time from the release before
         },
       ],
       200,
-      cursor,
+      inboxCursor,
     ],
     [
       [
@@ -250,14 +253,206 @@ test("what the reader dismissed is read a page at a time from the release before
   ]);
   // The release before pages that state with its cursor alone and refuses a limit there.
   const next = new URLSearchParams({ cursor }).toString();
+  const nextInbox = new URLSearchParams({ cursor: inboxCursor }).toString();
   expect(asked).toEqual([
     "/api/v1/me/inbox?limit=200&state=dismissed",
     "/api/v1/me/replies?kind=reply%2Cagent&state=dismissed",
-    `/api/v1/me/inbox?limit=200&state=dismissed&${next}`,
+    `/api/v1/me/inbox?limit=200&state=dismissed&${nextInbox}`,
     `/api/v1/me/replies?kind=reply%2Cagent&state=dismissed&${next}`,
     "/api/v1/messages/message-1",
   ]);
 });
+
+test.each([
+  {
+    firstPod: "new",
+    name: "dismissed paging translates a new-pod cursor before the old-route fallback",
+    secondPod: "old",
+  },
+  {
+    firstPod: "old",
+    name: "dismissed paging translates a cached old-route cursor before a new-only pod",
+    secondPod: "new",
+  },
+] as const)("$name", async ({ firstPod, secondPod }) => {
+  const moment = "2026-10-12T01:00:00.123456Z";
+  const boundaryID = "00000000-0000-4000-8000-000000000100";
+  const inboxCursor = btoa(`${moment}\nmessage\n${boundaryID}`);
+  const repliesCursor = "2026-10-12T01:00:00.123456Z,00000000-0000-4000-8000-000000000100";
+  const firstRows = Array.from({ length: INBOX_DISMISSED_PAGE }, (_, index) => {
+    const id = (0x100 + INBOX_DISMISSED_PAGE - 1 - index).toString(16).padStart(12, "0");
+    const threadID = `00000000-0000-4000-8000-${id}`;
+    const kind = index === INBOX_DISMISSED_PAGE - 1 ? "message" : "comment";
+    return replyRow(threadID, {
+      dismissed_at: moment,
+      kind,
+      ref: `/issues/CORE-1/${kind === "message" ? "messages" : "comments"}/${threadID}`,
+    });
+  });
+  const olderRows = [
+    replyRow("00000000-0000-4000-8000-0000000000ff", { dismissed_at: moment }),
+    replyRow("ffffffff-ffff-4fff-8fff-ffffffffffff", {
+      dismissed_at: "2026-10-12T01:00:00.123455Z",
+    }),
+  ];
+  const firstPage = {
+    ...oneReadAnswer(firstRows),
+    entries: firstRows.map((row) => ({ ...oneReadEntry(row), moment })),
+    limit: INBOX_DISMISSED_PAGE,
+    next_cursor: inboxCursor,
+    total: INBOX_DISMISSED_PAGE + olderRows.length,
+  };
+  const olderPage = {
+    ...oneReadAnswer(olderRows),
+    entries: olderRows.map((row) => ({ ...oneReadEntry(row), moment: row.dismissed_at })),
+    limit: INBOX_DISMISSED_PAGE,
+  };
+  const invalidQuery = () =>
+    Response.json(
+      { code: "INVALID_QUERY", error: "cursor is one this route answered in next_cursor" },
+      { status: 400 }
+    );
+  const isInboxBoundary = (cursor: string): boolean => {
+    if (!/^[A-Za-z0-9_-]+$/.test(cursor)) return false;
+    try {
+      const parts = atob(cursor.replaceAll("-", "+").replaceAll("_", "/")).split("\n");
+      return (
+        parts.length === 3 && parts[0] === moment && parts[1] !== "" && parts[2] === boundaryID
+      );
+    } catch {
+      return false;
+    }
+  };
+  let pod = firstPod;
+  const asked = serveTheReleaseBefore(
+    (query) => {
+      if (pod === "new") {
+        return Response.json(
+          { code: "NOT_FOUND", error: "no route for GET /api/v1/me/replies" },
+          { status: 404 }
+        );
+      }
+      if (
+        query.get("kind") !== "reply,agent" ||
+        query.get("state") !== "dismissed" ||
+        [...query.keys()].some((key) => !["kind", "state", "cursor"].includes(key))
+      ) {
+        return invalidQuery();
+      }
+      const cursor = query.get("cursor");
+      if (cursor === null) {
+        return repliesAnswer(firstRows, {
+          limit: INBOX_DISMISSED_PAGE,
+          next_cursor: repliesCursor,
+        });
+      }
+      return cursor === repliesCursor
+        ? repliesAnswer(olderRows, { limit: INBOX_DISMISSED_PAGE })
+        : invalidQuery();
+    },
+    [],
+    (request) => {
+      if (pod === "old") {
+        return Response.json(
+          { code: "NOT_FOUND", error: "no route for GET /api/v1/me/inbox" },
+          { status: 404 }
+        );
+      }
+      const query = new URL(request.url).searchParams;
+      if (
+        query.get("limit") !== String(INBOX_DISMISSED_PAGE) ||
+        query.get("state") !== "dismissed" ||
+        [...query.keys()].some((key) => !["limit", "state", "cursor"].includes(key))
+      ) {
+        return invalidQuery();
+      }
+      const cursor = query.get("cursor");
+      return cursor === null
+        ? Response.json(firstPage)
+        : isInboxBoundary(cursor)
+          ? Response.json(olderPage)
+          : invalidQuery();
+    }
+  );
+  const client = inboxClient();
+  const options = meInboxDismissedQuery();
+  const observer = new InfiniteQueryObserver(client, options);
+  try {
+    const first = await client.fetchInfiniteQuery(options);
+    expect(first.pages.flatMap(meInboxThreads)).toEqual(firstRows);
+    expect(first.pages[0]?.next_cursor).toBeString();
+    expect<unknown>(client.getQueryData(options.queryKey)).toBe(first);
+
+    pod = secondPod;
+    const next = await observer.fetchNextPage();
+
+    expect(next.error).toBeNull();
+    expect(next.data?.pages.map((page) => meInboxThreads(page))).toEqual([firstRows, olderRows]);
+    expect(next.data?.pages[1]?.entries?.map((entry) => entry.moment)).toEqual([
+      "2026-10-12T01:00:00.123456Z",
+      "2026-10-12T01:00:00.123455Z",
+    ]);
+    expect(next.data?.pages[1]?.next_cursor).toBeUndefined();
+    expect(
+      next.data?.pages.flatMap((page) => meInboxThreads(page).map((row) => row.thread_id))
+    ).toEqual([
+      ...firstRows.map((row) => row.thread_id),
+      "00000000-0000-4000-8000-0000000000ff",
+      "ffffffff-ffff-4fff-8fff-ffffffffffff",
+    ]);
+    expect(asked.map((path) => new URL(path, "http://dispatch.test").pathname)).toEqual(
+      firstPod === "new"
+        ? ["/api/v1/me/inbox", "/api/v1/me/inbox", "/api/v1/me/replies"]
+        : ["/api/v1/me/inbox", "/api/v1/me/replies", "/api/v1/me/inbox"]
+    );
+  } finally {
+    observer.destroy();
+    client.clear();
+  }
+});
+
+test.each(["new", "old"] as const)(
+  "a dismissed-page INVALID_QUERY from the %s route is not hidden by fallback or a restart",
+  async (pod) => {
+    const refusal = { code: "INVALID_QUERY", error: "the dismissed query was refused" };
+    const asked = serveTheReleaseBefore(
+      () => Response.json(refusal, { status: 400 }),
+      [],
+      () =>
+        pod === "old"
+          ? Response.json(
+              { code: "NOT_FOUND", error: "no route for GET /api/v1/me/inbox" },
+              { status: 404 }
+            )
+          : Response.json(refusal, { status: 400 })
+    );
+    const client = createApiClient(undefined, undefined, async () => {});
+
+    const canonicalCursor = btoa(
+      "2026-10-12T01:00:00.123456Z\nmessage\n00000000-0000-4000-8000-000000000100"
+    );
+    const cursors = pod === "old" ? [canonicalCursor, "%%%not-base64%%%"] : [canonicalCursor];
+    for (const cursor of cursors) {
+      const before = asked.length;
+      await expect(
+        client.getMeInboxPage({ cursor, limit: INBOX_DISMISSED_PAGE, state: "dismissed" })
+      ).rejects.toMatchObject({ code: refusal.code, message: refusal.error, status: 400 });
+      expect(
+        asked.slice(before).map((path) => new URL(path, "http://dispatch.test").pathname)
+      ).toEqual(pod === "old" ? ["/api/v1/me/inbox", "/api/v1/me/replies"] : ["/api/v1/me/inbox"]);
+    }
+    expect(
+      asked
+        .map((path) => new URL(path, "http://dispatch.test"))
+        .filter((url) => url.pathname === "/api/v1/me/replies")
+        .map((url) => url.searchParams.get("cursor"))
+    ).toEqual(
+      pod === "old"
+        ? ["2026-10-12T01:00:00.123456Z,00000000-0000-4000-8000-000000000100", "%%%not-base64%%%"]
+        : []
+    );
+  }
+);
 
 test("an owner's unread set is the release before's unread threads of that issue or document", async () => {
   const onIssue = replyRow("c1");

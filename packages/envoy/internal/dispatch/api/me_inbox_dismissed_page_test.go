@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -143,53 +144,276 @@ func TestTheDismissedPageReadsOnePageUnderTheGenericPlan(t *testing.T) {
 	}
 }
 
-// TestTheDismissedPageReadsOnePageForAHeavyPersonAmongMany holds the person-side relation probe
-// of the first Dismissed page to one page under analyzed statistics over many people and one heavy
-// person. alice dismisses 5,000 threads and bob 250, each through bulk comment inserts and the
-// dismiss route's own issue-filtered dismissal, 300 other people hold two dismissed threads each,
-// and the database is then analyzed, so its statistics count many people with few marks each
-// beside alice's pile. Each person's first page, as the tree-enabled handler sends it and explained
-// under the generic plan, answers 200 Reply rows, its person-side probe removes no row by filter or
-// index recheck, and alice's scan nodes read no more rows than bob's but for dismissedPageMargin.
-//
-// The break it catches is a probe that reads the person's other targets for every page row. Its
-// control is graphstore.CurrentRelationRead reading every one of the person's tuples of the kind
-// through an `offset 0` subquery bounded only by (from_kind, from_id, kind) and the exclusions,
-// with the to_kind and to_id test applied outside it. That read answers the same rows, and the
-// test fails it at "the rows it reads grow with the pile". The person-side probe's filter check
-// does not see that break: the to_kind and to_id test filters the Subquery Scan above the
-// graph_tuples scan, and the check reads graph_tuples scans alone (logDismissedPageProbe).
+// A dense kind selector must keep the same early bound as an unfiltered page. Sparse selectors
+// can inspect more dismissal keys before finding a page; this fixture makes every key match. Each
+// page of 200 rows groups its relations once (requireRelationsGroupedOnce).
 func TestTheDismissedPageReadsOnePageForAHeavyPersonAmongMany(t *testing.T) {
 	t.Parallel()
 	shape, readers := seedDismissedPageReaders(t)
-	explained := make([]dismissedPagePlan, len(readers))
-	for index, reader := range readers {
-		explained[index] = explainDismissedPageRequest(t, shape, reader)
+	for _, kind := range []string{"", graphstore.TupleDismissed} {
+		name := "all relation kinds"
+		if kind != "" {
+			name = "kind=" + kind
+		}
+		t.Run(name, func(t *testing.T) {
+			query := url.Values{"state": {myRepliesStateDismissed}, "limit": {fmt.Sprint(dismissedScalePage)}}
+			if kind != "" {
+				query.Set("kind", kind)
+			}
+			explained := make([]dismissedPagePlan, len(readers))
+			for index, reader := range readers {
+				explained[index] = explainDismissedPageRequest(t, shape, reader, query)
+			}
+			more, fewer := explained[0], explained[1]
+			morePile, fewerPile := readers[0].pile, readers[1].pile
+			t.Logf("the first page: its scan nodes read %.0f rows with %d dismissed and %.0f with %d; the scan nodes that read otherwise:\n%s",
+				fewer.rows, fewerPile, more.rows, morePile, dismissedPageDifference(fewer, more))
+			for _, plan := range explained {
+				requireRelationsGroupedOnce(t, plan)
+				for _, probe := range logDismissedPageProbe(t, plan) {
+					if probe.RowsRemovedByFilter != 0 || probe.RowsRemovedByIndexRecheck != 0 {
+						t.Errorf("the first page with %s: the person-side relation probe %s removes %.0f rows by filter and %.0f by index recheck per loop over %.0f loops, want none",
+							plan.pile, probe, probe.RowsRemovedByFilter, probe.RowsRemovedByIndexRecheck, probe.Loops)
+					}
+				}
+				if plan.threads != dismissedScalePage || plan.agents != 0 {
+					t.Errorf("the first page with %s answers %d Reply and %d Agent rows, want %d Reply rows and no Agent row",
+						plan.pile, plan.threads, plan.agents, dismissedScalePage)
+				}
+			}
+			if more.rows > fewer.rows+dismissedPageMargin {
+				t.Errorf("the first page: its scan nodes read %.0f rows with %d dismissed and %.0f with %d, want no more than %.0f + %d: the rows it reads grow with the pile\nits scan nodes with %d dismissed:\n%s\nits scan nodes with %d dismissed:\n%s",
+					more.rows, morePile, fewer.rows, fewerPile, fewer.rows, dismissedPageMargin,
+					morePile, more.scans, fewerPile, fewer.scans)
+			}
+			if t.Failed() {
+				for _, plan := range explained {
+					t.Logf("the first page with %s, the generic plan:\n%s", plan.pile, plan.text)
+				}
+			}
+		})
 	}
-	more, fewer := explained[0], explained[1]
-	morePile, fewerPile := readers[0].pile, readers[1].pile
-	t.Logf("the first page: its scan nodes read %.0f rows with %d dismissed and %.0f with %d; the scan nodes that read otherwise:\n%s",
-		fewer.rows, fewerPile, more.rows, morePile, dismissedPageDifference(fewer, more))
-	for _, plan := range explained {
-		for _, probe := range logDismissedPageProbe(t, plan) {
-			if probe.RowsRemovedByFilter != 0 || probe.RowsRemovedByIndexRecheck != 0 {
-				t.Errorf("the first page with %s: the person-side relation probe %s removes %.0f rows by filter and %.0f by index recheck per loop over %.0f loops, want none",
-					plan.pile, probe, probe.RowsRemovedByFilter, probe.RowsRemovedByIndexRecheck, probe.Loops)
+}
+
+func TestTheDismissedKindMatchesBeforeItsPageIsCut(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "KIND", "Dismissed kind paging")
+	const relation = "dismissed_page_selection"
+	const session = "dismissed-kind-session"
+	roots := make([]string, 4)
+	for index := range roots {
+		root := createThreadComment(t, handler, issue, map[string]any{"body": fmt.Sprintf("Thread %d", index)}, "alice")
+		createThreadComment(t, handler, issue, map[string]any{"body": "A reply.", "reply_to": root.ID}, "bob")
+		roots[index] = root.ID
+		if changed := dismissRows(t, handler, database, "alice", inboxDismissReplyPrefix+root.ID); changed != 1 {
+			t.Fatalf("dismissed %d threads, want this root alone", changed)
+		}
+	}
+	seed := meInboxSeed{t: t, database: database}
+	at := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	author := model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: session}}
+	seed.node(graphstore.KindSession, session, graphstore.VisibilityProject, author, at)
+	seed.write(func(ctx context.Context, tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			return graphstore.QueueAuthored(b, graphstore.KindComment, roots[0], author, at, graphstore.NoEvent)
+		})
+	})
+	retracted := meInboxTuple(graphstore.KindPerson, "alice", relation, graphstore.KindComment, roots[2], at)
+	seed.tuples(
+		meInboxTuple(graphstore.KindSession, session, relation, graphstore.KindComment, roots[0], at),
+		meInboxTuple(graphstore.KindComment, roots[1], relation, graphstore.KindPerson, "alice", at),
+		retracted,
+	)
+	retracted.Asserted = false
+	seed.tuples(retracted)
+
+	// A later assertion cannot admit the newest root yet, and a later retraction cannot hide
+	// the first matching root. Both must be judged at the horizon before choosing the latest tuple.
+	release := holdEventWrite(t, database)
+	marker := createThreadComment(t, handler, issue, map[string]any{"body": "An event above the held horizon."}, "bob")
+	event := writeEventOf(t, database, "comment.created", marker.ID)
+	future := meInboxTuple(graphstore.KindPerson, "alice", relation, graphstore.KindComment, roots[3], at)
+	future.SourceEvent = event
+	ended := meInboxTuple(graphstore.KindComment, roots[1], relation, graphstore.KindPerson, "alice", at)
+	ended.Asserted, ended.SourceEvent = false, event
+	seed.tuples(future, ended)
+
+	unfiltered := readMeInboxAs(t, handler, "alice", url.Values{"state": {myRepliesStateDismissed}, "limit": {"4"}})
+	wantAll := []string{
+		graphstore.KindComment + ":" + roots[3], graphstore.KindComment + ":" + roots[2],
+		graphstore.KindComment + ":" + roots[1], graphstore.KindComment + ":" + roots[0],
+	}
+	if nodes := meInboxNodes(unfiltered); !slices.Equal(nodes, wantAll) || unfiltered.Horizon >= event {
+		t.Fatalf("the fixture answers %v at horizon %d, want the four roots in dismissal order %v below event %d",
+			nodes, unfiltered.Horizon, wantAll, event)
+	}
+	page := func(query url.Values, id, direction string, cursor bool) meInboxResponse {
+		t.Helper()
+		answer := readMeInboxAs(t, handler, "alice", query)
+		want := []string{graphstore.KindComment + ":" + id}
+		if nodes := meInboxNodes(answer); !slices.Equal(nodes, want) || answer.Total != 1 || answer.Limit != 1 ||
+			(answer.NextCursor != "") != cursor {
+			t.Fatalf("?%s answers %v, total %d, limit %d and cursor %q, want %v, total 1, limit 1 and cursor present=%t",
+				query.Encode(), nodes, answer.Total, answer.Limit, answer.NextCursor, want, cursor)
+		}
+		if entry := answer.Entries[0]; entry.Thread == nil || !slices.Equal(meInboxKinds(entry), []string{relation + "/" + direction}) {
+			t.Fatalf("?%s answers thread=%t with relations %v, want a Reply row with %s/%s",
+				query.Encode(), entry.Thread != nil, meInboxKinds(entry), relation, direction)
+		}
+		return answer
+	}
+	query := url.Values{"state": {myRepliesStateDismissed}, "kind": {relation}, "limit": {"1"}}
+	first := page(query, roots[1], meInboxInbound, true)
+	query.Set("cursor", first.NextCursor)
+	page(query, roots[0], meInboxOutbound, false)
+	query.Del("cursor")
+	query.Set("offset", "1")
+	page(query, roots[0], meInboxOutbound, false)
+	identity := readMeInboxAs(t, handler, "alice", url.Values{
+		"state": {myRepliesStateDismissed}, "kind": {graphstore.TupleAliasOf}, "limit": {"1"},
+	})
+	if len(identity.Entries) != 0 || identity.NextCursor != "" {
+		t.Fatalf("the identity kind answers %v and cursor %q, want neither", meInboxNodes(identity), identity.NextCursor)
+	}
+	release()
+	after := readMeInboxAs(t, handler, "alice", url.Values{
+		"state": {myRepliesStateDismissed}, "kind": {relation}, "limit": {"4"},
+	})
+	wantAfter := []string{graphstore.KindComment + ":" + roots[3], graphstore.KindComment + ":" + roots[0]}
+	if nodes := meInboxNodes(after); !slices.Equal(nodes, wantAfter) || after.Horizon < event {
+		t.Fatalf("after the hold ends the read answers %v at horizon %d, want %v at or above event %d",
+			nodes, after.Horizon, wantAfter, event)
+	}
+}
+
+// meInboxKeyVersions is how many versions TestAStatesRelationsCostOneProbeAKeyWhateverItsVersions
+// appends to each relation key after the ones it holds first. meInboxKeyVersionsMargin is how
+// many more rows of graph_tuples the statement may take with them: EXPLAIN prints a
+// node's rows as an average a loop, so the same reads can total a row or two apart, where a read of
+// every version of a key takes hundreds more.
+const (
+	meInboxKeyVersions       = 500
+	meInboxKeyVersionsMargin = 2
+)
+
+// TestAStatesRelationsCostOneProbeAKeyWhateverItsVersions holds the relations of a read under a
+// state (meInboxPageEntries) to one probe a relation key, however many versions the key holds,
+// grouped once for the page. Each of alice's three Inbox threads carries a relation of a kind of
+// the test's own: one into her from the first root, one out of her into the second, and one into
+// her from the third whose newest tuple retracts it. The statement GET /api/v1/me/inbox?state=inbox
+// runs is explained under the generic plan with each key at its first versions and again with
+// meInboxKeyVersions more of each, retractions and assertions in turn that leave each key standing
+// or retracted as it was. The rows the statement's scans of graph_tuples take are the same at
+// both, but for meInboxKeyVersionsMargin; no aggregate above a probe of
+// graph_tuples_current runs more than once (requireRelationsGroupedOnce); and the answer carries
+// each standing relation at its newest moment and never the retracted one. A read that reaches a
+// key's newest tuple through its older ones takes their rows, and a lateral that aggregates each
+// row's relations runs its aggregate once a row.
+func TestAStatesRelationsCostOneProbeAKeyWhateverItsVersions(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "KEYS", "Relation keys of many versions")
+	roots := make([]string, 3)
+	for index := range roots {
+		root := createThreadComment(t, handler, issue, map[string]any{"body": fmt.Sprintf("Thread %d", index)}, dismissedScaleLogin)
+		createThreadComment(t, handler, issue, map[string]any{"body": "A reply.", "reply_to": root.ID}, "bob")
+		roots[index] = root.ID
+	}
+	const into, outOf = "me_inbox_versions_into", "me_inbox_versions_out_of"
+	type relationKey struct {
+		root, kind, direction string
+		stands                bool
+	}
+	relations := []relationKey{
+		{roots[0], into, meInboxInbound, true},
+		{roots[1], outOf, meInboxOutbound, true},
+		{roots[2], into, meInboxInbound, false},
+	}
+	base := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	// versions is count tuples of relation, a second apart from first seconds past base,
+	// asserting and retracting in turn so that the newest stands where the relation does.
+	versions := func(relation relationKey, first, count int) []graphstore.Tuple {
+		tuples := make([]graphstore.Tuple, count)
+		for index := range tuples {
+			at := base.Add(time.Duration(first+index) * time.Second)
+			if relation.direction == meInboxInbound {
+				tuples[index] = meInboxTuple(graphstore.KindComment, relation.root, relation.kind, graphstore.KindPerson, dismissedScaleLogin, at)
+			} else {
+				tuples[index] = meInboxTuple(graphstore.KindPerson, dismissedScaleLogin, relation.kind, graphstore.KindComment, relation.root, at)
+			}
+			tuples[index].Asserted = ((count-1-index)%2 == 0) == relation.stands
+		}
+		return tuples
+	}
+	read := func(when string, newest time.Time) dismissedPagePlan {
+		t.Helper()
+		answer := readMeInboxAs(t, handler, dismissedScaleLogin, url.Values{"state": {myRepliesStateInbox}})
+		for _, relation := range relations {
+			entry, held := meInboxEntryOfNode(answer, graphstore.KindComment, relation.root)
+			if !held || entry.Thread == nil {
+				t.Fatalf("%s: alice's Inbox holds %v, want root %s as a Reply row", when, meInboxNodes(answer), relation.root)
+			}
+			stands := slices.ContainsFunc(entry.Relations, func(carried meInboxRelation) bool {
+				return carried.Kind == relation.kind && carried.Direction == relation.direction && carried.At.Equal(newest)
+			})
+			named := slices.ContainsFunc(entry.Relations, func(carried meInboxRelation) bool { return carried.Kind == relation.kind })
+			if stands != relation.stands || named != relation.stands {
+				t.Errorf("%s: root %s carries %+v, want %s/%s at %s: %t", when, relation.root, entry.Relations,
+					relation.kind, relation.direction, newest, relation.stands)
 			}
 		}
-		if plan.threads != dismissedScalePage || plan.agents != 0 {
-			t.Errorf("the first page with %s answers %d Reply and %d Agent rows, want %d Reply rows and no Agent row",
-				plan.pile, plan.threads, plan.agents, dismissedScalePage)
+		if _, err := database.Pool.Exec(context.Background(), "analyze graph_tuples"); err != nil {
+			t.Fatalf("analyze graph_tuples %s: %v", when, err)
 		}
+		plan := explainDismissedPage(t, &dismissedScaleShape{name: when, handler: handler, database: database},
+			"the Inbox", url.Values{"state": {myRepliesStateInbox}})
+		requireRelationsGroupedOnce(t, plan)
+		return plan
 	}
-	if more.rows > fewer.rows+dismissedPageMargin {
-		t.Errorf("the first page: its scan nodes read %.0f rows with %d dismissed and %.0f with %d, want no more than %.0f + %d: the rows it reads grow with the pile\nits scan nodes with %d dismissed:\n%s\nits scan nodes with %d dismissed:\n%s",
-			more.rows, morePile, fewer.rows, fewerPile, fewer.rows, dismissedPageMargin,
-			morePile, more.scans, fewerPile, fewer.scans)
+	// The statement's reads of graph_tuples: each scan of it, the rows it took and the buffers it
+	// accessed. Only the page's relation reads meet the test's keys, so a read that walks a key's
+	// versions shows here under whatever name the plan gives the page's rows: a plan that pulls
+	// the rows' subquery up names them by its own alias rather than p.
+	tupleReads := func(plan dismissedPagePlan) (rows, buffers float64) {
+		for _, node := range explaintest.Nodes(t, plan.plan) {
+			if node.Relation == "graph_tuples" {
+				rows += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
+				buffers += node.SharedHitBlocks + node.SharedReadBlocks
+			}
+		}
+		return rows, buffers
+	}
+
+	// A retraction is seeded after an assertion of its key, which it hides.
+	var first, more []graphstore.Tuple
+	for _, relation := range relations {
+		count := 1
+		if !relation.stands {
+			count = 2
+		}
+		first = append(first, versions(relation, 0, count)...)
+		more = append(more, versions(relation, 2, meInboxKeyVersions)...)
+	}
+	seed := meInboxSeed{t: t, database: database}
+	seed.tuples(first...)
+	few := read("each key at its first versions", base)
+	seed.tuples(more...)
+	many := read(fmt.Sprintf("each key at %d more versions", meInboxKeyVersions),
+		base.Add(time.Duration(1+meInboxKeyVersions)*time.Second))
+	fewRows, fewBuffers := tupleReads(few)
+	manyRows, manyBuffers := tupleReads(many)
+	// The buffers are printed and not held: an index a level deeper costs every probe one page
+	// more on its way down, which is the index's growth and not a key's versions.
+	t.Logf("the statement's scans of graph_tuples take %.0f rows in %.0f buffer accesses at each key's first versions, and %.0f in %.0f at %d more",
+		fewRows, fewBuffers, manyRows, manyBuffers, meInboxKeyVersions)
+	if manyRows > fewRows+meInboxKeyVersionsMargin {
+		t.Errorf("the statement's scans of graph_tuples take %.0f rows at %d more versions of each key and %.0f at its first, want no more than %d more: a key costs a read of its versions\nat its first versions:\n%s\nat %d more:\n%s",
+			manyRows, meInboxKeyVersions, fewRows, meInboxKeyVersionsMargin, few.scans, meInboxKeyVersions, many.scans)
 	}
 	if t.Failed() {
-		for _, plan := range explained {
-			t.Logf("the first page with %s, the generic plan:\n%s", plan.pile, plan.text)
+		for _, plan := range []dismissedPagePlan{few, many} {
+			t.Logf("%s, the generic plan:\n%s", plan.pile, plan.text)
 		}
 	}
 }
@@ -242,11 +466,8 @@ type dismissedPageReader struct {
 	issue string
 }
 
-// seedDismissedPageReaders seeds one database for both people. Raw comment inserts run on a
-// separate pool with the store-writer marker off, as an ordinary SQL connection would, so their
-// triggers queue the same owed work. Only the handler writes the two measured people's marks. The
-// other people's threads follow (seedDismissedPageOthers), and then the analysis
-// (dismissedPageAnalyzed).
+// Raw comments need the ordinary SQL triggers to queue their graph facts. The measured people's
+// marks then come from the real dismiss route, not projection-only updates.
 func seedDismissedPageReaders(t *testing.T) (*dismissedScaleShape, []dismissedPageReader) {
 	t.Helper()
 	const name = "analyzed with many people"
@@ -353,10 +574,10 @@ func assertDismissedPageReader(t *testing.T, shape *dismissedScaleShape, reader 
 // explainDismissedPageRequest captures the tree-enabled handler request and explains exactly the
 // SQL and arguments it sent. The trace supplies its shape and horizon, rather than rebuilding
 // either from the fixture.
-func explainDismissedPageRequest(t *testing.T, shape *dismissedScaleShape, reader dismissedPageReader) dismissedPagePlan {
+func explainDismissedPageRequest(t *testing.T, shape *dismissedScaleShape, reader dismissedPageReader, query url.Values) dismissedPagePlan {
 	t.Helper()
 	ctx := context.WithValue(context.Background(), dismissedScaleTraced{}, true)
-	request := newDispatchRequest(t, http.MethodGet, "/api/v1/me/inbox?state=dismissed&limit=200", nil, reader.login).WithContext(ctx)
+	request := newDispatchRequest(t, http.MethodGet, "/api/v1/me/inbox?"+query.Encode(), nil, reader.login).WithContext(ctx)
 	request.Header.Set("Dispatch-Trees", "1")
 	shape.trace.take()
 	response := httptest.NewRecorder()
@@ -375,6 +596,24 @@ func explainDismissedPageRequest(t *testing.T, shape *dismissedScaleShape, reade
 	}
 	if matches != 1 {
 		t.Fatalf("%s's first Dismissed page sent %d Inbox statements, want exactly one captured statement", reader.login, matches)
+	}
+	want := dismissedScaleStrings(t, shape, `
+		select 'comment:' || thread_id::text from user_threads
+		where login = $1 and issue_key = $2 and kind = 'comment' and dismissed_at is not null
+		order by dismissed_at desc, thread_id desc limit 200
+	`, reader.login, reader.issue)
+	if nodes := meInboxNodes(answer); !slices.Equal(nodes, want) || len(nodes) != dismissedScalePage ||
+		answer.Total != dismissedScalePage || answer.Limit != dismissedScalePage || answer.NextCursor == "" {
+		t.Fatalf("%s's ?%s answers %v, total %d, limit %d and cursor %q, want the newest %d roots %v and a cursor",
+			reader.login, query.Encode(), nodes, answer.Total, answer.Limit, answer.NextCursor, dismissedScalePage, want)
+	}
+	if kind := query.Get("kind"); kind != "" {
+		for _, entry := range answer.Entries {
+			if kinds := meInboxKinds(entry); !slices.Equal(kinds, []string{kind + "/" + meInboxOutbound}) {
+				t.Fatalf("%s's ?%s answers %s:%s with relations %v, want its %s/%s alone",
+					reader.login, query.Encode(), entry.Node.Kind, entry.Node.ID, kinds, kind, meInboxOutbound)
+			}
+		}
 	}
 	explained := dismissedPagePlan{pile: fmt.Sprintf("%s's %d dismissed", reader.login, reader.pile), byNode: map[string]float64{}}
 	for _, entry := range answer.Entries {
@@ -522,6 +761,42 @@ func logDismissedPageProbe(t *testing.T, plan dismissedPagePlan) []explaintest.N
 		t.Logf("the first page with %s: no scan of the person-side relation probe is visible; the generic plan:\n%s", plan.pile, plan.text)
 	}
 	return probes
+}
+
+// meInboxPageRowNode matches a condition naming a page row's node, which keys each relation read
+// of a read under a state (meInboxPageEntries): page_rows is read as p, a name EXPLAIN numbers
+// where the statement gives it to another relation too.
+var meInboxPageRowNode = regexp.MustCompile(`\bp(_\d+)?\.node_id\b`)
+
+// requireRelationsGroupedOnce holds a read under a state to grouping its page's relations once for
+// the page (meInboxPageEntries): no aggregate above a probe of graph_tuples_current keyed by a page
+// row's node runs more than once. A lateral that aggregates each row's relations runs its
+// aggregate once a row. A sort above the probe is no such grouping: on a small table the planner
+// probes the index by a bitmap, which returns a key's tuples unordered, and sorts each key's few
+// tuples to take the newest. A plan holding no such probe fails too, since the check would then
+// hold nothing.
+func requireRelationsGroupedOnce(t *testing.T, plan dismissedPagePlan) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan.plan)
+	probes := 0
+	repeated := map[int]bool{}
+	for _, node := range nodes {
+		probe := node.Relation == "graph_tuples" || node.Type == "Bitmap Index Scan"
+		if !probe || node.Index != "graph_tuples_current" || !meInboxPageRowNode.MatchString(node.IndexCond) {
+			continue
+		}
+		probes++
+		for above := node.Parent; above >= 0; above = nodes[above].Parent {
+			if nodes[above].Type == "Aggregate" && nodes[above].Loops > 1 && !repeated[above] {
+				repeated[above] = true
+				t.Errorf("%s: the %s above the relation probe %s (%s) runs %.0f times, want once: the page's relations are grouped a row at a time",
+					plan.pile, nodes[above], node, node.IndexCond, nodes[above].Loops)
+			}
+		}
+	}
+	if probes == 0 {
+		t.Errorf("%s: no scan of graph_tuples_current is keyed by a page row's node; the generic plan:\n%s", plan.pile, plan.text)
+	}
 }
 
 // dismissedPagePlan is one statement's analysed generic plan on one pile: the plan and its text, the

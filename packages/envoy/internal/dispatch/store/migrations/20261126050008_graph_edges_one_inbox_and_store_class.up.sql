@@ -511,3 +511,8 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
               offset 0)
           end
         end;
+
+-- replaces: 20261126050008_graph_edges_one_inbox_and_store_class.up.sql sha256:8c488b6e9341451d473196be2e8834ba13104094482aa61db2b6b08eeb6e5366
+-- replaces: 20261126050008_graph_edges_one_inbox_and_store_class.up.sql sha256:d03a852d0893cbd5603eabd0eb2343b763a2ca41a378b5dd0a1e3423afaa9f0d
+-- replaces: 20261126050008_graph_edges_one_inbox_and_store_class.up.sql sha256:92ffab826550ba091459909e5e2ed2353bfa7a6e7e5b3e8b95a0a914d7cd3ba8
+-- replaces: 20261126050008_graph_edges_one_inbox_and_store_class.up.sql sha256:90413c554986e77f05b1031a34057194a516cf6598c6c0c4c200e7067824ce61

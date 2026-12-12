@@ -88,6 +88,12 @@
 -- with the five comment_tuples_stored tests over comments, the comment pointer case of the tuple
 -- arm and the two comment block arms added, and it is the arm list a later migration re-states
 -- from. Nothing here refuses or rewrites a row.
+--
+-- The tuple arm's class `store`, its kind filter before the `distinct on` and the `lens_block` arm
+-- stay here as 20261126050007 states them, because a database that ran that version runs this one
+-- after it while the release before still reads the view.
+-- replaces: 20261126045002_graph_edges_comment_tuples.up.sql sha256:a4da19cc2ae8e83ca1513c8015fc5a4ba7abc9c3a042a972ce6162f8f8a00853
+-- replaces: 20261126045002_graph_edges_comment_tuples.up.sql sha256:1abbeb9e9cbbfe187b62e0d4e65cfdb649e82f1a28da7209cfbe3b68aad38625
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs
@@ -207,6 +213,10 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
            tuple.kind as stated,
            tuple.asserted,
            case
+             when not (tuple.from_kind = 'block' and tuple.from_id like 'lens/%')
+               and (tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+                    or (tuple.kind in ('part_of', 'authored_by')
+                        and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint'))) then 'store'
              when tuple.from_kind = 'block' and tuple.kind = 'in_document' then 'block'
              when tuple.from_kind = 'block' and tuple.kind <> 'part_of' then 'block_ref'
              when tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by') then 'comment'
@@ -219,13 +229,28 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
            end as projects
     from graph_tuples tuple
     where tuple.to_kind <> 'value'
+      -- The kinds the arm renders: each `when` of the `projects` case above, in its order.
+      and ((not (tuple.from_kind = 'block' and tuple.from_id like 'lens/%')
+            and (tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+                 or (tuple.kind in ('part_of', 'authored_by')
+                     and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint'))))
+           or (tuple.from_kind = 'block' and tuple.kind = 'in_document')
+           or (tuple.from_kind = 'block' and tuple.kind <> 'part_of')
+           or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by'))
+           or (tuple.from_kind = 'comment' and tuple.kind = 'replies_to' and tuple.to_kind in ('comment', 'ask'))
+           or (tuple.from_kind = 'comment' and tuple.kind = 'answers' and tuple.to_kind = 'comment')
+           or (tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by'))
+           or (tuple.from_kind = 'ask' and tuple.kind = 'followed_by')
+           or (tuple.from_kind = 'ask' and tuple.kind = 'shaped')
+           or (tuple.from_kind = 'message' and tuple.kind = 'replies_to' and tuple.to_kind = 'message'))
     order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
   ) edge
   join graph_nodes node on node.kind = edge.from_kind and node.id = edge.from_id
-  where edge.asserted and node.state <> 'gone' and edge.projects is not null
+  where edge.asserted and node.state <> 'gone'
     and (edge.projects <> 'block_ref' or edge.stated = 'mentions'
          or block_ref_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id))
     and case edge.projects
+          when 'store' then true
           when 'block' then exists (
             select 1 from document_blocks projected
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
@@ -260,6 +285,26 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
             offset 0)
         end
+  union all
+  select 'lens_block', finding.from_id, finding.kind, finding.to_kind, finding.to_id, finding.created_at, finding.source_seq
+  from (
+    select distinct on (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id)
+           tuple.from_kind,
+           tuple.from_id,
+           tuple.kind,
+           tuple.to_kind,
+           tuple.to_id,
+           tuple.at as created_at,
+           tuple.legacy_source_seq as source_seq,
+           tuple.asserted
+    from graph_tuples tuple
+    where tuple.from_kind = 'block' and tuple.from_id like 'lens/%'
+      and tuple.kind in ('part_of', 'authored_by', 'changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+      and tuple.to_kind <> 'value'
+    order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
+  ) finding
+  join graph_nodes node on node.kind = finding.from_kind and node.id = finding.from_id
+  where finding.asserted and node.state <> 'gone'
   union all
   select edge.from_kind, edge.from_id, 'replies_to'::text, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq
   from (

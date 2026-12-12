@@ -410,7 +410,7 @@ func userAgentStateEvent(actor model.Actor, sessionID string) model.Event {
 //
 // Its transaction writes several of the person's mark rows - the Clear, the read mark, the pin,
 // the replies read by id and the prune - in an order of its own, so it takes the person's marks
-// lock first (lockPersonMarks), and makes the write (writeUserAgentStateIn); it is committed with
+// lock first (store.LockPersonMarks), and makes the write (writeUserAgentStateIn); it is committed with
 // its event and the marks the event causes where the write is announced, rolled back where it
 // wrote nothing, and the session's whole state is read once it has ended.
 func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
@@ -435,7 +435,7 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := lockPersonMarks(r.Context(), tx, model.CanonicalLogin(actor.ID), marksAlone); err != nil {
+	if err := store.LockPersonMarks(r.Context(), tx, model.CanonicalLogin(actor.ID), store.MarksAlone); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -699,47 +699,6 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		return nil, time.Time{}, nil
 	}
 	return &inboxEvent{event: userAgentStateEvent(actor, sessionID), marks: marks}, at, nil
-}
-
-// personMarksLock is how a transaction holds a person's marks lock (lockPersonMarks).
-type personMarksLock int
-
-const (
-	// marksAlone holds it alone: a write whose mark rows are taken in an order of its own.
-	marksAlone personMarksLock = iota
-	// marksBesideTheInbox holds it beside the other writes that take it so.
-	marksBesideTheInbox
-)
-
-// personMarksLockNamespace is the first key of a person's marks lock ("MARK"), its second the
-// hashtext of the person's canonical login (lockPersonMarks), as an owner lock's are
-// (store.OwnerLockNamespace and the owner's key). It is the two-key form, which Postgres keeps
-// apart from the one-key locks - a document's room (docs' lockDocumentRoom) among them.
-const personMarksLockNamespace int32 = 0x4D41524B
-
-// lockPersonMarks takes, in tx, the advisory lock of the marks of the person login names, the
-// canonical login, as the first lock of a transaction that writes more than one of one
-// person's mark rows.
-// Every such row is keyed on that person's login, and the orders differ: the
-// mark-all and the dismissal take a person's threads, replies and prune across several sessions
-// in the Inbox's lock order, which orders the two against each other and against themselves
-// (TestInboxReadRacingAnotherMarkAll, TestDismissRacingAnotherDismissAndAMarkAll); a
-// conversation's state takes one session's Clear, read mark and pin before its replies and its
-// prune; a write of several marks takes each item's rows in item order. A write that holds the
-// lock alone therefore runs before or after every other of the same person's, waiting here
-// holding nothing; two people's never share such a row. It is held to the commit, as every
-// transaction-scoped advisory lock is.
-func lockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
-	var err error
-	if mode == marksBesideTheInbox {
-		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`, personMarksLockNamespace, login)
-	} else {
-		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2::text))`, personMarksLockNamespace, login)
-	}
-	if err != nil {
-		return fmt.Errorf("take the person's marks lock: %w", err)
-	}
-	return nil
 }
 
 // pruneAgentReplies is the one prune of user_agent_reply_read, shared by the two writers that

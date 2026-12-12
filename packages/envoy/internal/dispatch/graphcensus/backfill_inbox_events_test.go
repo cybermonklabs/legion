@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,6 +151,182 @@ func catchUpTheTick(t *testing.T, database *store.Store, what string) {
 		if round == 100 {
 			t.Fatalf("%s: the catch-up still reads a full batch after %d rounds, want it done", what, round)
 		}
+	}
+}
+
+// R9 of a mark this release states and a build of the release before deletes the row of: that
+// build's unsnooze, its restore of an Agent thread and its prune of a reply read, each its own
+// delete on a connection without this build's marker writer setting, state nothing in the store.
+// The trigger of migration 20261212230738 queues the delete with the seq of the mark it ended, and
+// the block-index tick's catch-up retracts that mark (catchUpReadStateDeletes): the relation stands
+// no more and the census of each table agrees. A snooze this release writes again after the
+// delete, to the very moment the deleted one held, is a mark of its own, which the catch-up leaves
+// standing and the census holds to its row.
+func TestTheTickCatchesUpMarkedReadStateDeletedByTheReleaseBefore(t *testing.T) {
+	t.Parallel()
+	for _, mark := range []struct {
+		table, relation, toKind string
+		resnooze                bool
+	}{
+		{"user_ask_snooze", graphstore.TupleSnoozed, graphstore.KindAsk, false},
+		{"user_agent_thread_dismissed", graphstore.TupleDismissed, graphstore.KindMessage, false},
+		{"user_agent_reply_read", graphstore.TupleReplyRead, graphstore.KindMessage, false},
+		{"user_ask_snooze", graphstore.TupleSnoozed, graphstore.KindAsk, true},
+	} {
+		name := mark.table
+		if mark.resnooze {
+			name += "_resnoozed"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newInboxCensus(t)
+			ctx := context.Background()
+			var target olderWrite
+			var insert, remove string
+			var removeArgs []any
+			event := model.Event{
+				Type: "user_agent_state.updated", Actor: alice,
+				Payload: model.UserAgentStateEventPayload{Login: "alice", SessionID: "s1"},
+			}
+			switch mark.table {
+			case "user_ask_snooze":
+				target = writeAsAnOlderBuild(t, f.writes, "ask.opened", bob, `
+					insert into asks (issue_key, author, question) values ('CENS-1', $1, 'Ready?')
+					returning id::text, created_at`, actorJSON(t, bob))
+				insert = `
+					insert into user_ask_snooze (login, ask_id, snoozed_until, tuples_stored_at)
+					values ($1, $2::uuid, $3, $3)`
+				// api.deleteAskSnooze, packages/envoy/internal/dispatch/api/ask_snooze.go, 99e9da45abf1.
+				remove = `
+					delete from user_ask_snooze where login = $1 and ask_id = $2
+				`
+				removeArgs = []any{"alice", target.id}
+				event = model.Event{
+					ProjectKey: new("CENS"), Type: "user_state.updated", Actor: alice,
+					Payload: map[string]any{"login": "alice", "changed": []string{"snoozed"}},
+				}
+			case "user_agent_thread_dismissed", "user_agent_reply_read":
+				target = writeAsAnOlderBuild(t, f.writes, "message.created", alice, `
+					insert into messages (author, body, target) values ($1, 'Can you look?', 'session:s1')
+					returning id::text, created_at`, actorJSON(t, alice))
+				if mark.table == "user_agent_thread_dismissed" {
+					insert = `
+						insert into user_agent_thread_dismissed (login, message_id, dismissed_at, tuples_stored_at)
+						values ($1, $2::uuid, $3, $3)`
+					// api.dismissInboxAgentThreads, packages/envoy/internal/dispatch/api/inbox_dismiss.go, 99e9da45abf1.
+					remove = `
+						delete from user_agent_thread_dismissed
+						where login = $1 and message_id = any($2::uuid[])
+						returning message_id::text`
+					removeArgs = []any{"alice", []string{target.id}}
+				} else {
+					target = writeAsAnOlderBuild(t, f.writes, "message.answered", model.Actor{Kind: "session", ID: "s1"}, `
+						insert into messages (author, body, in_reply_to, target)
+						values ('{"kind":"session","id":"s1"}', 'Looking.', $1::uuid, 'session:s1')
+						returning id::text, created_at`, target.id)
+					insert = `
+						insert into user_agent_reply_read (login, session_id, reply_id, tuples_stored_at)
+						values ($1, 's1', $2::uuid, $3)`
+					// api.putUserAgentState, packages/envoy/internal/dispatch/api/state.go, 99e9da45abf1.
+					remove = `
+						with locked as materialized (
+							select user_agent_reply_read.reply_id
+							from user_agent_reply_read, messages, user_agent_read
+							where user_agent_reply_read.login = $1 and user_agent_reply_read.session_id = any($2::text[])
+							  and user_agent_read.login = $1 and user_agent_read.session_id = user_agent_reply_read.session_id
+							  and messages.id = user_agent_reply_read.reply_id
+							  and messages.created_at <= user_agent_read.read_through
+							order by user_agent_reply_read.reply_id
+							for no key update of user_agent_reply_read
+						)
+						delete from user_agent_reply_read
+						using locked
+						where user_agent_reply_read.login = $1 and user_agent_reply_read.reply_id = locked.reply_id`
+					removeArgs = []any{"alice", []string{"s1"}}
+				}
+			}
+			backfillInboxOnce(t, f.writes.database)
+			var snoozedUntil time.Time
+			writeMark := func() {
+				t.Helper()
+				if err := f.writes.database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&f.clock); err != nil {
+					t.Fatalf("read the mark's time: %v", err)
+				}
+				at := f.clock
+				if mark.relation == graphstore.TupleSnoozed {
+					if snoozedUntil.IsZero() {
+						snoozedUntil = at.Add(24 * time.Hour)
+					}
+					at = snoozedUntil
+				}
+				written := f.writes.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+					_, err := tx.Exec(ctx, insert, "alice", target.id, at)
+					return event, err
+				})
+				f.state(t, nil, []graphstore.Tuple{
+					tuple(graphstore.KindPerson, "alice", mark.relation, mark.toKind, target.id, at, written.ID),
+				})
+			}
+			current := func() bool {
+				t.Helper()
+				var asserted bool
+				statement := graphstore.CurrentRelationRead("$1", "$2", "$3", "$4", "$5", "t.asserted", "true")
+				err := f.writes.database.Pool.QueryRow(ctx, `
+					select exists (select 1 from (`+statement+`) newest where asserted)
+				`, graphstore.KindPerson, "alice", mark.relation, mark.toKind, target.id).Scan(&asserted)
+				if err != nil {
+					t.Fatalf("read the current %s relation: %v", mark.table, err)
+				}
+				return asserted
+			}
+			writeMark()
+			if !current() {
+				t.Fatalf("%s: this release's mark is not asserted before the older delete", mark.table)
+			}
+			requireKindAgrees(t, storeCensusOf(t, f.writes.database), mark.table, 0, 1)
+
+			writeAsTheReleaseBefore(t, f.writes, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+				if mark.table == "user_agent_reply_read" {
+					if _, err := tx.Exec(ctx, `
+						insert into user_agent_read (login, session_id, read_through)
+						values ($1, $2, least($3::timestamptz, now()))
+						on conflict (login, session_id) do update set
+							read_through = greatest(user_agent_read.read_through, excluded.read_through)
+					`, "alice", "s1", target.at); err != nil {
+						return model.Event{}, err
+					}
+				}
+				deleted, err := tx.Exec(ctx, remove, removeArgs...)
+				if err != nil {
+					return model.Event{}, err
+				}
+				if deleted.RowsAffected() != 1 {
+					return model.Event{}, fmt.Errorf("the older build deleted %d %s rows, want one", deleted.RowsAffected(), mark.table)
+				}
+				return event, nil
+			})
+			if mark.resnooze {
+				writeMark()
+			}
+			catchUpTheTick(t, f.writes.database, "after the older build deleted "+mark.table)
+
+			if asserted := current(); asserted != mark.resnooze {
+				t.Errorf("%s after the older delete and catch-up: current relation asserted=%t, want %t",
+					mark.table, asserted, mark.resnooze)
+			}
+			kind := censusKind(t, storeCensusOf(t, f.writes.database), mark.table)
+			if kind.RowDifferences != 0 || kind.NodeDifferences != 0 {
+				t.Errorf("%s after catch-up has %d row and %d node differences, want zero",
+					mark.table, kind.RowDifferences, kind.NodeDifferences)
+			}
+			report := &StoreReport{Kinds: []KindReport{kind}}
+			if report.Refused() {
+				t.Errorf("%s census refuses after catch-up, want agreement", mark.table)
+			}
+			if mark.resnooze {
+				requireKindAgrees(t, report, mark.table, 0, 1)
+			}
+		})
 	}
 }
 
@@ -1105,3 +1282,670 @@ const (
 	routedSession    = "019a1c0b-4444-7000-8000-000000000043"
 	daveAddress      = "dave@example.com"
 )
+
+// --- the marks an older build deletes the rows of: identity, turns and debt -----------------------
+
+// snoozedAsks is a database of the inbox census whose issue CENS-1 holds, for each person of a
+// test, an ask an older build opened, backfilled so the store holds its node, and that person's
+// snooze of it as this release writes one (snoozeAsThisRelease): each ask by its person, the
+// moment every snooze runs to, and each snooze's event.
+type snoozedAsks struct {
+	f       *inboxCensus
+	asks    map[string]string
+	until   time.Time
+	snoozed map[string]int64
+}
+
+// snoozedByThisRelease writes snoozedAsks for logins on a database of its own (snoozeAsks).
+func snoozedByThisRelease(t *testing.T, logins ...string) snoozedAsks {
+	t.Helper()
+	return snoozeAsks(t, newInboxCensus(t), logins...)
+}
+
+// snoozeAsks writes snoozedAsks for logins on f, each snooze in logins' order.
+func snoozeAsks(t *testing.T, f *inboxCensus, logins ...string) snoozedAsks {
+	t.Helper()
+	snoozed := snoozedAsks{f: f, asks: map[string]string{}, snoozed: map[string]int64{},
+		until: time.Now().UTC().Add(24 * time.Hour).Truncate(time.Microsecond)}
+	for _, login := range logins {
+		snoozed.asks[login] = writeAsAnOlderBuild(t, f.writes, "ask.opened", bob, `
+			insert into asks (issue_key, author, question) values ('CENS-1', $1, 'Ready?')
+			returning id::text, created_at`, actorJSON(t, bob)).id
+	}
+	backfillInboxOnce(t, f.writes.database)
+	for _, login := range logins {
+		event, err := snoozeAsThisRelease(context.Background(), f.writes.database, f.writes.broker, login, snoozed.asks[login], snoozed.until, false)
+		if err != nil {
+			t.Fatalf("snooze %s's ask as this release does: %v", login, err)
+		}
+		snoozed.snoozed[login] = event
+	}
+	return snoozed
+}
+
+// olderDeletedSnoozes is snoozedByThisRelease with each snooze then deleted by the release before
+// (unsnoozeAsTheReleaseBefore) in logins' order, so the queue holds a delete of each, oldest first.
+func olderDeletedSnoozes(t *testing.T, logins ...string) snoozedAsks {
+	t.Helper()
+	snoozed := snoozedByThisRelease(t, logins...)
+	for _, login := range logins {
+		unsnoozeAsTheReleaseBefore(t, snoozed.f.writes, login, snoozed.asks[login])
+	}
+	return snoozed
+}
+
+// snoozeIn snoozes login's ask until until in tx as this release's writers write a snooze:
+// login's marks lock first where marks is set, as a mark write under /api/v2 takes it
+// (writeMarksIn), and none where it is not, as PUT /api/v1/me/asks/{id}/snooze takes none; then
+// the ask's project's owner lock, CENS, before the row (snoozeAskIn); the row, marked at the
+// snooze's moment; the user_state.updated that announces it; and the snoozed tuple from login's
+// node under that event (graphstore.FromPerson). It answers the event's id.
+func snoozeIn(ctx context.Context, tx pgx.Tx, broker *events.Broker, login, ask string, until time.Time, marks bool) (int64, error) {
+	if marks {
+		if err := store.LockPersonMarks(ctx, tx, login, store.MarksAlone); err != nil {
+			return 0, err
+		}
+	}
+	if err := store.LockOwner(ctx, tx, store.ProjectOwner("CENS")); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into user_ask_snooze (login, ask_id, snoozed_until, tuples_stored_at) values ($1, $2::uuid, $3, $3)
+		on conflict (login, ask_id) do update set snoozed_until = excluded.snoozed_until, tuples_stored_at = excluded.tuples_stored_at
+	`, login, ask, until); err != nil {
+		return 0, fmt.Errorf("write %s's snooze of ask %s: %w", login, ask, err)
+	}
+	by := model.Actor{Kind: "user", ID: login}
+	appended, err := broker.Append(ctx, tx, model.Event{
+		ProjectKey: new("CENS"), Type: "user_state.updated", Actor: by,
+		Payload: map[string]any{"login": login, "changed": []string{"snoozed"}},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("append %s's snooze: %w", login, err)
+	}
+	var now time.Time
+	if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+		return 0, fmt.Errorf("read the moment of %s's snooze: %w", login, err)
+	}
+	if err := graphstore.FromPerson(ctx, tx, now, []graphstore.Tuple{{
+		FromKind: graphstore.KindPerson, FromID: login, Kind: graphstore.TupleSnoozed, ToKind: graphstore.KindAsk, ToID: ask,
+		At: until, Who: by, SourceEvent: appended.ID, Asserted: true,
+	}}); err != nil {
+		return 0, fmt.Errorf("state %s's snooze: %w", login, err)
+	}
+	return appended.ID, nil
+}
+
+// snoozeAsThisRelease is snoozeIn in a transaction of its own on database, committed. It answers
+// the write's error rather than failing a test, so it runs off the test's goroutine.
+func snoozeAsThisRelease(ctx context.Context, database *store.Store, broker *events.Broker, login, ask string, until time.Time, marks bool) (int64, error) {
+	var event int64
+	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		var err error
+		event, err = snoozeIn(ctx, tx, broker, login, ask, until, marks)
+		return err
+	})
+	return event, err
+}
+
+// unsnoozeAsTheReleaseBefore deletes login's snooze of ask as the release before's DELETE
+// /api/v1/me/asks/{id}/snooze deletes it (writeAsTheReleaseBefore): the row and its
+// user_state.updated, and nothing of the store.
+func unsnoozeAsTheReleaseBefore(t *testing.T, writes addressingWrites, login, ask string) {
+	t.Helper()
+	writeAsTheReleaseBefore(t, writes, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+		deleted, err := tx.Exec(ctx, `delete from user_ask_snooze where login = $1 and ask_id = $2`, login, ask)
+		if err != nil {
+			return model.Event{}, err
+		}
+		if deleted.RowsAffected() != 1 {
+			return model.Event{}, fmt.Errorf("the older unsnooze deleted %d of %s's snoozes of %s, want one", deleted.RowsAffected(), login, ask)
+		}
+		return model.Event{
+			ProjectKey: new("CENS"), Type: "user_state.updated", Actor: model.Actor{Kind: "user", ID: login},
+			Payload: map[string]any{"login": login, "changed": []string{"snoozed"}},
+		}, nil
+	})
+}
+
+// queuedMarks is the mark_seq of each delete read_state_deletes_owed holds, oldest queued first.
+func queuedMarks(t *testing.T, database *store.Store) []int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select mark_seq from read_state_deletes_owed order by id`)
+	if err != nil {
+		t.Fatalf("read the queued deletes: %v", err)
+	}
+	marks, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("read the queued deletes: %v", err)
+	}
+	return marks
+}
+
+// newestSnooze is the newest snoozed tuple from login's node into ask: its seq, whether it
+// asserts, and its event; 0, false and the sentinel where the store holds none.
+func newestSnooze(t *testing.T, database *store.Store, login, ask string) (int64, bool, int64) {
+	t.Helper()
+	var seq, event int64
+	var asserted bool
+	err := database.Pool.QueryRow(context.Background(), `
+		select seq, asserted, source_event from graph_tuples
+		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
+		order by seq desc limit 1
+	`, graphstore.KindPerson, login, graphstore.TupleSnoozed, graphstore.KindAsk, ask).Scan(&seq, &asserted, &event)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, graphstore.NoEvent
+	}
+	if err != nil {
+		t.Fatalf("read %s's newest snooze of %s: %v", login, ask, err)
+	}
+	return seq, asserted, event
+}
+
+// snoozeCensus is the census of user_ask_snooze over database, and whether it names a tuple no
+// row projects of login's snooze of ask.
+func snoozeCensus(t *testing.T, database *store.Store, login, ask string) (KindReport, bool) {
+	t.Helper()
+	kind := censusKind(t, storeCensusOf(t, database), "user_ask_snooze")
+	for _, difference := range kind.ReportedNodes {
+		if strings.HasPrefix(difference.At, "person:"+login+" ") && strings.Contains(difference.At, "ask:"+ask) {
+			return kind, true
+		}
+	}
+	return kind, false
+}
+
+// startCatchUp runs the block-index tick's catch-up (CatchUpOwedRows) on a pool of one connection
+// of its own, off the test's goroutine (startRun), and answers that connection's backend and the
+// channel its error arrives on.
+func startCatchUp(t *testing.T, database *store.Store) (uint32, <-chan error) {
+	t.Helper()
+	pid, answered := startRun(t, database, func(ctx context.Context, database *store.Store) (BackfillReport, error) {
+		_, err := CatchUpOwedRows(ctx, database)
+		return BackfillReport{}, err
+	})
+	ended := make(chan error, 1)
+	go func() { ended <- (<-answered).err }()
+	return pid, ended
+}
+
+// snoozeAnswer is what a snooze run off the test's goroutine answers: its event and its error.
+type snoozeAnswer struct {
+	event int64
+	err   error
+}
+
+// startSnooze runs login's snooze of its ask again (snoozeAsThisRelease, marks as snoozeIn reads
+// it) on a pool of one connection of its own, off the test's goroutine, and answers that
+// connection's backend and the channel its answer arrives on.
+func startSnooze(t *testing.T, snoozed snoozedAsks, login string, marks bool) (uint32, <-chan snoozeAnswer) {
+	t.Helper()
+	writer := storetest.SingleConnection(t, snoozed.f.writes.database)
+	var pid uint32
+	if err := writer.Pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the snooze's backend: %v", err)
+	}
+	answered := make(chan snoozeAnswer, 1)
+	go func() {
+		event, err := snoozeAsThisRelease(context.Background(), writer, snoozed.f.writes.broker, login, snoozed.asks[login], snoozed.until, marks)
+		answered <- snoozeAnswer{event, err}
+	}()
+	return pid, answered
+}
+
+// awaitAnswer answers what arrives on answered once the lock what queued on is let go, and fails
+// the test where nothing arrives within lockstep.Wait.
+func awaitAnswer[T any](t *testing.T, what string, answered <-chan T) T {
+	t.Helper()
+	select {
+	case answer := <-answered:
+		return answer
+	case <-time.After(lockstep.Wait):
+		t.Fatalf("%s did not answer within %s of the lock it waited on going", what, lockstep.Wait)
+	}
+	var none T
+	return none
+}
+
+// beginHolder opens a transaction on database that a test holds a lock in, rolled back when the
+// test ends if the test has not ended it.
+func beginHolder(t *testing.T, database *store.Store) pgx.Tx {
+	t.Helper()
+	holder, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	return holder
+}
+
+// R9's queue of the marks an older build deleted the rows of is the block-index tick's debt until
+// it drains. alice's snooze, which this release marked, is deleted by the release before: the
+// queue holds the seq of the very tuple that delete ended, the census counts that standing mark as
+// the narrowing delete_owed and reads no difference, the catch-up owes a row (InboxRowsOwed), and
+// the object pass is owed whatever the events are (EventsOweObjectPass over no event). While a
+// second taker of the queue holds that row, the catch-up passes it by (`skip locked`), retracts
+// nothing and answers More, so the debt stands; once it lets go, the catch-up retracts the mark,
+// the queue is empty, nothing is owed and the census reads neither the class nor a difference.
+func TestAnOlderDeleteOwesTheTickUntilItsRetractionDrains(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	snoozed := olderDeletedSnoozes(t, "alice")
+	database, ask := snoozed.f.writes.database, snoozed.asks["alice"]
+	seq, asserted, _ := newestSnooze(t, database, "alice", ask)
+	if queued := queuedMarks(t, database); !asserted || len(queued) != 1 || queued[0] != seq {
+		t.Fatalf("after the older unsnooze the queue holds %v and alice's newest snooze is %d (asserted %t), want that one seq queued", queued, seq, asserted)
+	}
+	requireOwed := func(when string, want int64, owes bool) {
+		t.Helper()
+		owed, err := InboxRowsOwed(ctx, database.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owed[readStateDeletesKind] != want {
+			t.Errorf("%s the catch-up owes %d %s row(s), want %d", when, owed[readStateDeletesKind], readStateDeletesKind, want)
+		}
+		var last int64
+		if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&last); err != nil {
+			t.Fatalf("read the log's newest event: %v", err)
+		}
+		pass, err := EventsOweObjectPass(ctx, database.Pool, last, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pass != owes {
+			t.Errorf("%s the tick owes the object pass %t over no event, want %t", when, pass, owes)
+		}
+	}
+	kind, differs := snoozeCensus(t, database, "alice", ask)
+	if differs || kind.RowDifferences != 0 || kind.NodeDifferences != 0 || narrowed(t, kind, "delete_owed") != 1 {
+		t.Errorf("after the older unsnooze the snooze census reads %d/%d differences (%v) and %d of delete_owed, want none and alice's mark in the class",
+			kind.RowDifferences, kind.NodeDifferences, kind.ReportedNodes, narrowed(t, kind, "delete_owed"))
+	}
+	requireOwed("after the older unsnooze", 1, true)
+
+	holder := beginHolder(t, database)
+	if _, err := holder.Exec(ctx, `select 1 from read_state_deletes_owed for update`); err != nil {
+		t.Fatalf("hold the queued delete as a second taker: %v", err)
+	}
+	caught, err := CatchUpOwedRows(ctx, database)
+	if err != nil {
+		t.Fatalf("catch up while a second taker holds the queued delete: %v", err)
+	}
+	if !caught.More {
+		t.Errorf("the catch-up answers no more owed while a second taker holds the queued delete")
+	}
+	if now, standing, _ := newestSnooze(t, database, "alice", ask); now != seq || !standing {
+		t.Errorf("the catch-up passed by the held delete and still moved alice's snooze: newest %d (asserted %t), want %d standing", now, standing, seq)
+	}
+	requireOwed("while a second taker holds the queued delete", 1, true)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the queued delete go: %v", err)
+	}
+
+	catchUpTheTick(t, database, "once the second taker let the queued delete go")
+	requireEnded(t, database, "alice's snooze the release before deleted", graphstore.KindPerson, "alice", graphstore.TupleSnoozed, graphstore.KindAsk, ask)
+	if queued := queuedMarks(t, database); len(queued) != 0 {
+		t.Errorf("the queue holds %v after the catch-up, want none", queued)
+	}
+	requireOwed("after the catch-up", 0, false)
+	kind, differs = snoozeCensus(t, database, "alice", ask)
+	if differs || kind.RowDifferences != 0 || kind.NodeDifferences != 0 || narrowed(t, kind, "delete_owed") != 0 {
+		t.Errorf("after the catch-up the snooze census reads %d/%d differences (%v) and %d of delete_owed, want none of either",
+			kind.RowDifferences, kind.NodeDifferences, kind.ReportedNodes, narrowed(t, kind, "delete_owed"))
+	}
+}
+
+// A queued delete names one mark, not its key. alice's snooze is deleted by the release before,
+// and a newer snooze of the same ask then stands with no row behind it, a stray no write of either
+// release leaves. The census counts the queued mark as delete_owed while it is the newest, and the
+// stray, a seq no queued delete holds, as a difference that refuses; the catch-up finds the newest
+// tuple is no longer the queued seq, retracts nothing and takes the delete off the queue; the stray
+// stands, and the census still refuses it.
+func TestAnOlderDeleteExcusesNoNewerMarkOfTheSameAsk(t *testing.T) {
+	t.Parallel()
+	snoozed := olderDeletedSnoozes(t, "alice")
+	database, ask := snoozed.f.writes.database, snoozed.asks["alice"]
+	kind, differs := snoozeCensus(t, database, "alice", ask)
+	if differs || narrowed(t, kind, "delete_owed") != 1 {
+		t.Fatalf("after the older unsnooze the snooze census reads a difference %t and %d of delete_owed, want the queued mark in the class alone", differs, narrowed(t, kind, "delete_owed"))
+	}
+
+	stray := snoozed.f.event(t, "user_state.updated", alice, map[string]any{"login": "alice", "changed": []string{"snoozed"}})
+	snoozed.f.state(t, nil, []graphstore.Tuple{tuple(graphstore.KindPerson, "alice", graphstore.TupleSnoozed, graphstore.KindAsk, ask, snoozed.until, stray)})
+	kind, differs = snoozeCensus(t, database, "alice", ask)
+	if !differs || kind.NodeDifferences != 1 || narrowed(t, kind, "delete_owed") != 0 {
+		t.Errorf("with a newer stray snooze beside the queued delete the census reads %d tuple difference(s) (alice's %t) and %d of delete_owed, want the stray as the one difference and nothing in the class",
+			kind.NodeDifferences, differs, narrowed(t, kind, "delete_owed"))
+	}
+
+	catchUpTheTick(t, database, "with a newer stray snooze beside the queued delete")
+	requireStands(t, database, "the stray snooze newer than the queued delete", stray,
+		graphstore.KindPerson, "alice", graphstore.TupleSnoozed, graphstore.KindAsk, ask)
+	if queued := queuedMarks(t, database); len(queued) != 0 {
+		t.Errorf("the queue holds %v after the catch-up, want none", queued)
+	}
+	kind, differs = snoozeCensus(t, database, "alice", ask)
+	report := &StoreReport{Kinds: []KindReport{kind}}
+	if !differs || kind.NodeDifferences != 1 || !report.Refused() {
+		t.Errorf("after the catch-up the census reads %d tuple difference(s) (alice's %t, refused %t), want the stray refused",
+			kind.NodeDifferences, differs, report.Refused())
+	}
+}
+
+// A re-mark that holds the locks the catch-up takes is waited for and kept. alice's snooze is
+// deleted by the release before; she snoozes the ask again under /api/v2 to the same moment, a
+// write that holds her marks lock and the project's, and has written the row and the new tuple but
+// not committed, when the catch-up reaches the queued delete. The catch-up queues behind her marks
+// lock, and once her write commits it finds the row standing again and retracts nothing: her new
+// snooze stands under its own event, the queue is empty and the census agrees.
+func TestACatchUpWaitsForAReMarkThatHoldsTheMarksLockAndKeepsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	snoozed := olderDeletedSnoozes(t, "alice")
+	database, ask := snoozed.f.writes.database, snoozed.asks["alice"]
+	holder := beginHolder(t, database)
+	remarked, err := snoozeIn(ctx, holder, snoozed.f.writes.broker, "alice", ask, snoozed.until, true)
+	if err != nil {
+		t.Fatalf("snooze alice's ask again, held open: %v", err)
+	}
+	pid, ended := startCatchUp(t, database)
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, ended); early {
+		t.Fatalf("the catch-up answered (%v) before it queued behind alice's open re-mark", answer)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit alice's re-mark: %v", err)
+	}
+	if err := awaitAnswer(t, "the catch-up", ended); err != nil {
+		t.Fatalf("the catch-up after alice's re-mark: %v", err)
+	}
+	requireStands(t, database, "alice's snooze again, written while the catch-up waited", remarked,
+		graphstore.KindPerson, "alice", graphstore.TupleSnoozed, graphstore.KindAsk, ask)
+	if queued := queuedMarks(t, database); len(queued) != 0 {
+		t.Errorf("the queue holds %v after the catch-up, want none", queued)
+	}
+	kind := requireKindAgrees(t, storeCensusOf(t, database), "user_ask_snooze", 0, 1)
+	if owed := narrowed(t, kind, "delete_owed"); owed != 0 {
+		t.Errorf("the snooze census reads %d of delete_owed after the catch-up, want none", owed)
+	}
+}
+
+// A re-mark that comes while the catch-up holds the locks waits and lands after the retraction.
+// alice's snooze is deleted by the release before, and the catch-up takes her marks lock and the
+// project's, retracts the queued mark and is held at its delete of the queued row (the test holds
+// the queue in a mode that admits the claim's `for update` and not the delete). alice then snoozes
+// the ask again under /api/v1, which takes the project's lock alone and queues behind the
+// catch-up. Let go, the catch-up commits its retraction and her snooze lands after it: the
+// retraction is between the deleted mark and her new one, her new one stands, the queue is empty
+// and the census agrees.
+func TestAReMarkWaitsForACatchUpThatHoldsTheProjectAndStandsAfterIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	snoozed := olderDeletedSnoozes(t, "alice")
+	database, ask := snoozed.f.writes.database, snoozed.asks["alice"]
+	deleted, _, _ := newestSnooze(t, database, "alice", ask)
+	holder := beginHolder(t, database)
+	if _, err := holder.Exec(ctx, `lock table read_state_deletes_owed in share mode`); err != nil {
+		t.Fatalf("hold the deletes of the queue: %v", err)
+	}
+	catchUpPid, caughtUp := startCatchUp(t, database)
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, catchUpPid, caughtUp); early {
+		t.Fatalf("the catch-up answered (%v) before it reached the delete of the queued row", answer)
+	}
+	snoozePid, resnoozed := startSnooze(t, snoozed, "alice", false)
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, snoozePid, resnoozed); early {
+		t.Fatalf("alice's snooze again answered (%v) while the catch-up held the project", answer)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the catch-up go: %v", err)
+	}
+	if err := awaitAnswer(t, "the catch-up", caughtUp); err != nil {
+		t.Fatalf("the catch-up: %v", err)
+	}
+	again := awaitAnswer(t, "alice's snooze again", resnoozed)
+	if again.err != nil {
+		t.Fatalf("alice's snooze again: %v", again.err)
+	}
+	newest, _, _ := newestSnooze(t, database, "alice", ask)
+	requireStands(t, database, "alice's snooze again, written after the catch-up", again.event,
+		graphstore.KindPerson, "alice", graphstore.TupleSnoozed, graphstore.KindAsk, ask)
+	var retractions int64
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from graph_tuples
+		where from_kind = $1 and from_id = 'alice' and kind = $2 and to_kind = $3 and to_id = $4
+		  and not asserted and source_event = $5 and seq > $6 and seq < $7
+	`, graphstore.KindPerson, graphstore.TupleSnoozed, graphstore.KindAsk, ask, graphstore.NoEvent, deleted, newest).Scan(&retractions); err != nil {
+		t.Fatalf("read the catch-up's retraction: %v", err)
+	}
+	if retractions != 1 {
+		t.Errorf("the log holds %d retraction(s) of alice's snooze between the deleted mark %d and her new one %d, want the catch-up's one", retractions, deleted, newest)
+	}
+	if queued := queuedMarks(t, database); len(queued) != 0 {
+		t.Errorf("the queue holds %v after the catch-up, want none", queued)
+	}
+	requireKindAgrees(t, storeCensusOf(t, database), "user_ask_snooze", 0, 1)
+}
+
+// The catch-up holds one queued delete's locks at a time, so it takes turns with a live write of
+// another person's marks in the same project. The release before deletes alice's snooze and then
+// bob's, both of asks in project CENS. With the project's lock held, the catch-up takes alice's
+// queued delete and her marks lock and queues at the project; bob then snoozes his ask again under
+// /api/v2, which takes his marks lock and queues at the project behind it. Let go, both land: the
+// catch-up commits alice's retraction and lets the project go before it takes bob's marks lock, so
+// bob's write takes the project, and the catch-up then finds bob's row standing again and retracts
+// nothing of his. A catch-up that held the project across both deletes would wait for bob's marks
+// lock while bob waited for the project, and Postgres would fail one of the two.
+func TestTheCatchUpOfOnePersonsDeleteTakesTurnsWithAnotherPersonsMarkInItsProject(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	snoozed := olderDeletedSnoozes(t, "alice", "bob")
+	database := snoozed.f.writes.database
+	holder := beginHolder(t, database)
+	if err := store.LockOwner(ctx, holder, store.ProjectOwner("CENS")); err != nil {
+		t.Fatalf("hold project CENS: %v", err)
+	}
+	catchUpPid, caughtUp := startCatchUp(t, database)
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, catchUpPid, caughtUp); early {
+		t.Fatalf("the catch-up answered (%v) before it queued at project CENS", answer)
+	}
+	bobPid, bobSnoozed := startSnooze(t, snoozed, "bob", true)
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, bobPid, bobSnoozed); early {
+		t.Fatalf("bob's snooze again answered (%v) before it queued at project CENS", answer)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let project CENS go: %v", err)
+	}
+	if err := awaitAnswer(t, "the catch-up", caughtUp); err != nil {
+		t.Fatalf("the catch-up beside bob's snooze: %v", err)
+	}
+	again := awaitAnswer(t, "bob's snooze again", bobSnoozed)
+	if again.err != nil {
+		t.Fatalf("bob's snooze again beside the catch-up: %v", again.err)
+	}
+	requireEnded(t, database, "alice's snooze the release before deleted", graphstore.KindPerson, "alice", graphstore.TupleSnoozed, graphstore.KindAsk, snoozed.asks["alice"])
+	requireStands(t, database, "bob's snooze again", again.event, graphstore.KindPerson, "bob", graphstore.TupleSnoozed, graphstore.KindAsk, snoozed.asks["bob"])
+	if queued := queuedMarks(t, database); len(queued) != 0 {
+		t.Errorf("the queue holds %v after the catch-up, want none", queued)
+	}
+	kind := requireKindAgrees(t, storeCensusOf(t, database), "user_ask_snooze", 0, 1)
+	if owed := narrowed(t, kind, "delete_owed"); owed != 0 {
+		t.Errorf("the snooze census reads %d of delete_owed after the catch-up, want none", owed)
+	}
+}
+
+// A delete needs no marker on its row. The release before moves alice's snooze, which this release
+// marked, to another moment - an update the trigger of migration 20261116170000 takes the marker
+// off - and then deletes it. The queue holds the seq of the mark this release stated, which the
+// row stopped saying at the update and the delete ended; the catch-up retracts it, and the census
+// reads no difference.
+func TestAnOlderDeleteAfterAnOlderUpdateClearedTheMarkerIsCaughtUp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	snoozed := snoozedByThisRelease(t, "alice")
+	database, ask := snoozed.f.writes.database, snoozed.asks["alice"]
+	marked, _, _ := newestSnooze(t, database, "alice", ask)
+	writeAsTheReleaseBefore(t, snoozed.f.writes, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+		if _, err := tx.Exec(ctx, `update user_ask_snooze set snoozed_until = $3 where login = $1 and ask_id = $2`,
+			"alice", ask, snoozed.until.Add(time.Hour)); err != nil {
+			return model.Event{}, err
+		}
+		return model.Event{
+			ProjectKey: new("CENS"), Type: "user_state.updated", Actor: alice,
+			Payload: map[string]any{"login": "alice", "changed": []string{"snoozed"}},
+		}, nil
+	})
+	var stored *time.Time
+	if err := database.Pool.QueryRow(ctx, `select tuples_stored_at from user_ask_snooze where login = 'alice' and ask_id = $1`, ask).Scan(&stored); err != nil {
+		t.Fatalf("read alice's snooze after the older update: %v", err)
+	}
+	if stored != nil {
+		t.Fatalf("alice's snooze keeps its marker %v after the older update, so the delete below proves nothing of an unmarked row", stored)
+	}
+	unsnoozeAsTheReleaseBefore(t, snoozed.f.writes, "alice", ask)
+	if queued := queuedMarks(t, database); len(queued) != 1 || queued[0] != marked {
+		t.Fatalf("after the older update and delete the queue holds %v, want the mark this release stated, %d", queued, marked)
+	}
+	catchUpTheTick(t, database, "after the older update and delete")
+	requireEnded(t, database, "alice's snooze the release before moved and deleted", graphstore.KindPerson, "alice", graphstore.TupleSnoozed, graphstore.KindAsk, ask)
+	if queued := queuedMarks(t, database); len(queued) != 0 {
+		t.Errorf("the queue holds %v after the catch-up, want none", queued)
+	}
+	kind, differs := snoozeCensus(t, database, "alice", ask)
+	if differs || kind.RowDifferences != 0 || kind.NodeDifferences != 0 || kind.Unmarked != 0 {
+		t.Errorf("after the catch-up the snooze census reads %d/%d differences (%v) and %d unmarked row(s), want none",
+			kind.RowDifferences, kind.NodeDifferences, kind.ReportedNodes, kind.Unmarked)
+	}
+}
+
+// stepRoot is the step of an Agent thread's root message, which a dismissal, a restore and a
+// session's reply take before the thread's marks, after the person's marks lock.
+const stepRoot = "the Agent thread's root message"
+
+// markLockStatement is how store.LockPersonMarks' exclusive lock starts, as RequireStoppedAt reads
+// a statement.
+const markLockStatement = "select pg_advisory_xact_lock($1, hashtext($2::text))"
+
+// The catch-up of a delete the release before made of a marked row takes the lock order the
+// writers of the row take (retractDeletedMark): the queued row, then the person's marks lock, which
+// every writer that takes it takes first and which the holds name as an owner's lock of kind
+// "mark", then the lock of the row's class - a snoozed ask's project, an Agent thread's root - and
+// only then reads the row and the store and appends. Each subtest has the release before delete
+// one of alice's marks, holds each lock while the catch-up runs (lockstep.Follow), and holds bob's
+// marks lock, and the project where the class takes none, for the whole run, which the catch-up
+// must not queue behind.
+func TestTheCatchUpOfAnOlderDeleteTakesTheMarkWritersLockOrder(t *testing.T) {
+	t.Parallel()
+	marksHold := func(t *testing.T, database *store.Store, login string, taken bool, unlocked ...string) *lockstep.Hold {
+		t.Helper()
+		hold := &lockstep.Hold{Name: login + "'s marks lock", Step: lockstep.StepOwner, Taken: taken, Kind: "mark", ID: login,
+			Statement: markLockStatement, Unlocked: unlocked}
+		lockstep.Begin(t, database, hold)
+		if err := store.LockPersonMarks(context.Background(), hold.Tx, login, store.MarksAlone); err != nil {
+			t.Fatalf("hold %s: %v", hold.Name, err)
+		}
+		return hold
+	}
+	projectHold := func(t *testing.T, database *store.Store, taken bool, unlocked ...string) *lockstep.Hold {
+		t.Helper()
+		return lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "project CENS's owner lock", Step: lockstep.StepOwner, Taken: taken,
+			Kind: "project", ID: "CENS", Statement: lockstep.OwnerLockStatement, Unlocked: unlocked}, store.ProjectOwner("CENS"))
+	}
+	follow := func(t *testing.T, database *store.Store, run string, holds []*lockstep.Hold) {
+		t.Helper()
+		pid, ended := startCatchUp(t, database)
+		lockstep.Follow(t, database, run, pid, ended, holds)
+		if queued := queuedMarks(t, database); len(queued) != 0 {
+			t.Errorf("%s left %v queued, want none", run, queued)
+		}
+	}
+
+	t.Run("a snooze: alice's marks lock, then the ask's project", func(t *testing.T) {
+		t.Parallel()
+		snoozed := olderDeletedSnoozes(t, "alice")
+		database := snoozed.f.writes.database
+		later := []string{"user_ask_snooze", "graph_tuples", "graph_nodes"}
+		follow(t, database, "the catch-up of alice's deleted snooze", []*lockstep.Hold{
+			marksHold(t, database, "alice", true, append([]string{"asks"}, later...)...),
+			marksHold(t, database, "bob", false),
+			projectHold(t, database, true, later...),
+		})
+		requireEnded(t, database, "alice's deleted snooze", graphstore.KindPerson, "alice", graphstore.TupleSnoozed, graphstore.KindAsk, snoozed.asks["alice"])
+	})
+
+	// marked writes, as this release writes them, alice's mark of kind into a message of an Agent
+	// thread and its marked row, and has the release before delete the row with remove, which names
+	// the message as $1.
+	marked := func(t *testing.T, f *inboxCensus, kind, message, insert, remove string) {
+		t.Helper()
+		var at time.Time
+		if err := f.writes.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&at); err != nil {
+			t.Fatalf("read the mark's moment: %v", err)
+		}
+		event := f.writes.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+			_, err := tx.Exec(ctx, insert, message, at)
+			return model.Event{Type: "user_agent_state.updated", Actor: alice,
+				Payload: model.UserAgentStateEventPayload{Login: "alice", SessionID: "s1"}}, err
+		})
+		f.state(t, nil, []graphstore.Tuple{tuple(graphstore.KindPerson, "alice", kind, graphstore.KindMessage, message, at, event.ID)})
+		writeAsTheReleaseBefore(t, f.writes, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+			deleted, err := tx.Exec(ctx, remove, message)
+			if err != nil {
+				return model.Event{}, err
+			}
+			if deleted.RowsAffected() != 1 {
+				return model.Event{}, fmt.Errorf("the older delete removed %d rows of alice's %s, want one", deleted.RowsAffected(), kind)
+			}
+			return model.Event{Type: "user_agent_state.updated", Actor: alice,
+				Payload: model.UserAgentStateEventPayload{Login: "alice", SessionID: "s1"}}, nil
+		})
+	}
+	agentThread := func(t *testing.T, f *inboxCensus) (root, reply olderWrite) {
+		t.Helper()
+		root = writeAsAnOlderBuild(t, f.writes, "message.created", alice, `
+			insert into messages (author, body, target) values ($1, 'Can you look?', 'session:s1')
+			returning id::text, created_at`, actorJSON(t, alice))
+		reply = writeAsAnOlderBuild(t, f.writes, "message.answered", model.Actor{Kind: "session", ID: "s1"}, `
+			insert into messages (author, body, in_reply_to, target)
+			values ('{"kind":"session","id":"s1"}', 'Looking.', $1::uuid, 'session:s1')
+			returning id::text, created_at`, root.id)
+		backfillInboxOnce(t, f.writes.database)
+		return root, reply
+	}
+
+	t.Run("an Agent dismissal: alice's marks lock, then the thread's root", func(t *testing.T) {
+		t.Parallel()
+		f := newInboxCensus(t)
+		database := f.writes.database
+		root, _ := agentThread(t, f)
+		marked(t, f, graphstore.TupleDismissed, root.id, `
+			insert into user_agent_thread_dismissed (login, message_id, dismissed_at, tuples_stored_at) values ('alice', $1::uuid, $2, $2)`, `
+			delete from user_agent_thread_dismissed where login = 'alice' and message_id = $1::uuid`)
+		later := []string{"user_agent_thread_dismissed", "graph_tuples", "graph_nodes"}
+		rootHold := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the Agent thread's root", Step: stepRoot, Taken: true,
+			Kind: graphstore.KindMessage, ID: root.id, Statement: "select 1 from messages where id = $1::uuid for no key update", Unlocked: later},
+			`select 1 from messages where id = $1::uuid for no key update`, root.id)
+		follow(t, database, "the catch-up of alice's deleted Agent dismissal", []*lockstep.Hold{
+			marksHold(t, database, "alice", true, later...),
+			marksHold(t, database, "bob", false),
+			projectHold(t, database, false),
+			rootHold,
+		})
+		requireEnded(t, database, "alice's deleted Agent dismissal", graphstore.KindPerson, "alice", graphstore.TupleDismissed, graphstore.KindMessage, root.id)
+	})
+
+	t.Run("a reply read: alice's marks lock alone", func(t *testing.T) {
+		t.Parallel()
+		f := newInboxCensus(t)
+		database := f.writes.database
+		_, reply := agentThread(t, f)
+		marked(t, f, graphstore.TupleReplyRead, reply.id, `
+			insert into user_agent_reply_read (login, session_id, reply_id, tuples_stored_at) values ('alice', 's1', $1::uuid, $2)`, `
+			delete from user_agent_reply_read where login = 'alice' and reply_id = $1::uuid`)
+		follow(t, database, "the catch-up of alice's deleted reply read", []*lockstep.Hold{
+			marksHold(t, database, "alice", true, "user_agent_reply_read", "graph_tuples", "graph_nodes"),
+			marksHold(t, database, "bob", false),
+			projectHold(t, database, false),
+		})
+		requireEnded(t, database, "alice's deleted reply read", graphstore.KindPerson, "alice", graphstore.TupleReplyRead, graphstore.KindMessage, reply.id)
+	})
+}

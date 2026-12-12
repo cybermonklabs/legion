@@ -37,10 +37,10 @@ import {
 } from "./open-asks-cache";
 
 /** Every cached read of the open asks and of the one read before the write took its ask's row out
- *  (`open-asks-cache.ts`, `one-read-cache.ts`), kept so a refused write puts them back. Undefined
- *  where the write left the Inbox alone - a change to an answer the server has already recorded,
- *  whose ask has no open row there, or an Inbox Send, which waits for the server's read of the
- *  Inbox - and so kept nothing. */
+ *  (`open-asks-cache.ts`, `one-read-cache.ts`), kept so a refused write puts that row back, and
+ *  only that row (`restoreInboxAsks`). Undefined where the write left the Inbox alone - a change
+ *  to an answer the server has already recorded, whose ask has no open row there, or an Inbox
+ *  Send, which waits for the server's read of the Inbox - and so kept nothing. */
 type InboxRowsBefore = InboxAsksSnapshot | undefined;
 
 /** What a press keeps from its `onMutate` to its answer: the reads it took its ask's row out of as
@@ -168,7 +168,7 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       surfaceOf(press).onPress?.(press);
       if (!removes(press)) return { before: undefined, focus };
       await cancelInboxAsks(queryClient);
-      const before = inboxAsksSnapshot(queryClient);
+      const before = inboxAsksSnapshot(queryClient, press.ask.id);
       patchInboxAsks(queryClient, (row) => (row.id === press.ask.id ? undefined : row));
       return { before, focus };
     },

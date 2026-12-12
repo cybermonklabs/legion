@@ -237,6 +237,12 @@ const tables = [
   "events_published_owed",
   // kept for one release: events-inbox-owed
   "events_inbox_owed",
+  // The deletes an older build makes of a read-state row whose mark the store holds (migration
+  // 20261212230738), which a trigger queues for a writer that does not set
+  // dispatch.store_marker_writer, as the harness's own psql does not. A row left would name the
+  // mark of a scenario the reset has taken out of the store, and keep the block-index tick owing.
+  // kept for one release: inbox-roll-catch-up
+  "read_state_deletes_owed",
 ];
 
 // Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and

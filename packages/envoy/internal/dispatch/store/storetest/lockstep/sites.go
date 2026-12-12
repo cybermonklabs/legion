@@ -356,6 +356,11 @@ var storeWriteCallSites = map[string]string{
 	"graphcensus/backfill_inbox.go#writeAttempts":            "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/backfill_inbox_threads.go#writeUserThreads": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	"graphcensus/backfill_inbox_threads.go#writeMarks":       "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	// The block-index tick's retraction of a mark a build of the release before deleted the row of,
+	// one queued delete a transaction, under the person's marks lock and then the lock of the row's
+	// class, as that row's writers take them (graphcensus's catchUpReadStateDeletes).
+	// kept for one release: inbox-roll-catch-up
+	"graphcensus/backfill_read_state_deletes.go#retractDeletedMark": "graphcensus#TestTheCatchUpOfAnOlderDeleteTakesTheMarkWritersLockOrder",
 	// The publisher's record of a batch, which splices the store's arms into its statement, and
 	// its record of a fallback pass, which splices in what each published copy delivered.
 	"outbox/mentions.go#recordFallbackCopies": "outbox#TestAFallbackCopyThePassPublishedIsADelivery",

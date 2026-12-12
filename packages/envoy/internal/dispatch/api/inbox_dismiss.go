@@ -496,7 +496,7 @@ func (s *server) dismissInboxThreads(
 		return 0, nil, fmt.Errorf("bound the dismissal's statements: %w", err)
 	}
 	// Step 0 of the lock order (markInboxReadThreads): the caller's marks lock.
-	if err := lockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), marksBesideTheInbox); err != nil {
+	if err := store.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), store.MarksBesideTheInbox); err != nil {
 		return 0, nil, err
 	}
 	changed, dismissed, events, settles, err := s.dismissInboxThreadsIn(ctx, tx, actor, plan, rows, scope)

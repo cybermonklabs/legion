@@ -17,8 +17,8 @@ import (
 // module are the owner lock gate's (OwnerLockGateNamespace, "OWNG"), the copy locks'
 // (docs.copiedAsksLockNamespace, "COPY"), the duty leases' (duty.leaseNamespace, "LOOP"), a
 // conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test
-// hooks' (api.testHookLockNamespace, "HOOK"), the API's person marks locks'
-// (api.personMarksLockNamespace, "MARK"), the boot's repository rename pass's
+// hooks' (api.testHookLockNamespace, "HOOK"), a person's marks lock's
+// (PersonMarksLockNamespace, "MARK"), the boot's repository rename pass's
 // (repoRenameLockNamespace, "RNAM") and the hashtext of a name (the dependency locks), none of
 // which is this value, so an owner lock never waits on one of those whatever its owner hashes to.
 // It is exported, with LockKey, so a test reads an owner's lock out of pg_locks by the keys this
@@ -41,6 +41,49 @@ const (
 	OwnerLockGateNamespace int32 = 0x4F574E47
 	OwnerLockGateKey       int32 = 0
 )
+
+// PersonMarksLock is how a transaction holds a person's marks lock (LockPersonMarks).
+type PersonMarksLock int
+
+const (
+	// MarksAlone holds it alone: a write whose mark rows are taken in an order of its own.
+	MarksAlone PersonMarksLock = iota
+	// MarksBesideTheInbox holds it beside the other writes that take it so.
+	MarksBesideTheInbox
+)
+
+// PersonMarksLockNamespace is the first key of a person's marks lock ("MARK"), its second the
+// hashtext of the person's canonical login (LockPersonMarks), as an owner lock's are
+// (OwnerLockNamespace and the owner's key). It is the two-key form, which Postgres keeps apart from
+// the one-key locks - a document's room (docs' lockDocumentRoom) among them. It is exported so a
+// test reads a person's marks lock out of pg_locks by the keys LockPersonMarks takes it with.
+const PersonMarksLockNamespace int32 = 0x4D41524B
+
+// LockPersonMarks takes, in tx, the advisory lock of the marks of the person login names, the
+// canonical login, as the first lock of a transaction that writes more than one of one person's
+// mark rows, or that retracts a mark an older build deleted the row of (graphcensus'
+// catch-up of read_state_deletes_owed).
+// Every such row is keyed on that person's login, and the orders differ: the API's mark-all and
+// dismissal take a person's threads, replies and prune across several sessions in the Inbox's lock
+// order, which orders the two against each other and against themselves (api's
+// TestInboxReadRacingAnotherMarkAll, TestDismissRacingAnotherDismissAndAMarkAll); a conversation's
+// state takes one session's Clear, read mark and pin before its replies and its prune; a write of
+// several marks takes each item's rows in item order. A write that holds the lock alone therefore
+// runs before or after every other of the same person's, waiting here holding nothing; two
+// people's never share such a row. It is held to the commit, as every transaction-scoped advisory
+// lock is.
+func LockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode PersonMarksLock) error {
+	var err error
+	if mode == MarksBesideTheInbox {
+		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`, PersonMarksLockNamespace, login)
+	} else {
+		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2::text))`, PersonMarksLockNamespace, login)
+	}
+	if err != nil {
+		return fmt.Errorf("take the person's marks lock: %w", err)
+	}
+	return nil
+}
 
 // OwnerLockProtocol is the owner lock protocol this build registers in server_processes
 // (owner_lock_protocol, migration 20261115100924_server_processes_owner_lock_protocol;

@@ -156,7 +156,7 @@ func (r *storeWriterRig) ownAgentReply() storeWriter {
 		{
 			name: "the person's shared marks lock", order: ownerStep,
 			hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
-				if err := lockPersonMarks(ctx, holder, login, marksAlone); err != nil {
+				if err := store.LockPersonMarks(ctx, holder, login, store.MarksAlone); err != nil {
 					t.Fatalf("hold %s's marks lock: %v", login, err)
 				}
 			},

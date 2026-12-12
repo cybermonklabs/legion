@@ -1930,9 +1930,10 @@ export class DispatchApiClient {
    * `total` of that route's one-row page of unread threads, which counts every one, and no entry
    * is made of the row, which the page never reads. An owner's unread threads (`InboxOwnerRead`)
    * are that route's under the same `limit` and owner. A page of what they dismissed
-   * (`dismissed`) is that route's under `state=dismissed` and the same `cursor`, with no `limit`,
-   * which that route refuses there: it answers `INBOX_DISMISSED_PAGE` rows a page, and its
-   * `next_cursor` is one only it reads back. Each read of that route names both kinds of row.
+   * (`dismissed`) is that route's under `state=dismissed`, with no `limit`, which that route
+   * refuses there: it answers `INBOX_DISMISSED_PAGE` rows a page. Its cursor stays in the one read's
+   * form in the cache because the next page may reach either build. Each read of that route names
+   * both kinds of row.
    *
    * Each entry carries its row under the node and the moment the one read gives that row, and an
    * Agent row is the Agent entry the one read answers for it, with the conversation its reading
@@ -1946,7 +1947,18 @@ export class DispatchApiClient {
     read: InboxRead
   ): Promise<MeInboxResponse | Pick<MeInboxResponse, "total">> {
     const kind = INBOX_THREAD_KINDS.join(",");
-    const query = read.state === "dismissed" ? { state: read.state, cursor: read.cursor } : read;
+    let cursor = read.state === "dismissed" ? read.cursor : undefined;
+    if (cursor !== undefined) {
+      try {
+        const parts = atob(cursor.replaceAll("-", "+").replaceAll("_", "/")).split("\n");
+        if (parts.length === 3 && parts.every((part) => part !== "")) {
+          cursor = `${parts[0]},${parts[2]}`;
+        }
+      } catch {
+        // The legacy route owns malformed-cursor refusals.
+      }
+    }
+    const query = read.state === "dismissed" ? { state: read.state, cursor } : read;
     const [asks, replies] = await Promise.all([
       read.state === "inbox" ? this.read("/api/v1/inbox", {}, { assignee: "me" }) : [],
       this.read("/api/v1/me/replies", {}, { kind, ...query }),
@@ -1978,6 +1990,7 @@ export class DispatchApiClient {
         };
       })
     );
+    const last = threads.at(-1);
     const entries = [
       ...asks.map(
         (ask): MeInboxEntry => ({
@@ -1994,7 +2007,13 @@ export class DispatchApiClient {
       entries,
       horizon: 0,
       limit: replies.limit,
-      next_cursor: replies.next_cursor,
+      next_cursor:
+        replies.next_cursor === undefined || last === undefined
+          ? undefined
+          : btoa(`${last.moment}\n${last.node.kind}\n${last.node.id}`)
+              .replaceAll("+", "-")
+              .replaceAll("/", "_")
+              .replace(/=+$/, ""),
       offset: replies.offset,
       person: "",
       total: asks.length + replies.total,

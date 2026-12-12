@@ -15,6 +15,7 @@ import {
   meInboxKey,
   meInboxQuery,
   openAsksKey,
+  openAsksQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -75,8 +76,8 @@ function field(value: unknown, key: string): unknown {
  * every read whose key names its issue or document, the backlink panels whose node is in either,
  * and the reads keyed by their own id whose answer belongs to the issue (a question map's, where a
  * read the page holds lists its document as the issue's) or, when the event names a document, sits
- * in that document. An event naming only a project reaches the reads keyed by the project alone
- * and the project's own. An event naming none reaches nothing.
+ * in that document. An event naming only a project reaches the reads keyed by the project alone,
+ * the project's own, and the project's open asks. An event naming none reaches nothing.
  */
 export function unknownEventTargets(raw: unknown): RefreshTarget[] {
   const payload = field(raw, "payload");
@@ -110,6 +111,7 @@ export function unknownEventTargets(raw: unknown): RefreshTarget[] {
             when: (_data, { queryKey }) =>
               queryKey[1] === project && (queryKey.length === 2 || queryKey[0] === "project"),
           },
+          { exact: true, queryKey: openAsksQuery(project).queryKey },
         ];
   }
   return [
