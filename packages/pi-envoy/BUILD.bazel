@@ -14,6 +14,7 @@ _PACK_DATA = _PACKAGE + [
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
+    "//scripts:bundled-dependencies.ts",
     "//scripts:pi-plugin-prepack.sh",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
@@ -219,4 +220,10 @@ filegroup(
         ":all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The guides' layout target reads this package's architecture.
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )

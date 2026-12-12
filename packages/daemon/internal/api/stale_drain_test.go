@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -362,6 +363,7 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 			SessionID: worker.session, Secret: worker.secret, Tree: worker.tree, Issue: issue}),
 		"POST /legion/v1/controller/secret":            {skip: operatorBearer},
 		"POST /legion/v1/controller/github-credential": {skip: "the controller capability `legion controller start` fetched authenticates this route, and no claim credential does"},
+		"POST /legion/v1/controller/notice":            refusedCoded(ControllerNoticeRequest{GrantID: grantID, Key: record.OutboxKey(1)}),
 		"POST /legion/v1/handoff/complete":             refusedCoded(HandoffCompleteRequest{GrantID: grantID, Summary: "implemented"}),
 		"POST /legion/v1/issues/status": refusedCoded(IssueStatusRequest{
 			GrantID: grantID, Issue: issue, Status: "todo", ExpectedSequence: 1}),
@@ -381,6 +383,10 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 		"POST /legion/v1/phase/backward": refusedCoded(PhaseBackwardRequest{GrantID: grantID, To: phase.Implementing, Reason: "the tests fail"}),
 		"POST /legion/v1/phase/retry": refusedCoded(PhaseRetryRequest{
 			GrantID: grantID, Issue: issue, Decision: intake.RetryDecision}),
+		"POST /legion/v1/escalations": refusedCoded(EscalateRequest{
+			GrantID: grantID, RequestID: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", Reason: "a stuck worker"}),
+		"POST /legion/v1/stall/stopped": refusedCoded(StallStoppedRequest{
+			GrantID: grantID, ToolCallID: "toolu_01", Tool: "bash", Stop: "evidence-unwritten"}),
 		"POST /legion/v1/signoff":     refusedCoded(SignOffRequest{GrantID: grantID, Issue: issue}),
 		"POST /legion/v1/roots/close": refusedCoded(RootCloseRequest{GrantID: grantID, Issue: issue, Reason: "nothing is left to do"}),
 		"POST /legion/v1/defects/report": refusedCoded(DefectReportRequest{
