@@ -250,7 +250,11 @@ func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, n
 	if err != nil {
 		return "", fmt.Errorf("read the text of message block %s: %w", nodeID, err)
 	}
-	return messageBlockText(itemblocks.Split(body), position, sum, excerpt), nil
+	blocks, err := itemblocks.Split(body)
+	if err != nil {
+		return "", fmt.Errorf("split message block %s's message: %w", nodeID, err)
+	}
+	return messageBlockText(blocks, position, sum, excerpt), nil
 }
 
 func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt string) string {

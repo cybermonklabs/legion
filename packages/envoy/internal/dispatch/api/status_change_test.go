@@ -2361,9 +2361,9 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	if err := itemblocks.Check("body", body); err != nil {
 		t.Fatalf("the comment for %d moves is refused: %v", len(all), err)
 	}
-	blocks := itemblocks.Split(body)
-	if len(blocks) != 2 {
-		t.Fatalf("the comment is %d blocks, want a paragraph and a list", len(blocks))
+	blocks, err := itemblocks.Split(body)
+	if err != nil || len(blocks) != 2 {
+		t.Fatalf("the comment is %d blocks (%v), want a paragraph and a list", len(blocks), err)
 	}
 	want := "Dispatch changed the issues below, because alice's status change of " + named + " passed `include_children` and `include_parent`. " + statusChangeRule
 	if blocks[0].Text != want {

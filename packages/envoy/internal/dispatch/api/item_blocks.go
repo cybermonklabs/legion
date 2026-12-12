@@ -123,7 +123,10 @@ func indexedBlocks(kind refs.ItemKind, id string, stored storedItemBlocks) ([]pl
 	if stored.owed || stored.bodySHA256 == nil || *stored.bodySHA256 != itemblocks.BodySHA256(stored.body) {
 		return nil, false, nil
 	}
-	split := itemblocks.Split(stored.body)
+	split, err := itemblocks.Split(stored.body)
+	if err != nil {
+		return nil, false, err
+	}
 	if len(split) != len(stored.rows) {
 		return nil, false, nil
 	}

@@ -27,11 +27,13 @@ type Block struct {
 // Split reads body as the document parser reads a document and returns its top-level blocks in
 // order, each the body's text from the start of the line where the block starts to where the next
 // one starts, less the spaces, tabs and line endings that end it. A body the parser refuses, or
-// one whose blocks' starts it cannot place, splits at blank lines into blocks of type "text", so
-// every body splits and no item is refused for its shape. A body of only whitespace has no blocks.
-func Split(body string) []Block {
-	blocks, _ := split(body)
-	return blocks
+// one whose blocks' starts it cannot place, splits at the top-level blocks of the parser's syntax
+// tree into blocks of type "text" (bySyntax), so every body splits and no item is refused for its
+// shape. A body of only whitespace has no blocks. An error is the Markdown engine's, which read no
+// syntax of body.
+func Split(body string) ([]Block, error) {
+	blocks, _, err := split(body)
+	return blocks, err
 }
 
 // split is Split's blocks together with the document the parser read body as, which is nil where
@@ -42,13 +44,13 @@ func Split(body string) []Block {
 // way to see what the browser reader draws for it.
 //
 // Where the parse stands but bySourceStarts cannot place its block starts, the blocks are the
-// blank-line fallback's while the document is still the parser's, so the two count their
+// syntax tree's (bySyntax) while the document is still the parser's, so the two can count their
 // top-level blocks differently; a caller that reads both says which count it means.
-func split(body string) ([]Block, *pmdoc.Node) {
+func split(body string) ([]Block, *pmdoc.Node, error) {
 	// The parser answers one empty paragraph for a body of only whitespace, which holds none of
 	// the body.
 	if strings.TrimSpace(body) == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var blocks []Block
 	ok := false
@@ -59,12 +61,14 @@ func split(body string) ([]Block, *pmdoc.Node) {
 		blocks, ok = bySourceStarts(body, doc, starts)
 	}
 	if !ok {
-		blocks = byBlankLines(body)
+		if blocks, err = bySyntax(body); err != nil {
+			return nil, nil, err
+		}
 	}
 	for index := range blocks {
 		blocks[index].Hash = Hash(blocks[index].Text)
 	}
-	return blocks, doc
+	return blocks, doc, nil
 }
 
 // bySourceStarts cuts body at the parser's block starts. Each start is taken back to the start of
@@ -89,53 +93,53 @@ func bySourceStarts(body string, doc *pmdoc.Node, starts []int) ([]Block, bool) 
 		blocks[index] = Block{Type: doc.Children[index].Type, From: start}
 	}
 	for index := range blocks {
-		end := len(body)
-		if index+1 < len(blocks) {
-			end = blocks[index+1].From
-		}
-		text := strings.TrimRight(body[blocks[index].From:end], " \t\r\n")
-		if text == "" {
+		blocks[index].Text = blockText(body, blocks, index)
+		if blocks[index].Text == "" {
 			return nil, false
 		}
-		blocks[index].Text = text
-		blocks[index].To = blocks[index].From + len(text)
+		blocks[index].To = blocks[index].From + len(blocks[index].Text)
 	}
 	return blocks, true
 }
 
-func byBlankLines(body string) []Block {
+// bySyntax cuts body at the top-level blocks of the parser's syntax tree (pmdoc.ReadSyntax), which
+// the parser reads for every body, one its document read refuses included, each from the start of
+// the line it starts on: of type "text", since no document names their types. Two blocks the tree
+// starts on one line are one, and a cut that holds no text is none.
+func bySyntax(body string) ([]Block, error) {
+	root, err := pmdoc.ReadSyntax(body)
+	if err != nil {
+		return nil, err
+	}
+	var cuts []Block
+	for index := range root.Children {
+		child := &root.Children[index]
+		if child.From < 0 || child.From > len(body) {
+			continue
+		}
+		start := strings.LastIndexAny(body[:child.From], "\r\n") + 1
+		if len(cuts) > 0 && start <= cuts[len(cuts)-1].From {
+			continue
+		}
+		cuts = append(cuts, Block{Type: "text", From: start})
+	}
 	var blocks []Block
-	from := -1 // the start of the block being read, -1 between blocks
-	to := 0    // the end of its last line that is not blank
-	for start := 0; start < len(body); {
-		end := strings.IndexAny(body[start:], "\r\n")
-		if end < 0 {
-			end = len(body)
-		} else {
-			end += start
-		}
-		if strings.Trim(body[start:end], " \t") == "" {
-			blocks = appendText(blocks, body, from, to)
-			from = -1
-		} else {
-			if from < 0 {
-				from = start
-			}
-			to = end
-		}
-		start = end + 1
-		if end+1 < len(body) && body[end] == '\r' && body[end+1] == '\n' {
-			start++
+	for index := range cuts {
+		if text := blockText(body, cuts, index); text != "" {
+			blocks = append(blocks, Block{Type: "text", Text: text, From: cuts[index].From, To: cuts[index].From + len(text)})
 		}
 	}
-	return appendText(blocks, body, from, to)
+	return blocks, nil
 }
 
-func appendText(blocks []Block, body string, from, to int) []Block {
-	if from < 0 {
-		return blocks
+// blockText is the text of blocks[index] in body: from its start to the next block's, or to the
+// end of body, less the spaces, tabs and line endings that end it.
+func blockText(body string, blocks []Block, index int) string {
+	end := len(body)
+	if index+1 < len(blocks) {
+		end = blocks[index+1].From
 	}
-	return append(blocks, Block{Type: "text", Text: body[from:to], From: from, To: to})
+	return strings.TrimRight(body[blocks[index].From:end], " \t\r\n")
 }
 
 // Hash is a block's identity: BodySHA256 of text with each CR LF read as LF, so a block that only

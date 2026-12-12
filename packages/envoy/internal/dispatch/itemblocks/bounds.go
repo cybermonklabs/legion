@@ -80,9 +80,9 @@ func (e *DecisionBlock) Error() string {
 // the parser opens a typed directive inside a quote, a list item and a callout, and a body the
 // parser refused is answered from the tree that refusal left behind (pmdoc.FindDecisionCard),
 // which is the one the reader reads. Where the parser read the body but its block starts could not
-// be placed, the blocks are the blank-line fallback's while the tree is the parser's, so the
-// position named here is the tree's own top-level index, which the fallback's count can differ
-// from.
+// be placed, the blocks are the syntax tree's (bySyntax) while the tree is the parser's, so the
+// position named here is the tree's own top-level index, which the blocks' count can differ from.
+// An error of the Markdown engine, which read no syntax of the body, is answered as it came.
 //
 // A body the browser's reader reads differently from this parser is read for an ask block a
 // second time, over a copy with one leading byte-order mark dropped and every lone carriage
@@ -94,7 +94,10 @@ func (e *DecisionBlock) Error() string {
 // body, and the caller stores the body it passed in. A position found in the copy is that reading's
 // top-level index.
 func Check(field, body string) error {
-	blocks, doc := split(body)
+	blocks, doc, err := split(body)
+	if err != nil {
+		return err
+	}
 	if len(blocks) > contracts.DispatchItemBlocks {
 		return &CountExceeded{Field: field, Blocks: len(blocks), Limit: contracts.DispatchItemBlocks}
 	}

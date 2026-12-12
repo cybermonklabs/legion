@@ -91,7 +91,7 @@ func TestCheckRefusesADecisionBlockWhereverItStands(t *testing.T) {
 			// The position the refusal names is the parse tree's top-level index. Where the
 			// blocks are the parser's too, as they are in every body here, it is the block's
 			// place in the body as well.
-			if blocks, doc := split(test.body); doc == nil || len(blocks) != len(doc.Children) {
+			if blocks, doc := mustSplitRead(t, test.body); doc == nil || len(blocks) != len(doc.Children) {
 				t.Fatalf("the body splits into %d blocks and parses into %d top-level nodes, want the two to agree",
 					len(blocks), len(doc.Children))
 			}
@@ -146,7 +146,7 @@ func TestCheckRefusesABodyOverABoundForTheBound(t *testing.T) {
 	if !errors.As(err, &capExceeded) {
 		t.Fatalf("Check returned %T, want *CapExceeded", err)
 	}
-	if _, doc := split(overTheBlock); doc == nil {
+	if _, doc := mustSplitRead(t, overTheBlock); doc == nil {
 		t.Fatal("the body over the block bound did not parse, so its refusal shows no order")
 	}
 

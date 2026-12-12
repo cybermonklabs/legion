@@ -78,7 +78,7 @@ func TestAlign(t *testing.T) {
 func TestAlignKeepsIdsAcrossASwitchToTheFallback(t *testing.T) {
 	align := func(stored []Stored, body string, counter int) ([]Stored, []string, int) {
 		t.Helper()
-		next := Split(body)
+		next := mustSplit(t, body)
 		ids, counter := Align(stored, next, counter, nil)
 		return storedAfter(stored, next, ids), ids, counter
 	}
@@ -91,7 +91,7 @@ func TestAlignKeepsIdsAcrossASwitchToTheFallback(t *testing.T) {
 
 	stored, ids, counter := align(nil, "First.\n\n- a\n- b\n\nLast.", 1)
 	assertIDs(ids, "b1", "b2", "b3")
-	next := Split("First.\n\n- a\n- b\n\n<div>x</div>\n\nLast.")
+	next := mustSplit(t, "First.\n\n- a\n- b\n\n<div>x</div>\n\nLast.")
 	if next[1].Type != "text" {
 		t.Fatalf("Split read the body with block HTML as %+v, want the fallback", next)
 	}
@@ -117,7 +117,7 @@ func TestCarry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Carry(stored, Split(body), carried, counter)
+		return Carry(stored, mustSplit(t, body), carried, counter)
 	}
 	abc := []Stored{live("b1", "Alpha.", 0), live("b2", "Beta.", 1), live("b3", "Gamma.", 2)}
 	cases := []struct {

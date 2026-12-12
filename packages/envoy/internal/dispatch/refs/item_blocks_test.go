@@ -49,9 +49,9 @@ func TestItemBlockPairsStartAtTheBlockHoldingEachMention(t *testing.T) {
 	body := "Intro cites dispatch://CORE-1 and dispatch://CORE-1 again.\n\n" +
 		"See https://example.com.\n\n" +
 		"- dispatch://CORE-2\n- dispatch://CORE-1"
-	next := itemblocks.Split(body)
-	if len(next) != 3 {
-		t.Fatalf("Split = %+v, want three blocks", next)
+	next, err := itemblocks.Split(body)
+	if err != nil || len(next) != 3 {
+		t.Fatalf("Split = %+v (%v), want three blocks", next, err)
 	}
 	ids := []string{"b1", "b4", "b2"}
 	pairs := itemBlockPairs(next, ids, mustExtractAt(t, body, text.NewOrigins("https://dispatch.example")))

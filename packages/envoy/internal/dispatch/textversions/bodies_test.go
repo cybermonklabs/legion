@@ -59,7 +59,10 @@ func TestACutCommentBodyIsRebuiltFromItsFirstRevision(t *testing.T) {
 		t.Fatalf("the comment.created event does not carry the cut body it should test (truncated %v, the version's body_truncated %v)",
 			truncated, created.BodyTruncated)
 	}
-	blocks := itemblocks.Split(first)
+	blocks, err := itemblocks.Split(first)
+	if err != nil {
+		t.Fatalf("split the comment's body: %v", err)
+	}
 	texts := make([]string, 0, len(blocks))
 	for _, block := range blocks {
 		texts = append(texts, block.Text)

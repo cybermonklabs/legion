@@ -27,7 +27,7 @@ func typesAndTexts(t *testing.T, body string, blocks []Block) []typed {
 
 func assertSplit(t *testing.T, body string, want []typed) {
 	t.Helper()
-	if got := typesAndTexts(t, body, Split(body)); !reflect.DeepEqual(got, want) {
+	if got := typesAndTexts(t, body, mustSplit(t, body)); !reflect.DeepEqual(got, want) {
 		t.Errorf("Split(%q)\n got: %q\nwant: %q", body, got, want)
 	}
 }
@@ -43,13 +43,17 @@ func TestSplitReadsTopLevelBlocks(t *testing.T) {
 	})
 }
 
-func TestSplitFallsBackToBlankLines(t *testing.T) {
+// A body the document parser refuses splits at the top-level blocks of its syntax tree, each of
+// type "text" and trimmed as a parsed block is: a fenced block that holds a blank line stays one
+// block.
+func TestSplitFallsBackToTheSyntaxTreesBlocks(t *testing.T) {
 	body := "<div>\nx\n</div>\n\nNext."
 	if _, err := pmdoc.Parse(body); err == nil {
 		t.Fatalf("pmdoc.Parse(%q) accepted the body this test needs refused", body)
 	}
 	assertSplit(t, body, []typed{{"text", "<div>\nx\n</div>"}, {"text", "Next."}})
-	assertSplit(t, "\n\n<div>x</div>\n \t\n\n  indented\nline  \n\n", []typed{{"text", "<div>x</div>"}, {"text", "  indented\nline  "}})
+	assertSplit(t, "\n\n<div>x</div>\n \t\n\n  indented\nline  \n\n", []typed{{"text", "<div>x</div>"}, {"text", "  indented\nline"}})
+	assertSplit(t, "<div>x</div>\n\n```\na\n\nb\n```\n\nLast.", []typed{{"text", "<div>x</div>"}, {"text", "```\na\n\nb\n```"}, {"text", "Last."}})
 }
 
 func TestSplitReadsCRLFBodies(t *testing.T) {
@@ -63,7 +67,7 @@ func TestSplitReadsCRLFBodies(t *testing.T) {
 // before it parses.
 func TestSplitOfAnEmptyBodyIsNoBlocks(t *testing.T) {
 	for _, body := range []string{"", " \n\n\t", "\r\n\r\n"} {
-		if blocks := Split(body); blocks != nil {
+		if blocks := mustSplit(t, body); blocks != nil {
 			t.Errorf("Split(%q) = %+v, want no blocks", body, blocks)
 		}
 	}
@@ -123,7 +127,7 @@ func FuzzSplit(f *testing.F) {
 	f.Add("<div>\n\n</div>\r\n \t\r\n x")
 	f.Fuzz(func(t *testing.T, body string) {
 		to := 0
-		for index, block := range Split(body) {
+		for index, block := range mustSplit(t, body) {
 			if block.From < to || block.To <= block.From || block.To > len(body) {
 				t.Fatalf("block %d spans [%d, %d) after %d in a body of %d bytes", index, block.From, block.To, to, len(body))
 			}

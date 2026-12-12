@@ -226,7 +226,11 @@ func IndexItem(
 	if err != nil {
 		return nil, err
 	}
-	indexing, err := planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
+	source, err := itemBodySource(kind, body, origins, located, carried)
+	if err != nil {
+		return nil, err
+	}
+	indexing, err := planItemBlocks(index, kind, itemID, at, source)
 	if err != nil {
 		return nil, err
 	}
@@ -259,10 +263,15 @@ type itemBlockSource struct {
 // itemBodySource is the reading of an item's blocks that a body makes, which IndexItem writes and
 // PlanItemIndex plans: the blocks body splits into, the sum its state row records, the ids the
 // carried spans or the text give them, and the links the mentions of located write. A comment's
-// and a message's blocks record no maker of their own, so the source names none.
-func itemBodySource(kind ItemKind, body string, origins text.Origins, located []text.Located, carried *CarriedEdit) itemBlockSource {
+// and a message's blocks record no maker of their own, so the source names none. An error is the
+// Markdown engine's, which read no syntax of body.
+func itemBodySource(kind ItemKind, body string, origins text.Origins, located []text.Located, carried *CarriedEdit) (itemBlockSource, error) {
+	blocks, err := itemblocks.Split(body)
+	if err != nil {
+		return itemBlockSource{}, err
+	}
 	return itemBlockSource{
-		blocks:  itemblocks.Split(body),
+		blocks:  blocks,
 		bodySum: itemblocks.BodySHA256(body),
 		origins: origins,
 		ids: func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error) {
@@ -280,7 +289,7 @@ func itemBodySource(kind ItemKind, body string, origins text.Origins, located []
 		pairs: func(next []itemblocks.Block, ids []string) ([]blockPair, error) {
 			return itemBlockPairs(next, ids, located), nil
 		},
-	}
+	}, nil
 }
 
 // TombstoneItem queues, on a write phase's batch, what the delete of comment or message itemID
@@ -450,7 +459,11 @@ func PlanItemIndex(
 	located []text.Located,
 	carried *CarriedEdit,
 ) (ItemIndexing, error) {
-	return planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
+	source, err := itemBodySource(kind, body, origins, located, carried)
+	if err != nil {
+		return ItemIndexing{}, err
+	}
+	return planItemBlocks(index, kind, itemID, at, source)
 }
 
 // NewItemPlan is the index of a body planned for an item that does not exist yet, so carries no
@@ -473,7 +486,11 @@ type NewItemPlan struct {
 // plan does none.
 func PlanNewItemIndex(kind ItemKind, body string, origins text.Origins, located []text.Located) (NewItemPlan, error) {
 	fresh := ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
-	indexing, err := planItemBlocks(fresh, kind, "", time.Time{}, itemBodySource(kind, body, origins, located, nil))
+	source, err := itemBodySource(kind, body, origins, located, nil)
+	if err != nil {
+		return NewItemPlan{}, err
+	}
+	indexing, err := planItemBlocks(fresh, kind, "", time.Time{}, source)
 	if err != nil {
 		return NewItemPlan{}, err
 	}
@@ -1403,7 +1420,11 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 	case err != nil:
 		return nil, "", false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
 	}
-	return itemblocks.Split(body), title, true, nil
+	blocks, err := itemblocks.Split(body)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return blocks, title, true, nil
 }
 
 // currentItemBlockIDs is the id the index holds for each of blocks, the item's stored text as it

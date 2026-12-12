@@ -388,7 +388,7 @@ const decisionRefusalReasons = 43
 func TestCheckRefusesEveryMeasuredBodyTheReaderOpensAnAskIn(t *testing.T) {
 	for _, test := range decisionRefusalRows {
 		t.Run(test.reason, func(t *testing.T) {
-			if _, doc := split(test.body); (doc != nil) != test.parsed {
+			if _, doc := mustSplitRead(t, test.body); (doc != nil) != test.parsed {
 				t.Fatalf("the parse reads the body = %v, want %v: the row no longer drives %q (%s)",
 					doc != nil, test.parsed, test.reason, test.trigger)
 			}
@@ -470,7 +470,7 @@ func TestCheckReadsTheLineEndingsTheReaderReads(t *testing.T) {
 					t.Fatalf("Check = %+v, want position %d, type %q", decision, test.position, test.blockType)
 				}
 			}
-			for index, block := range Split(test.body) {
+			for index, block := range mustSplit(t, test.body) {
 				if strings.Contains(block.Text, "\n") != strings.Contains(test.body, "\n") {
 					t.Fatalf("block %d of the body reads %q, want the line endings the body was written with",
 						index+1, block.Text)
@@ -549,7 +549,7 @@ func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 				}
 			}
 			marks := 0
-			for _, block := range Split(test.body) {
+			for _, block := range mustSplit(t, test.body) {
 				marks += strings.Count(block.Text, "\ufeff")
 			}
 			if want := strings.Count(test.body, "\ufeff"); marks != want {

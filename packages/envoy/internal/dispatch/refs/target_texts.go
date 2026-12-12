@@ -163,7 +163,10 @@ func messageBlockTexts(ctx context.Context, q store.Queryer, kind string, nodes 
 		}
 		blocks, held := split[messageID]
 		if !held {
-			blocks = itemblocks.Split(body)
+			var err error
+			if blocks, err = itemblocks.Split(body); err != nil {
+				return fmt.Errorf("split message %s: %w", messageID, err)
+			}
 			split[messageID] = blocks
 		}
 		texts[Target{Kind: kind, ID: nodeID}] = messageBlockText(blocks, position, sum, excerpt)

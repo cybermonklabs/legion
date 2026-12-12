@@ -81,10 +81,10 @@ func TestSplitReadsLoneCREndingsWithoutMovingStoredBytes(t *testing.T) {
 					}
 				}
 			}
-			if got := storedCuts(Split(row.body)); !reflect.DeepEqual(got, row.want) {
+			if got := storedCuts(mustSplit(t, row.body)); !reflect.DeepEqual(got, row.want) {
 				t.Errorf("Split(%q)\n got: %#v\nwant: %#v", row.body, got, row.want)
 			}
-			if got := storedCuts(Split(lineFeeds)); !reflect.DeepEqual(got, wantLineFeeds) {
+			if got := storedCuts(mustSplit(t, lineFeeds)); !reflect.DeepEqual(got, wantLineFeeds) {
 				t.Errorf("Split(%q), the line-feed reading\n got: %#v\nwant: %#v", lineFeeds, got, wantLineFeeds)
 			}
 		})
