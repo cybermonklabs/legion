@@ -282,6 +282,9 @@ func (kept KeptPlace) ReplaceLaterBootPlace(carried *Place, q Queue) (*Place, bo
 	if kept.token.spent || kept.boot >= carried.boot || carried.state != stateWaiting {
 		return nil, false
 	}
+	if carried.queue == First {
+		q = First
+	}
 	p.leave(carried)
 	pl := &Place{pacer: p, queue: q}
 	p.bindKept(pl, &kept)

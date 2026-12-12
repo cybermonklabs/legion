@@ -63,6 +63,13 @@ func TestAnEvictedStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
 	r.turnOut()
 	r.turnOut()
 	r.before(stopped, later)
+	testwait.Eventually(t, "the launched claim to clear its saved position", func() bool {
+		c, found, err := r.st.ClaimOfProject(context.Background(), r.project, stopped.key.claim)
+		if err != nil {
+			t.Fatalf("read launched claim: %v", err)
+		}
+		return found && c.WakePlace == nil
+	})
 }
 
 func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T) {

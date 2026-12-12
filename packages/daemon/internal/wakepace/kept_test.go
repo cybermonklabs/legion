@@ -262,3 +262,58 @@ func TestSavedPositionDoesNotReplaceAnAlreadyReleasedBootPlace(t *testing.T) {
 		t.Fatal("the refusal spent the saved position")
 	}
 }
+
+func TestSavedPositionKeepsTheCarriedPlacesFirstQueue(t *testing.T) {
+	t.Parallel()
+	older, _ := newPacer(rate, 1)
+	older.SetBoot(1)
+	older.Join(Second)
+	kept, waiting := older.Join(Second).Keep()
+	if !waiting {
+		t.Fatal("the old position did not wait")
+	}
+	current, _ := newPacer(rate, 1)
+	current.SetBoot(2)
+	current.Join(Second)
+	carried := current.Join(First)
+	restored, err := current.Restore(*kept.Save())
+	if err != nil {
+		t.Fatal(err)
+	}
+	returned, replaced := restored.ReplaceLaterBootPlace(carried, Second)
+	if !replaced || returned.Queue() != First {
+		t.Fatal("the saved position did not keep the carried place's First queue")
+	}
+}
+
+func TestSavedPositionCountsTurnsAcrossRepeatedReturnsInTheNewBoot(t *testing.T) {
+	t.Parallel()
+	old, _ := newPacer(rate, 1)
+	old.SetBoot(1)
+	old.Join(Second)
+	kept, waiting := old.Join(Second).Keep()
+	if !waiting {
+		t.Fatal("the old position did not wait")
+	}
+	current, clock := newPacer(rate, 1)
+	current.SetBoot(2)
+	current.Join(Second)
+	current.Join(First)
+	restored, err := current.Restore(*kept.Save())
+	if err != nil {
+		t.Fatal(err)
+	}
+	returned := restored.Rejoin(Second)
+	clock.advance(interval)
+	again, waiting := returned.Keep()
+	if !waiting {
+		t.Fatal("the returned place did not wait")
+	}
+	current.Join(First)
+	clock.advance(interval)
+	returned = again.Rejoin(Second)
+	clock.advance(interval)
+	if let, out := returned.Let(); !out || let.Turns != 3 {
+		t.Fatalf("the returned position's let-out = %+v, out %t; want three turns", let, out)
+	}
+}

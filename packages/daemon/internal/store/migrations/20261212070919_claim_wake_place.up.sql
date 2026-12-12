@@ -28,4 +28,4 @@ end;
 $$;
 
 create trigger claims_clear_legacy_wake_place before update of state, generation on claims
-for each row execute function clear_legacy_wake_place();
+for each row when (old.wake_place is not null) execute function clear_legacy_wake_place();
