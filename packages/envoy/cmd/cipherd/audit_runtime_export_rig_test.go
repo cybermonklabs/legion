@@ -8,13 +8,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -702,6 +705,330 @@ func premiseLongest(txs []pgrelay.Transaction) map[string]float64 {
 		longest[kind] = max(longest[kind], tx.End.Sub(tx.Begin).Seconds())
 	}
 	return longest
+}
+
+// cpuStatDeltaKeys are the cgroup cpu.stat counters a fill's CPUDelta subtracts: the CPU the
+// broker's cgroup used, whole and as user and system time, how many of its quota periods passed,
+// how many of those throttled it, and for how long.
+var cpuStatDeltaKeys = []string{"usage_usec", "user_usec", "system_usec", "nr_periods", "nr_throttled", "throttled_usec"}
+
+// cpuStatRead is one read of a contained broker's cgroup cpu.stat that fillCPUObserver started as
+// a source transaction's BEGIN, COMMIT or ROLLBACK reached the broker's relay: the broker's slot,
+// the relay connection and backend, the statement it was started for (its ordinal on that
+// connection and its first word), when the read was sent and when it answered, and the file's
+// counters (cpuStat), or the error that left them unread.
+type cpuStatRead struct {
+	Slot      int              `json:"slot"`
+	Conn      int              `json:"conn"`
+	PID       uint32           `json:"pid"`
+	Ordinal   int              `json:"ordinal"`
+	Statement string           `json:"statement"`
+	Sent      time.Time        `json:"sent"`
+	Done      time.Time        `json:"done"`
+	Values    map[string]int64 `json:"values,omitempty"`
+	Error     string           `json:"error,omitempty"`
+}
+
+// cpuStat reads a cgroup v2 cpu.stat file: one key and one count per line. It fails on any other
+// line, and on a file with no usage_usec, which every cgroup v2 cpu.stat holds.
+func cpuStat(raw string) (map[string]int64, error) {
+	values := map[string]int64{}
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("cpu.stat line %q is not a key and a count", line)
+		}
+		n, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("cpu.stat line %q is not a key and a count", line)
+		}
+		values[fields[0]] = n
+	}
+	if _, ok := values["usage_usec"]; !ok {
+		return nil, errors.New("cpu.stat holds no usage_usec")
+	}
+	return values, nil
+}
+
+// fillWait counts the 100-ms samples of one fill's backend in one state and wait event, "" for a
+// NULL wait event.
+type fillWait struct {
+	State         string `json:"state"`
+	WaitEventType string `json:"wait_event_type"`
+	WaitEvent     string `json:"wait_event"`
+	Samples       int    `json:"samples"`
+}
+
+// fillTiming is where one per-row fill's time went, from its BEGIN reaching the relay to the
+// ReadyForQuery after its COMMIT or ROLLBACK (fillTimings).
+type fillTiming struct {
+	// Conn is the relay connection the fill ran on and PID its backend. Begin is its BEGIN's
+	// Start, End the Ready of the statement that closed it, zero when the relay never saw it, and
+	// Seconds the span from Begin to End, zero when End is.
+	Conn    int       `json:"conn"`
+	PID     uint32    `json:"pid"`
+	Begin   time.Time `json:"begin"`
+	End     time.Time `json:"end"`
+	Seconds float64   `json:"seconds"`
+	// Statements counts its statements, FetchCount its FETCHes and MoveCount its MOVEs. FetchBytes
+	// is the DataRow bytes each FETCH answered on the wire (pgrelay.Statement.Bytes), in order.
+	Statements int     `json:"statements"`
+	FetchCount int     `json:"fetch_count"`
+	FetchBytes []int64 `json:"fetch_bytes"`
+	MoveCount  int     `json:"move_count"`
+	// BackendSeconds sums, over its statements that have both, Ready minus Start: from the
+	// statement reaching the relay to the ReadyForQuery after it. The relay forwards an answer as
+	// it reads it, so a broker slow to take a large answer off its socket holds the relay's write
+	// and delays that ReadyForQuery: this time holds the broker's reading of each answer beside
+	// the server's work, and Waits tells the two apart (Client/ClientWrite is the backend waiting
+	// for its client, the relay and through it the broker, to take the answer).
+	BackendSeconds float64 `json:"backend_seconds"`
+	// BrokerSeconds sums the gaps from one statement's Ready to the next one's Start, where both
+	// are set: the broker's own time between statements, decoding a FETCH's rows and choosing the
+	// next statement.
+	BrokerSeconds float64 `json:"broker_seconds"`
+	// UnaccountedSeconds is Seconds minus both, the time no statement's Start and Ready bound, as
+	// when a statement has no Ready; zero when End is.
+	UnaccountedSeconds float64 `json:"unaccounted_seconds"`
+	// BeginCPU and EndCPU are the broker's cpu.stat reads fillCPUObserver started for the fill's
+	// BEGIN and for its COMMIT or ROLLBACK, matched by connection and statement ordinal, nil where
+	// it started none. CPUDelta is EndCPU's counters minus BeginCPU's for cpuStatDeltaKeys, nil
+	// when either read is missing or failed. The counters are the broker's whole cgroup, every
+	// goroutine of it, from a little after BEGIN to a little after the closing statement was sent
+	// (each read's Sent and Done say how much): how much of its 500m quota the broker used while
+	// the fill ran, and how long that quota throttled it.
+	BeginCPU *cpuStatRead     `json:"begin_cpu"`
+	EndCPU   *cpuStatRead     `json:"end_cpu"`
+	CPUDelta map[string]int64 `json:"cpu_delta,omitempty"`
+	// Waits counts the 100-ms samples of its backend from Begin to End (with no End, every later
+	// one) by state and wait event, sorted by those: what the server's share of the time waited on.
+	Waits []fillWait `json:"waits"`
+}
+
+// fillTimings answers a fillTiming for each per-row fill of txs (sourceKindOf "fill") that began
+// at or after after, in the order they began, from its statements as the relay recorded them,
+// reads (the cpu.stat reads of the broker whose relay recorded txs) and samples (the 100-ms
+// backend samples). A fill that comes near the ten-second premise then shows where its margin
+// went: how much the server and the broker's reading of the answers took (BackendSeconds, with
+// Waits saying which), how much the broker took between statements (BrokerSeconds), and how long
+// the broker's CPU quota throttled it meanwhile (CPUDelta). It does no I/O and judges nothing.
+func fillTimings(txs []pgrelay.Transaction, reads []cpuStatRead, samples []backendSample, after time.Time) []fillTiming {
+	type statementKey struct{ conn, ordinal int }
+	started := make(map[statementKey]cpuStatRead, len(reads))
+	for _, read := range reads {
+		started[statementKey{read.Conn, read.Ordinal}] = read
+	}
+	readFor := func(conn int, s pgrelay.Statement) *cpuStatRead {
+		if read, ok := started[statementKey{conn, s.Ordinal}]; ok {
+			return &read
+		}
+		return nil
+	}
+	text := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	out := []fillTiming{}
+	for _, tx := range txs {
+		if tx.Begin.Before(after) || sourceKindOf(tx) != "fill" {
+			continue
+		}
+		f := fillTiming{Conn: tx.Conn, PID: tx.PID, Begin: tx.Begin, End: tx.End, Statements: len(tx.Statements), FetchBytes: []int64{}, Waits: []fillWait{}}
+		var backend, broker time.Duration
+		for i, s := range tx.Statements {
+			q := sourceSQL(s.SQL)
+			switch {
+			case strings.HasPrefix(q, "fetch "):
+				f.FetchCount++
+				f.FetchBytes = append(f.FetchBytes, s.Bytes)
+			case strings.HasPrefix(q, "move "):
+				f.MoveCount++
+			}
+			if !s.Start.IsZero() && !s.Ready.IsZero() {
+				backend += s.Ready.Sub(s.Start)
+			}
+			if i > 0 && !tx.Statements[i-1].Ready.IsZero() && !s.Start.IsZero() {
+				broker += s.Start.Sub(tx.Statements[i-1].Ready)
+			}
+		}
+		f.BackendSeconds, f.BrokerSeconds = backend.Seconds(), broker.Seconds()
+		if !tx.End.IsZero() {
+			f.Seconds = tx.End.Sub(tx.Begin).Seconds()
+			f.UnaccountedSeconds = (tx.End.Sub(tx.Begin) - backend - broker).Seconds()
+		}
+		if len(tx.Statements) > 0 {
+			f.BeginCPU = readFor(tx.Conn, tx.Statements[0])
+		}
+		if len(tx.Statements) > 1 {
+			f.EndCPU = readFor(tx.Conn, tx.Statements[len(tx.Statements)-1])
+		}
+		if f.BeginCPU != nil && f.EndCPU != nil && f.BeginCPU.Error == "" && f.EndCPU.Error == "" {
+			f.CPUDelta = map[string]int64{}
+			for _, key := range cpuStatDeltaKeys {
+				begin, inBegin := f.BeginCPU.Values[key]
+				end, inEnd := f.EndCPU.Values[key]
+				if inBegin && inEnd {
+					f.CPUDelta[key] = end - begin
+				}
+			}
+		}
+		counts := map[fillWait]int{}
+		for _, s := range samples {
+			if s.PID == tx.PID && !s.At.Before(tx.Begin) && (tx.End.IsZero() || !s.At.After(tx.End)) {
+				counts[fillWait{State: s.State, WaitEventType: text(s.WaitEventType), WaitEvent: text(s.WaitEvent)}]++
+			}
+		}
+		for w, n := range counts {
+			w.Samples = n
+			f.Waits = append(f.Waits, w)
+		}
+		sort.Slice(f.Waits, func(i, j int) bool {
+			a, b := f.Waits[i], f.Waits[j]
+			if a.State != b.State {
+				return a.State < b.State
+			}
+			if a.WaitEventType != b.WaitEventType {
+				return a.WaitEventType < b.WaitEventType
+			}
+			return a.WaitEvent < b.WaitEvent
+		})
+		out = append(out, f)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Begin.Before(out[j].Begin) })
+	return out
+}
+
+// fillCPUObserver reads the cgroup cpu.stat of each contained broker of a rig as each of its
+// source transactions begins and ends, so fillTimings can set a fill's span beside the CPU its
+// broker used and was throttled for over it. A Steer hook on the broker's relay, which steers
+// nothing, starts one read on a goroutine of its own when a READ ONLY BEGIN reaches the relay,
+// and one when the COMMIT or ROLLBACK of the transaction that BEGIN opened does. Each read runs
+// cat in the broker's container (containedBroker.Exec), whose CPU that cgroup counts too, so it
+// reads at source transactions alone, never at a write's COMMIT. A read that fails is kept with
+// its error and fails nothing. Only the writer-produced judged case runs it: a drain's thousands
+// of source transactions would each pay two container execs.
+type fillCPUObserver struct {
+	mu      sync.Mutex
+	stopped bool
+	// source is each relay connection, by slot and serial, whose open transaction a READ ONLY
+	// BEGIN opened.
+	source  map[[2]int]bool
+	reads   []cpuStatRead
+	stops   []func()
+	pending sync.WaitGroup
+	once    sync.Once
+}
+
+// observeFillCPU starts a fillCPUObserver on the relay of each slot r started a contained broker
+// in. A case installs it before any hook of its own: a statement goes to the hooks oldest first
+// and stops at the first that steers it, so a later hook that steers a statement cannot keep this
+// one from seeing it.
+func (r *exportRig) observeFillCPU() *fillCPUObserver {
+	o := &fillCPUObserver{source: map[[2]int]bool{}}
+	for slot, b := range r.brokers {
+		if !r.started[slot] || b == nil || b.container == nil {
+			continue
+		}
+		container := b.container
+		o.stops = append(o.stops, r.relays[slot].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+			o.observe(r.t, slot, container, s)
+			return pgrelay.Steering{}
+		}))
+	}
+	r.t.Cleanup(func() { o.stop() })
+	return o
+}
+
+// observe starts the read s calls for, if any, and returns at once: it runs on the relay
+// connection's goroutine before the relay forwards s.
+func (o *fillCPUObserver) observe(t *testing.T, slot int, container *containedBroker, s pgrelay.StatementStart) {
+	q := sourceSQL(s.SQL)
+	conn := [2]int{slot, s.Conn}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.stopped {
+		return
+	}
+	which := ""
+	switch {
+	case q == "begin" || strings.HasPrefix(q, "begin "):
+		if strings.Contains(q, "read only") {
+			o.source[conn], which = true, "begin"
+		} else {
+			delete(o.source, conn)
+		}
+	case (q == "commit" || q == "rollback") && (s.Status == 'T' || s.Status == 'E'):
+		if o.source[conn] {
+			which = q
+		}
+		delete(o.source, conn)
+	}
+	if which == "" {
+		return
+	}
+	o.pending.Add(1)
+	go func() {
+		defer o.pending.Done()
+		read := cpuStatRead{Slot: slot, Conn: s.Conn, PID: s.PID, Ordinal: s.Ordinal, Statement: which, Sent: time.Now()}
+		out, code := container.Exec(t, "cat /sys/fs/cgroup/cpu.stat")
+		read.Done = time.Now()
+		if code != 0 {
+			read.Error = fmt.Sprintf("exit %d: %s", code, strings.TrimSpace(out))
+		} else if values, err := cpuStat(out); err != nil {
+			read.Error = err.Error()
+		} else {
+			read.Values = values
+		}
+		o.mu.Lock()
+		o.reads = append(o.reads, read)
+		o.mu.Unlock()
+	}()
+}
+
+// stop removes o's hooks, waits for every read they started, and answers every read, in the order
+// each answered.
+func (o *fillCPUObserver) stop() []cpuStatRead {
+	o.once.Do(func() {
+		o.mu.Lock()
+		o.stopped = true
+		o.mu.Unlock()
+		for _, stop := range o.stops {
+			stop()
+		}
+		o.pending.Wait()
+	})
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]cpuStatRead(nil), o.reads...)
+}
+
+// recordFillTimings stops o and records, for each slot r started a broker in, one informational
+// evidence row, judged-fill-timing-<slot>: the fillTimings of every fill on that slot's relay that
+// began at or after after, and how many cpu.stat reads o made of that broker and how many of them
+// failed. It judges nothing.
+func (r *exportRig) recordFillTimings(o *fillCPUObserver, after time.Time) {
+	reads, samples := o.stop(), r.monitor.Samples()
+	for slot, relay := range r.relays {
+		if !r.started[slot] {
+			continue
+		}
+		var mine []cpuStatRead
+		failed := 0
+		for _, read := range reads {
+			if read.Slot != slot {
+				continue
+			}
+			mine = append(mine, read)
+			if read.Error != "" {
+				failed++
+			}
+		}
+		r.x.e.record("", "judged-fill-timing-"+strconv.Itoa(slot), auditPass, "information: where each per-row fill's time went (its FETCHes and their bytes, backend against broker time, the broker cgroup's cpu.stat at its BEGIN and its end, its backend's wait events), a measurement that judges nothing", map[string]any{
+			"fills": fillTimings(relay.Transactions(), mine, samples, after), "reads": len(mine), "reads_failed": failed,
+		})
+	}
 }
 
 // assertPremise judges, on the relay of each slot this rig started a broker in, every source

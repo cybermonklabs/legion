@@ -25,6 +25,9 @@ type backendSample struct {
 	XactStart               *time.Time
 	BackendXID, BackendXmin *string
 	Query                   string
+	// WaitEventType and WaitEvent are what the backend waited on as the probe read it, nil when it
+	// waited on nothing.
+	WaitEventType, WaitEvent *string
 }
 type premiseViolation struct {
 	Kind         string
@@ -92,13 +95,13 @@ func startBackendMonitor(t *testing.T, ctx context.Context, adminDSN string, rel
 			}
 			if len(pids) > 0 {
 				seq++
-				rows, e := conn.Query(ctx, `select pid,state,xact_start,backend_xid::text,backend_xmin::text,left(query,64) from pg_stat_activity where pid=any($1)`, pids)
+				rows, e := conn.Query(ctx, `select pid,state,xact_start,backend_xid::text,backend_xmin::text,left(query,64),wait_event_type,wait_event from pg_stat_activity where pid=any($1)`, pids)
 				if e == nil {
 					var batch []backendSample
 					for rows.Next() {
 						s := backendSample{At: sent, Probe: seq}
 						var pid int32
-						e = rows.Scan(&pid, &s.State, &s.XactStart, &s.BackendXID, &s.BackendXmin, &s.Query)
+						e = rows.Scan(&pid, &s.State, &s.XactStart, &s.BackendXID, &s.BackendXmin, &s.Query, &s.WaitEventType, &s.WaitEvent)
 						if e != nil {
 							break
 						}
