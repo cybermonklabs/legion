@@ -21,7 +21,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}()
 
 	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
-	// INFRA-555: every NATS client of the server connects in the background (serverBus), so a bus
+	// every NATS client of the server connects in the background (serverBus), so a bus
 	// that is down or refuses the credential at boot leaves the process serving everything that
 	// does not need the bus, and connected once the bus answers; only a configuration error (an
 	// unusable seed or proxy setting, a server that is not this machine's) ends the boot here.
@@ -92,9 +92,12 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 // deployment's replica count and byte limit from boot, and the webhook redelivery bucket, the one
 // bucket Dispatch opens at that count (webhookSweeper) and its NATS grant covers, which the client's
 // keeper raises back to it when a concurrent start or an operator lowered it
-// (bus.WithKeptBuckets). A server with no App key opens no such bucket, and the keeper skips one
-// that does not exist. main and the tests that start Dispatch's stream both take them from here;
-// main adds the process's JetStream API bank.
+// (bus.WithKeptBuckets). The keeper makes a pass every 30 s (bus's defaultKeepInterval); a pass
+// whose raise of the bucket fails, refused or unanswered as redeliverWebhooks describes, logs the
+// WARN `envoy nats keeper could not raise a bucket` with that error, and the next pass tries again.
+// A server with no App key opens no such bucket, and the keeper skips one that does not exist.
+// main and the tests that start Dispatch's stream both take them from here; main adds the
+// process's JetStream API bank.
 func dispatchStreamOptions(boot bootConfig, env settingValues) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithEnvironment(env.lookup),

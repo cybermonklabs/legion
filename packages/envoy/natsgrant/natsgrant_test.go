@@ -82,24 +82,31 @@ func withPublish(s set, entries []string) set {
 	return set{Publish: slices.Concat(s.Publish, entries), Subscribe: s.Subscribe}
 }
 
-// knownSessionPurge is the other entry every set built on listenerGrant has gained since the merge
-// base the fixture records, beside the state buckets' subjects (withStateBuckets): the
-// known-session store's purge of its replaced chunks' markers (internal/kvchunk,
-// session.KnownSessions.purgeChunkMarkers), right after the interest bucket's purge.
+// knownSessionPurge and streamNames are the entries every set built on listenerGrant has gained
+// since the merge base the fixture records, beside the state buckets' subjects (withStateBuckets):
+// streamNames right after accountInfo, and the known-session store's purge of its replaced chunks'
+// markers (internal/kvchunk, session.KnownSessions.purgeChunkMarkers) right after the interest
+// bucket's purge.
 const (
+	accountInfo       = "$JS.API.INFO"
+	streamNames       = "$JS.API.STREAM.NAMES"
 	interestPurge     = "$JS.API.STREAM.PURGE.KV_envoy_interests"
 	knownSessionPurge = "$JS.API.STREAM.PURGE.KV_envoy_known_sessions"
 )
 
-// sinceMergeBase is a set the fixture records with knownSessionPurge added after its one
-// interestPurge, which it must hold, so a fixture set the addition does not reach fails here rather
-// than compare unchanged.
+// sinceMergeBase is a set the fixture records with streamNames added after its one accountInfo and
+// knownSessionPurge added after its one interestPurge, each of which it must hold, so a fixture
+// set either addition does not reach fails here rather than compare unchanged.
 func sinceMergeBase(t *testing.T, base set, name string) set {
 	t.Helper()
-	at := slices.Index(base.Publish, interestPurge)
+	infoAt := slices.Index(base.Publish, accountInfo)
+	require.NotEqual(t, -1, infoAt, "the fixture's %s holds no %s to add %s after", name, accountInfo, streamNames)
+	require.NotContains(t, base.Publish, streamNames, "the fixture's %s already holds %s", name, streamNames)
+	publish := slices.Insert(slices.Clone(base.Publish), infoAt+1, streamNames)
+	at := slices.Index(publish, interestPurge)
 	require.NotEqual(t, -1, at, "the fixture's %s holds no %s to add %s after", name, interestPurge, knownSessionPurge)
-	require.NotContains(t, base.Publish, knownSessionPurge, "the fixture's %s already holds %s", name, knownSessionPurge)
-	base.Publish = slices.Insert(slices.Clone(base.Publish), at+1, knownSessionPurge)
+	require.NotContains(t, publish, knownSessionPurge, "the fixture's %s already holds %s", name, knownSessionPurge)
+	base.Publish = slices.Insert(publish, at+1, knownSessionPurge)
 	return base
 }
 
@@ -116,14 +123,15 @@ func withRoomSubjects(dispatch set) set {
 
 // Every set this package builds is, element for element and in order, the set infra/core built at
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
-// are the listener state and last-seen buckets' subjects (withStateBuckets) and the
-// known-session bucket's purge (sinceMergeBase), each added to every set built on listenerGrant,
-// the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added to the Dispatch
-// set alone, the read of the stream's consumer names (migrationNamesRead), the census bucket and
-// the selection bucket: the listener's two sets end their publish list with the read of the names,
-// the census bucket's calls (listenerCensusCalls) and then the selection bucket's reads and writes
-// (withSelectionBucket), which the fresh consumer naming mode needs, and Dispatch's with the read
-// of the names alone, while Host, the session's set and the daemon's gain nothing of them.
+// are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
+// names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
+// listenerGrant, the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added
+// to the Dispatch set alone, the read of the stream's consumer names (migrationNamesRead), the
+// census bucket and the selection bucket: the listener's two sets end their publish list with the
+// read of the names, the census bucket's calls (listenerCensusCalls) and then the selection
+// bucket's reads and writes (withSelectionBucket), which the fresh consumer naming mode needs, and
+// Dispatch's with the read of the names alone, while Host, the session's set and the daemon's gain
+// nothing of them.
 // Every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
@@ -1508,5 +1516,20 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 	}
 	for _, pattern := range []string{"_INBOX.>", "notifications.>", "$KV", "KV.envoy_roles.>"} {
 		require.False(t, natsserver.SubjectsCollide(pattern, keys), "the rule refuses %q, which no key subject matches", pattern)
+	}
+}
+
+// Only the sets whose processes write buckets through bus.KeyValue or publish through
+// bus.Client.sendStored (every set built on listenerGrant: Listener, ListenerHost,
+// WebhookListener, WebhookListenerHost, Edge, Dispatch, and Host), plus the read and operator sets
+// that already list streams (Measure, JSRead, Operator(held)), publish $JS.API.STREAM.NAMES. No
+// session-only, daemon, step-down, OSS Verify, probe, or non-held operator set holds it.
+func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
+	for name, grant := range grantTable(t) {
+		fn, _, _ := strings.Cut(name, "(")
+		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
+			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
+			fn == "Measure" || fn == "JSRead" || name == "Operator(held)"
+		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}
 }
