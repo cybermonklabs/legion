@@ -35,8 +35,9 @@ const (
 	// itsBranch is the row of the branch the pull request a fact or a write names is on: the row a
 	// write keyed by the issue and the branch replaces (record.Store.PutPullRequest), so the
 	// pull request of one task never takes the place of another's; the branch a missing pull
-	// request is told for, its task's; and the row of the pull request a read follows the head of,
-	// its task's own.
+	// request is told for, its task's; the row of the pull request a read follows the head of, its
+	// task's own; and the row of the issue's own branch in the issue's own repository, which the
+	// issue's branch row reads before it makes that branch (the outbox's recordedOwnMerge).
 	itsBranch pullRequestClass = "the row of its own branch"
 	// itsNumber is the row of the pull request number a merge-forward message or a conflict notice
 	// carries (record.MergeForwardMessage.PullRequest, record.ConflictDelivery.Number), or the second
@@ -108,6 +109,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestACompletionsKeyNamesItsTasksPhase"},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecord"}: {reads: []string{"TaskPullRequestRows"}, class: itsRead, part: "P5",
 		test: "TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges"},
+	{file: "internal/daemon/outbox.go", fn: "outbox.recordedOwnMerge"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "INFRA-8986",
+		test: "TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch"},
 	{file: "internal/daemon/specs.go", fn: "workflowRuntime.recordedReviewPR"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P7",
 		test: "TestAStartReadsItsTasksPullRequestOnce"},
 	{file: "internal/record/record.go", fn: "FillIdleClaims"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P2",
