@@ -92,7 +92,9 @@ jobs:
       # docker-backed reply-grant row of extensions/envoy.test.ts, which starts a NATS server from
       # NATS_IMAGE of packages/envoy-client/test/nats-server.ts, the copy of nats:2.10) and the
       # release's pack (release.yaml's pi_envoy_build job; scripts/pack-check.sh checks what the
-      # tarball ships), on Bazel's own Bun and install.
+      # tarball ships), on Bazel's own Bun and install. A run that changes their inputs also runs
+      # the four Oh My Pi attempt-order targets (bun_test_orders_pi_<index>), each bounded at 480 s
+      # by its own launcher (the attempt-order section of .github/ci-notes/ci.md).
       - name: Run the reached pi-envoy targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

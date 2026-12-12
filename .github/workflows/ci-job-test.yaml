@@ -20,7 +20,9 @@ name: CI job test
 # tooling-checks builds and checks this repository's own tooling: the Claude Code plugin build and
 # its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
 # script directories that are no workspace. Those are build, lint and typecheck checks, which run
-# on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
+# on a pull request whatever their time. It also runs the Claude Code plugin's long tests
+# (packages/claude-envoy's bun_test_long), which run the pinned Claude Code and Codex, in a few
+# minutes. test runs the tests: the `*.test.sh` harness of each
 # script under .github/scripts (and of scripts/daemon-contract-order.sh, scripts/red-at-base.sh
 # and scripts/e2e/leak-guard-image-job.sh), the Bun suites of scripts/ and the live proofs'
 # libraries. .github/ci/pull-request-held-back.json does not hold the native test caller.
@@ -334,9 +336,9 @@ jobs:
     name: tooling-checks-share
     if: inputs.job == 'tooling-checks'
     runs-on: ubuntu-24.04-arm
-    # The steps the test job ran before the split, less its tests: the same Bun install, and the
-    # builds, lints and typechecks that ran beside the harnesses. No run has measured them apart
-    # yet, so the limit stays the one they ran under there.
+    # The job took 47 to 89 s in four runs on main before it ran bun_test_long, which took 407 s
+    # in a job of its own at 012247a8: about 8 minutes together, under the 30 kept here.
+    # why: .github/ci-notes/ci.md#what-the-tooling-checks-job-runs
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -349,6 +351,24 @@ jobs:
 
       # The fragment fold renders this checkout's own fragments with changie.
       - uses: ./.github/actions/install-changie
+
+      # Bun on PATH, which install-claude-code's `bun add` runs.
+      - uses: ./.github/actions/setup-bun
+      # packages/claude-envoy's tests/answers-claude.test.ts, tests/stop-open-asks-claude.test.ts
+      # and tests/legion-phase-hook-claude.test.ts run the pinned Claude Code against stand-ins,
+      # and the first two refuse on GitHub Actions without one. The pin is read from
+      # .claude-code-pin, the repository's one copy of it (.github/actions/install-claude-code).
+      - uses: ./.github/actions/install-claude-code
+      # packages/claude-envoy's tests/codex-real.test.ts runs the pinned native Codex (.codex-pin)
+      # to exercise the legacy hooks and inbox, and refuses on GitHub Actions without it.
+      - uses: ./.github/actions/install-codex
+      # The reference rows of tests/answers-claude.test.ts and tests/codex-real.test.ts run this
+      # image under the runner's Docker (referenceNats, tests/real-answers-harness.ts), since the
+      # job names no LEGION_TEST_NATS_URL.
+      - name: Pre-pull the NATS image the reference rows run
+        uses: ./.github/actions/pull-test-images
+        with:
+          images: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
 
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -363,9 +383,12 @@ jobs:
       # (release.yaml's $CLAUDE_ENVOY_VERSION_ARGS covers scripts/build-inputs.txt); every
       # changelog fragment of every listed package rendered (`release-push.sh fold-check`, in the
       # checkout: nothing renders a fragment between the merge and the release that first ships
-      # it); the guides' semantic line breaks and their scripts' typecheck; and the lint and
-      # typecheck of each script directory that is no workspace. The Bun targets run on Bazel's
-      # own Bun and install.
+      # it); the guides' semantic line breaks and their scripts' typecheck; the lint and
+      # typecheck of each script directory that is no workspace; and packages/claude-envoy's
+      # bun_test_long, the five test files of the package's test:long, over the build the target
+      # makes and checks in its own copy first (--config=ci passes the tests LEGION_TEST_CLAUDE, and
+      # the configuration's flag in .github/ci/configurations.json passes them LEGION_TEST_CODEX).
+      # The Bun targets run on Bazel's own Bun and install.
       - name: Run the reached tooling checks with Bazel
         uses: ./.github/actions/bazel-test
         with:

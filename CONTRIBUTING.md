@@ -12,8 +12,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `bazel-shards plan` reads target membership only from `.github/ci/configurations.json`.
   Merge groups, scheduled runs and ordinary `workflow_dispatch` trains request the full eligible configured population; labels do not override placement.
   Specialized two-build and deep-model dispatches retain their explicit scope.
-  A job the policy holds back whole, such as `attempt-orders`, never runs in a pull request's own runs: the merge group and the daily run run it on other commits, and ci-ok reports it as held.
-  A `ci_check` reads only the runs at the pull request's head, so no `before_merge` `ci_check` names such a job: prove the behavior with a check whose `run` replays a shard of it by its shard and seed, as `ATTEMPT_ORDERS_SHARD=<i>/<n> ATTEMPT_ORDERS_SEED=<seed> bun run test:orders:<host>` does in `packages/claude-envoy` and `packages/pi-envoy`.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.
   In the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.

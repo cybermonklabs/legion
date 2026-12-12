@@ -1,24 +1,17 @@
 name: CI job pi-shared
 
-# The steps of two jobs, `.github/workflows/ci.yaml#pi-shared` and
-# `.github/workflows/ci.yaml#attempt-orders`, in a file of their own.
-# ci.yaml's job of each id calls this file and passes its own id as `job`, and the job of this
-# file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
-# whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
-# that is. The two share a file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and attempt-orders runs the model rows and
-# transition covers of the model packages/pi-shared/test/attempt-table.ts holds.
+# The steps of `.github/workflows/ci.yaml#pi-shared` job, in a file of its own.
+# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
+# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# That policy holds the whole attempt-orders caller, so no pull request runs it
 # (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
-# Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
+# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
@@ -32,12 +25,6 @@ on:
       LEGION_CACHE_WRITER_ROLE:
         required: false
     inputs:
-      job:
-        description: >-
-          The id of ci.yaml's job that calls this file, `pi-shared` or `attempt-orders`: the job
-          of this file of that id runs, and the other is skipped.
-        type: string
-        required: true
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -48,7 +35,6 @@ on:
 jobs:
   pi-shared:
     name: pi-shared-share
-    if: inputs.job == 'pi-shared'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 11
     env:
@@ -73,6 +59,10 @@ jobs:
       # alone), are a lane each, and each holds the script to the two first.
       # test/skills-partition.test.ts stages each plugin's skills with scripts/pi-plugin-prepack.sh
       # --stage-skills and holds the two lists to a partition of skills/.
+      # Beside them, each host's attempt-order model rows (bun_test_models_<host>) and the Claude
+      # Code and Codex order targets of packages/claude-envoy, each a "long" test, which the
+      # configuration's --test_timeout=60,300,480,3600 bounds at 480 s.
+      # why: .github/ci-notes/ci.md#the-attempt-order-targets-in-the-pi-shared-and-pi-envoy-jobs
       - name: Run the reached pi-shared targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -86,62 +76,5 @@ jobs:
         uses: ./.github/actions/ci-ok-report
         with:
           job: pi-shared
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # Each leg runs its share of the targets of the configured group attempt-orders/orders and, on
-  # the daily run, its share of attempt-orders/orders-new-seed's; .github/ci/configurations.json
-  # holds both groups' targets and flags. The matrix is the fixed pass's legs in `bazel_units`.
-  # why: .github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each
-  attempt-orders:
-    name: attempt-orders (share ${{ matrix.leg }})
-    if: inputs.job == 'attempt-orders'
-    runs-on: ubuntu-24.04-arm
-    strategy:
-      fail-fast: false
-      matrix:
-        leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['attempt-orders']['orders'] }}
-    timeout-minutes: 10
-    env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      CONFIGURED_GROUP: attempt-orders/orders
-      CONFIGURED_GROUP_2: attempt-orders/orders-new-seed
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: attempt-orders
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      - name: Test this share's attempt-order model or transition-cover shard under the fixed seed
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: attempt-orders
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: orders
-          leg: ${{ matrix.leg }}
-
-      # An uncached second pass draws and prints a fresh seed, even after the fixed pass failed.
-      # A distinct unit keeps the fixed seed's BEP, test log and JUnit report from being replaced.
-      - name: Test one shard's seeded orders under a new seed on the daily run
-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: attempt-orders
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: orders-new-seed
-          leg: ${{ matrix.leg }}
-
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: attempt-orders
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}

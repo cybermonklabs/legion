@@ -107,7 +107,6 @@ jobs:
       broker_client: ${{ steps.select.outputs.broker_client }}
       envoy_client: ${{ steps.select.outputs.envoy_client }}
       pi_shared: ${{ steps.select.outputs.pi_shared }}
-      attempt_orders: ${{ steps.select.outputs.attempt_orders }}
       pi_envoy: ${{ steps.select.outputs.pi_envoy }}
       pi_legion: ${{ steps.select.outputs.pi_legion }}
       pi_legion_build: ${{ steps.select.outputs.pi_legion_build }}
@@ -505,20 +504,6 @@ jobs:
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-pi-shared.yaml
     with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: pi-shared
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each
-  attempt-orders:
-    needs: changes
-    if: github.event_name != 'pull_request' && needs.changes.outputs.attempt_orders == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions: *bazel-cache
-    secrets: *cache-secrets
-    uses: ./.github/workflows/ci-job-pi-shared.yaml
-    with:
-      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
-      job: attempt-orders
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   pi-envoy:
@@ -1032,7 +1017,6 @@ jobs:
       - broker-client
       - envoy-client
       - pi-shared
-      - attempt-orders
       - pi-envoy
       - pi-legion
       - pi-legion-build
