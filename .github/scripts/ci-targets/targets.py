@@ -42,11 +42,13 @@ slow
   Holds the tag slow to the holds the table records. A row's `slow` is its hold, true or false
   (absent is false): a test tagged slow whose row holds no hold, and a held row whose test lacks
   the tag, each refuse by name. A held row must carry the evidence it was read from before the
-  hold: placement pull_request with a pr_p90_s above 600 seconds from the pull-request runs its
-  pr_runs names, or placement pre-cut with every owner held. A row measured above 600 seconds that
-  holds no hold is accepted, and its test runs on pull requests. The tag merge-group-placement is
-  no hold: such a test needs no hold in the table, and a test tagged both slow and
-  merge-group-placement refuses. Without the table no test may carry slow.
+  hold: a pr_p90_s above 600 seconds, the runs it was read from (pr_runs) and its number of
+  samples (pr_samples). Placement pull_request reads them from pull-request runs; placement
+  pre-cut also needs every owner held, and carries the reading of those holds before the hold. A
+  row measured above 600 seconds that holds no hold is accepted, and its test runs on pull
+  requests. The tag merge-group-placement is no hold: such a test needs no hold in the table, and
+  a test tagged both slow and merge-group-placement refuses. Without the table no test may carry
+  slow.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_EVENT_NAME and GITHUB_REF from the
@@ -352,31 +354,33 @@ def select(args):
 
 
 def row_held(label, row):
-    """The row's hold, its `slow`: a held row must carry the evidence it was read from before the
-    hold, since a held test runs on no pull request and so gets no later sample."""
+    """The row's hold, its `slow`: a held row must carry the pull-request p90 it was read at before
+    the hold, above 600 seconds, with the runs it was read from and its number of samples, since a
+    held test runs on no pull request and so gets no later sample. A pre-cut row's reading is that of
+    the holds of its work before the cut, every owner of which must have been held."""
     held = row.get("slow", False)
     if not isinstance(held, bool):
         raise Refusal(f"{TIMES}'s row {label} says slow is {held!r}, neither true nor false")
     if not held:
         return False
     placement = row.get("placement")
-    if placement == "pull_request":
-        p90, runs = row.get("pr_p90_s"), row.get("pr_runs")
-        if isinstance(p90, bool) or not isinstance(p90, (int, float)) or not isinstance(runs, list) or not runs:
-            raise Refusal(f"{TIMES}'s row {label} is held with placement pull_request, and names no pr_p90_s or no "
-                          f"pr_runs it was read from")
-        if p90 <= SLOW_P90_SECONDS:
-            raise Refusal(f"{TIMES}'s row {label} is held, but its pull-request p90 before the hold, {p90} s, is not "
-                          f"above {SLOW_P90_SECONDS}")
-    elif placement == "pre-cut":
+    if placement == "pre-cut":
         owners = row.get("owners")
         if not isinstance(owners, list) or not owners:
             raise Refusal(f"{TIMES}'s row {label} is held with placement pre-cut, and names no owner")
         if not all(isinstance(owner, dict) and owner.get("held") is True for owner in owners):
             raise Refusal(f"{TIMES}'s row {label} is held with placement pre-cut, but not every owner of its work "
                           f"was held")
-    else:
+    elif placement != "pull_request":
         raise Refusal(f"{TIMES}'s row {label} is held with placement {placement!r}, neither pull_request nor pre-cut")
+    p90, runs, samples = row.get("pr_p90_s"), row.get("pr_runs"), row.get("pr_samples")
+    if (isinstance(p90, bool) or not isinstance(p90, (int, float)) or not isinstance(runs, list) or not runs
+            or isinstance(samples, bool) or not isinstance(samples, int) or samples < 1):
+        raise Refusal(f"{TIMES}'s row {label} is held with placement {placement}, and names no pr_p90_s, no pr_runs or "
+                      f"no pr_samples it was read from before the hold")
+    if p90 <= SLOW_P90_SECONDS:
+        raise Refusal(f"{TIMES}'s row {label} is held, but its pull-request p90 before the hold, {p90} s, is not "
+                      f"above {SLOW_P90_SECONDS}")
     return True
 
 
