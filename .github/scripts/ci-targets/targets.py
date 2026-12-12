@@ -11,11 +11,13 @@ select --route <route> [--job <job>] [--impacted <file>] --out <dir>
      them, //..., where it wrote that pattern), and //... on every other route.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64.
-  3. What the route leaves out or keeps: pull_request leaves out the tests tagged slow; group
+  3. What the route leaves out or keeps: pull_request leaves out the tests tagged slow (held to the
+     merge group) and those tagged merge-group-placement (the work the two dispatch-two-builds jobs
+     ran in the merge group before the graph chose CI's work, a placement and no hold); group
      leaves out the tests tagged merge-group-excluded; full keeps every test; release keeps only
      the tests tagged release-comparison, which must all be x86_64, since the route starts
-     test-x86_64 alone; named keeps only the named job's class, slow included (a retained native
-     leg job selects nothing here).
+     test-x86_64 alone; named keeps only the named job's class, slow and merge-group-placement
+     included (a retained native leg job selects nothing here).
   4. The partition of each class across its job's legs, which decides only where a test runs,
      never whether: with .github/ci/test-times.json, longest-processing-time packing over each
      test's pack_s, and a test the table holds no row for refuses the partition by name; without
@@ -37,11 +39,14 @@ select --route <route> [--job <job>] [--impacted <file>] --out <dir>
   leg's timeout-minutes.
 
 slow
-  Holds the tag slow to the table: a test tagged slow that the table does not call slow, and a
-  test the table calls slow that lacks the tag, each refuse by name. A table row is slow when its
-  placement is pull_request and its pull-request p90 is above 600 seconds, or when its placement
-  is pre-cut and every pre-cut owner of its work was held on pull requests; the row's own `slow`
-  must agree. Without the table no test may carry the tag.
+  Holds the tag slow to the holds the table records. A row's `slow` is its hold, true or false
+  (absent is false): a test tagged slow whose row holds no hold, and a held row whose test lacks
+  the tag, each refuse by name. A held row must carry the evidence it was read from before the
+  hold: placement pull_request with a pr_p90_s above 600 seconds from the pull-request runs its
+  pr_runs names, or placement pre-cut with every owner held. A row measured above 600 seconds that
+  holds no hold is accepted, and its test runs on pull requests. The tag merge-group-placement is
+  no hold: such a test needs no hold in the table, and a test tagged both slow and
+  merge-group-placement refuses. Without the table no test may carry slow.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_EVENT_NAME and GITHUB_REF from the
@@ -82,6 +87,7 @@ DEFAULT_MINUTES = 360
 MAX_MINUTES = 360
 # A family's setup, before the table measures it: checkout, restores, installs and setup-bazel.
 DEFAULT_SETUP_MINUTES = 15
+# The pull-request 90th percentile, before the hold, above which a test may be held.
 SLOW_P90_SECONDS = 600
 # How many wrappers deep a test's data is followed for bun_checkout and playwright.
 DATA_DEPTH = 4
@@ -279,7 +285,7 @@ def select(args):
     for label in sorted(tests):
         tags = tests[label]["tags"]
         klass = class_of(tags)
-        if args.route == "pull_request" and "slow" in tags:
+        if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
             continue
         if args.route == "group" and "merge-group-excluded" in tags:
             continue
@@ -345,38 +351,50 @@ def select(args):
           file=sys.stderr)
 
 
-def row_slow(label, row):
+def row_held(label, row):
+    """The row's hold, its `slow`: a held row must carry the evidence it was read from before the
+    hold, since a held test runs on no pull request and so gets no later sample."""
+    held = row.get("slow", False)
+    if not isinstance(held, bool):
+        raise Refusal(f"{TIMES}'s row {label} says slow is {held!r}, neither true nor false")
+    if not held:
+        return False
     placement = row.get("placement")
     if placement == "pull_request":
-        p90 = row.get("pr_p90_s")
-        if not isinstance(p90, (int, float)):
-            raise Refusal(f"{TIMES}'s row {label} has placement pull_request and no pr_p90_s")
-        slow = p90 > SLOW_P90_SECONDS
+        p90, runs = row.get("pr_p90_s"), row.get("pr_runs")
+        if isinstance(p90, bool) or not isinstance(p90, (int, float)) or not isinstance(runs, list) or not runs:
+            raise Refusal(f"{TIMES}'s row {label} is held with placement pull_request, and names no pr_p90_s or no "
+                          f"pr_runs it was read from")
+        if p90 <= SLOW_P90_SECONDS:
+            raise Refusal(f"{TIMES}'s row {label} is held, but its pull-request p90 before the hold, {p90} s, is not "
+                          f"above {SLOW_P90_SECONDS}")
     elif placement == "pre-cut":
         owners = row.get("owners")
         if not isinstance(owners, list) or not owners:
-            raise Refusal(f"{TIMES}'s row {label} has placement pre-cut and names no owner")
-        slow = all(isinstance(owner, dict) and owner.get("held") is True for owner in owners)
+            raise Refusal(f"{TIMES}'s row {label} is held with placement pre-cut, and names no owner")
+        if not all(isinstance(owner, dict) and owner.get("held") is True for owner in owners):
+            raise Refusal(f"{TIMES}'s row {label} is held with placement pre-cut, but not every owner of its work "
+                          f"was held")
     else:
-        raise Refusal(f"{TIMES}'s row {label} has placement {placement!r}, neither pull_request nor pre-cut")
-    if "slow" in row and row["slow"] is not slow:
-        raise Refusal(f"{TIMES}'s row {label} says slow is {row['slow']}, but its placement makes it {slow}")
-    return slow
+        raise Refusal(f"{TIMES}'s row {label} is held with placement {placement!r}, neither pull_request nor pre-cut")
+    return True
 
 
 def check_slow(_args):
     table = read_table()
-    want = set() if table is None else {label for label, row in table["targets"].items() if row_slow(label, row)}
-    tagged = {label for label, rule in query_xml('attr(tags, "\\bslow\\b", tests(//...))').items()
-              if "slow" in rule["tags"]}
-    faults = [f"{label} is tagged slow, which {TIMES} does not call for" +
-              ("" if table is not None else f" (there is no {TIMES}, so no test may carry it)")
-              for label in sorted(tagged - want)]
-    faults += [f"{TIMES} calls {label} slow, and it lacks the tag" for label in sorted(want - tagged)]
+    held = set() if table is None else {label for label, row in table["targets"].items() if row_held(label, row)}
+    rules = query_xml('attr(tags, "\\bslow\\b", tests(//...))')
+    tagged = {label for label, rule in rules.items() if "slow" in rule["tags"]}
+    faults = [f"{label} is tagged slow and merge-group-placement: a placement is no hold, so it takes one of the two"
+              for label in sorted(tagged) if "merge-group-placement" in rules[label]["tags"]]
+    faults += [f"{label} is tagged slow, and {TIMES} records no hold for it" +
+               ("" if table is not None else f" (there is no {TIMES}, so no test may carry it)")
+               for label in sorted(tagged - held)]
+    faults += [f"{TIMES} holds {label} (its row's slow is true), and it lacks the tag" for label in sorted(held - tagged)]
     if faults:
         raise Refusal("; ".join(faults))
-    print(f"slow: {len(tagged)} tests carry the tag, as {TIMES if table is not None else 'the absent table'} says",
-          file=sys.stderr)
+    print(f"slow: {len(tagged)} tests carry the tag, one for each hold {TIMES} records" if table is not None
+          else f"slow: no test carries the tag, and there is no {TIMES}", file=sys.stderr)
 
 
 def main(argv):

@@ -1657,11 +1657,12 @@ harness_test(
     ],
 )
 
-# The targets job's selection: each route's population, the classes, the slow and
-# merge-group-excluded exclusions, the release population, the bootstrap's dealt partition and
+# The targets job's selection: each route's population, the classes, the slow, merge-group-placement
+# and merge-group-excluded exclusions, the release population, the bootstrap's dealt partition and
 # the times table's packed one, each leg's flags and time limit, the manifest and the browser rows
-# it writes, the slow tags held to the table, and bazel-diff's invocation, over a fixture graph a
-# fake `bazel query` answers and a fake bazel-diff over a scratch git repository.
+# it writes, the slow tags held to the table's holds and each hold to its evidence, the placements
+# that need no hold, and bazel-diff's invocation, over a fixture graph a fake `bazel query` answers
+# and a fake bazel-diff over a scratch git repository.
 harness_test(
     name = "ci_targets_test",
     src = "ci-targets/targets.test.sh",

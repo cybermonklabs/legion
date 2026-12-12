@@ -563,6 +563,9 @@ go_test_part(
 # a miss) and the run. release-comparison: the release route's population (a two-builds-previous
 # dispatch runs these with the previous build that dispatch names, TWO_BUILDS_PREVIOUS); the
 # same-build scenario is not in it, since it ran only on a merge group or the schedule.
+# merge-group-placement: the four are the work the two dispatch-two-builds jobs ran, in the merge
+# group and never on a pull request, before the graph chose CI's work, and they keep that placement,
+# which is no hold: a pull request leaves them out, and every other run that reaches them runs them.
 # keep
 go_tagged_inner(
     name = "dispatch_twobuild_inner",
@@ -591,6 +594,7 @@ dispatch_build_test(
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
+        "merge-group-placement",
         "no-sandbox",
         "release-comparison",
         "requires-network",
@@ -608,6 +612,7 @@ dispatch_build_test(
     deadline = 1800,
     inner = ":dispatch_twobuild_inner",
     tags = [
+        "merge-group-placement",
         "no-sandbox",
         "release-comparison",
         "requires-network",
@@ -626,6 +631,7 @@ dispatch_build_test(
     deadline = 1800,
     inner = ":dispatch_basebuild_inner",
     tags = [
+        "merge-group-placement",
         "no-sandbox",
         "release-comparison",
         "requires-network",
@@ -647,6 +653,7 @@ dispatch_build_test(
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
+        "merge-group-placement",
         "no-sandbox",
         "requires-network",
         "x86_64",

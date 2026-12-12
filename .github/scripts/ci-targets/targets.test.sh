@@ -3,13 +3,16 @@
 # programs over a fixture graph a fake `bazel query` answers (and, for impacted.sh, a fake
 # bazel-diff over a real git repository), so no Bazel runs here.
 #
-# select: each route's population (pull_request leaves out slow; a merge-group fixture and a train
-# fixture leave out merge-group-excluded; pull-request, schedule and named test-x86_64 fixtures keep
-# e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
-# release-comparison test outside x86_64, a browser test with no identity or two, a test the times
-# table lacks), the bootstrap's dealt partition and the table's packed one, each leg's flags and
-# daily list, the time limits, and the manifest and part files every leg validates.
-# slow: the tag held to the table both ways, with and without the table.
+# select: each route's population (pull_request leaves out slow and merge-group-placement, which
+# every other route keeps; a merge-group fixture and a train fixture leave out merge-group-excluded;
+# pull-request, schedule and named test-x86_64 fixtures keep e2e_ask_card; the release fixture
+# selects exactly the release-comparison set), the refusals (a release-comparison test outside
+# x86_64, a browser test with no identity or two, a test the times table lacks), the bootstrap's
+# dealt partition and the table's packed one, each leg's flags and daily list, the time limits, and
+# the manifest and part files every leg validates.
+# slow: the tag held to the table's holds both ways, with and without the table; a hold without the
+# evidence it was read from before it refuses, a row measured above 600 s that holds no hold passes,
+# and merge-group-placement needs no hold and refuses beside slow.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, and
 # the whole graph where the two commits name different Bazel versions.
 set -euo pipefail
@@ -104,12 +107,14 @@ GRAPH = {
                                          "data": [E2E_DATA]},
     E2E_DATA: {"kind": "filegroup", "data": ["//packages/dispatch:e2e_inputs"]},
     "//packages/dispatch:e2e_inputs": {"kind": "filegroup"},
-    "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": {"kind": "sh_test",
-                                                                      "tags": ["x86_64", "release-comparison"]},
-    "//packages/dispatch:e2e_cross_build_previous": {"kind": "sh_test",
-                                                    "tags": ["x86_64", "exclusive", "release-comparison"],
-                                                    "data": [E2E_DATA]},
-    "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test": {"kind": "sh_test", "tags": ["x86_64"]},
+    # The two-build tests: the work main's dispatch-two-builds jobs ran in the merge group, a placement.
+    "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": {
+        "kind": "sh_test", "tags": ["x86_64", "merge-group-placement", "release-comparison"]},
+    "//packages/dispatch:e2e_cross_build_previous": {
+        "kind": "sh_test", "tags": ["x86_64", "exclusive", "merge-group-placement", "release-comparison"],
+        "data": [E2E_DATA]},
+    "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test": {"kind": "sh_test",
+                                                                  "tags": ["x86_64", "merge-group-placement"]},
     "//packages/dispatch:e2e_full_shard_1": {"kind": "sh_test",
                                             "tags": ["browser", "e2e-lane:full", "e2e-shard:1", "exclusive"],
                                             "data": [E2E_DATA]},
@@ -122,6 +127,11 @@ X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:x86_test"]
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
+PLACED = ["//packages/dispatch:e2e_cross_build_previous",
+          "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
+          "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"]
+# What a pull request selects of the x86_64 class: every test but the placed ones.
+X86_PR = [label for label in X86 if label not in PLACED]
 SHA = "2222222222222222222222222222222222222222"
 
 
@@ -189,11 +199,11 @@ class Routes(unittest.TestCase):
         self.assertEqual(graph.labels("test-x86_64"), sorted(x86))
         self.assertEqual(graph.labels("test-browser"), sorted(browser))
 
-    def test_pull_request_leaves_out_slow_and_keeps_e2e_ask_card(self):
+    def test_pull_request_leaves_out_slow_and_placed_and_keeps_e2e_ask_card(self):
         graph = Graph()
         impacted = [*EVERYTHING, "//a:lib", "@@rules_go+//go:def", "@//a:arm_test"]
         self.assertEqual(graph.select("pull_request", impacted=impacted).returncode, 0, graph.stderr)
-        self.assertSelected(graph, ARM, X86, BROWSER)
+        self.assertSelected(graph, ARM, X86_PR, BROWSER)
         population = graph.queries()[0]
         self.assertTrue(population.startswith('let t = tests(set("//'), population)
         self.assertIn('except attr(tags, "\\bci-inner\\b", $t)', population)
@@ -227,7 +237,21 @@ class Routes(unittest.TestCase):
         whole = Graph()
         self.assertEqual(whole.select("pull_request", impacted=["//..."]).returncode, 0, whole.stderr)
         self.assertIn("tests(//...)", whole.queries()[0])
-        self.assertSelected(whole, ARM, X86, BROWSER)
+        self.assertSelected(whole, ARM, X86_PR, BROWSER)
+
+    def test_merge_group_placement_is_left_out_of_pull_requests_alone(self):
+        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
+                              ("group", {"impacted": EVERYTHING, "event": "merge_group",
+                                         "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
+                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
+                              ("named", {"job": "test-x86_64", "event": "workflow_dispatch", "ref": "refs/heads/feature"}),
+                              ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"})):
+            graph = Graph()
+            self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+            placed = set(graph.labels("test-x86_64")) & set(PLACED)
+            want = {"pull_request": set(), "release": set(PLACED) - {
+                "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"}}.get(route, set(PLACED))
+            self.assertEqual(placed, want, route)
 
     def test_named_takes_the_whole_class_of_its_job(self):
         graph = Graph()
@@ -386,39 +410,88 @@ class Legs(unittest.TestCase):
 
 
 class Slow(unittest.TestCase):
-    def test_no_table_allows_no_slow_tag(self):
-        plain = {label: rule for label, rule in GRAPH.items() if "slow" not in rule.get("tags", [])}
-        self.assertEqual(Graph(plain).run(["slow"]).returncode, 0)
-        graph = Graph()
-        self.assertEqual(graph.run(["slow"]).returncode, 1)
-        self.assertIn("//a:slow_test is tagged slow, which .github/ci/test-times.json does not call for", graph.stderr)
-        self.assertIn("so no test may carry it", graph.stderr)
+    NO_HOLD = "is tagged slow, and .github/ci/test-times.json records no hold for it"
 
-    def test_the_tag_follows_the_table_both_ways(self):
+    def slow(self, table=None, graph=None):
+        result = Graph(graph, table=table)
+        status = result.run(["slow"]).returncode
+        return status, result.stderr
+
+    def assertRefused(self, table, text, graph=None):
+        status, stderr = self.slow(table, graph)
+        self.assertEqual(status, 1, stderr)
+        self.assertIn(text, stderr)
+
+    def test_no_table_allows_no_slow_tag(self):
+        # Without slow, the graph passes: merge-group-placement needs no table.
+        plain = {label: rule for label, rule in GRAPH.items() if "slow" not in rule.get("tags", [])}
+        self.assertEqual(self.slow(graph=plain)[0], 0)
+        status, stderr = self.slow()
+        self.assertEqual(status, 1)
+        self.assertIn("//a:slow_test " + self.NO_HOLD, stderr)
+        self.assertIn("so no test may carry it", stderr)
+
+    def test_a_held_row_and_its_tag_pass(self):
+        # Two pre-cut holds, every owner of their work held.
+        status, stderr = self.slow(Partition().table())
+        self.assertEqual(status, 0, stderr)
+        self.assertIn("2 tests carry the tag, one for each hold", stderr)
+        # A pull-request hold, read above 600 s from the runs it names.
+        held = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pull_request", "pr_p90_s": 601,
+                                                       "pr_runs": ["46000000007"], "slow": True}})
+        self.assertEqual(self.slow(held)[0], 0)
+
+    def test_a_tag_without_a_hold_refuses(self):
+        # The evidence alone is no hold: the row's slow is the hold, and absent is false.
+        for row in ({"slow": False}, {}):
+            table = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pre-cut",
+                                                            "owners": [{"held": True}], **row}})
+            self.assertRefused(table, "//a:slow_test " + self.NO_HOLD)
+
+    def test_a_hold_without_its_tag_refuses(self):
+        table = Partition().table(**{"//a:arm_test": {"pack_s": 1, "placement": "pull_request", "pr_p90_s": 900,
+                                                       "pr_runs": ["46000000007"], "slow": True}})
+        self.assertRefused(table, ".github/ci/test-times.json holds //a:arm_test (its row's slow is true), and it lacks "
+                                  "the tag")
+
+    def test_a_hold_without_its_evidence_refuses(self):
+        row = ".github/ci/test-times.json's row //a:slow_test "
+        for fields, text in (
+                ({"placement": "pull_request", "pr_p90_s": 600, "pr_runs": ["7"]},
+                 "is held, but its pull-request p90 before the hold, 600 s, is not above 600"),
+                ({"placement": "pull_request", "pr_runs": ["7"]},
+                 "is held with placement pull_request, and names no pr_p90_s or no pr_runs it was read from"),
+                ({"placement": "pull_request", "pr_p90_s": 900, "pr_runs": []},
+                 "is held with placement pull_request, and names no pr_p90_s or no pr_runs it was read from"),
+                ({"placement": "pre-cut", "owners": [{"held": True}, {"held": False}]},
+                 "is held with placement pre-cut, but not every owner of its work was held"),
+                ({"placement": "pre-cut", "owners": []}, "is held with placement pre-cut, and names no owner"),
+                ({"placement": "later"}, "is held with placement 'later', neither pull_request nor pre-cut")):
+            table = Partition().table(**{"//a:slow_test": {"pack_s": 1, "slow": True, **fields}})
+            self.assertRefused(table, row + text)
+        table = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pre-cut", "owners": [{"held": True}],
+                                                        "slow": "yes"}})
+        self.assertRefused(table, row + "says slow is 'yes', neither true nor false")
+
+    def test_a_row_measured_above_600_s_that_holds_no_hold_passes(self):
+        # Its test runs on pull requests: measurement starts no hold.
+        for hold in ({"slow": False}, {}):
+            table = Partition().table(**{"//a:arm_test": {"pack_s": 1, "placement": "pull_request", "pr_p90_s": 900,
+                                                           "pr_runs": ["46000000007"], **hold}})
+            status, stderr = self.slow(table)
+            self.assertEqual(status, 0, stderr)
+
+    def test_merge_group_placement_is_no_hold(self):
+        # The slow check needs no row of a placed test: it reads only the holds and the slow tags.
         table = Partition().table()
-        self.assertEqual(Graph(table=table).run(["slow"]).returncode, 0)
-        # A pull-request row above 600 s is slow, at 600 s it is not.
-        hot = Partition().table(**{"//a:arm_test": {"pack_s": 1, "placement": "pull_request", "pr_p90_s": 601}})
-        graph = Graph(table=hot)
-        self.assertEqual(graph.run(["slow"]).returncode, 1)
-        self.assertIn("calls //a:arm_test slow, and it lacks the tag", graph.stderr)
-        cool = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pull_request", "pr_p90_s": 600}})
-        graph = Graph(table=cool)
-        self.assertEqual(graph.run(["slow"]).returncode, 1)
-        self.assertIn("//a:slow_test is tagged slow, which .github/ci/test-times.json does not call for", graph.stderr)
-        # Pre-cut: slow only where every owner was held.
-        mixed = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pre-cut",
-                                                        "owners": [{"held": True}, {"held": False}]}})
-        self.assertEqual(Graph(table=mixed).run(["slow"]).returncode, 1)
-        # The row's own slow must agree with its placement.
-        lying = Partition().table(**{"//a:arm_test": {"pack_s": 1, "placement": "pre-cut", "owners": [{"held": False}],
-                                                       "slow": True}})
-        graph = Graph(table=lying)
-        self.assertEqual(graph.run(["slow"]).returncode, 1)
-        self.assertIn("says slow is True, but its placement makes it False", graph.stderr)
-        for row in ({"placement": "pull_request"}, {"placement": "pre-cut", "owners": []}, {"placement": "later"}):
-            graph = Graph(table=Partition().table(**{"//a:arm_test": row}))
-            self.assertEqual(graph.run(["slow"]).returncode, 1, row)
+        for label in PLACED:
+            del table["targets"][label]
+        status, stderr = self.slow(table)
+        self.assertEqual(status, 0, stderr)
+        # A held test is not placed too.
+        both = dict(GRAPH)
+        both["//x:x86_slow_test"] = {"kind": "go_test", "tags": ["x86_64", "merge-group-placement", "slow"]}
+        self.assertRefused(Partition().table(), "//x:x86_slow_test is tagged slow and merge-group-placement", both)
 
 
 class Impacted(unittest.TestCase):

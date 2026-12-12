@@ -9,7 +9,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`:
-  a pull request runs the tests its change reaches, less those tagged `slow`; a merge group runs the tests its change reaches, `slow` included; a scheduled run and a dispatch of `main` run every test.
+  a pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`; a merge group runs the tests its change reaches, those included; a scheduled run and a dispatch of `main` run every test.
   Labels do not change what runs.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.

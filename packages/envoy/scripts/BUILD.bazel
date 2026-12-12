@@ -852,7 +852,9 @@ exports_files(
 # previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Their file inputs are
 # the scripts and the pins: the commits they build are older than the checkout, and the build reads
 # their trees out of git history, not the checkout's files. release-comparison: the release route's
-# population (a two-builds-previous dispatch).
+# population (a two-builds-previous dispatch). merge-group-placement: the two ran only in the
+# dispatch-two-builds jobs, in the merge group and never on a pull request, before the graph chose
+# CI's work, and keep that placement, which is no hold.
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
@@ -866,6 +868,7 @@ exports_files(
         deadline = 1800,
         env_inherit = inherit,
         tags = [
+            "merge-group-placement",
             "no-cache",
             "no-sandbox",
             "release-comparison",
