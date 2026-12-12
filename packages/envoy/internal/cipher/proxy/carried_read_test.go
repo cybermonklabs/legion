@@ -331,6 +331,7 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 	// Warm this client's HTTP/2 connection before starting fifty streams: concurrent cold
 	// dials can finish CONNECT reads after the calls joined, which are not watch reads.
 	served(t, r, sharedClient, sharedPlaceholder, "/v1/warm-shared")
+	awaitCalls(t, registry, 0)
 	// The rig's grant's calls are each for one of its two names, and the second grant's for its one.
 	var workerCalls, betaCalls, sharedCalls []*heldCall
 	next := 0
