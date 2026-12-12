@@ -106,6 +106,9 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	if got := r.issue(issue).Phase; got != phase.Implementing {
 		t.Fatalf("future tester advanced %s to %s", issue, got)
 	}
+	if _, err := r.st.Pool().Exec(testwait.Context(t), `insert into processed_events (source, event_id) values ('api', $1)`, "handoff:"+issue+":planted"); err != nil {
+		t.Fatalf("plant a forbidden completion fact: %v", err)
+	}
 	if got := firstMessageCompletionFacts(t, r, issue); got != beforeFacts {
 		t.Fatalf("future tester changed completion facts from %d to %d; want no fact", beforeFacts, got)
 	}
