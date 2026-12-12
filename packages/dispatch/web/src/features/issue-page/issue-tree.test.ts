@@ -4378,7 +4378,7 @@ test("a result node holds the server's reading of its observed text where the re
 
 /** A read the tree is built from, as it answers: each document's blocks answer on their own, and
  *  the reader's login answers as `login`. */
-type Answer =
+type TreeRead =
   | "asks"
   | "comments"
   | "coverage"
@@ -4390,8 +4390,8 @@ type Answer =
   | "spec blocks"
   | "verification blocks";
 
-/** Every read the tree is built from, in the order the page sends them (`useIssueTree`). */
-const EVERY_ANSWER: readonly Answer[] = [
+/** Every read the tree is built from, in the default order used by the equivalence rows. */
+const EVERY_READ: readonly TreeRead[] = [
   "coverage",
   "decisions",
   "results",
@@ -4405,12 +4405,12 @@ const EVERY_ANSWER: readonly Answer[] = [
 ];
 
 /** The documents' blocks, each at the place of its document among the issue's three. */
-const DOCUMENT_ANSWERS: readonly Answer[] = ["spec blocks", "plan blocks", "verification blocks"];
+const DOCUMENT_READS: readonly TreeRead[] = ["spec blocks", "plan blocks", "verification blocks"];
 
 /** The reads each view's own body reads beside the tree, which a first load of that view hears
  *  answer first: every view sends the tree's reads at once, and what its body reads itself is
  *  what it waits on before anything else. */
-const OWN_READS: Readonly<Record<Preset, readonly Answer[]>> = {
+const OWN_READS: Readonly<Record<Preset, readonly TreeRead[]>> = {
   conversation: ["comments", "messages", "asks", "login"],
   dashboard: ["asks", "decisions", "login"],
   decisions: ["decisions", "comments", "asks", "spec blocks"],
@@ -4566,7 +4566,7 @@ function unanswered(answers: Answers): IssueTreeReads {
 
 /** `reads` once `read` answered what `answers` holds. The documents come in a new list of new
  *  entries on each answer of one of them, as the page's one read of their blocks hands them in. */
-function withAnswer(reads: IssueTreeReads, answers: Answers, read: Answer): IssueTreeReads {
+function withRead(reads: IssueTreeReads, answers: Answers, read: TreeRead): IssueTreeReads {
   switch (read) {
     case "asks":
       return { ...reads, asks: answers.asks };
@@ -4582,8 +4582,10 @@ function withAnswer(reads: IssueTreeReads, answers: Answers, read: Answer): Issu
       return { ...reads, messages: answers.messages };
     case "results":
       return { ...reads, results: answers.results };
-    default: {
-      const answered = answers.documents[DOCUMENT_ANSWERS.indexOf(read)];
+    case "spec blocks":
+    case "plan blocks":
+    case "verification blocks": {
+      const answered = answers.documents[DOCUMENT_READS.indexOf(read)];
       if (answered === undefined) return reads;
       return {
         ...reads,
@@ -4594,6 +4596,7 @@ function withAnswer(reads: IssueTreeReads, answers: Answers, read: Answer): Issu
       };
     }
   }
+  return read satisfies never;
 }
 
 /** Every address the tree `root` holds - each node's own and each chip's - as the names read
@@ -4688,11 +4691,11 @@ function expectEachAnswerWhole(sequence: string, steps: readonly Step[]): void {
 
 /** A first load that hears the tree's reads answer in `order`, then the names, then a names read
  *  of another set that answers every target anew and one of them with other words. */
-function firstLoad(answers: Answers, order: readonly Answer[]): Step[] {
+function firstLoad(answers: Answers, order: readonly TreeRead[]): Step[] {
   let reads = unanswered(answers);
   const steps: Step[] = [{ reads, step: "the issue alone" }];
   for (const read of order) {
-    reads = withAnswer(reads, answers, read);
+    reads = withRead(reads, answers, read);
     steps.push({ reads, step: `the ${read} answer` });
   }
   const names = answeredNames(buildIssueTree(reads));
@@ -4701,19 +4704,19 @@ function firstLoad(answers: Answers, order: readonly Answer[]): Step[] {
   return steps;
 }
 
-/** The page once every read has answered, in the order it sends them, with the names. */
+/** The page once every read has answered, with the names. */
 function loaded(answers: Answers): Step {
   let reads = unanswered(answers);
-  for (const read of EVERY_ANSWER) reads = withAnswer(reads, answers, read);
+  for (const read of EVERY_READ) reads = withRead(reads, answers, read);
   return { names: answeredNames(buildIssueTree(reads)), reads, step: "every read answered" };
 }
 
 /** `start`, then each of `again` answering what `answers` holds, one after another. */
-function answeringAgain(start: Step, answers: Answers, again: readonly Answer[]): Step[] {
+function answeringAgain(start: Step, answers: Answers, again: readonly TreeRead[]): Step[] {
   const steps: Step[] = [start];
   let reads = start.reads;
   for (const read of again) {
-    reads = withAnswer(reads, answers, read);
+    reads = withRead(reads, answers, read);
     steps.push({ names: start.names, reads, step: `the ${read} answer again` });
   }
   return steps;
@@ -4721,7 +4724,7 @@ function answeringAgain(start: Step, answers: Answers, again: readonly Answer[])
 
 for (const [view, own] of Object.entries(OWN_READS)) {
   test(`a first load of ${view} builds each answer's tree as the whole build does`, () => {
-    const order = [...own, ...EVERY_ANSWER.filter((read) => !own.includes(read))];
+    const order = [...own, ...EVERY_READ.filter((read) => !own.includes(read))];
     expectEachAnswerWhole(`a first load of ${view}`, firstLoad(everyAnswer(), order));
   });
 }

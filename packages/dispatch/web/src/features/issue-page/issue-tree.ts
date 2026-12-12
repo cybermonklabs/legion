@@ -775,6 +775,7 @@ export class TreeRecall {
   readonly keeps: boolean;
   #frame: IssueFrame | undefined = undefined;
   #issue: TreeIssue | undefined = undefined;
+  #lastTargetList: readonly ReferenceTarget[] | undefined = undefined;
   readonly #naming;
   /** Each read as it was last given and as the builds took it, by its field. */
   readonly #reads = new Map<keyof IssueTreeReads, KeptRead>();
@@ -853,14 +854,17 @@ export class TreeRecall {
   }
 
   /** `given`, a names read's answer, as the builds take it: each target the one they took last
-   *  for its reference where it holds what that one held. A list not taken before is a new
-   *  answer, which lets go of the targets only the answers before the last one held. */
+   *  for its reference where it holds what that one held, and the last list where every target
+   *  is the same. A list not taken before lets go of the targets only older answers held. */
   #targetList(given: readonly ReferenceTarget[]): readonly ReferenceTarget[] {
     const known = this.#targetLists.get(given);
     if (known !== undefined) return known;
     this.#targetsByReference.turn();
-    const same = given.map((target) => this.#target(target));
+    const mapped = given.map((target) => this.#target(target));
+    const last = this.#lastTargetList;
+    const same = last !== undefined && sameItems(last, mapped) ? last : mapped;
     this.#targetLists.set(given, same);
+    this.#lastTargetList = same;
     return same;
   }
 

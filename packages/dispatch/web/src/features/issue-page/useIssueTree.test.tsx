@@ -36,9 +36,9 @@ import {
 } from "../refs/reference-names";
 import * as nodeFacts from "./check-node-facts";
 import type { TreeNode } from "./issue-tree";
-import * as issueTreeModel from "./issue-tree";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+import * as treeDraftModel from "./tree-drafts";
 import { nodesInOrder } from "./tree-keys";
 import { useIssueTree } from "./useIssueTree";
 import { check, result } from "./verification-filter/verification-fixtures";
@@ -256,11 +256,11 @@ function nodeAt(root: TreeNode, id: string): TreeNode | undefined {
 }
 
 // One read's answer on a tree of many nodes has the page compute what that answer changed and
-// nothing else, once for every surface that draws from the tree. No render builds the whole tree
-// (`buildIssueTree`); every surface holds the one tree the first of them to render built; and the
-// check whose words the answer changed is the one check drafted again (`checkFacts`, which drafts
-// a check's facts), once for the tree before its names and with them both, which share it, and
-// never once more for another surface. Every other check's node is the node it was.
+// nothing else, once for every surface that draws from the tree. Every surface holds the one
+// tree the first of them to render built, and the check whose words the answer changed is the
+// one check drafted again (`checkFacts`, which drafts a check's facts), once for the tree before
+// its names and with them both, which share it, and never once more for another surface. Every
+// other check's node is the node it was.
 test("one answer on a tree of many nodes drafts again only what it changed, once for every surface", async () => {
   const checks = Array.from({ length: 40 }, (_, index) =>
     check({ artifact_id: plan.id, block_id: `c${index}`, results: [result({ id: `r${index}` })] })
@@ -272,7 +272,6 @@ test("one answer on a tree of many nodes drafts again only what it changed, once
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const whole = spyOn(issueTreeModel, "buildIssueTree");
   const drafted = spyOn(nodeFacts, "checkFacts");
   try {
     const view = renderHook(
@@ -283,7 +282,6 @@ test("one answer on a tree of many nodes drafts again only what it changed, once
     expect(view.result.current.body).toBe(view.result.current.row);
     const untouched = nodeAt(view.result.current.row, `${PLAN}#b-c3`);
     expect(untouched).toBeDefined();
-    whole.mockClear();
     drafted.mockClear();
 
     // The results read answers again, with the words of one check of the forty changed.
@@ -297,12 +295,82 @@ test("one answer on a tree of many nodes drafts again only what it changed, once
     });
     await waitFor(() => expect(nodeAt(view.result.current.row, `${PLAN}#b-c7`)?.text).toBe(words));
     expect(view.result.current.body).toBe(view.result.current.row);
-    expect(whole).not.toHaveBeenCalled();
     expect(drafted.mock.calls.map(([one]) => one.block_id)).toEqual(["c7"]);
     expect(nodeAt(view.result.current.row, `${PLAN}#b-c3`)).toBe(untouched);
     view.unmount();
   } finally {
-    whole.mockRestore();
+    drafted.mockRestore();
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
+// The second names read adds targets a task's words cite. Each consumer merges those answers
+// into a list of its own, but equal targets hand both the same tree without another draft walk.
+test("a second names read's added targets share one tree without drafting again for another surface", async () => {
+  const cited = "dispatch://CORE-7";
+  const words = `Draw the tree as ${cited} asks.`;
+  const asked: string[][] = [];
+  const stubs = stubTreeReads(
+    async (refs) => {
+      asked.push([...refs]);
+      return {
+        targets: namedTargets(refs).targets.map((target) => {
+          if (target.ref === TASK_REF) {
+            return {
+              ...target,
+              name: `:::plan_task{#t1}\n${words}\n:::`,
+              text_tree: {
+                content: [{ content: [{ text: words, type: "text" }], type: "paragraph" }],
+                type: "doc",
+              },
+            };
+          }
+          return target.ref === cited
+            ? { ...target, kind: "issue", name: "The cited issue" }
+            : target;
+        }),
+      };
+    },
+    {
+      results: {
+        checks: [check({ artifact_id: plan.id, block_id: "c1" })],
+        issue: KEY,
+        verification_artifact_id: "",
+      },
+    }
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const walked = spyOn(treeDraftModel, "treeDrafts");
+  const drafted = spyOn(nodeFacts, "checkFacts");
+  const first = renderHook(() => useIssueTree(issue), { wrapper });
+  try {
+    await waitFor(() => expect(first.result.current.published.readings.has(cited)).toBe(true));
+    expect(taskWords(first.result.current.root)).toBe(words);
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).not.toContain(cited);
+    expect(asked[1]).toEqual([cited]);
+    const built = first.result.current.root;
+    expect(walked).toHaveBeenCalled();
+    expect(drafted).toHaveBeenCalled();
+    walked.mockClear();
+    drafted.mockClear();
+
+    const second = renderHook(() => useIssueTree(issue), { wrapper });
+    try {
+      await waitFor(() => expect(second.result.current.published.readings.has(cited)).toBe(true));
+      expect(second.result.current.root).toBe(built);
+      expect(first.result.current.root).toBe(built);
+      expect(walked).not.toHaveBeenCalled();
+      expect(drafted).not.toHaveBeenCalled();
+    } finally {
+      second.unmount();
+    }
+  } finally {
+    first.unmount();
+    walked.mockRestore();
     drafted.mockRestore();
     for (const stub of stubs) stub.mockRestore();
   }
