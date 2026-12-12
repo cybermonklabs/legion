@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("@rules_itest//:itest.bzl", "service_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:services.bzl", "service_env")
 
 go_library(
     name = "files",
@@ -52,4 +54,56 @@ go_test(
         "//packages/envoy/internal/tests3",
         "//packages/envoy/testparallel",
     ],
+)
+
+# Proof-only targets of the control commit. Their file builds only under its gotag, so the
+# existing files_test above, its tags and its route stay as they are.
+# gazelle:exclude control_s3_test.go
+go_test(
+    name = "seaweedfs_server_test",
+    srcs = ["control_s3_test.go"],
+    args = [
+        "-test.run",
+        anchored(["TestControlS3RoundTrip"]),
+    ],
+    embed = [":files"],
+    gotags = ["control_s3"],
+    services = ["seaweedfs"],
+    deps = ["//packages/envoy/internal/tests3"],
+)
+
+# c-isolation: one assertion in two copies. The macro gives this copy block-network.
+go_test(
+    name = "seaweedfs_isolation_blocked_test",
+    srcs = ["control_s3_test.go"],
+    args = [
+        "-test.run",
+        anchored(["TestSeaweedNetworkIsolation"]),
+    ],
+    embed = [":files"],
+    env = {"CONTROL_NETWORK": "blocked"},
+    gotags = ["control_s3"],
+    services = ["seaweedfs"],
+    deps = ["//packages/envoy/internal/tests3"],
+)
+
+# The unblocked copy is a raw rules_itest service_test with the attributes the macro gave the
+# blocked copy's service_test (bazel/go/defs.bzl, _test): its _run test, which runs the same
+# _inner binary, the same service, data (the package's all_files, //:bazel_pins and the weed the
+# service's env names), env and args, and no block-network tag, which only the macro adds.
+service_test(
+    name = "seaweedfs_isolation_unblocked_test",
+    args = [
+        "-test.run",
+        anchored(["TestSeaweedNetworkIsolation"]),
+    ],
+    data = [
+        ":all_files",
+        "//:bazel_pins",
+        "//bazel/seaweedfs:weed",
+    ],
+    env = service_env("service_test //packages/envoy/internal/dispatch/files:seaweedfs_isolation_unblocked_test", ["seaweedfs"], {}) | {"CONTROL_NETWORK": "unblocked"},
+    services = ["//bazel/seaweedfs:server"],
+    tags = [],
+    test = ":seaweedfs_isolation_blocked_test_run",
 )

@@ -55,3 +55,35 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+
+# Proof-only target of the control commit: the repair's own-server start and its assertion, in a
+# source set of its own with main_test.go's one TestMain and none of the template suite. Its
+# control file builds only under its gotag, so the existing storetest_test, its tags, its data and
+# its pg_config/PATH lookup stay as they are.
+# gazelle:exclude control_ownserver_test.go
+go_test(
+    name = "storetest_ownserver_test",
+    srcs = [
+        "control_ownserver_test.go",
+        "main_test.go",
+        "ownserver_linux_test.go",
+        "ownserver_other_test.go",
+        "ownserver_test.go",
+    ],
+    data = [
+        "//bazel/postgres:bin_postgres",
+        "//bazel/postgres:postgres",
+    ],
+    env = {"BROKER_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)"},
+    gotags = ["control_ownserver"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/store/storetest",
+    tags = ["block-network"],
+    deps = [
+        "//packages/envoy/controlonly/lifecycle",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testtmp",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testservicetiming",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

@@ -1,0 +1,19 @@
+# Proof-only. The targets of these files are //bazel/postgres:server_test, :part_test and the two
+# isolation copies, go_tests with services (bazel/go/defs.bzl), so Gazelle writes no go_test here.
+# gazelle:exclude server_test.go
+# gazelle:exclude isolation_test.go
+
+exports_files(
+    [
+        "isolation_test.go",
+        "server_test.go",
+    ],
+    visibility = ["//bazel/postgres:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

@@ -73,3 +73,46 @@ go_test_part(
         "-test.v",
     ],
 )
+
+# Proof-only targets of the control commit. Their file builds only under its gotag, so the
+# existing ompsessions_test, its Docker starts, tags and route stay as they are.
+# gazelle:exclude control_servers_test.go
+go_test(
+    name = "postgres16_test",
+    srcs = ["control_servers_test.go"],
+    args = [
+        "-test.run",
+        anchored(["TestControlPostgres16"]),
+    ],
+    data = [
+        "//bazel/postgres:bin_pgbouncer",
+        "//bazel/postgres:bin_postgres16",
+        "//bazel/postgres:pgbouncer",
+        "//bazel/postgres:postgres16",
+    ],
+    env = {
+        "OMPSESSIONS_TEST_PGBOUNCER": "$(rlocationpath //bazel/postgres:bin_pgbouncer)",
+        "OMPSESSIONS_TEST_POSTGRES16": "$(rlocationpath //bazel/postgres:bin_postgres16)",
+    },
+    gotags = ["control_programs"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/ompsessions",
+    tags = ["block-network"],
+    deps = [
+        "//packages/daemon/internal/testtmp",
+        "//packages/envoy/controlonly/lifecycle",
+        "//packages/envoy/testservicetiming",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# The PgBouncer control: the same source set, its own test, the same runfiles, env and tags.
+go_test_part(
+    name = "pgbouncer_test",
+    of = "postgres16_test",
+    args = [
+        "-test.run",
+        anchored(["TestControlPgBouncer"]),
+    ],
+    gotags = ["control_programs"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/ompsessions",
+)

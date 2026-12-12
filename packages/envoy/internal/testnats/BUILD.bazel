@@ -153,9 +153,11 @@ go_library(
 go_test(
     name = "testnats_test",
     srcs = [
+        "announce_test.go",
         "callout_image_test.go",
         "callout_test.go",
         "closed_address_test.go",
+        "control_monitor_seed_test.go",
         "cluster_test.go",
         "connections_test.go",
         "consumerstate_test.go",
@@ -180,6 +182,7 @@ go_test(
         "statistics_test.go",
         "stream_create_test.go",
         "stream_delete_cleanup_test.go",
+        "testenv_test.go",
         "update_stream_test.go",
     ],
     data = glob(["testdata/**"]),
