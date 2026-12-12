@@ -93,14 +93,14 @@ const edgeStreamRead = 10 * time.Second
 
 // errEdgeStreamMissing is the error of an edge listener's read of the stream at its start when the
 // server holds none (edgeStreamPresent): an edge listener may not create it (natsgrant.Edge), and a
-// shared listener or Dispatch, whose grants may, creates it, so the start tries the read again
+// shared listener, whose grant may, creates it, so the start tries the read again
 // (connectListener).
-var errEdgeStreamMissing = fmt.Errorf("edge mode: the server holds no %s stream, and an edge listener may not create it: a shared listener or Dispatch creates it", bus.Stream)
+var errEdgeStreamMissing = fmt.Errorf("edge mode: the server holds no %s stream, and an edge listener may not create it: a shared listener creates it", bus.Stream)
 
 // edgeStreamMissingLine is the ERROR an edge listener's start logs at each try whose read of the
 // stream found none on the server (errEdgeStreamMissing, connectListener), with the stream, the
 // read's error and the wait before the next try.
-const edgeStreamMissingLine = "notification stream not held by the NATS server, and an edge listener may not create it; retrying until a shared listener or Dispatch creates it"
+const edgeStreamMissingLine = "notification stream not held by the NATS server, and an edge listener may not create it; retrying until a shared listener creates it"
 
 // edgeStreamPresent reads the stream's info within timeout on c and answers nil when the server
 // holds it, and errEdgeStreamMissing when it holds none. A read that failed otherwise is refused

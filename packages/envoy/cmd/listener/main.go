@@ -1517,7 +1517,7 @@ var errAuthenticationTimeout = errors.New("nats: authentication timeout")
 //     waitOutClusterState;
 //   - on an edge listener, a stream the server does not hold (errEdgeStreamMissing) is tried
 //     again after the wait a grant's refusal makes, each try logging edgeStreamMissingLine at
-//     ERROR, until a shared listener or Dispatch, whose grants may, creates it;
+//     ERROR, until a shared listener, whose grant may, creates it;
 //   - a read or create of the stream the NATS grant refuses (bus.ErrPublishDenied, which the
 //     stream's ensure returns as the server's refusal arrives, or an edge listener's read that met
 //     the server's permissions violation, nats.ErrPermissionViolation) is tried again after
@@ -2467,9 +2467,9 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	// Phase 5: Connect to NATS, for as long as NATS takes to answer. The listener and Dispatch's
-	// server both own ENVOY_NOTIFICATIONS: this client ensures the stream on this connect and after
-	// every reconnect, at the deployment's replica count and byte limit (listenerStreamOptions), and
+	// Phase 5: Connect to NATS, for as long as NATS takes to answer. The shared listener owns
+	// ENVOY_NOTIFICATIONS: its client ensures the stream on this connect and after every
+	// reconnect, at the deployment's replica count and byte limit (listenerStreamOptions), and
 	// leaves as it is a stream that a newer build stamped with a higher generation
 	// (bus.ConnectOwningStream). The start waits out a refusal of its credential at the connect for
 	// up to listenerCredentialWait (start), as a hub that has yet to reload a new nkey refuses it:

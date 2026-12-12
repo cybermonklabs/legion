@@ -315,7 +315,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // Its start reads the stream and, when the server holds none, waits for it: the start tries the
 // read again by the listener's start rule (cmd/listener/README.md, "Start"), logging at each try
 // an error that names the stream (cmd/listener's edgeStreamMissingLine), until a shared listener
-// or Dispatch creates it. It finds each bucket it opens (bus.EnsureKeyValue): when the server
+// creates it. It finds each bucket it opens (bus.EnsureKeyValue): when the server
 // lacks the interest, role, session or spent-proof bucket, or holds it at fewer copies than the
 // deployment's count, the start tries the open again by that rule, logging at each try
 // an error that names the create or raise the server refused, and so waits for the bucket; the

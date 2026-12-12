@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "ci-test-results_lib",
@@ -27,4 +27,13 @@ go_binary(
     name = "ci-test-results",
     embed = [":ci-test-results_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "ci-test-results_test",
+    srcs = ["reports_test.go"],
+    embed = [":ci-test-results_lib"],
+    # The reader converts each test.log with `go tool test2json`.
+    tools = ["go"],
+    deps = ["//tools/bazelci/bep"],
 )
