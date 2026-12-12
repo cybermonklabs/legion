@@ -203,9 +203,14 @@ func TestSubscribeDenyOnRealServers(t *testing.T) {
 			msg, err := allowed.NextMsg(5 * time.Second)
 			require.NoError(t, err, "the allowed subscription receives what the publisher sent")
 			require.Equal(t, "allowed", string(msg.Data))
+			// The server refused both subscribes (requireViolation above), so it holds neither and
+			// delivers them nothing. The read needs no wait: secret.x was published before
+			// public.x on one connection, so a delivery of it would have reached the subscriber's
+			// connection, and nats.go's one reader, before the message allowed returned.
 			for _, sub := range []*natsgo.Subscription{queued, plain} {
-				_, err := sub.NextMsg(500 * time.Millisecond)
-				require.ErrorIs(t, err, natsgo.ErrTimeout, "a denied subscription to %q receives nothing", sub.Subject)
+				pending, _, err := sub.Pending()
+				require.NoError(t, err)
+				require.Zero(t, pending, "a denied subscription to %q receives nothing", sub.Subject)
 			}
 		})
 	}

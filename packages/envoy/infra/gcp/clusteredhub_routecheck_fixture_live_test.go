@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // stagedServer is one server of a stagedHub: a nats-server named as a hub pod, on ports of its
@@ -212,7 +213,7 @@ func (h *stagedHub) tryStart(t *testing.T, s *stagedServer) error {
 	p := startLogged(t, s.name, cmd)
 	s.proc = p
 	s.stamps = stampOutput(p)
-	if err := awaitReady(p, listeningForRoutes(s.route)); err != nil {
+	if err := awaitReady(t, s.name, p, listeningForRoutes(s.route)); err != nil {
 		return fmt.Errorf("%s did not start: %w\n%s", s.name, err, p.Output.String())
 	}
 	out := p.Output.String()
@@ -256,6 +257,8 @@ func (h *stagedHub) beforeAuthorization() {
 			until = at
 		}
 	}
+	// A real span: the check compares the times the runtime read real servers' lines with their
+	// containers' starts (routes/log.go, startDelay), which no fake clock moves.
 	time.Sleep(time.Until(until))
 }
 
@@ -275,7 +278,7 @@ func (h *stagedHub) reloadEach(t *testing.T, stage, want, unwanted string) {
 		out := s.proc.Output.String()
 		wantBefore, unwantedBefore := strings.Count(out, want), strings.Count(out, unwanted)
 		require.NoError(t, s.proc.Cmd.Process.Signal(syscall.SIGHUP))
-		within(t, 15*time.Second, s.name+" reloading onto "+stage, func() error {
+		within(t, s.name+" reloading onto "+stage, func() error {
 			out := s.proc.Output.String()
 			if strings.Count(out, unwanted) > unwantedBefore {
 				t.Fatalf("%s logged %q on the %s nats.conf:\n%s", s.name, unwanted, stage, out)
@@ -308,7 +311,7 @@ func (h *stagedHub) serverIDs(t *testing.T) map[string]string {
 		var varz struct {
 			ID string `json:"server_id"`
 		}
-		within(t, 15*time.Second, s.name+"'s /varz", func() error {
+		within(t, s.name+"'s /varz", func() error {
 			return getJSON("http://"+net.JoinHostPort(s.host, strconv.Itoa(s.monitor))+"/varz", &varz)
 		})
 		ids[s.name] = varz.ID
@@ -320,7 +323,7 @@ func (h *stagedHub) serverIDs(t *testing.T) map[string]string {
 func (h *stagedHub) awaitMesh(t *testing.T) {
 	t.Helper()
 	ids := h.serverIDs(t)
-	within(t, 30*time.Second, "the three servers' mesh", func() error {
+	within(t, "the three servers' mesh", func() error {
 		for _, s := range h.servers {
 			routez, err := routezOf(s.host, s.monitor)
 			if err != nil {
@@ -497,7 +500,7 @@ func peerID(t *testing.T, monitor string) string {
 	var varz struct {
 		ID string `json:"server_id"`
 	}
-	within(t, 15*time.Second, "the peer's /varz", func() error { return getJSON("http://"+monitor+"/varz", &varz) })
+	within(t, "the peer's /varz", func() error { return getJSON("http://"+monitor+"/varz", &varz) })
 	return varz.ID
 }
 
@@ -567,6 +570,16 @@ func dialFrom(t *testing.T, local string, port int) net.Conn {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
+}
+
+// awaitAnswers sets conn's deadline to the moment every wait of this binary gives up
+// (testwait.GiveUpAt), so a read of a server's answer ends on the answer however late it comes,
+// and fails only when the server never sends it. Under -timeout 0 conn keeps no deadline.
+func awaitAnswers(t *testing.T, conn net.Conn) {
+	t.Helper()
+	if deadline, bounded := testwait.GiveUpAt(t); bounded {
+		require.NoError(t, conn.SetDeadline(deadline))
+	}
 }
 
 // fakeRoute is a route connection the test speaks itself, as a route peer could: it logs in, and
@@ -671,11 +684,14 @@ func refusedRouteLogin(t *testing.T, local string, port int) string {
 
 // requireNoStrayReaches fails t, naming the server, when a client dialing 127.0.0.1 at port
 // reaches the nats-server named name that listens at host:port: a client another test left
-// dialing 127.0.0.1, at a port the kernel has since given this server, must not reach it. A
-// listener that answers at 127.0.0.1:port is another program's unless the INFO it sends names
-// this server. The control is the same read at host:port, whose INFO must name it, so a read that
-// could not see a server's name fails here rather than pass. Off Linux every server listens on
-// 127.0.0.1, so there is no other address to dial.
+// dialing 127.0.0.1, at a port the kernel has since given this server, must not reach it. A dial
+// the kernel refuses reaches nothing; a listener that answers at 127.0.0.1:port is another
+// program's when the whole first line it sends does not name this server. Anything else, a dial
+// that is neither taken nor refused or a listener that sends no whole line before this binary's
+// waits give up, says nothing of which program listens there, and fails rather than pass. The
+// control is the same read at host:port, whose INFO must name it, so a read that could not see a
+// server's name fails here rather than pass. Off Linux every server listens on 127.0.0.1, so there
+// is no other address to dial.
 func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
@@ -685,14 +701,16 @@ func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 	own := net.JoinHostPort(host, strconv.Itoa(port))
 	require.Contains(t, firstLine(t, own), named, "control: the INFO %s sends at %s names it", name, own)
 	stray := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	conn, err := net.DialTimeout("tcp", stray, 2*time.Second)
+	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", stray)
 	if err != nil {
+		require.ErrorIs(t, err, syscall.ECONNREFUSED, "a dial of %s was neither taken nor refused, so whether it reaches %s is unknown", stray, name)
 		t.Logf("a client at %s reaches nothing (%v); %s listens at %s", stray, err, name, own)
 		return
 	}
 	defer conn.Close()
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
-	info, _ := bufio.NewReader(conn).ReadString('\n')
+	awaitAnswers(t, conn)
+	info, err := bufio.NewReader(conn).ReadString('\n')
+	require.NoError(t, err, "the listener at %s sent no whole line, so whether it is %s is unknown", stray, name)
 	require.NotContains(t, info, named, "a client at %s reached %s, which listens at %s", stray, name, own)
 	t.Logf("a client at %s reaches another listener, not %s, which listens at %s", stray, name, own)
 }
@@ -700,10 +718,10 @@ func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 // firstLine is the first line a listener at address sends, its INFO for a nats-server.
 func firstLine(t *testing.T, address string) string {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", address, 5*time.Second)
+	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", address)
 	require.NoError(t, err)
 	defer conn.Close()
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	awaitAnswers(t, conn)
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	require.NoError(t, err)
 	return line
@@ -802,7 +820,7 @@ func (b *bareOnLog) Log(ctx context.Context, pod string) ([]byte, error) {
 		s := b.server(pod)
 		b.conn = dialFrom(b.t, b.from, s.route)
 		port := strconv.Itoa(b.conn.LocalAddr().(*net.TCPAddr).Port)
-		within(b.t, 10*time.Second, "the bare connection in the log", func() error {
+		within(b.t, "the bare connection in the log", func() error {
 			if !strings.Contains(s.proc.Output.String(), "] "+b.from+":"+port+" - rid:") {
 				return fmt.Errorf("%s has not logged the bare connection yet", s.name)
 			}
