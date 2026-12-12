@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -116,14 +118,17 @@ func TestEverySettingsWriteNeedsTheSettingsScope(t *testing.T) {
 }
 
 // controllerSettingsWrite is one write of the project's own settings the controller rule admits,
-// with the person's write that puts the project where the controller's write changes something.
+// with the person's write that puts the project where the controller's write changes something,
+// and the route of the table it writes through, as controllerRuleRoutes names it.
 type controllerSettingsWrite struct {
 	settingsWrite
 	setup func(t *testing.T, rig *controllerAPIRig)
+	route string
 }
 
 // controllerSettingsWrites is every route that names the controller rule, in /api/v1 and /api/v2,
 // against project, each after the person's write that makes it change the project.
+// uncoveredControllerRoutes holds it to the routes the table names.
 func controllerSettingsWrites(project string) []controllerSettingsWrite {
 	v1 := "/api/v1/projects/" + project
 	v2 := "/api/v2/projects/" + project
@@ -143,24 +148,69 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 		}
 	}
 	branch := map[string]any{"branch": "main"}
+	const (
+		v1Source     = "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}"
+		v1SpecSource = "/api/v1/projects/{key}/spec-sources/{owner}/{repo}"
+		v1RankOrder  = "/api/v1/projects/{key}/delivery-rank-order"
+		v2Project    = "PATCH /api/v2/projects/{key} "
+		v2Source     = "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}"
+		v2RankOrder  = "/api/v2/projects/{key}/delivery-rank-order"
+		put, del     = "PUT ", "DELETE "
+	)
 	return []controllerSettingsWrite{
-		{settingsWrite{"v1 default assignee", http.MethodPut, v1 + "/default-assignee", map[string]any{"assignee": brokerTestPerson}, http.StatusOK}, noSetup},
-		{settingsWrite{"v1 proven sessions on", http.MethodPut, v1 + "/proven-sessions", nil, http.StatusOK}, person(http.MethodDelete, v1+"/proven-sessions", nil, http.StatusOK)},
-		{settingsWrite{"v1 proven sessions off", http.MethodDelete, v1 + "/proven-sessions", nil, http.StatusOK}, person(http.MethodPut, v1+"/proven-sessions", nil, http.StatusOK)},
-		{settingsWrite{"v1 architecture source", http.MethodPut, v1 + "/architecture-sources/legion/arch", branch, http.StatusOK}, noSetup},
-		{settingsWrite{"v1 architecture source removal", http.MethodDelete, v1 + "/architecture-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v1+"/architecture-sources/legion/arch", branch, http.StatusOK)},
-		{settingsWrite{"v1 spec source", http.MethodPut, v1 + "/spec-sources/legion/arch", branch, http.StatusOK}, noSetup},
-		{settingsWrite{"v1 spec source removal", http.MethodDelete, v1 + "/spec-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v1+"/spec-sources/legion/arch", branch, http.StatusOK)},
-		{settingsWrite{"v1 delivery rank order", http.MethodPut, v1 + "/delivery-rank-order", map[string]any{"rank_order": "board_rank_alone"}, http.StatusOK}, person(http.MethodDelete, v1+"/delivery-rank-order", nil, http.StatusOK)},
-		{settingsWrite{"v1 delivery rank order reset", http.MethodDelete, v1 + "/delivery-rank-order", nil, http.StatusOK}, person(http.MethodPut, v1+"/delivery-rank-order", map[string]any{"rank_order": "board_rank_alone"}, http.StatusOK)},
-		{settingsWrite{"v2 default assignee", http.MethodPatch, v2, map[string]any{"default_assignee": brokerTestPerson}, http.StatusOK}, noSetup},
-		{settingsWrite{"v2 proven sessions on", http.MethodPatch, v2, map[string]any{"proven_sessions": true}, http.StatusOK}, person(http.MethodDelete, v1+"/proven-sessions", nil, http.StatusOK)},
-		{settingsWrite{"v2 proven sessions off", http.MethodPatch, v2, map[string]any{"proven_sessions": false}, http.StatusOK}, person(http.MethodPut, v1+"/proven-sessions", nil, http.StatusOK)},
-		{settingsWrite{"v2 architecture source", http.MethodPut, v2 + "/architecture-sources/legion/arch", branch, http.StatusOK}, noSource},
-		{settingsWrite{"v2 architecture source removal", http.MethodDelete, v2 + "/architecture-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v1+"/architecture-sources/legion/arch", branch, http.StatusOK)},
-		{settingsWrite{"v2 delivery rank order", http.MethodPut, v2 + "/delivery-rank-order", map[string]any{"rank_order": "board_rank_alone"}, http.StatusOK}, person(http.MethodDelete, v1+"/delivery-rank-order", nil, http.StatusOK)},
-		{settingsWrite{"v2 delivery rank order reset", http.MethodDelete, v2 + "/delivery-rank-order", nil, http.StatusOK}, person(http.MethodPut, v1+"/delivery-rank-order", map[string]any{"rank_order": "board_rank_alone"}, http.StatusOK)},
+		{settingsWrite{"v1 default assignee", http.MethodPut, v1 + "/default-assignee", map[string]any{"assignee": brokerTestPerson}, http.StatusOK}, noSetup, "PUT /api/v1/projects/{key}/default-assignee"},
+		{settingsWrite{"v1 proven sessions on", http.MethodPut, v1 + "/proven-sessions", nil, http.StatusOK}, person(http.MethodDelete, v1+"/proven-sessions", nil, http.StatusOK), "PUT /api/v1/projects/{key}/proven-sessions"},
+		{settingsWrite{"v1 proven sessions off", http.MethodDelete, v1 + "/proven-sessions", nil, http.StatusOK}, person(http.MethodPut, v1+"/proven-sessions", nil, http.StatusOK), "DELETE /api/v1/projects/{key}/proven-sessions"},
+		{settingsWrite{"v1 architecture source", http.MethodPut, v1 + "/architecture-sources/legion/arch", branch, http.StatusOK}, noSetup, put + v1Source},
+		{settingsWrite{"v1 architecture source removal", http.MethodDelete, v1 + "/architecture-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v1+"/architecture-sources/legion/arch", branch, http.StatusOK), del + v1Source},
+		{settingsWrite{"v1 spec source", http.MethodPut, v1 + "/spec-sources/legion/arch", branch, http.StatusOK}, noSetup, put + v1SpecSource},
+		{settingsWrite{"v1 spec source removal", http.MethodDelete, v1 + "/spec-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v1+"/spec-sources/legion/arch", branch, http.StatusOK), del + v1SpecSource},
+		{settingsWrite{"v1 delivery rank order", http.MethodPut, v1 + "/delivery-rank-order", map[string]any{"rank_order": "board_rank_alone"}, http.StatusOK}, person(http.MethodDelete, v1+"/delivery-rank-order", nil, http.StatusOK), put + v1RankOrder},
+		{settingsWrite{"v1 delivery rank order reset", http.MethodDelete, v1 + "/delivery-rank-order", nil, http.StatusOK}, person(http.MethodPut, v1+"/delivery-rank-order", map[string]any{"rank_order": "board_rank_alone"}, http.StatusOK), del + v1RankOrder},
+		{settingsWrite{"v2 default assignee", http.MethodPatch, v2, map[string]any{"default_assignee": brokerTestPerson}, http.StatusOK}, noSetup, v2Project + "default_assignee"},
+		{settingsWrite{"v2 proven sessions on", http.MethodPatch, v2, map[string]any{"proven_sessions": true}, http.StatusOK}, person(http.MethodDelete, v1+"/proven-sessions", nil, http.StatusOK), v2Project + "proven_sessions"},
+		{settingsWrite{"v2 proven sessions off", http.MethodPatch, v2, map[string]any{"proven_sessions": false}, http.StatusOK}, person(http.MethodPut, v1+"/proven-sessions", nil, http.StatusOK), v2Project + "proven_sessions"},
+		{settingsWrite{"v2 architecture source", http.MethodPut, v2 + "/architecture-sources/legion/arch", branch, http.StatusOK}, noSource, put + v2Source},
+		{settingsWrite{"v2 architecture source removal", http.MethodDelete, v2 + "/architecture-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v1+"/architecture-sources/legion/arch", branch, http.StatusOK), del + v2Source},
+		{settingsWrite{"v2 delivery rank order", http.MethodPut, v2 + "/delivery-rank-order", map[string]any{"rank_order": "board_rank_alone"}, http.StatusOK}, person(http.MethodDelete, v1+"/delivery-rank-order", nil, http.StatusOK), put + v2RankOrder},
+		{settingsWrite{"v2 delivery rank order reset", http.MethodDelete, v2 + "/delivery-rank-order", nil, http.StatusOK}, person(http.MethodPut, v1+"/delivery-rank-order", map[string]any{"rank_order": "board_rank_alone"}, http.StatusOK), del + v2RankOrder},
 	}
+}
+
+// controllerRuleRoutes names each route of routes that names the controller rule: its method and
+// pattern where the route names it, and those with the member where an authority rule names it.
+func controllerRuleRoutes(routes []apiRoute) []string {
+	var named []string
+	for _, route := range routes {
+		name := route.Method + " " + route.Pattern
+		if route.OAuthAlternative == controllerRule {
+			named = append(named, name)
+		}
+		for _, rule := range route.Authorities {
+			if rule.Alternative == controllerRule {
+				named = append(named, name+" "+rule.Where.Name)
+			}
+		}
+	}
+	return named
+}
+
+// uncoveredControllerRoutes is each route of routes that names the controller rule with no case of
+// writes, then each case whose route names no rule of routes.
+func uncoveredControllerRoutes(routes []apiRoute, writes []controllerSettingsWrite) []string {
+	named := controllerRuleRoutes(routes)
+	var faults []string
+	for _, name := range named {
+		if !slices.ContainsFunc(writes, func(write controllerSettingsWrite) bool { return write.route == name }) {
+			faults = append(faults, name+": names the controller rule and has no case")
+		}
+	}
+	for _, write := range writes {
+		if !slices.Contains(named, write.route) {
+			faults = append(faults, write.name+": its route "+write.route+" names no controller rule")
+		}
+	}
+	return faults
 }
 
 // settingsEvents counts the events of project other than its controller's publications: a
@@ -224,14 +274,32 @@ func TestTheControllerWritesItsOwnProjectsSettingsAndP0Only(t *testing.T) {
 // under the share lock, just before it commits (commitSettingsWrite): the project's daemon replaces
 // the controller after the gate admitted the request and before the write, and every route that
 // names the rule, in /api/v1 and /api/v2, refuses the write 403 naming settings and commits
-// nothing. Each case has a twin that lands: the same write with the binding left alone.
+// nothing. Each case has a twin that lands: the same write with the binding left alone. The cases
+// are held to the routes the table names the rule on (controllerRuleRoutes), so a route that names
+// it later fails this test until it has a case.
 func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 	t.Parallel()
+	writes := controllerSettingsWrites(brokerTestProject)
+	routes := (&server{}).routes()
+	if faults := uncoveredControllerRoutes(routes, writes); len(faults) > 0 {
+		t.Fatalf("the cases do not match the routes that name the controller rule:\n%s", strings.Join(faults, "\n"))
+	}
+	// The control: a route that names the rule and has no case is reported, and so is a case whose
+	// route names none.
+	invented := apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v2/projects/{key}/invented", OAuthAlternative: controllerRule}}
+	stray := controllerSettingsWrite{settingsWrite: settingsWrite{name: "a stray case"}, route: "PUT /api/v2/projects/{key}/stray"}
+	if faults, want := uncoveredControllerRoutes(append(slices.Clone(routes), invented), append(slices.Clone(writes), stray)), []string{
+		"PUT /api/v2/projects/{key}/invented: names the controller rule and has no case",
+		"a stray case: its route PUT /api/v2/projects/{key}/stray names no controller rule",
+	}; !slices.Equal(faults, want) {
+		t.Fatalf("the coverage check with an invented route and a stray case reported %q, want %q", faults, want)
+	}
+
 	rig := newSettingsScopeRig(t)
 	rig.saySession("controller", brokerTestProject, brokerTestSession)
 	revision := int64(1)
 	rig.publishRevision(t, brokerTestProject, new(brokerTestSession), revision)
-	for _, write := range controllerSettingsWrites(brokerTestProject) {
+	for _, write := range writes {
 		t.Run(write.name, func(t *testing.T) {
 			write.setup(t, rig)
 			requireTaken(t, "the same write with the binding left alone", rig.send(t, "controller", write.method, write.path, write.body), write.status)
