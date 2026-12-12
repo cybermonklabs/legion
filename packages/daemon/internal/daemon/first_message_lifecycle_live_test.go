@@ -88,7 +88,7 @@ func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
 				t.Fatal(err)
 			}
 			token := r.token(target, claim.RoleTester)
-			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), "LIFECYCLE-FIRST-MESSAGE", nil, "lifecycle-"+target); err != nil {
+			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), "LIFECYCLE-FIRST-MESSAGE", nil, "lifecycle-"+target, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
 			firstMessageAwaitWakeAck(t, r, token)
@@ -103,7 +103,7 @@ func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
 			assertNoFirstMessageClaim(t, r, token)
 			liveTester := r.token(live, claim.RoleTester)
 			text := "LIFECYCLE-LIVE-" + live
-			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(liveTester), text, nil, "lifecycle-live-"+live); err != nil {
+			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(liveTester), text, nil, "lifecycle-live-"+live, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
 			firstMessageAwaitWakeAck(t, r, liveTester)

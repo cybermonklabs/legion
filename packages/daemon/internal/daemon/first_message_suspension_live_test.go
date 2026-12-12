@@ -43,7 +43,7 @@ func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 			r.boot()
 			r.awaitReady(implementer)
 			initial := "INITIAL-SUSPENSION-MESSAGE-" + issue
-			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), initial, nil, "suspend-initial-"+issue); err != nil {
+			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), initial, nil, "suspend-initial-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
 			firstMessageAwaitWakeAck(t, r, tester)
@@ -73,7 +73,7 @@ func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 			}
 			sequence := firstMessageLastKeptWake(r, tester)
 			text := "HELD-SUSPENSION-MESSAGE-" + issue
-			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "suspend-held-"+issue); err != nil {
+			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "suspend-held-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
 			firstMessageAwaitNextWakeAck(t, r, tester, sequence)

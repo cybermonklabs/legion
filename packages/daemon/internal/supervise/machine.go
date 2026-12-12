@@ -220,6 +220,16 @@ type Claim struct {
 	// Session and SessionFile are the agent's reported session id and absolute transcript path.
 	Session     string
 	SessionFile string
+	// CompletedPhase records a phase assignment that this registered session completed.
+	CompletedPhase PhaseCompletion
+	// WorkRevision orders completion against work invalidated after it. Zero means unknown.
+	WorkRevision WorkRevision
+	// WorkRevisionOp is the last work operation committed with WorkRevision.
+	WorkRevisionOp string
+	// WorkAdvance is a transient request to commit pending work operations, not a stored field.
+	WorkAdvance WorkAdvance
+	// CompletionWrite is a transient proposal used only by a delivery's retirement.
+	CompletionWrite PhaseCompletion
 	// SessionAgent is the agent whose session the claim holds, in the identity a workflow start
 	// names it by (plan.Agent.ID, StartWork.Agent): the agent of a key, or of a step with no key.
 	// One name can go to two agents of an issue in turn — a later version of a plan can give the
@@ -375,8 +385,12 @@ type Claim struct {
 	// revoked and cleared wherever the process is let go (letGo), so a record for another
 	// incarnation is never acted on.
 	Enrollment *Enrollment
-	State      ClaimState
-	Budgets    Budgets
+	// PodSessionRegistered is the incarnation whose pod-session registration the broker last
+	// took. It survives enrollment clearing and process replacement: a different incarnation
+	// must bind its own key before it can trade, even when the previous process enrolled.
+	PodSessionRegistered string
+	State                ClaimState
+	Budgets              Budgets
 	// LaunchFailureTimes is when each launch failure the launch budget counted (chargeLaunch)
 	// within the last launchFailureWindow was charged, oldest first, and at most
 	// launch_failure_limit of them: the window a claim's launches are held to. A claim whose
@@ -2108,10 +2122,10 @@ type Machine struct {
 	// the rule neither logs nor tells again. The decision ends by reading the claim's row and
 	// building the machine again over it (settleRefusal), which clears it.
 	refusal *claimRefusal
-	// rereadOwed is the store call of a refused claim write whose read of the claim's row then
-	// failed or found no row (settleRefusal), "" for none and once a read lands: the line of each
-	// read tried again names that call, as the first one's does. While it stands the machine
-	// decides nothing: memory is what the refused decision left, given back of what it held
+	// rereadOwed names a failed read after a refused claim write (settleRefusal), "" for none and
+	// once the read lands. The line of each
+	// retry names it. While it stands the machine decides nothing: memory is the state left by
+	// the decision, given back of what it held
 	// (giveBackHeld), and no reader reads it — Claim answers the view published before that
 	// decision, and unlock publishes nothing. Its one timer (TimerReread) tries the read at each
 	// probe interval; a request, and every other locked section, answers a wait until that try
@@ -2292,6 +2306,11 @@ type Machine struct {
 	// only: the stored row records the result too (Delivery.Ran), and a build from the store reads
 	// that alone.
 	ranTask string
+	// completedTask is the pending delivery whose own result reported status completed. It is
+	// memory-only until the delivery is retired with the claim's CompletedPhase record.
+	completedTask string
+	// workAdvance retains uncommitted invalidations through claim writes and rereads.
+	workAdvance WorkAdvance
 	// restoredDoubt is the pending delivery whose confirmation is in doubt where this machine holds
 	// no send or prompt of its own whose answer could settle it, and the event that left it so. Two
 	// things leave such a confirmation. One is a build from the store over a row whose delivery is
@@ -2505,6 +2524,17 @@ type Machine struct {
 	// while it waits (laneLaunchOwed). It is memory only, as the timer is: a restart launches that
 	// claim again as an unfinished launch.
 	relaunch *waitingRelaunch
+	// bootRelaunchOwed is whether the boot released this claim's uncertain launch
+	// (ReleaseUncertainLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
+	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch
+	// decided with the claim left queued (an admission the store failed without refusing it, or a
+	// refusal of the tree's lifecycle) leaves nothing to launch the claim before the next boot:
+	// the supervisor drops a failed decision's event (internal/daemon's decisionFailed). A release
+	// the boot settles without relaunching leaves it set, which no reader sees, since it is read
+	// only for a queued claim and only a release queues a claim again. It is published with the
+	// claim (publishedView), and SignOffLaunchOwed reads it. It is memory only: a restart restores
+	// the claim launch_uncertain.
+	bootRelaunchOwed bool
 	// cancelStart cancels the start in flight, and is nil between starts; startStopped is whether
 	// a suspension cancelled one, read once by that suspension's own row (stoppedAStart). startMu
 	// is their own lock, held only to set, clear or call them, so a suspension can reach them
@@ -2656,6 +2686,9 @@ type Machine struct {
 	// goroutines counts sends whose outcome has not been handled yet; idle wakes Wait.
 	goroutines int
 	idle       *sync.Cond
+	// registrationEvents counts Taken callbacks before they post their event. The keeper cannot
+	// take mu: a decision may hold it while waiting for the keeper's write to finish.
+	registrationEvents atomic.Int64
 	// view is the claim View reports: published under mu as every locked section that can change
 	// the claim ends (unlock) and at every write of the claim (persist), and read without mu, so a
 	// reader never waits on a decision in flight. It carries the place of the wake the pacing holds
@@ -2835,6 +2868,8 @@ func (m *Machine) build(c Claim, event string) {
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
+	m.completedTask = ""
+	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
@@ -3040,6 +3075,13 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if _, moved := ev.(ReviewHeadMoved); moved {
 		defer func() { m.reviewRaising = false }()
 	}
+	// The boot's relaunch of a launch it released (RequestSpawn.Unfinished) is decided by this
+	// decision, whatever the table makes of it and whichever step returns first, so it is no longer
+	// to be decided past it (bootRelaunchOwed): the claim's state then says whether its launch is
+	// still owed (SignOffLaunchOwed).
+	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
+		defer func() { m.bootRelaunchOwed = false }()
+	}
 	// Registered after every other defer of the decision, so it runs first of them.
 	defer func() {
 		if m.refusal != nil && !errors.Is(err, m.refusal.err) {
@@ -3172,7 +3214,9 @@ var errOutsideRow = errors.New("outside the states its row names")
 // true with no error, so its caller launches. The launch's own write makes the owed one good, or is
 // owed with it, and the repair at the head of the launch's decision makes it first. A release the
 // rule refuses is undone, the claim left launch_uncertain in memory as in the store, and the call
-// answers false with the refusal, so nothing launches on a release no restart would find.
+// answers false with the refusal, so nothing launches on a release no restart would find. A
+// release that stands marks the boot's relaunch of it owed until that relaunch is decided
+// (bootRelaunchOwed).
 //
 // A release in the window after a refused claim write's read is not made: it answers a wait until
 // the window's end (writesHeldUntil) and leaves the claim launch_uncertain, in memory as in the
@@ -3203,6 +3247,7 @@ func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 		m.claim.State = StateLaunchUncertain
 		return false, err
 	}
+	m.bootRelaunchOwed = true
 	return true, nil
 }
 
@@ -3805,6 +3850,25 @@ func (m *Machine) Published() Claim {
 	return m.view.Load().Claim
 }
 
+// SignOffLaunchOwed is whether the launch the sign-off mark is for is still owed, as the machine
+// last published the claim; it never waits on the decision in flight, as Published does not. The
+// mark stands and the claim has not reached its agent's ready (unready). That includes a launch the
+// boot restores as launch_uncertain. A queued claim is owed its launch only while the boot's
+// relaunch of the launch it released is still to be decided (bootRelaunchOwed). A claim that
+// relaunch's decision leaves queued has nothing to launch it before the next boot, so a start row
+// may then bring the merger back without the mark. Another start row run against a claim whose
+// launch is owed (StartedBy) would end the mark before that launch reaches ready. The mark is
+// what the boot's placement, the gate's queue and the let-out's logged reason read (wakeReason,
+// wakeRan).
+func (m *Machine) SignOffLaunchOwed() bool {
+	p := m.view.Load()
+	c := p.Claim
+	if !c.SignOffMarked() || !slices.Contains(unready, c.State) {
+		return false
+	}
+	return c.State != StateQueued || p.bootRelaunchOwed
+}
+
 // WaitingWake is the wake the pacing holds over this claim, or the launch held out of it for the
 // claim's failed launches (WakeLaunchHeld), nil while neither waits: what the published view names
 // (ClaimView.WakeWaiting) with the claim's token, issue and role beside it, for the reader of every
@@ -3920,7 +3984,8 @@ func StoredClaim(c Claim) Claim {
 // the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil},
+		bootRelaunchOwed: m.bootRelaunchOwed}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -3942,11 +4007,14 @@ func (m *Machine) pacedWake() *wake {
 // publishedView is the view publish stores: the claim's view, and for a wake the pacing holds, its
 // kind (ClaimView.WakeWaiting, which holds no moment here) and its place, nil for a wake that
 // holds none (wake.place); for a launch held for its claim's failed launches, the moment that hold
-// ends (until), the zero time for every other view.
+// ends (until), the zero time for every other view; and whether the boot's relaunch of a launch it
+// released is still to be decided (bootRelaunchOwed).
 type publishedView struct {
 	ClaimView
 	place *wakepace.Place
 	until time.Time
+	// bootRelaunchOwed is Machine.bootRelaunchOwed at the publish, which SignOffLaunchOwed reads.
+	bootRelaunchOwed bool
 }
 
 // due is the moment of the waiting wake this view names, read from the pacer now, and the zero
@@ -4137,12 +4205,16 @@ func (m *Machine) endTurn() {
 	m.turnsDelivery = ""
 }
 
-// Wait blocks until every send the machine started has had its outcome handled — what a daemon
-// waits for before closing the store the outcome is written to.
+// Wait blocks until every send and registration event the machine started has been handled,
+// before the daemon closes the store. At shutdown it first drains the registration's write,
+// whose Taken callback joins registrationEvents before that write returns.
 func (m *Machine) Wait() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for m.goroutines > 0 {
+	if m.ctx.Err() != nil {
+		m.stopRegistration()
+	}
+	for m.goroutines > 0 || m.registrationEvents.Load() > 0 {
 		m.idle.Wait()
 	}
 }
@@ -6670,7 +6742,10 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	if keepsWakePlace(cause) {
 		m.keepWakePlace()
 	}
-	m.recordEnd(ctx, cause, "", false, false, false)
+	mayHaveLostBackground := m.recordEnd(ctx, cause, "", false, false, false)
+	if m.claim.Locator != nil && mayHaveLostBackground {
+		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
+	}
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake = nil
@@ -7356,10 +7431,11 @@ func (m *Machine) forgetSend() {
 // dispatch://INFRA-3904). A call made again may have been applied the first time, whatever its
 // answer said, so each call that comes here must be safe to make twice, each for a reason of its
 // own: PutClaim, PutClaimAndDelivery and PauseStopped are the writes the repair itself makes again
-// (repair); PutDelivery is an upsert of one row; RetireDelivery reads ErrNoSuchDelivery after a
-// landed first try as the retirement made; MarkDeliveryRan sets a mark the first try may have
-// set, and folds a copy whose second fold changes nothing; HoldSessions inserts on conflict do
-// nothing; StartAtRefused tells each task once (Deps.StartAtRefused). A new caller of write must
+// (repair); PutDelivery is an upsert of one row; RetireDelivery treats ErrNoSuchDelivery after a
+// landed first try as a completed delete, while owing any later claim write; MarkDeliveryRan sets
+// a mark the first try may have set, and folds a copy whose second fold changes nothing;
+// HoldSessions inserts on conflict do nothing; StartAtRefused tells each task once
+// (Deps.StartAtRefused). A new caller of write must
 // have such a reason too. The one bounded write that has none is the exception to the retry and
 // does not come here: ReleaseHolds answers the names it freed, so ReleaseNames makes it once under
 // bounded. A second cut is owed as every write the database did not take is (claimWriteFailed,
@@ -7465,6 +7541,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaim(ctx, c) })
 	m.publishAnswered(err)
 	if err == nil {
+		m.confirmWork(c.WorkAdvance)
 		m.rowState = c.State
 		m.settleOwedWrite(ctx, "PutClaim")
 	}
@@ -7572,6 +7649,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
 		return err
 	}
+	m.confirmWork(c.WorkAdvance)
 	m.rowState = c.State
 	return nil
 }
@@ -7824,7 +7902,9 @@ func (m *Machine) stored() Claim {
 	if enrollment, _ := NormalizeClaim(&m.claim); enrollment != nil {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
-	return StoredClaim(m.claim)
+	c := StoredClaim(m.claim)
+	c.WorkAdvance = m.workAdvance
+	return c
 }
 
 // HoldsCapability says whether a claim in state has a registered agent with a running process.
@@ -7975,11 +8055,14 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case SignOffMarked:
 		return ev.Claim
+	case PodSessionTaken:
+		return ev.Claim
 	}
 	return ""
 }
 
 func copyClaim(c Claim) Claim {
+	c.WorkAdvance.IDs = slices.Clone(c.WorkAdvance.IDs)
 	c.Locator = cloneLocator(c.Locator)
 	c.AwaitsPod = cloneLocator(c.AwaitsPod)
 	c.RegisteredPods = c.RegisteredPods.clone()

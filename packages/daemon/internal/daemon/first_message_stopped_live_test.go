@@ -52,7 +52,7 @@ func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := r.token(stopped, claim.RoleTester)
-	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), "STOPPED-FIRST-MESSAGE", nil, "stopped-before-"+stopped); err != nil {
+	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), "STOPPED-FIRST-MESSAGE", nil, "stopped-before-"+stopped, rigLaunchSession); err != nil {
 		t.Fatal(err)
 	}
 	firstMessageAwaitWakeAck(t, r, token)
@@ -68,7 +68,7 @@ func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
 
 	liveTester := r.token(live, claim.RoleTester)
 	text := "LIVE-FIRST-MESSAGE-" + live
-	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(liveTester), text, nil, "live-before-"+live); err != nil {
+	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(liveTester), text, nil, "live-before-"+live, rigLaunchSession); err != nil {
 		t.Fatal(err)
 	}
 	firstMessageAwaitWakeAck(t, r, liveTester)

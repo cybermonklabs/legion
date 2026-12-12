@@ -51,7 +51,7 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 			r.awaitReady(implementer)
 			text := "FAILED-KEEP-" + issue
 			if !denied {
-				if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "keep-permitted-"+issue); err != nil {
+				if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "keep-permitted-"+issue, rigLaunchSession); err != nil {
 					t.Fatal(err)
 				}
 				firstMessageAwaitWakeAck(t, r, tester)

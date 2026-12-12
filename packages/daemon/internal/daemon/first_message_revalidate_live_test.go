@@ -70,7 +70,7 @@ func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 	for _, issue := range []string{stopped, live} {
 		token := r.token(issue, claim.RoleTester)
 		text := "FIRST-PAUSED-" + issue
-		if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), text, nil, "paused-"+issue); err != nil {
+		if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), text, nil, "paused-"+issue, rigLaunchSession); err != nil {
 			t.Fatal(err)
 		}
 		firstMessageAwaitWakeAck(t, r, token)

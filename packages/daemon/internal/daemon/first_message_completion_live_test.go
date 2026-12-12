@@ -84,7 +84,7 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	if !found || owner.Session == "" {
 		t.Fatal("the implementer has no session")
 	}
-	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), message, nil, "completion-"+issue); err != nil {
+	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), message, nil, "completion-"+issue, rigLaunchSession); err != nil {
 		t.Fatal(err)
 	}
 	firstMessageAwaitInput(t, r, tester, message)

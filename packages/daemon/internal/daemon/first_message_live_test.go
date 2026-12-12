@@ -74,7 +74,7 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 		r.front.blockRole(tester)
 		text := "FIRST-ENVOY-INPUT-" + issue
 		for range 2 {
-			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "first-envoy-"+issue); err != nil {
+			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "first-envoy-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
 		}

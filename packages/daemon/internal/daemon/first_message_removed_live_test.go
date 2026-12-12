@@ -68,7 +68,7 @@ func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 			} else {
 				removeFirstMessageTester(t, r, issue)
 			}
-			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), "REMOVED-FIRST-MESSAGE", nil, "removed-"+issue); err != nil {
+			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), "REMOVED-FIRST-MESSAGE", nil, "removed-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
 			firstMessageAwaitWakeAck(t, r, tester)
@@ -102,7 +102,7 @@ func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 			// (INFRA-8837 R1).
 			recordFirstMessagePullRequest(t, r, issue)
 			text := "REMAINING-ROLE-" + issue
-			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer), text, nil, "remaining-"+issue); err != nil {
+			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer), text, nil, "remaining-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
 			firstMessageAwaitWakeAck(t, r, reviewer)

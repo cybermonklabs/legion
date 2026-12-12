@@ -94,7 +94,7 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	}
 	for _, token := range []claim.Token{merger, missing, foreignProject, foreignIssue, foreignRole} {
 		text := "FIRST-SCOPE-" + string(token)
-		if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), text, nil, "scope-"+string(token)); err != nil {
+		if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), text, nil, "scope-"+string(token), rigLaunchSession); err != nil {
 			t.Fatal(err)
 		}
 		firstMessageAwaitWakeAck(t, r, token)
@@ -121,7 +121,7 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	// A valid future tester, published through the same listener and read by the same checks,
 	// must start. This is the positive control for the no-start cases above.
 	text := "FIRST-SCOPE-VALID-" + issue
-	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "scope-valid-"+issue); err != nil {
+	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "scope-valid-"+issue, rigLaunchSession); err != nil {
 		t.Fatal(err)
 	}
 	firstMessageAwaitWakeAck(t, r, tester)

@@ -75,7 +75,7 @@ func TestAnUnkeptFirstMessageDoesNotStartARole(t *testing.T) {
 
 	// The same recipient starts when the listener actually keeps its next message.
 	text := "KEPT-FIRST-MESSAGE-" + issue
-	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "kept-after-"+issue); err != nil {
+	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "kept-after-"+issue, rigLaunchSession); err != nil {
 		t.Fatal(err)
 	}
 	firstMessageAwaitWakeAck(t, r, tester)

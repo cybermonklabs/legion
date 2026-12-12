@@ -89,7 +89,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	r.step("event", func() {
 		r.front.blockRole(reviewer)
 		for range 2 {
-			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer), text, nil, "reviewer-first-"+issue); err != nil {
+			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer), text, nil, "reviewer-first-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -133,7 +133,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		// The second issue's reviewer is sent its first message while no pull request exists,
 		// then the issue leaves the workflow before one is recorded.
 		text2 := "REVIEWER-LEAVES-" + issue2
-		if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer2), text2, nil, "reviewer-leaves-"+issue2); err != nil {
+		if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer2), text2, nil, "reviewer-leaves-"+issue2, rigLaunchSession); err != nil {
 			t.Fatal(err)
 		}
 		r.await("the second reviewer's claim waiting", 3*time.Minute, func() bool {

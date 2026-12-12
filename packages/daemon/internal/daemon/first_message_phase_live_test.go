@@ -111,7 +111,7 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	}
 	r.front.blockRole(tester)
 	text := "FIRST-PHASE-MESSAGE-" + issue
-	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "phase-first-"+issue); err != nil {
+	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "phase-first-"+issue, rigLaunchSession); err != nil {
 		t.Fatal(err)
 	}
 	firstMessageAwaitBlockedStart(t, r, tester)
