@@ -496,6 +496,27 @@ test("a run with nothing to answer, which records nothing and sends no request, 
   ]);
 });
 
+// The host can replay a tool call from a reply ending in "stop" as well as "toolUse".
+// If the resumed run stops before it executes that call, it still owes the call's result.
+test("a stopped run with an unanswered tool call on a stop reply reports refused", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const reply = {
+    role: "assistant",
+    stopReason: "stop",
+    content: [{ type: "toolCall", id: "call_1", name: "bash", arguments: {} }],
+  };
+  runStarted(SESSION);
+  stopPassed(SESSION, reply);
+  await report(SESSION, { messages: [reply] });
+  runStarted(SESSION);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [reply] });
+  expect(posted.map((body) => [body.sequence, body.outcome, body.message])).toEqual([
+    [1, "clean", undefined],
+    [2, "refused", STOPPED],
+  ]);
+});
+
 // The same on an empty context: a session with no history that takes no input owes nothing.
 test("a run with nothing to answer on an empty context reports clean", async () => {
   const { report, runStarted, stopPassed, posted } = rig();

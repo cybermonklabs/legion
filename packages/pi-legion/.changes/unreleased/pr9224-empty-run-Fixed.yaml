@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    A run that had nothing to answer is reported to the daemon as clean, where it was reported as
+    refused. From `18.18.6-sami.20261212-024039`, Oh My Pi sends no request for a run that took no
+    input over a context that closes on a reply with no tool call left to answer, or holds nothing:
+    a model-return continuation whose adopted input was all cleared while its route was chosen. That
+    run ends with no reply of its own and no provider request, which the plugin read as a run Oh My
+    Pi stopped before its first request. An unprompted report with no status counted one more turn
+    in the daemon's run of provider errors, toward the notice at six, instead of ending that run. A
+    run stopped before its first request with work owed (the input it recorded, or a tool call's
+    result) is still reported refused. The plugin treats a tool-use stop or any tool-call block on
+    a stop reply as work owed, including a call the host may already have executed.
+time: 2026-12-12T10:32:30Z
+custom:
+    Issue: pr9224

@@ -219,13 +219,26 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
       const claim = deps.claim(sessionID);
       if (claim === undefined) return;
       const end = runEnds.ended(event);
-      // Whether the run owed a request when it ended: the context closes on input, or on a reply
-      // whose tool call is unanswered (the header above). An end with no messages read says
-      // nothing, and is taken as owing one.
+      // The host accepts a "stop" reply containing a tool call as a resumable tail as well as a
+      // "toolUse" reply. Treat a toolUse stop as owing work even if its content is unavailable,
+      // and conservatively count every toolCall block: the host may mark one as already executed.
+      // An end with no messages read is also taken as owing a request.
       const tail = event.messages?.at(-1);
+      const stopWithToolCall =
+        tail?.stopReason === "stop" &&
+        "content" in tail &&
+        Array.isArray(tail.content) &&
+        tail.content.some(
+          (block: unknown) =>
+            typeof block === "object" &&
+            block !== null &&
+            "type" in block &&
+            block.type === "toolCall"
+        );
       const owed =
         event.messages === undefined ||
-        (tail !== undefined && (tail.role !== "assistant" || tail.stopReason === "toolUse"));
+        (tail !== undefined &&
+          (tail.role !== "assistant" || tail.stopReason === "toolUse" || stopWithToolCall));
       const passCame = passed;
       passed = false;
       const goesOn = turnGoesOn(event);
