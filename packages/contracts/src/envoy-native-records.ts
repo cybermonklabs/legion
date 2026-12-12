@@ -5,6 +5,7 @@ import { envoyTopicDigest } from "./envoy-native-context-records";
 import { textDigest } from "./envoy-native-digest";
 import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
 import {
+  ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_TRANSFERS_BUCKET,
@@ -136,9 +137,9 @@ export const ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES = 256;
  * holds no control character, so its JSON is at most twice its bytes and two quotes.
  */
 export const ENVOY_PRESENCE_LIMITS = {
-  /** Twice the 32 hexadecimal characters every client mints (`newClientInstanceID` in
-   *  `@legion/envoy-client`'s transport). */
-  client_instance_id: 64,
+  /** ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES: twice the 32 hexadecimal characters every client mints
+   *  (`newClientInstanceID` in `@legion/envoy-client`'s transport). */
+  client_instance_id: ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
   /** npm's limit on a package name. */
   plugin: 214,
   /** node-semver's limit on a version. */
@@ -661,6 +662,19 @@ export function predecessorProgressKeySubject(
   predecessor: string
 ): string {
   return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyPredecessorProgressKey(sid, ctx, predecessor)}`;
+}
+
+/**
+ * The `registration_stream` a native position names for `identity`, the identity of
+ * ENVOY_NOTIFICATIONS under which the registration's commit record landed: the SHA-256 of the
+ * identity's bytes as 64 lowercase hexadecimal characters, with no domain tag and no length prefix
+ * (`sha256Hex`, as `envoyTransferDigest` hashes), so catch-up and both native libraries name one
+ * stream by one digest. Throws for an identity that is no stream identity (`isStreamId`). The Go
+ * twin is `native.RegistrationStream`.
+ */
+export function registrationStream(identity: string): string {
+  if (!isStreamId(identity)) throw new Error(`not a stream identity: ${JSON.stringify(identity)}`);
+  return sha256Hex(textBytes(identity));
 }
 
 export function decodeEnvoyLegacyPosition(text: string): EnvoyLegacyPosition {

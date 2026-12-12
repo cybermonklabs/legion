@@ -1,10 +1,18 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import { GO_SPACE_CLASS, isDigestHex, isWellFormedText } from "./envoy-native-text";
+import {
+  DIGEST_HEX_LENGTH,
+  GO_SPACE_CLASS,
+  isDigestHex,
+  isWellFormedText,
+} from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
   LEGION_NOTICE_TOPIC_PREFIX,
   legionWakeSubject,
+  NATS_MAX_CONTROL_LINE_BYTES,
+  NATS_SIZE_FIELD_MAX_DIGITS,
+  NATS_SUBSCRIPTION_ID_MAX_DIGITS,
   NO_PROJECT,
   SUBJECT_MAX_BYTES,
   sanitizeSubjectSegment,
@@ -87,20 +95,6 @@ export const JETSTREAM_DIRECT_GET_PREFIX = "$JS.API.DIRECT.GET." as const;
 export const ENVOY_SESSION_ID_MAX_BYTES = 253;
 
 /**
- * The most bytes a session id of the native path holds: the largest session id for which every
- * session subject these builders and envoy-native-records.ts's make fits SUBJECT_MAX_BYTES. The
- * longest of them besides the session id is the presence key subject of the longest instance
- * token, `$KV.envoy_presence.<sid>.<instance>`: 19 bytes before the session id, a dot, and the
- * base64url of a 64-byte client instance id, 86 characters, so 4,032 − 19 − 1 − 86 = 3,926 bytes.
- * A session service subject whose verb is ENVOY_CATCHUP_VERB_MAX_BYTES long is as long; every other
- * session subject is shorter (the session mailbox subject, 101 bytes besides the session id, would
- * allow 3,931), and the native position key and the predecessor-progress key are digests, as long
- * whatever the session id. envoy-native-subjects.test.ts computes the bound from the builders and
- * holds this to it.
- */
-export const ENVOY_NATIVE_SESSION_ID_MAX_BYTES = 3926;
-
-/**
  * The characters of a session id of either path. The presence, position and transfer keys hold the
  * session id, and nats.go refuses a KV key byte outside `[-/_=.a-zA-Z0-9]`; the id is one token of
  * those keys and of every subject below, so it holds no `.`.
@@ -119,6 +113,130 @@ export const ENVOY_CATCHUP_VERB_MAX_BYTES = 15;
 export const ENVOY_CATCHUP_VERB_PATTERN = new RegExp(
   `^[a-z][a-z0-9_-]{0,${ENVOY_CATCHUP_VERB_MAX_BYTES - 1}}$`
 );
+
+/**
+ * The most bytes a client instance id holds: twice the 32 hexadecimal characters every client
+ * mints (`newClientInstanceID` in `@legion/envoy-client`'s transport). A presence key's instance
+ * token is its base64url, so the native session-id bound reads it here, and
+ * `ENVOY_PRESENCE_LIMITS.client_instance_id` in envoy-native-records.ts is this.
+ */
+export const ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES = 64;
+
+/** What a session context's subject holds after its session id: a dot and the context id. */
+const CONTEXT_TOKEN_BYTES = 1 + DIGEST_HEX_LENGTH;
+/** What a session service subject holds between its verb and its session id. */
+const SESSION_SERVICE_TOKEN = ".session.";
+/** The longest instance token of a presence key: the base64url, with no padding, of the longest
+ *  client instance id, 86 characters. */
+const PRESENCE_INSTANCE_TOKEN_MAX_BYTES = Math.ceil((ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES * 8) / 6);
+
+/**
+ * What the longest session subject these builders and envoy-native-records.ts's make holds besides
+ * its session id, 106 bytes: the larger of the session mailbox subject (101), the live subject
+ * (84), the head subject (93, as long as the head key's subject), the dead-letter subject (96),
+ * the session service subject of the longest verb (106), the transfer key subject (20) and the
+ * presence key subject of the longest instance token (19 + 1 + 86 = 106). The agent-input subject
+ * and the project-less direct message hold fewer, and the native position key, the
+ * predecessor-progress key and the context records' other keys are digests, as long whatever the
+ * session id. envoy-native-subjects.test.ts measures each builder and holds this to them.
+ */
+const SESSION_SUBJECT_MAX_OVERHEAD = Math.max(
+  ENVOY_SESSION_MAILBOX_PREFIX.length + CONTEXT_TOKEN_BYTES,
+  ENVOY_SESSION_LIVE_PREFIX.length + CONTEXT_TOKEN_BYTES,
+  ENVOY_CONTEXT_PREFIX.length + CONTEXT_TOKEN_BYTES,
+  ENVOY_DEAD_LETTER_PREFIX.length + CONTEXT_TOKEN_BYTES,
+  ENVOY_CATCHUP_PREFIX.length +
+    ENVOY_CATCHUP_VERB_MAX_BYTES +
+    SESSION_SERVICE_TOKEN.length +
+    CONTEXT_TOKEN_BYTES,
+  `$KV.${ENVOY_TRANSFERS_BUCKET}.`.length,
+  `$KV.${ENVOY_PRESENCE_BUCKET}.`.length + 1 + PRESENCE_INSTANCE_TOKEN_MAX_BYTES
+);
+
+/**
+ * The most bytes a reply subject that a native library sends holds after its session context's
+ * reply prefix, `_INBOX_envoy.session.<sid>.<ctx>` (`sessionReplyPrefix`): the native libraries'
+ * own reply form, a dot and a 32-character hexadecimal id of 128 bits for the context's inbox,
+ * then a dot and a second such id for each request, 1 + 32 + 1 + 32 = 66 bytes; a presence put
+ * sends one. It covers the 32 bytes that nats.go v1.55.0 and nats.js v3.5.0 append to an inbox
+ * prefix for a mux request's reply (a dot, a 22-character NUID, a dot and an 8-character token)
+ * and the 23 of nats.js's inbox with no mux. `scripts/gen-go.ts` emits it as
+ * `native.NativeReplySuffixMaxBytes`.
+ */
+export const ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES = 66;
+
+/** What the longest reply subject of a session context's request holds besides its session id,
+ *  152 bytes: its reply prefix, `_INBOX_envoy.session.<sid>.<ctx>` (`sessionReplyPrefix`, 21 + 65),
+ *  and the longest suffix a native library writes after it, ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES
+ *  (66). */
+const SESSION_REPLY_MAX_OVERHEAD =
+  ENVOY_SESSION_INBOX_PREFIX.length + CONTEXT_TOKEN_BYTES + ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES;
+
+/** The bytes of one whole protocol line a client sends, whose arguments are `argumentBytes` long:
+ *  its verb, a space before each argument, and the closing CRLF. */
+function clientLineBytes(verb: string, ...argumentBytes: number[]): number {
+  return verb.length + argumentBytes.reduce((sum, bytes) => sum + 1 + bytes, 0) + "\r\n".length;
+}
+
+/** The largest session id for which `bytesAt(sid)`, a length that grows by the same whole number
+ *  of bytes for each byte of the session id, stays within `limit`. */
+function largestSessionIdWithin(limit: number, bytesAt: (sidBytes: number) => number): number {
+  const fixed = bytesAt(0);
+  return Math.floor((limit - fixed) / (bytesAt(1) - fixed));
+}
+
+/**
+ * The most bytes a session id of the native path holds: the largest session id for which both of
+ * these hold.
+ * - Every session subject the protocol builds, and every reply subject of a session context's
+ *   request, fits SUBJECT_MAX_BYTES. The longest session subject holds 106 bytes besides the
+ *   session id (SESSION_SUBJECT_MAX_OVERHEAD), the presence key subject of the longest instance
+ *   token, `$KV.envoy_presence.<sid>.<instance>`, among them, and the longest reply subject 152
+ *   (SESSION_REPLY_MAX_OVERHEAD), so the subjects alone allow 4,032 − 152 = 3,880 bytes.
+ * - Every protocol line a session's client sends fits NATS_MAX_CONTROL_LINE_BYTES, measured whole:
+ *   its verb, its spaces and its closing CRLF. The longest is
+ *   `HPUB <subject> <reply> <header size> <total size>\r\n`, a presence put's request among them,
+ *   with that subject, that reply subject and both sizes at NATS_SIZE_FIELD_MAX_DIGITS:
+ *   4 + 1 + (106 + sid) + 1 + (152 + sid) + 1 + 9 + 1 + 9 + 2 = 2·sid + 286 ≤ 4,096, so
+ *   sid ≤ 1,905. `PUB <subject> <reply> <size>\r\n` is 11 bytes shorter and allows 1,910, and
+ *   `SUB <subject> <sid>\r\n` holds one session-bearing subject: a session subscribes to its live
+ *   subject and to subjects under its reply prefix, none longer than that reply subject, so with
+ *   that reply subject and a subscription id of NATS_SUBSCRIPTION_ID_MAX_DIGITS it allows
+ *   4,096 − 178 = 3,918. A line the server sends a client (`MSG`, `HMSG`) and a line between
+ *   servers do not count.
+ * So the bound is 1,905 bytes, which the HPUB line sets. The legacy path keeps its own cap,
+ * ENVOY_SESSION_ID_MAX_BYTES. envoy-native-subjects.test.ts builds every subject and line at the
+ * bound with the builders and one byte past it, and computes the bound again from the builders.
+ */
+export const ENVOY_NATIVE_SESSION_ID_MAX_BYTES = Math.min(
+  largestSessionIdWithin(SUBJECT_MAX_BYTES, (sid) => sid + SESSION_SUBJECT_MAX_OVERHEAD),
+  largestSessionIdWithin(SUBJECT_MAX_BYTES, (sid) => sid + SESSION_REPLY_MAX_OVERHEAD),
+  largestSessionIdWithin(NATS_MAX_CONTROL_LINE_BYTES, (sid) =>
+    clientLineBytes(
+      "PUB",
+      sid + SESSION_SUBJECT_MAX_OVERHEAD,
+      sid + SESSION_REPLY_MAX_OVERHEAD,
+      NATS_SIZE_FIELD_MAX_DIGITS
+    )
+  ),
+  largestSessionIdWithin(NATS_MAX_CONTROL_LINE_BYTES, (sid) =>
+    clientLineBytes(
+      "HPUB",
+      sid + SESSION_SUBJECT_MAX_OVERHEAD,
+      sid + SESSION_REPLY_MAX_OVERHEAD,
+      NATS_SIZE_FIELD_MAX_DIGITS,
+      NATS_SIZE_FIELD_MAX_DIGITS
+    )
+  ),
+  largestSessionIdWithin(NATS_MAX_CONTROL_LINE_BYTES, (sid) =>
+    clientLineBytes(
+      "SUB",
+      sid + Math.max(SESSION_SUBJECT_MAX_OVERHEAD, SESSION_REPLY_MAX_OVERHEAD),
+      NATS_SUBSCRIPTION_ID_MAX_DIGITS
+    )
+  )
+);
+
 /** A character no subject token holds: `.`, `*`, `>`, a control character as Go's
  *  `unicode.IsControl` reads one, or white space as its `unicode.IsSpace` does. */
 const NOT_IN_TOKEN = new RegExp(`[.*>\\p{Cc}${GO_SPACE_CLASS}]`, "u");
@@ -274,7 +392,9 @@ export function retirementRequestSubject(partition: number | bigint): string {
 /** A session context's catch-up request: `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`. */
 export function sessionServiceSubject(verb: string, sid: string, ctx: string): string {
   if (!ENVOY_CATCHUP_VERB_PATTERN.test(verb)) refuse("not a catch-up verb", verb);
-  return bounded(`${ENVOY_CATCHUP_PREFIX}${verb}.session.${sessionAndContext(sid, ctx)}`);
+  return bounded(
+    `${ENVOY_CATCHUP_PREFIX}${verb}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`
+  );
 }
 
 export function sessionReplyPrefix(sid: string, ctx: string): string {
