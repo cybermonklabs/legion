@@ -53,7 +53,7 @@ the role's connection is sent nothing at all while the daemon reads the conflict
 | `step4-the-tester-completes-at-the-head-it-tested-and-reviewing-asks-nothing` | the tester's completion at `h1` from its step 1 turn, naming a `test` record of its own | the issue in `reviewing` with its reviewer launched, the record's conflict at `h1` still without a merge forward, no `checks-red` notice, and nothing on the implementer's, the tester's or the reviewer's role topic |
 
 The proof also reads the two lines the daemon writes for its conflict decisions as its production handler writes them, as JSON (`internal/daemon/decision_lines_live_test.go`), and holds each line to its exact keys: a key the line leaves out or adds fails the step.
-Each expected value comes from the seed, the drive, a line the daemon wrote beside it for the same event, or the record read back from the store, and never from the line under test.
+Each expected value comes from the seed, the drive, a line the daemon wrote beside it for the same event, or the record read back from the store at that evaluation, and never from the line under test.
 At each move, step 1's into `testing` and step 4's into `reviewing`, it reads one `workflow: the conflict state at a phase entry` stamped with the time of the move's `workflow: phase changed` line, naming the phases that line says the issue entered and left.
 That line names the entry the move raised, equal to the tester's and the reviewer's phases row, and the pull request, its stored conflict state and its merge forward as the record holds them at the move: no conflict at the move into `testing`, and `h1` conflicting with no merge forward at the move into `reviewing`.
 It names today's line of phases with no task and no place, since the run has no plan rows, and a tree that does not linger.
@@ -61,8 +61,10 @@ Step 3 reads exactly one `workflow: the conflict rule was evaluated`, the confir
 Its `read` names the head, the base and the time that the read's own line, `workflow: GitHub's merge state of a pull request was read`, names, and no `baseSha`, since the stand-in's answer carries none.
 Its `rules` require `ci` and a current head, its `checkRuns`, `statuses` and `green` are `[]`, and it names `h1` conflicting with no first read and no merge forward, the record's read time and head checks, no reviewer, and `why` `none`.
 Step 4 reads no conflict rule line at a phase entry: the move into `reviewing` evaluates nothing.
-A read of the merge state after that move, for the review round, finds `h1` still conflicting and evaluates the rule again, and step 4 reads one line for each such read: in `reviewing`, with the reviewer's row as `{}`, since it holds no handoff yet, and `why` `none`.
+The tester's completion is a recorded handoff, which owes a read of the pull request after the move: step 4 waits for that read and reads the record after it.
+That read finds `h1` still conflicting and evaluates the rule again, and step 4 holds the line of each read in `reviewing` that does: its `read` as the read's own line names it, `rules` that require `ci` and a current head, no check run and nothing green, `h1` conflicting with no first read and no merge forward, the reviewer's row as the store holds it, `{}` since it holds no handoff yet, and `why` `none`.
 Over the whole run it reads one conflict rule line for each read that evaluates the rule, and one phase-entry line for each of the two moves.
+Step 3 or step 4 held each of those conflict rule lines to its exact keys, and step 4 fails on any conflict rule line of the run that no step held (`everyRuleLineHeld`), so no line is only counted.
 The conflict state at a move comes from a replay of the merge-state read lines by the daemon's two-read rule, which also names each read that evaluates the rule, and every read of the record from the store is held to agree with that replay.
 
 What the proof stands in for lies outside the rule:

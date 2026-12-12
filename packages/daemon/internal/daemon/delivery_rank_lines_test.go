@@ -18,20 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// loggedTime is the time line writes under key, failing the test where it writes none.
-func loggedTime(t *testing.T, line map[string]any, key string) time.Time {
-	t.Helper()
-	text, ok := line[key].(string)
-	if !ok {
-		t.Fatalf("%s = %#v in %v, want a time", key, line[key], line)
-	}
-	at, err := time.Parse(time.RFC3339Nano, text)
-	if err != nil {
-		t.Fatalf("%s = %q in %v: %v", key, text, line, err)
-	}
-	return at
-}
-
 // The daemon's start logs the rank state the record held, none at a first boot, and then the
 // boot's unread write, which concerns no ask and names the reason and the moment the wait began as
 // the record holds them. The reader then takes the decision Dispatch serves, and its line names the
@@ -86,56 +72,42 @@ func TestTheRankReaderLogsTheStartTheBootAndTheDecisionItTakes(t *testing.T) {
 	before := time.Now()
 	startFixtureRankReader(t, w)
 	testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, "the decision's first issue to take the slot and the take's line", func() bool {
-		return slices.Equal(slotHolders(t, w.pool), []string{"RANK-2"}) && len(loggedMessages(t, logs.String(), admit.RankTakenLine)) != 0
+		return slices.Equal(slotHolders(t, w.pool), []string{"RANK-2"}) && len(testlog.LoggedLines(t, logs.String(), admit.RankTakenLine)) != 0
 	})
 	logged := logs.String()
 
-	starts := loggedMessages(t, logged, admit.RankStartLine)
+	starts := testlog.LoggedLines(t, logged, admit.RankStartLine)
 	if len(starts) != 1 {
 		t.Fatalf("%d start lines, want 1:\n%s", len(starts), logged)
 	}
 	start := starts[0]
-	if start["project"] != rankLineProject || start["state"] != "none" {
-		t.Errorf("start line %v, want project %s and state none", start, rankLineProject)
-	}
-	loggedTime(t, start, "at")
-	for _, key := range []string{"decision", "deadline", "unread"} {
-		if value, ok := start[key]; ok {
-			t.Errorf("the start line names %s %v, want it left out at a first boot", key, value)
-		}
-	}
+	start.WantValues(t, map[string]any{"project": rankLineProject, "state": "none"})
+	start.Time(t, "at")
+	start.WantMissing(t, "decision", "deadline", "unread")
 
-	unread := loggedMessages(t, logged, admit.RankUnreadLine)
+	unread := testlog.LoggedLines(t, logged, admit.RankUnreadLine)
 	if len(unread) == 0 {
 		t.Fatalf("no unread line:\n%s", logged)
 	}
 	bootLine := unread[0]
-	if value, ok := bootLine["askId"]; ok {
-		t.Errorf("the boot's unread line names askId %v, want it left out", value)
-	}
-	if bootLine["project"] != rankLineProject || bootLine["reason"] != boot.Unread.Reason || bootLine["setAside"] != false || bootLine["written"] != true {
-		t.Errorf("the boot's unread line %v, want project %s, the stored reason %q, setAside false and written true",
-			bootLine, rankLineProject, boot.Unread.Reason)
-	}
-	if since := loggedTime(t, bootLine, "since"); !since.Equal(boot.Unread.Since) {
+	bootLine.WantMissing(t, "askId")
+	bootLine.WantValues(t, map[string]any{"project": rankLineProject, "reason": boot.Unread.Reason, "setAside": false, "written": true})
+	if since := bootLine.Time(t, "since"); !since.Equal(boot.Unread.Since) {
 		t.Errorf("the boot's unread line names since %s, want the stored %s", since, boot.Unread.Since)
 	}
-	loggedTime(t, bootLine, "at")
+	bootLine.Time(t, "at")
 
-	taken := loggedMessages(t, logged, admit.RankTakenLine)[0]
-	if id, ok := taken["askId"].(float64); !ok || id <= 0 || taken["project"] != rankLineProject {
-		t.Errorf("taken line %v, want project %s and the ask it answered", taken, rankLineProject)
+	taken := testlog.LoggedLines(t, logged, admit.RankTakenLine)[0]
+	id, _ := taken.Value(t, "askId")
+	if number, isNumber := id.(float64); !isNumber || number <= 0 {
+		t.Errorf("the taken line names askId %v, want the ask it answered", id)
 	}
-	loggedTime(t, taken, "takenAt")
-	if value, ok := taken["deadline"]; ok {
-		t.Errorf("the taken line names deadline %v, want it left out for a decision with no hidden inputs", value)
-	}
-	decision, ok := taken["decision"].(map[string]any)
-	if !ok {
-		t.Fatalf("the taken line's decision = %#v, want a JSON object", taken["decision"])
-	}
-	requestedAt := loggedTime(t, decision, "requested_at")
-	if at := loggedTime(t, decision, "read_at"); !at.Equal(readAt) {
+	taken.WantValues(t, map[string]any{"project": rankLineProject})
+	taken.Time(t, "takenAt")
+	taken.WantMissing(t, "deadline")
+	decision := taken.Object(t, "decision")
+	requestedAt := decision.Time(t, "requested_at")
+	if at := decision.Time(t, "read_at"); !at.Equal(readAt) {
 		t.Errorf("the decision's read_at = %s, want the served %s", at, readAt)
 	}
 	mu.Lock()
@@ -160,9 +132,9 @@ func TestTheRankReaderLogsTheStartTheBootAndTheDecisionItTakes(t *testing.T) {
 		"holders": holders, "read_set": map[string]any{"issues": map[string]any{}, "projects": map[string]any{rankLineProject: float64(1)}},
 		"hidden_inputs": false, "waiting": testlog.JSONStrings(read.waiting), "returned": testlog.JSONStrings(read.returned)}
 	got := map[string]any{}
-	for key, value := range decision {
+	for _, key := range decision.Keys {
 		if key != "read_at" && key != "requested_at" {
-			got[key] = value
+			got[key], _ = decision.Value(t, key)
 		}
 	}
 	if !reflect.DeepEqual(got, want) {

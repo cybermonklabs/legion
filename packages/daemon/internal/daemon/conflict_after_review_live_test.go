@@ -6,8 +6,9 @@
 // Restoring a review request in mergeForwardLanded fails both proofs. No workflow transition is
 // called directly.
 // Each proof also reads the daemon's lines of its conflict decisions (decision_lines_live_test.go):
-// one conflict rule line for each evaluation, the confirming read's in reviewing and the one after
-// the reviewer's technical handoff among them, and the conflict state at each move.
+// one conflict rule line for each evaluation, each held to its keys - the confirming read's in
+// reviewing and each read's after the reviewer's technical handoff among them - and the conflict
+// state at each move.
 package daemon
 
 import (
@@ -114,14 +115,16 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 			t.Fatalf("the daemon wrote no conflict rule line for %s by the confirming read, want the confirming read's", r.key)
 		}
 		beforeHandoff, _ := r.settledRecord()
-		reviewing := record.PhaseRowOf(beforeHandoff.phases, claim.RoleReviewer)
-		r.wantReadRule("the conflict rule at the confirming read in reviewing", confirmed[0], beforeHandoff,
-			readRuleWant{reviewer: &reviewing, why: "none"})
+		reviewing := reviewerRow(beforeHandoff.phases)
+		for _, eval := range confirmed {
+			r.wantReadRule("the conflict rule at a read in reviewing before the technical handoff", eval, beforeHandoff,
+				readRuleWant{reviewer: reviewing, why: "none"})
+		}
+		handedOff := r.mark()
 		status, failure := reviewer.complete("technical review finished; required CI cannot run", afterReviewHead, "", reviewer.handoff("review"))
 		if status != http.StatusOK {
 			t.Fatalf("reviewer's technical completion = %d %+v, want 200", status, failure)
 		}
-		handedOff := r.mark()
 		bound = testwait.Bounded(t, time.Minute, time.Second)
 		asked := r.awaitLogged(conflictAskedLine, r.key, bound)
 		if asked.Attrs["phase"] != string(phase.Reviewing) || asked.Attrs["why"] != string(record.ConflictCheckNotGreen) {
@@ -129,40 +132,54 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		}
 		r.awaitHeard(claim.RoleImplementer, 1, bound)
 		r.awaitHeard(claim.RoleReviewer, 1, bound)
+		// The technical handoff owes two reads of the merge state, made at once: the read of the
+		// pull request a recorded handoff makes (readHandedOff), and the read a technical review at
+		// a confirmed conflict owes (askMergeState). The record is read once both are logged.
+		r.readsSince(handedOff, 2, "the reads of "+r.key+"'s merge state the reviewer's technical handoff owes")
 		afterHandoff, _ := r.settledRecord()
-		reviewed := record.PhaseRowOf(afterHandoff.phases, claim.RoleReviewer)
-		if reviewed.HandoffCommit != afterReviewHead || reviewed.HandoffRecord == "" {
-			t.Fatalf("the reviewer's phases row holds the handoff %q at %q, want its technical handoff at %s", reviewed.HandoffRecord, reviewed.HandoffCommit, afterReviewHead)
+		reviewed := reviewerRow(afterHandoff.phases)
+		if reviewed == nil || reviewed.HandoffCommit != afterReviewHead || reviewed.HandoffRecord == "" {
+			t.Fatalf("the reviewer's phases row is %+v, want its technical handoff at %s", reviewed, afterReviewHead)
 		}
 		evaluations, _ := r.oneRuleLinePerEvaluation(0)
-		var handoffRule *readRule
-		for i := range evaluations {
-			if evaluations[i].read.at >= handedOff {
-				handoffRule = &evaluations[i]
-				break
+		var handedOver []readRule
+		for _, eval := range evaluations {
+			if eval.read.at >= handedOff {
+				handedOver = append(handedOver, eval)
 			}
 		}
-		if handoffRule == nil {
+		if len(handedOver) == 0 {
 			t.Fatalf("the daemon wrote no conflict rule line for a read of %s after the reviewer's technical handoff", r.key)
 		}
 		// The technical handoff at the conflicting head left the reviewer's decision waiting for a
 		// decisive read of the merge state: its deferred notice, naming that handoff at that head on
-		// the pull request. The read that evaluates the rule consumes the wait after the evaluation, in
-		// its own transaction (finishDeferredReview), so the row read after it holds none.
+		// the pull request. The read that evaluates the rule first consumes the wait after the
+		// evaluation, in its own transaction (finishDeferredReview), so the row read after it holds
+		// none.
 		if reviewed.Decision != nil && reviewed.Decision.DeferredStuck != nil {
 			t.Fatalf("the reviewer's phases row still holds the deferred notice %+v after the read that evaluated the rule", reviewed.Decision.DeferredStuck)
 		}
 		decision := record.ReviewDecision{}
-		if reviewing.Decision != nil {
+		if reviewing != nil && reviewing.Decision != nil {
 			decision = *reviewing.Decision
 		}
 		decision.DeferredStuck = &record.DeferredReviewStuck{Repo: afterHandoff.pr.Repo, Number: afterHandoff.pr.Number, Head: afterReviewHead,
 			HandoffRecord: reviewed.HandoffRecord, HandoffVersion: reviewed.HandoffVersion}
-		evaluated := reviewed
+		evaluated := *reviewed
 		evaluated.Decision = &decision
-		r.wantReadRule("the conflict rule after the reviewer's technical handoff", *handoffRule, afterHandoff,
-			readRuleWant{reviewer: &evaluated, mergeForward: beforeHandoff.pr.MergeForward, why: fmt.Sprint(asked.Attrs["why"])})
-		r.note("read back: the second read ran %s after the first; after the technical handoff the implementer took the ask and the reviewer took its hold", second.at.Sub(first.at).Round(time.Second))
+		why := fmt.Sprint(asked.Attrs["why"])
+		r.wantReadRule("the conflict rule at the first read after the reviewer's technical handoff", handedOver[0], afterHandoff,
+			readRuleWant{reviewer: &evaluated, mergeForward: beforeHandoff.pr.MergeForward, why: why})
+		// A later read evaluates the rule on what the first one's transaction left, the record read
+		// back after both: the implementer's ask, which no read asks again for the same head, and the
+		// reviewer's row with the wait consumed, which nothing writes again before that read of the
+		// record. The inputs it reads are the first's otherwise, so its answer is the ask's reason.
+		for _, eval := range handedOver[1:] {
+			r.wantReadRule("the conflict rule at a later read after the reviewer's technical handoff", eval, afterHandoff,
+				readRuleWant{reviewer: reviewed, mergeForward: afterHandoff.pr.MergeForward, why: why})
+		}
+		r.note("read back: the second read ran %s after the first; after the technical handoff the implementer took the ask and the reviewer took its hold, and %d read(s) evaluated the rule",
+			second.at.Sub(first.at).Round(time.Second), len(handedOver))
 		reviewer.endTurn()
 		r.publishReviewAs(r.number, "approved", afterReviewHead, legionFooter(reviewer.session, afterReviewHead), 1, 1)
 		r.waitFor("the approval moving the issue to accepting", func(got api.Issue) bool { return got.Phase == phase.Accepting })
@@ -248,7 +265,9 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		}
 		// Every move after the ask entered a phase where the implementer still owed it, or followed
 		// the landing that moved the head off the conflicting one, so no entry evaluated the rule.
+		// Step 2 held the line of each read that did.
 		r.oneRuleLinePerEvaluation(0)
+		r.everyRuleLineHeld()
 		r.wantOneEntryPerMove()
 	})
 }

@@ -7,24 +7,25 @@
 // that changes the phase of an issue with a pull request. recordingLog (live_agent_proof_test.go)
 // turns a nested value into text, so beneath it bootLogged also writes every record into
 // decisionLines through slog's JSON handler with the production handler's options, and a step reads
-// each line back as JSON, where a missing key is missing and an empty list is []. Every expected
-// value comes from what the proof seeded or drove, from a line the daemon wrote beside the line
-// under test for the same event (the merge-state read line of the same read, the move line of the
-// same commit), or from the record read back from the store at that moment, and never from the
-// line under test; and each line is held to its exact set of keys.
+// each line back as JSON with testlog's reader, where a missing key is missing and an empty list is
+// []. Every expected value comes from what the proof seeded or drove, from a line the daemon wrote
+// beside the line under test for the same event (the merge-state read line of the same read, the
+// line of the read of the base's rules that read made, the move line of the same commit), or from
+// the record read back from the store at that moment, and never from the line under test; and each
+// line is held to its exact set of keys, every conflict rule line of a run among them
+// (everyRuleLineHeld).
 package daemon
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -51,13 +53,15 @@ const (
 const conflictConfirmGap = time.Minute
 
 // decisionLines is the daemon's JSON log as a proof reads it: the bytes of the lines no step has
-// read yet, and each line read so far that names an issue, oldest first. bootLogged's JSON handler
+// read yet, each line read so far that names an issue, oldest first, and apart from them each line
+// of a read of a base's rules read so far (rulesReadLine), oldest first. bootLogged's JSON handler
 // writes into it as the daemon logs, and phaseEntryHolds hands it its rig's log. The daemon logs
-// from many goroutines and the steps read from the test's, so one mutex guards both.
+// from many goroutines and the steps read from the test's, so one mutex guards all three.
 type decisionLines struct {
-	mu      sync.Mutex
-	pending []byte
-	lines   []decisionLine
+	mu         sync.Mutex
+	pending    []byte
+	lines      []decisionLine
+	rulesReads []decisionLine
 }
 
 // Write keeps p, which slog's JSON handler writes as one whole line for each record.
@@ -68,59 +72,70 @@ func (k *decisionLines) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// read decodes each whole line written since the last read, with a json.Decoder that keeps each
-// number as written (UseNumber), keeps each that names an issue, and answers every line kept,
-// oldest first. A line that names no issue is none a proof of one issue reads.
+// read decodes each whole line written since the last read (testlog.DecodeJSONLine), keeps each
+// that names an issue and each of a read of a base's rules, and answers every line kept that names
+// an issue, oldest first. A line that names no issue is none a proof of one issue reads, but for
+// the read of a base's rules, which names the pull request it was read for and no issue: it is
+// kept apart (readsOfRules), at the place among the lines naming an issue that the next of them
+// takes, so a line of the rules stands before each line written after it.
 func (k *decisionLines) read(t *testing.T) []decisionLine {
 	t.Helper()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	whole := bytes.LastIndexByte(k.pending, '\n') + 1
-	decoder := json.NewDecoder(bytes.NewReader(k.pending[:whole]))
-	decoder.UseNumber()
-	for {
-		var fields map[string]any
-		err := decoder.Decode(&fields)
-		if errors.Is(err, io.EOF) {
-			break
+	for raw := range bytes.SplitSeq(k.pending[:whole], []byte("\n")) {
+		if len(raw) == 0 {
+			continue
 		}
-		if err != nil {
-			t.Fatalf("decode the daemon's JSON log: %v", err)
+		line := testlog.DecodeJSONLine(t, raw)
+		issue, _ := line.Value(t, "issue")
+		if _, named := issue.(string); named {
+			k.lines = append(k.lines, decodedLine(t, len(k.lines), line))
+			continue
 		}
-		if _, named := fields["issue"].(string); named {
-			k.lines = append(k.lines, decodedLine(t, len(k.lines), fields))
+		if msg, _ := line.Value(t, slog.MessageKey); msg == rulesReadLine {
+			k.rulesReads = append(k.rulesReads, decodedLine(t, len(k.lines), line))
 		}
 	}
 	k.pending = append(k.pending[:0], k.pending[whole:]...)
 	return k.lines[:len(k.lines):len(k.lines)]
 }
 
-// decisionLine is one line of the daemon's JSON log as a proof keeps it: its place among the lines
-// kept (at), the time it is stamped with, its message, and every other key it carries, as decoded
-// JSON.
-type decisionLine struct {
-	at    int
-	time  time.Time
-	msg   string
-	attrs map[string]any
+// readsOfRules is each line of a read of a base's rules the daemon has logged so far
+// (rulesReadLine), oldest first, each at the place among the lines naming an issue that the next of
+// them took (read).
+func (k *decisionLines) readsOfRules(t *testing.T) []decisionLine {
+	t.Helper()
+	k.read(t)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.rulesReads)
 }
 
-// decodedLine is fields, one decoded line of the daemon's JSON log, as the decisionLine kept at at.
-func decodedLine(t *testing.T, at int, fields map[string]any) decisionLine {
+// decisionLine is one line of the daemon's JSON log as a proof keeps it: its place among the lines
+// kept (at), the time it is stamped with, its message, every other key it carries, as decoded JSON
+// with each number as written (testlog.DecodeValue), and the line as testlog decoded it.
+type decisionLine struct {
+	at      int
+	time    time.Time
+	msg     string
+	attrs   map[string]any
+	decoded testlog.JSONLine
+}
+
+// decodedLine is line, one line of the daemon's JSON log as testlog decodes it, as the decisionLine
+// kept at at.
+func decodedLine(t *testing.T, at int, line testlog.JSONLine) decisionLine {
 	t.Helper()
-	stamp, _ := fields[slog.TimeKey].(string)
-	written, err := time.Parse(time.RFC3339Nano, stamp)
-	if err != nil {
-		t.Fatalf("the daemon's JSON line %v is stamped %q: %v", fields, stamp, err)
-	}
-	msg, _ := fields[slog.MessageKey].(string)
-	line := decisionLine{at: at, time: written, msg: msg, attrs: map[string]any{}}
-	for key, value := range fields {
+	msg, _ := line.Value(t, slog.MessageKey)
+	kept := decisionLine{at: at, time: line.Time(t, slog.TimeKey), attrs: map[string]any{}, decoded: line}
+	kept.msg, _ = msg.(string)
+	for _, key := range line.Keys {
 		if key != slog.TimeKey && key != slog.LevelKey && key != slog.MessageKey {
-			line.attrs[key] = value
+			kept.attrs[key] = testlog.DecodeValue(t, line.Values[key])
 		}
 	}
-	return line
+	return kept
 }
 
 // text is the string line carries under key, failing the test where it carries another value.
@@ -133,10 +148,11 @@ func (l decisionLine) text(t *testing.T, key string) string {
 	return text
 }
 
-// instant is the time line carries under key, failing the test where it carries none (loggedTime).
+// instant is the time line carries under key, failing the test where it carries none
+// (testlog.JSONLine.Time).
 func (l decisionLine) instant(t *testing.T, key string) time.Time {
 	t.Helper()
-	return loggedTime(t, l.attrs, key)
+	return l.decoded.Time(t, key)
 }
 
 // shown is line as a note prints it: its time, its message and its keys, as JSON.
@@ -413,8 +429,8 @@ func (r *conflictLive) oneRuleLinePerEvaluation(entries int) ([]readRule, []deci
 	for i, read := range deciding {
 		rule := atReads[i]
 		answer, _ := rule.attrs["read"].(map[string]any)
-		named, _ := answer["readAt"].(string)
-		if at, err := time.Parse(time.RFC3339Nano, named); rule.attrs["site"] != ruleAtRead || err != nil || !at.Equal(read.instant(t, "readAt")) {
+		_, timed := answer["readAt"].(string)
+		if rule.attrs["site"] != ruleAtRead || !timed || !rule.decoded.Object(t, "read").Time(t, "readAt").Equal(read.instant(t, "readAt")) {
 			t.Fatalf("the conflict rule line %s stands for the read %s, want one at site %s naming that read's time", rule.shown(), read.shown(), ruleAtRead)
 		}
 		if rule.at < read.at {
@@ -427,14 +443,122 @@ func (r *conflictLive) oneRuleLinePerEvaluation(entries int) ([]readRule, []deci
 	return evaluations, atEntries
 }
 
+// heldRule keeps that a step held rule, a ConflictRuleLine, to its keys (everyRuleLineHeld).
+func (r *conflictLive) heldRule(rule decisionLine) {
+	if r.rulesHeld == nil {
+		r.rulesHeld = map[int]bool{}
+	}
+	r.rulesHeld[rule.at] = true
+}
+
+// everyRuleLineHeld holds that a step held each ConflictRuleLine the daemon wrote for the issue so
+// far to its keys (wantReadRule, wantEntryRule): a line no step held fails the run, so no
+// evaluation of the rule is only counted (oneRuleLinePerEvaluation).
+func (r *conflictLive) everyRuleLineHeld() {
+	t := r.t
+	t.Helper()
+	lines := r.decided(workflow.ConflictRuleLine)
+	var unheld []decisionLine
+	for _, line := range lines {
+		if !r.rulesHeld[line.at] {
+			unheld = append(unheld, line)
+		}
+	}
+	if len(unheld) > 0 {
+		t.Fatalf("the daemon wrote %d conflict rule line(s) for %s that no step held to its keys, want every one held: %s",
+			len(unheld), r.key, shownAll(unheld))
+	}
+	r.note("read back: each of the %d conflict rule line(s) the daemon wrote for %s was held to its keys", len(lines), r.key)
+}
+
+// readsSince waits for count lines of the daemon's reads of the issue's merge state
+// (workflow.MergeStateReadLine) written at mark or later, the reads a drive owes, and answers each
+// such line written by then, oldest first.
+func (r *conflictLive) readsSince(mark, count int, what string) []decisionLine {
+	t := r.t
+	t.Helper()
+	var reads []decisionLine
+	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, time.Second), 100*time.Millisecond, what, func() bool {
+		reads = withMessage(linesSince(r.issueLines(), mark), workflow.MergeStateReadLine)
+		return len(reads) >= count
+	})
+	return reads
+}
+
+// refusedRulesRead is the one read of the rules of the base that the daemon logged as unread for
+// the issue's pull request (rulesReadLine naming an unread reason), and the line of the read of the
+// merge state it was made for. The daemon reads the rules for each CONFLICTING answer, and for no
+// other, before it applies the answer (applyMergeabilityAnswer), and logs the read of the merge
+// state once that read's fact commits (workflow.MergeStateReadLine), so the line of each read
+// follows the line of its rules. Where each read of the rules before the unread one has its
+// CONFLICTING read logged before it too, and no other read of the rules is logged between it and
+// the next CONFLICTING read, that next read is the one it was made for. It fails where the daemon
+// logged no read of the rules as unread, or more than one, or the lines do not say which read it
+// was made for.
+func (r *conflictLive) refusedRulesRead() (rules, read decisionLine) {
+	t := r.t
+	t.Helper()
+	number := strconv.Itoa(r.number)
+	var ofPull []decisionLine
+	var unread []int
+	for _, line := range r.decisions.readsOfRules(t) {
+		if line.attrs["repo"] != liveRepo || fmt.Sprint(line.attrs["pullRequest"]) != number {
+			continue
+		}
+		if line.text(t, "unread") != "" {
+			unread = append(unread, len(ofPull))
+		}
+		ofPull = append(ofPull, line)
+	}
+	if len(unread) != 1 {
+		t.Fatalf("the daemon logged the rules of #%d's base unread at %d of its reads of them, want one, the read the stand-in refused: %s",
+			r.number, len(unread), shownAll(ofPull))
+	}
+	rules = ofPull[unread[0]]
+	var before, after []decisionLine
+	for _, line := range withMessage(r.issueLines(), workflow.MergeStateReadLine) {
+		switch {
+		case line.attrs["mergeable"] != string(record.MergeabilityConflicting):
+		case line.at < rules.at:
+			before = append(before, line)
+		default:
+			after = append(after, line)
+		}
+	}
+	if len(before) != unread[0] || len(after) == 0 {
+		t.Fatalf("the daemon logged %d CONFLICTING read(s) of %s's merge state before the unread read of its base's rules %s and %d after it, want %d before, one for each read of the rules before it, and one after: %s",
+			len(before), r.key, rules.shown(), len(after), unread[0], shownAll(append(before, after...)))
+	}
+	read = after[0]
+	if next := unread[0] + 1; next < len(ofPull) && ofPull[next].at <= read.at {
+		t.Fatalf("the daemon read the rules of #%d's base again (%s) between the unread read of them %s and the read of the merge state %s, so no line says which read they were for",
+			r.number, ofPull[next].shown(), rules.shown(), read.shown())
+	}
+	r.note("read back: the daemon logged the rules of #%d's base unread — %s — for the read %s", r.number, rules.shown(), read.shown())
+	return rules, read
+}
+
+// reviewerRow is the reviewer's row of phases, an issue's phases rows as the store holds them, as
+// the conflict rule's line at a read in reviewing names it (the workflow's reviewerRowOn): nil
+// where the store holds no row of the reviewer, and the line then names none.
+func reviewerRow(phases []record.PhaseRow) *record.PhaseRow {
+	if record.PhaseRowIndex(phases, claim.RoleReviewer) < 0 {
+		return nil
+	}
+	row := record.PhaseRowOf(phases, claim.RoleReviewer)
+	return &row
+}
+
 // readRuleWant is what a driver expects of the ConflictRuleLine of one read beyond what that
 // read's own line, the replay and the record give: the strictness of the base's rules as
-// conflictRulesFor serves them, which require conflictRequiredCheck; the contexts green on the
-// head, as the seed's check runs make them; the reviewer's row as the store held it at the
-// evaluation, where the evaluation read one, in reviewing; the merge forward the record held
-// before the evaluation; and the answer.
+// conflictRulesFor serves them, which require conflictRequiredCheck, or, where the read of them
+// failed, why, as the daemon's line of that read of the rules names it (refusedRulesRead); the
+// contexts green on the head, as the seed's check runs make them; the reviewer's row as the store
+// held it at the evaluation, where the evaluation read one, in reviewing (reviewerRow); the merge
+// forward the record held before the evaluation; and the answer.
 type readRuleWant struct {
 	strict       bool
+	unread       string
 	green        []string
 	reviewer     *record.PhaseRow
 	mergeForward *record.MergeForward
@@ -443,9 +567,11 @@ type readRuleWant struct {
 
 // wantReadRule holds the ConflictRuleLine of the evaluation at one read (eval) to its keys: the
 // issue and its phase, the pull request and its checks as at, the record read back after the
-// evaluation, holds them; the answer as the read's own line names it; the conflict state as the
-// replay holds it once that read is applied, its read time the read's own; today's line; and what
-// want says. Every key it does not name must be missing.
+// evaluation, holds them; the answer as the read's own line names it; the base's rules, which name
+// their required contexts and whether they are strict where they were read, and why they were not,
+// alone, where they were not; the conflict state as the replay holds it once that read is applied,
+// its read time the read's own; today's line; and what want says. Every key it does not name must
+// be missing.
 func (r *conflictLive) wantReadRule(what string, eval readRule, at issueAt, want readRuleWant) {
 	t := r.t
 	t.Helper()
@@ -461,6 +587,9 @@ func (r *conflictLive) wantReadRule(what string, eval readRule, at issueAt, want
 	pullRequestKeys(fields, at.pr)
 	fields["read"] = answer
 	fields["rules"] = map[string]any{"required": []string{conflictRequiredCheck}, "strict": want.strict}
+	if want.unread != "" {
+		fields["rules"] = map[string]any{"unread": want.unread}
+	}
 	checkKeys(fields, at.pr)
 	fields["green"] = emptyIfNone(want.green)
 	r.replayed(r.issueLines(), read.at+1).stateKeys(fields, read.text(t, "recordedHead"), false)
@@ -471,6 +600,7 @@ func (r *conflictLive) wantReadRule(what string, eval readRule, at issueAt, want
 	}
 	fields["why"] = want.why
 	r.wantKeys(what, eval.rule, fields)
+	r.heldRule(eval.rule)
 }
 
 // wantEntryRule holds rule, the ConflictRuleLine of the evaluation at the move logged by move, to
@@ -492,6 +622,7 @@ func (r *conflictLive) wantEntryRule(what string, rule, move decisionLine, at is
 	mergeForwardKey(fields, at.pr.MergeForward)
 	fields["line"], fields["treeLingers"], fields["why"] = phase.Order, at.issue.Lingers(), why
 	r.wantKeys(what, rule, fields)
+	r.heldRule(rule)
 }
 
 // wantMoveEntry is wantPhaseEntry on the record as the store holds it right after the move, once
@@ -720,22 +851,16 @@ func emptyIfNone[T any](s []T) []T {
 	return s
 }
 
-// asJSON is v as encoding/json writes it and a json.Decoder that keeps each number as written reads
-// it back, with each time it holds written in UTC (inUTC), so a value the proof builds compares
-// with one a line carries.
+// asJSON is v as encoding/json writes it, read back with each number as written
+// (testlog.DecodeValue, which reads a line's values too) and with each time it holds written in UTC
+// (inUTC), so a value the proof builds compares with one a line carries.
 func asJSON(t *testing.T, v any) any {
 	t.Helper()
 	encoded, err := json.Marshal(v)
 	if err != nil {
 		t.Fatalf("encode %#v: %v", v, err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	decoder.UseNumber()
-	var decoded any
-	if err := decoder.Decode(&decoded); err != nil {
-		t.Fatalf("decode %s: %v", encoded, err)
-	}
-	return inUTC(decoded)
+	return inUTC(testlog.DecodeValue(t, encoded))
 }
 
 // inUTC is v, a decoded JSON value, with each string that is an RFC 3339 time written as that

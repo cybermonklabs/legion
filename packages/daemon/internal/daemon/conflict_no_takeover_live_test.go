@@ -306,14 +306,17 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 // a head that merges; the ask a review may need and the merger's ask in merging are not driven
 // here.
 // The move into reviewing writes the conflict state at its entry, the conflict now on the record,
-// with the reviewer's entry the move raised, and evaluates the rule at no phase entry. A read of
-// the merge state after the move, for the review round, finds the head still conflicting and
-// evaluates the rule again in reviewing, with the reviewer's row, which holds no handoff yet, and
-// no reason to merge; the daemon writes one line for each such read.
+// with the reviewer's entry the move raised, and evaluates the rule at no phase entry. The
+// completion is a recorded handoff, which owes a read of the issue's pull request (readHandedOff):
+// that read, made after the move, finds the head still conflicting and evaluates the rule again in
+// reviewing, with the reviewer's row as the store holds it, which holds no handoff yet, and no
+// reason to merge; the daemon writes one line for each such read, and each line, as every conflict
+// rule line of the run, is held to its keys.
 func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	t := r.t
 	r.published(r.key)
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
+	handedOff := r.mark()
 	if status, failure := r.test.complete("tested it", conflictTestedHead, "pass", r.test.handoff("test")); status != http.StatusOK {
 		t.Fatalf("the tester's completion at %s = %d %s %s, want 200: a conflict refuses no tester's verdict", conflictTestedHead, status, failure.Code, failure.Error)
 	}
@@ -352,16 +355,21 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 		t.Fatalf("the role topics of %s refused %v publishes on the move into reviewing, want %v as before it: nothing was sent to the reviewer", r.key, refused, r.refused)
 	}
 	r.note("read back over %s: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice", liveSettle)
-	evaluations, _ := r.oneRuleLinePerEvaluation(0)
+	r.readsSince(handedOff, 1, "the read of "+r.key+"'s merge state the tester's handoff owes")
 	reviewing, _ := r.settledRecord()
-	reviewer := record.PhaseRowOf(reviewing.phases, claim.RoleReviewer)
+	evaluations, _ := r.oneRuleLinePerEvaluation(0)
 	move, _ := r.moved(phase.Testing, phase.Reviewing)
-	for _, eval := range evaluations[1:] {
+	for _, eval := range evaluations {
+		if r.rulesHeld[eval.rule.at] {
+			continue
+		}
 		if eval.read.at < move.at {
 			t.Fatalf("the read %s evaluated the conflict rule between the confirming read and the move into reviewing, want none", eval.read.shown())
 		}
-		r.wantReadRule("the conflict rule at a read in reviewing", eval, reviewing, readRuleWant{strict: true, reviewer: &reviewer, why: "none"})
+		r.wantReadRule("the conflict rule at a read in reviewing", eval, reviewing,
+			readRuleWant{strict: true, reviewer: reviewerRow(reviewing.phases), why: "none"})
 	}
+	r.everyRuleLineHeld()
 	r.wantOneEntryPerMove()
 }
 

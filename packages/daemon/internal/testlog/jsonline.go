@@ -94,6 +94,19 @@ func (l JSONLine) Value(t testing.TB, key string) (any, bool) {
 	return v, true
 }
 
+// DecodeValue decodes raw, one JSON value, with each number kept as written (json.Number), so a
+// number compares exactly, however large it is, and an integer never passes for a float.
+func DecodeValue(t testing.TB, raw []byte) any {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	return v
+}
+
 // Object is the value of key in l, which must be a JSON object, decoded with its keys in order.
 func (l JSONLine) Object(t testing.TB, key string) JSONLine {
 	t.Helper()
@@ -157,6 +170,23 @@ func (l JSONLine) WantTime(t testing.TB, key string, want time.Time) {
 	if at, err := time.Parse(time.RFC3339Nano, text); err != nil || !at.Equal(want) {
 		t.Errorf("%s = %s (%v), want the time %s", key, text, err, want)
 	}
+}
+
+// Time is the moment l writes under key, whatever its zone, failing the test where l writes no
+// RFC 3339 time there: the JSON handler writes the time of a line (slog.TimeKey) and each
+// time.Time a value holds so.
+func (l JSONLine) Time(t testing.TB, key string) time.Time {
+	t.Helper()
+	got, ok := l.Value(t, key)
+	text, isText := got.(string)
+	if !ok || !isText {
+		t.Fatalf("%s = %s, want a time", key, l.Values[key])
+	}
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		t.Fatalf("%s = %s, want a time: %v", key, text, err)
+	}
+	return at
 }
 
 // JSONTime is the RFC 3339 text the JSON handler and time.Time's own JSON write for at.
