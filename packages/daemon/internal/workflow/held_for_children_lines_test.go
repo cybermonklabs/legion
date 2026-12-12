@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // heldParent is LEGION-208 held for its children on one line: the rig its record stands in and the
@@ -504,7 +505,7 @@ func (relaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnS
 func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string {
 	t.Helper()
 	const key, operator = "LEGION-208", "operator-bearer"
-	st, err := store.Open(context.Background(), h.r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), h.r.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the rig's pool: %v", err)
 	}

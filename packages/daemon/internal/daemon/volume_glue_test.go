@@ -39,7 +39,7 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 	t.Parallel()
 	ctx := context.Background()
 	raw := testpg.ClonePool(t, "legion_volume_glue_test")
-	st, err := store.Open(ctx, raw.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, raw.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 	}
 
 	reports := &volumeTrimReports{}
-	reports.bind(store.NewPool(raw), []intake.Handler{engine})
+	reports.bind(testpg.ForProject(raw, testpg.Project).(*store.Pool), []intake.Handler{engine})
 	sweep := shimwire.LauncherVolumeReport{Trimmer: "trim-1", Episode: 1, RaisedBy: shimwire.VolumeEpisodeFirst,
 		UsedBytes: 46_000_000_000, FreeBytes: 3_000_000_000, FreedBytes: 0,
 		StopReason: "no entry is eligible",

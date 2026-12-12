@@ -65,7 +65,7 @@ func standsOn(gate record.DesignGate, basis record.GateBasis) bool {
 // (BASIS_ACCEPTED, R1's first condition), and answers that refusal, or a result that refuses
 // nothing. register_gate read the ancestor outside any transaction, and an ancestor's sign-off,
 // or its close_root, can commit between that read and this one. Each applies as a fact, under the
-// one lock every fact takes (intake.SerializeFacts), so the two apply in one order: a sign-off or
+// project barrier every fact holds exclusive (treelock), so the two apply in one order: a sign-off or
 // close applied first is read here, the close by the status it wrote on the ancestor's record
 // before Dispatch's event of it comes back, and refuses the registration; one applied after reads
 // the row the registration wrote among the roots that rest on the ancestor (record.RestingRoots)

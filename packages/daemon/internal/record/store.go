@@ -6291,9 +6291,9 @@ func onlyStateKinds(kinds []OutboxKind) bool {
 // refuses. The lock statement is a select over the row, so a board row, or a row finished and gone,
 // selects nothing and locks nothing: an issue's board lane never waits on its lifecycle claim. The
 // lock is released at the claim transaction's commit, so it is held for the claim alone, never
-// across an executor. intake.ApplyFact's advisory lock (hashtext('legion.apply_fact')) is a
-// different key, and no transaction takes both — a lane claims in a transaction of its own, and no
-// fact handler claims a row — so no lock ordering arises between them.
+// across an executor. The project barrier intake.ApplyFact holds (treelock) is a different key,
+// and no transaction takes both — a lane claims in a transaction of its own, and no fact handler
+// claims a row — so no lock ordering arises between them.
 func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.Time, leaseFor time.Duration) (OutboxRow, bool, error) {
 	if leaseFor <= 0 {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: lease duration must be positive", id)

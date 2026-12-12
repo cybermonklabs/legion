@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// factCommitMatch is the SQL every fact's transaction sends (SerializeFacts), which each fault is
+// factCommitMatch is the SQL every fact's transaction sends (the barrier's exclusive take), which each fault is
 // armed on.
-const factCommitMatch = "legion.apply_fact"
+const factCommitMatch = "legion_take_exclusive"
 
 // factFaultRig is one cloned database reached two ways: direct, which observes what committed,
 // and faulted, through a proxy whose armed fault holds or cuts one transaction's commit. Both pools
@@ -41,7 +41,7 @@ func newFactFaultRig(t *testing.T) *factFaultRig {
 	dsn := testpg.Clone(t, "legion_intake_test")
 	proxied, fault := testdb.CommitFaults(t, dsn)
 	rig := &factFaultRig{direct: openFactPool(t, dsn), faulted: openFactPool(t, proxied), fault: fault}
-	rig.counted = store.NewPool(rig.faulted)
+	rig.counted = testpg.ForProject(rig.faulted, testpg.Project).(*store.Pool)
 	createWrites(t, rig.direct)
 	return rig
 }
@@ -227,10 +227,10 @@ func TestAFactWhoseOutcomeTheStoreCannotSayRunsItsHooksOnceItCan(t *testing.T) {
 }
 
 // A fact whose commit's outcome the store cannot say runs the hooks it registered for that case
-// (store.OnCommitOutcomeUnknown) while it still holds its pool's fact turn, before ApplyFact
-// returns, and hands the turn on as ApplyFact returns, while its commit hooks still wait for the
-// store's answer: what such a hook records is there for the next fact to read under the fact lock,
-// and the next fact does not wait for the store.
+// (pg.OnCommitOutcomeUnknown) while it still holds its pool's fact gate, before ApplyFact returns,
+// and releases the gate as ApplyFact returns, while its commit hooks still wait for the store's
+// answer: what such a hook records is there for the next fact to read under the barrier, and the
+// next fact does not wait for the store.
 func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn(t *testing.T) {
 	t.Parallel()
 	rig := newFactFaultRig(t)
@@ -245,7 +245,7 @@ func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn
 			unsure.Add(1)
 			taking, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
-			release, err := pool.FactTurn(taking)
+			release, err := pool.FactGate(taking, true)
 			if err == nil {
 				release()
 			}
@@ -269,7 +269,7 @@ func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn
 	}
 	taking, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 10*time.Second, time.Second))
 	defer cancel()
-	release, err := pool.FactTurn(taking)
+	release, err := pool.FactGate(taking, true)
 	if err != nil {
 		t.Fatalf("the next fact's turn after ApplyFact returned: %v, want it free while the store cannot say the outcome", err)
 	}

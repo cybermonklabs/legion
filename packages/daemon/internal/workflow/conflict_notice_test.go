@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
@@ -165,12 +166,12 @@ func TestAHeadThatReturnsIsToldOfItsConflictAgain(t *testing.T) {
 }
 
 // conflictNoticeRowDelivered is the daemon's executor delivering LEGION-208's one queued conflict
-// notice to launch 1 of its owner's claim: under the fact lock (intake.SerializeFacts) the row
+// notice to launch 1 of its owner's claim: under the fact lock (the project barrier) the row
 // leaves the outbox, and the workflow records its delivered end (ConflictNoticeEnded).
 func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		var payload []byte

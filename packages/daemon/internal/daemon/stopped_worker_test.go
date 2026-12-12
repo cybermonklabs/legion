@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -290,7 +291,7 @@ func workingPane(token claim.Token) *runtime.Locator {
 func seedWaitingMember(t *testing.T, dsn string, member record.Issue, worker supervise.Claim, owed record.SuperviseRequest) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -459,7 +460,7 @@ func TestAStopEndsTheOwedStartOfAWaitingIssue(t *testing.T) {
 // The stop and the slot coming free have to reach the daemon as one state: a pass that met the
 // stop with the cap still full would end the owed row with no slot to give out, and the pass
 // that freed the slot would have nothing left to decide. So the test makes both while it holds
-// the lock every fact applies under (intake.SerializeFacts, which boot_replay_test.go's live
+// the lock every fact applies under (the project barrier, which boot_replay_test.go's live
 // fact holds in the same way). The daemon's own ticks wait on that lock, and the first pass to
 // take it once the test lets it go is the pass this test is about: one pass, with the retired
 // claim and the free slot both in front of it.
@@ -508,8 +509,8 @@ func TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine(t *testing.T) {
 	// A failed read below must not leave the lock held: the pool's close at cleanup waits for
 	// this connection.
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if err := intake.SerializeFacts(context.Background(), lock); err != nil {
-		t.Fatalf("take the lock every fact applies under, which holds the daemon's passes: %v", err)
+	if err := testpg.TakeExclusive(context.Background(), lock); err != nil {
+		t.Fatalf("take the project barrier exclusive, which holds the daemon's passes: %v", err)
 	}
 	theOperatorStops(t, d, stoppedTester)
 	finish(t, pool, record.NewStore(), other)
@@ -568,7 +569,7 @@ func heldAndRetried(t *testing.T, pool store.TxPool, d *daemon, engine *workflow
 	applyFact(t, pool, "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
 }
 
-// factHold is the lock every fact applies under (intake.SerializeFacts), which every admission
+// factHold is the lock every fact applies under (the project barrier), which every admission
 // pass of the daemon's takes, held by the test at a session's level on a connection of its own
 // (holdFacts). TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine holds that lock in a
 // transaction, which suits writes the daemon reads only once the passes run; a fact the test
@@ -581,7 +582,7 @@ type factHold struct {
 }
 
 // holdFacts holds the fact lock until release, or until the test ends, on a connection of its
-// own to pool's database. The lock's key is read from the lock SerializeFacts takes on that
+// own to pool's database. The lock's key is read from the lock the barrier's exclusive take holds on that
 // connection (pg_locks gives a bigint key as its high half in classid and its low half in
 // objid), so the hold is that lock and no copy of its key: the session-level hold is taken under
 // it, and outlives the transaction that took it.
@@ -599,11 +600,11 @@ func holdFacts(t *testing.T, pool *store.Pool) *factHold {
 	if err != nil {
 		t.Fatalf("open the pool the fact lock is held on: %v", err)
 	}
-	counted := store.NewPool(raw)
+	counted := testpg.ForProject(raw, testpg.Project).(*store.Pool)
 	t.Cleanup(counted.Close)
 	hold := &factHold{pool: counted}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), counted, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `select (classid::bigint << 32) | objid::bigint from pg_locks

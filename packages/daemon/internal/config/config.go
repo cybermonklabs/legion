@@ -73,6 +73,12 @@ const (
 	ControllerLaunchDaemon ControllerLaunch = "daemon"
 )
 
+// The two values of `fact_scope` (Config.FactScope).
+const (
+	FactScopeTree   = "tree"
+	FactScopeSerial = "serial"
+)
+
 // Config is the daemon's settled configuration: the file, the environment, and the defaults
 // resolved into the values the daemon runs on.
 type Config struct {
@@ -100,6 +106,10 @@ type Config struct {
 	// bound the daemon boots with; the controller or the operator sets another while the daemon
 	// runs, which stands until it is cleared (store.EffectiveP0Bound).
 	AdmissionP0Bound *int
+	// FactScope is `fact_scope`: `tree`, the default, under which a write the daemon scopes to its
+	// issue trees takes the project barrier shared and its trees' keys, or `serial`, under which every
+	// write takes the project barrier exclusive (treelock.UseSerial).
+	FactScope string
 
 	// DaemonURL is the API address every pane is told (`LEGION_DAEMON_URL`), with no trailing
 	// slash; the loopback address on Port unless the file names another.
@@ -517,6 +527,7 @@ type fileConfig struct {
 	StateDir         *string
 	AdmissionCap     *int
 	AdmissionP0Bound *int
+	FactScope        *string
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	DaemonURL        *string
@@ -1681,6 +1692,13 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 			return Config{}, fmt.Errorf("admission_p0_bound must be %s, or left out for no bound", store.P0BoundRange)
 		}
 		cfg.AdmissionP0Bound = new(*file.AdmissionP0Bound)
+	}
+	cfg.FactScope = FactScopeTree
+	if file.FactScope != nil {
+		if *file.FactScope != FactScopeTree && *file.FactScope != FactScopeSerial {
+			return Config{}, fmt.Errorf("fact_scope must be %s or %s (got %q)", FactScopeTree, FactScopeSerial, *file.FactScope)
+		}
+		cfg.FactScope = *file.FactScope
 	}
 
 	if file.WorkerWakesPerMinute != nil {

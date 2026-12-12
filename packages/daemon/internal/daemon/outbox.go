@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -2513,19 +2514,17 @@ func (r *outbox) dropHandover(ctx context.Context, issue string, payload record.
 }
 
 // settling runs write, a write of the outbox that changes an input of the end of a step's run — a
-// hand-over's fence — so that it settles as a fact does: in one transaction (store.Transact), which
-// takes the lock every fact applies under (intake.SerializeFacts), runs write on a ctx carrying
-// what the settle reads (intake.OpenSettlers over the outbox's handlers) and the commit hooks its
-// writes register, and settles the runs it ended before the commit (workflow's settleRuns). Every
-// write in it takes that ctx, so the store notes the issues those writes touch. Only a transaction
-// that drops a fence runs here, since it needs to settle runs. Other writes use store.Transact
-// without settling; they can still take the same serializer for their own records.
+// hand-over's fence — so that it settles as a fact does: in one transaction under the project
+// barrier held exclusive (store.TransactScoped), as every fact runs, it runs write on a ctx
+// carrying what the settle reads (intake.OpenSettlers over the outbox's handlers) and the commit
+// hooks its writes register, and settles the runs it ended before the commit (workflow's
+// settleRuns). Every write in it takes that ctx, so the store notes the issues those writes touch.
+// Only a transaction that drops a fence runs here: the barrier puts it behind every fact, and a
+// write that changes no input of the end has neither a fact to wait for nor a run to settle, so it
+// runs in a plain store.Transact.
 func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), r.pool, "settle an outbox write", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, r.handlers...)
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize with every fact: %w", err)
-		}
 		if err := write(ctx, tx); err != nil {
 			return err
 		}

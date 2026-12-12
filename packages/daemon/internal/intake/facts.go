@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // Fact is a closed vocabulary of observations that can change Legion's workflow record. Each fact
@@ -1765,7 +1766,7 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // records the linked pull request, or holds the link refused, and moves no phase of its own. The
 // outbox's executor of record.PullRequestLinkRead applies it for a link read after the link came,
 // and the boot's fact carries the reads the boot made (DaemonBooted.Links). Like every fact, it
-// applies under the one fact lock (ApplyFact, SerializeFacts).
+// applies under the project barrier held exclusive (ApplyFact).
 type PullRequestLinkReadDone struct {
 	Issue     string
 	Repo      string
@@ -1848,7 +1849,7 @@ func LinkNotFound(project, issue, repo string, number int) (PullRequestLinkReadD
 // where each branch was read; the pull requests the other branches showed open are in Open all
 // the same. The workflow's handler records each of Open as its opened would record it and then
 // decides the close (workflow's pullRequestBranchRead). Like every fact, it applies under the one
-// fact lock (ApplyFact, SerializeFacts).
+// project barrier held exclusive (ApplyFact).
 type PullRequestBranchReadDone struct {
 	Issue      string
 	Generation uint64
@@ -3643,36 +3644,23 @@ func LookIDLine(id string) string {
 // give-up it was stored in, in the same transaction too, as applied or, for a duplicate, as
 // already applied (closeReplayed). A fact the boot's catch-up applies with a Dispatch mark
 // (WithDispatchMark) marks that event's Dispatch id in the same transaction, after its own. The
-// fact commits through store.Transact, so a fact whose commit's reply is lost is reported by what
-// the store says of it.
+// fact commits through store.TransactScoped, so a fact whose commit's reply is lost is reported by
+// what the store says of it.
 //
-// Facts apply one at a time. Handlers read and rewrite whole records, and admission's slots span
-// every tree, so two facts in flight together would each act on what the other is about to change;
-// the transaction-scoped advisory lock makes the second wait for the first to commit.
-//
-// The lock is deliberately one lock for every fact, not one per tree. A per-tree lock does not
-// hold: admission's promotion writes the issue record, admission slot and outbox rows of a tree
-// other than the fact's — the candidate it promotes off the waiting line — so it would mutate a
-// tree whose lock nobody holds, racing that tree's own handler on the same read-modify-write.
-// Making per-tree locking correct means promotion taking the candidate tree's lock as well, which
-// is cross-tree lock ordering, which is a deadlock a daemon supervising long-lived agents would
-// hold until a human noticed. Serial facts are a throughput cost; that is the trade being made.
-//
-// A fact takes its pool's turn (factTurns, store.Pool.FactTurn) before it asks the pool for a
-// connection, and hands it on at its COMMIT, as the first of its commit hooks (pg.OnCommit), so
-// the turn is held exactly as long as the fact lock plus the wait for a connection, and no later
-// hook holds it; a fact that does not commit hands it on when store.Transact returns. The facts of
-// one process then wait for each other outside the pool rather than each on a connection of its
-// own, so a burst of facts leaves the rest of the pool to every other read. A fact whose ctx ends
-// while it waits for the turn leaves the line holding nothing. A fact applied inside a transaction
-// already open on ctx joins that transaction (pg.TransactRaw) and needs no connection, so it
-// takes no turn: taking one there could wait on the very fact whose transaction it joins. The hooks
-// a handler asks to run before the next fact (OnCommitBeforeNextFact) run within that release,
-// before the turn is handed on. A fact whose commit's outcome the store cannot say hands the turn
-// on when store.Transact returns, without waiting for the store's answer, and its commit hooks,
-// that release's among them, wait for that answer; the hooks a handler registered for that outcome
-// (pg.OnCommitOutcomeUnknown), which store.Transact runs before it returns, run while the fact
-// still holds the turn.
+// A fact runs under the project barrier held exclusive (treelock.Exclusive), so the facts of a
+// project apply one at a time: handlers read and rewrite whole records, and admission's slots span
+// every tree, so two facts in flight together would each act on what the other is about to change.
+// The runner takes the pool's fact gate (store.Pool.FactGate) before it asks the pool for a
+// connection, and releases it at the fact's COMMIT, as the first of its commit hooks, so the facts
+// of one process wait for each other outside the pool rather than each on a connection of its own,
+// and a fact whose ctx ends while it waits for the gate leaves the line holding nothing. A fact
+// applied inside a transaction already open on ctx joins that transaction and takes no gate:
+// taking one there could wait on the very fact whose transaction it joins. The hooks a handler asks
+// to run before the next fact (OnCommitBeforeNextFact) run within that release, before the gate is
+// released. A fact whose commit's outcome the store cannot say releases the gate when the runner
+// returns, without waiting for the store's answer, and its commit hooks, those among them, wait for
+// that answer; the hooks a handler registered for that outcome (pg.OnCommitOutcomeUnknown), which
+// the runner's transaction runs before it returns, run while the fact still holds the gate.
 //
 // Before anything else, source, eventID and every string fact carries are given through the
 // store's own rule (storetext.Text, storetext.Strings), so MarkProcessed, settleObserved and every
@@ -3686,34 +3674,17 @@ func LookIDLine(id string) string {
 // Reconcile.
 //
 // The handlers that read before the fact's transaction (Reader) read next, on the fact as the store
-// keeps it. They read before the fact takes its pool's turn, so a read that waits holds no turn,
-// no connection and no fact lock. The context they answer carries what they read into the turn
+// keeps it. They read before the fact takes its pool's gate, so a read that waits holds no gate,
+// no connection and no barrier. The context they answer carries what they read into the gate
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
-	joins := pg.CommitScoped(ctx)
-	if !joins {
+	if !pg.CommitScoped(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
-	turn := func() {}
-	if turns, ok := pool.(factTurns); ok && !joins {
-		release, err := turns.FactTurn(ctx)
-		if err != nil {
-			return Result{}, fmt.Errorf("wait for the pool's turn to apply fact %s/%s: %w", source, eventID, err)
-		}
-		turn = release
-	}
-	defer turn()
 	var result Result
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
-		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it. The
-		// hooks that must run before the next fact (OnCommitBeforeNextFact) run first within it.
-		ctx, handOn := beforeNextFact(ctx, joins, turn)
-		pg.OnCommit(ctx, handOn)
-		if err := SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
-		}
+	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), pool, fmt.Sprintf("fact %T", fact), treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		result = Result{}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
@@ -3741,11 +3712,12 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		if err != nil {
 			return err
 		}
+		applying := handlers
 		if !apply {
-			handlers = nil
+			applying = nil
 		}
-		ctx, settle := OpenSettlers(ctx, handlers...)
-		applied, err := ApplyHandlers(ctx, tx, fact, handlers)
+		ctx, settle := OpenSettlers(ctx, applying...)
+		applied, err := ApplyHandlers(ctx, tx, fact, applying)
 		if err != nil {
 			return err
 		}
@@ -3774,47 +3746,18 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	return result, nil
 }
 
-// beforeNextFactKey is the context key of the hooks that a fact ApplyFact runs in its own
-// transaction runs at its commit, before it hands its turn on (OnCommitBeforeNextFact).
-type beforeNextFactKey struct{}
-
-// nextFactHooks is those hooks, in the order they were registered.
-type nextFactHooks struct{ hooks []func() }
-
-// beforeNextFact is ctx carrying the hooks of the fact ApplyFact runs in its own transaction, and
-// turn's release with those hooks run first. A fact that joins a transaction already open on ctx
-// hands on no turn of its own and keeps no hooks of its own: its ctx carries none, which also hides
-// the hooks of the fact whose transaction it joins, so its hooks are that transaction's commit
-// hooks (pg.OnCommit), and a savepoint its join rolls back cuts them (pg.TransactRaw).
-func beforeNextFact(ctx context.Context, joins bool, turn func()) (context.Context, func()) {
-	if joins {
-		return context.WithValue(ctx, beforeNextFactKey{}, (*nextFactHooks)(nil)), turn
-	}
-	next := &nextFactHooks{}
-	return context.WithValue(ctx, beforeNextFactKey{}, next), func() {
-		for _, hook := range next.hooks {
-			hook()
-		}
-		turn()
-	}
-}
-
 // OnCommitBeforeNextFact runs fn once ctx's fact has committed and before the next fact of the
-// process can take its turn: ApplyFact runs it within the release of the fact's turn, its first
-// commit hook, while every hook of pg.OnCommit runs after that release, when the next fact may
-// already hold the turn and the fact lock. So what fn records in memory is there for the next fact
-// to read under the lock. A fact that joins a transaction already open on ctx, and a transaction
-// no ApplyFact opened, run fn as a hook of pg.OnCommit. A commit whose outcome was unknown runs
-// it late, with the rest of its hooks (pg.OnCommit), after the next fact may have taken the turn,
-// so fn must be safe to run late as every commit hook must; what the next fact must read in that
-// case is registered with pg.OnCommitOutcomeUnknown, which runs before ApplyFact hands the turn
-// on. It holds the turn while it runs, so it does no I/O and waits on nothing.
+// process can take the pool's gate: ApplyFact runs it within the release of the fact's gate, its
+// first commit hook (pg.OnCommitBeforeRelease), while every hook of pg.OnCommit runs after that
+// release, when the next fact may already hold the gate and the barrier. So what fn records in
+// memory is there for the next fact to read under the barrier. A transaction that holds no gate
+// runs fn as a hook of pg.OnCommit. A commit whose outcome was unknown runs it late, with the rest
+// of its hooks, after the next fact may have taken the gate, so fn must be safe to run late as
+// every commit hook must; what the next fact must read in that case is registered with
+// pg.OnCommitOutcomeUnknown, which runs before ApplyFact releases the gate. It holds the gate while
+// it runs, so it does no I/O and waits on nothing.
 func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
-	if next, _ := ctx.Value(beforeNextFactKey{}).(*nextFactHooks); next != nil {
-		next.hooks = append(next.hooks, fn)
-		return
-	}
-	pg.OnCommit(ctx, fn)
+	pg.OnCommitBeforeRelease(ctx, fn)
 }
 
 // ApplyHandlers runs handlers on fact in order, inside the caller's transaction, and combines what
@@ -3857,13 +3800,6 @@ func factApplies(fact Fact, firstSeen bool) bool {
 		return true
 	}
 	return firstSeen
-}
-
-// factTurns is a pool that gives one fact at a time its turn to apply (store.Pool.FactTurn): a
-// release that is safe to call more than once, or ctx's error once ctx ends first. A pool without
-// it, such as a test's own pgx pool, gives every fact its turn at once.
-type factTurns interface {
-	FactTurn(ctx context.Context) (release func(), err error)
 }
 
 // Applied is which of eventIDs from source ApplyFact has already applied, read in one read-only
@@ -3913,31 +3849,17 @@ var errFoundUnmarked = errors.New("the fact's id was found unmarked")
 
 // recordDuplicate does for a fact of source's eventID that Applied read as applied what ApplyFact
 // does for a duplicate, and runs no handler: no Reader reads the fact and no Apply applies it, so
-// a delivered Dispatch fact already recorded is not read back (readDispatchFact). It takes the
-// pool's turn as ApplyFact does and, in one transaction under
-// the fact lock (SerializeFacts), finds the id marked (MarkProcessed answers it not first seen),
-// records the stream position ctx carries (recordStreamPosition) and closes the replay ctx carries
-// as already applied (closeReplayed). It answers whether it found the id marked. A committed
-// processed_events row goes away only inside the transaction of the fact that marked it
-// (ApplyFact, ForgetProcessed), so an id Applied read is still marked here; one found unmarked all
-// the same rolls the transaction back, its mark with it, and answers false, for the caller to
-// handle the fact as one not applied.
+// a delivered Dispatch fact already recorded is not read back (readDispatchFact). It runs, as
+// ApplyFact does, through store.TransactScoped under the exclusive barrier, and in that one
+// transaction finds the id marked (MarkProcessed answers it not first seen), records the stream
+// position ctx carries (recordStreamPosition) and closes the replay ctx carries as already applied
+// (closeReplayed). It answers whether it found the id marked. A committed processed_events row goes
+// away only inside the transaction of the fact that marked it (ApplyFact, ForgetProcessed), so an
+// id Applied read is still marked here; one found unmarked all the same rolls the transaction back,
+// its mark with it, and answers false, for the caller to handle the fact as one not applied.
 func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID string) (bool, error) {
 	source, eventID = storetext.Text(source), storetext.Text(eventID)
-	turn := func() {}
-	if turns, ok := pool.(factTurns); ok {
-		release, err := turns.FactTurn(ctx)
-		if err != nil {
-			return false, fmt.Errorf("wait for the pool's turn to record fact %s/%s as applied already: %w", source, eventID, err)
-		}
-		turn = release
-	}
-	defer turn()
-	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		pg.OnCommit(ctx, turn)
-		if err := SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
-		}
+	err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), pool, "duplicate fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
@@ -4007,21 +3929,4 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 		}
 		return delivered, true, nil
 	}
-}
-
-// SerializeFacts takes, for tx's life, the lock every fact applies under (ApplyFact): until tx
-// commits or rolls back, no fact resolves a repository and commits an issue recorded on it. The
-// boot's reconcile, which records issues in its own transaction, takes it, as do the daemon's
-// read of the live records for its repository caches, across that read and its publication, and
-// its backfill of a record's repository columns (internal/daemon's refreshLive and
-// backfillLater), so no read of the records is published over an issue an admission recorded
-// meanwhile. The subscription update itself is outside this lock and outside any transaction of
-// that pool: a stream call made under either left every connection of the pool idle in a
-// transaction waiting on JetStream (cybermonklabs/legion#3786, dispatch://INFRA-3169), so the
-// daemon's publication of the whole heard set reads the records in a transaction of its own and
-// calls JetStream after it, and a recording's own update runs in the commit hook, after the
-// transaction returned its connection and Postgres released this lock (internal/daemon's
-// hearRecorded).
-func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
-	return pg.TakeLock(ctx, tx, pg.KeyApplyFact)
 }

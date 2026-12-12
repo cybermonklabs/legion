@@ -155,8 +155,8 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 					t.Fatalf("new admission has owed=%d paid=%d, want 0, 0", owed, paid)
 				}
 				if recovery {
-					if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
-						if err := intake.SerializeFacts(ctx, tx); err != nil {
+					if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool, testpg.Project), func(ctx context.Context, tx pgx.Tx) error {
+						if err := testpg.TakeExclusive(ctx, tx); err != nil {
 							return err
 						}
 						_, err := booted.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
@@ -372,7 +372,7 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	r.clock.Set(second(35))
 	applyUnsettled(t, r.shared, "dispatch", "second-todo", unlabelledTodo("LEGION-SECOND"), engineStub{}, r.admission)
 	proxied, laterFault := testdb.CommitFaults(t, r.direct.Config().ConnString())
-	laterPool := store.NewPool(openOutcomePool(t, proxied))
+	laterPool := testpg.ForProject(openOutcomePool(t, proxied), testpg.Project)
 	r.clock.Set(second(36))
 	laterFired := laterFault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	secondPayment := applying(laterPool, "owed-pass", "second-payment", intake.OwedPass{Since: second(1)}, r.admission)

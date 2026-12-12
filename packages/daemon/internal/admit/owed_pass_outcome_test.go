@@ -32,9 +32,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// outcomeFactMatch is the SQL every fact's transaction sends (intake.SerializeFacts), which each
-// fault is armed on.
-const outcomeFactMatch = "legion.apply_fact"
+// outcomeFactMatch is the SQL every fact's transaction sends (treelock.Take's exclusive barrier,
+// legion_take_exclusive), which each fault is armed on.
+const outcomeFactMatch = "legion_take_exclusive"
 
 // outcomeRoot is the recorded root whose renames owe the passes of these tests.
 const outcomeRoot = "LEGION-101"
@@ -42,8 +42,8 @@ const outcomeRoot = "LEGION-101"
 // second is the clock's reading n seconds after fixedNow.
 func second(n int) time.Time { return fixedNow.Add(time.Duration(n) * time.Second) }
 
-// sharedTurn is the direct pool under the faulted pool's fact turn (store.Pool.FactTurn): a fact
-// applied on it waits for the turn of a fact applied through the proxy, as two facts of the
+// sharedTurn is the direct pool under the faulted pool's fact gate (store.Pool.FactGate): a fact
+// applied on it waits for the gate of a fact applied through the proxy, as two facts of the
 // daemon's one pool wait for each other, and reaches the database past the proxy, so it commits
 // while the proxy refuses every connection and the first fact's hooks still wait for the store.
 type sharedTurn struct {
@@ -51,7 +51,9 @@ type sharedTurn struct {
 	turns *store.Pool
 }
 
-func (p sharedTurn) FactTurn(ctx context.Context) (func(), error) { return p.turns.FactTurn(ctx) }
+func (p sharedTurn) FactGate(ctx context.Context, exclusive bool) (func(), error) {
+	return p.turns.FactGate(ctx, exclusive)
+}
 
 // outcomeRig is one cloned database carrying every migration, reached as intake's factFaultRig
 // reaches its own: direct, on which the facts that must commit apply, and faulted, the daemon's
@@ -75,13 +77,14 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 	dsn := testpg.Clone(t, "legion_admit_test")
 	proxied, fault := testdb.CommitFaults(t, dsn)
 	direct := openOutcomePool(t, dsn)
-	faulted := store.NewPool(openOutcomePool(t, proxied))
+	faulted := testpg.ForProject(openOutcomePool(t, proxied), testpg.Project).(*store.Pool)
+	shared := testpg.ForProject(direct, testpg.Project).(*store.Pool)
 	admission := quiet(t, 1)
 	clock := clocktest.New(fixedNow)
 	admission.now = clock.Now
 	logs := &testlog.Buffer{}
 	admission.log = slog.New(slog.NewJSONHandler(logs, nil))
-	r := &outcomeRig{direct: direct, faulted: faulted, shared: sharedTurn{Pool: store.NewPool(direct), turns: faulted}, fault: fault,
+	r := &outcomeRig{direct: direct, faulted: faulted, shared: sharedTurn{Pool: shared, turns: faulted}, fault: fault,
 		admission: admission, timer: timed(admission), clock: clock, logs: logs}
 	seedWaiting(t, direct, outcomeRoot, "A")
 	return r
@@ -119,7 +122,7 @@ func (r *outcomeRig) tick(id string, handlers ...intake.Handler) <-chan error {
 func applying(pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		_, err := intake.ApplyFact(context.Background(), testpg.Counted(pool), source, id, fact, handlers...)
+		_, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool, testpg.Project), source, id, fact, handlers...)
 		done <- err
 	}()
 	return done
@@ -244,8 +247,8 @@ func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	recovery := make(chan error, 1)
 	go func() {
-		recovery <- store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(r.faulted), func(ctx context.Context, tx pgx.Tx) error {
-			if err := intake.SerializeFacts(ctx, tx); err != nil {
+		recovery <- store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(r.faulted, testpg.Project), func(ctx context.Context, tx pgx.Tx) error {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
 				return err
 			}
 			_, err := r.admission.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})

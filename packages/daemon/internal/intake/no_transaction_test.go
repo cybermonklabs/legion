@@ -17,12 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// factLocks counts the statements a pool's connections send that take the fact lock
-// (SerializeFacts), which every transaction ApplyFact opens takes first.
+// factLocks counts the statements a pool's connections send that take the project barrier
+// (treelock.Take, through the tree_locks functions), which every transaction ApplyFact opens takes
+// first.
 type factLocks struct{ taken atomic.Int64 }
 
 func (l *factLocks) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "pg_advisory_xact_lock") {
+	if strings.Contains(data.SQL, "legion_take_exclusive(") || strings.Contains(data.SQL, "legion_take_trees(") {
 		l.taken.Add(1)
 	}
 	return ctx

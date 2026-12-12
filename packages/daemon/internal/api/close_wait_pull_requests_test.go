@@ -98,7 +98,7 @@ func TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutIssue(ctx, tx, record.Issue{Key: waiting, Tree: waiting, Project: pullRequestsProject, Title: waiting, Phase: phase.Verifying,
 			Generation: 1, Status: "testing", Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", CloseWait: wait, CloseWaitSince: &merged}); err != nil {

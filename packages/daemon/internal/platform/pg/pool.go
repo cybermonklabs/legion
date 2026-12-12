@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
+
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -393,6 +394,11 @@ func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	}
 	return &storeTx{Tx: savepoint, handout: t.handout, readOnly: t.readOnly}, nil
 }
+
+// CountsInFacts is whether the connection the transaction was handed counts in the facts class,
+// which every transaction that takes the project barrier must (treelock.Take refuses the rest). A
+// savepoint keeps its transaction's class.
+func (t *storeTx) CountsInFacts() bool { return t.handout != nil && t.handout.class == ClassFacts }
 
 func (t *storeTx) release() {
 	if t.conn == nil {

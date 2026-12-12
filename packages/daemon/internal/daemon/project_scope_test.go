@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -43,7 +44,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	own := cfg.Project + "-1"
 
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the shared store: %v", err)
 	}
@@ -746,7 +747,7 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 }
 
 // The other order under the one lock every fact of the shared database takes
-// (intake.SerializeFacts): LEGION's daemon has recorded LEGION-1's acceptance, in retro, before
+// (the project barrier): LEGION's daemon has recorded LEGION-1's acceptance, in retro, before
 // Dispatch's event of it reaches any mirror, and a registration of OTHR-2 on LEGION-1's approval
 // that read Dispatch before the acceptance's write applies after it. OTHR's daemon reads
 // LEGION-1's record whatever project it is in (record.BasisAcceptance), so the registration is

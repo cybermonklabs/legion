@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -178,7 +180,7 @@ func (b *rankBoardRig) project(letter, setting string, cap int) *rankProject {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw, testpg.Project).(*store.Pool)
 	t.Cleanup(pool.Close)
 	r := &rankProject{personHandoverRig: &personHandoverRig{t: t, baseURL: b.server.base, cfg: cfg, pool: pool, logs: &syncBuffer{}, github: admissionIssuesGitHub(t), architects: map[string]rigArchitect{}, daemonLog: b.daemonLog}, board: b}
 	if setting == rankBoard {
@@ -308,7 +310,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	if at == phase.Admitted {
 		r.approve(issue.PrimaryArtifactID)
 	}
-	st, err := store.Open(t.Context(), r.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(t.Context(), r.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}

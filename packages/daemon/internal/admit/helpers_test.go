@@ -443,7 +443,7 @@ func seedLifecycleTxForProject(t *testing.T, tx pgx.Tx, project, key string) {
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
-	if _, err := record.NewStore().OpenTreeLifecycle(context.Background(), tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
+	if _, err := record.NewStore().OpenTreeLifecycle(testpg.Held(t, context.Background()), tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", key, err)
 	}
 }
@@ -473,7 +473,7 @@ func seedWaitingForProject(t *testing.T, pool *pgxpool.Pool, project, key, rank 
 
 func inTx(t *testing.T, pool *pgxpool.Pool, fn func(pgx.Tx)) {
 	t.Helper()
-	tx, err := store.NewPool(pool).BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
+	tx, err := testpg.ForProject(pool, testpg.Project).BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin transaction: %v", err)
 	}

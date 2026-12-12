@@ -385,16 +385,14 @@ func takesContextFirst(info *types.Info, call *ast.CallExpr) bool {
 	return ok && signature.Params().Len() > 0 && signature.Params().At(0).Type().String() == "context.Context"
 }
 
-// contextDerivations are the functions the daemon's transaction bodies derive a context with, each
-// named by its one kind of caller: intake.OpenSettlers, the run settlers that ApplyFact, the
-// reconcile (reconcileListing) and the outbox's settling bodies open on their own context; and
-// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact.
-// Each takes a context first and answers, as its first result, that context with its hooks added,
-// so the context it answers is still in the body's commit scope. A derivation no body uses is not
-// admitted: the body that first needs one names it here.
+// contextDerivations are the functions the daemon's transaction bodies derive a context with:
+// intake.OpenSettlers, the run settlers that ApplyFact, the reconcile (reconcileListing) and the
+// outbox's settling bodies open on their own context. Each takes a context first and answers, as
+// its first result, that context with its hooks added, so the context it answers is still in the
+// body's commit scope. A derivation no body uses is not admitted: the body that first needs one
+// names it here.
 var contextDerivations = []string{
 	modulePath + "/internal/intake.OpenSettlers",
-	modulePath + "/internal/intake.beforeNextFact",
 }
 
 // bodyContexts is what R4 admits as a context argument in one transaction body: the body's own
@@ -937,7 +935,7 @@ import (
  "github.com/sjawhar/legion/daemon/internal/store"
 )
 func invalidLock(ctx context.Context, pool *store.Pool) error {
- return pg.TakeLock(ctx, pool, pg.KeyApplyFact)
+ return pg.TakeLock(ctx, pool, pg.KeyMigrate)
 }
 `
 	path := filepath.Join(dir, "internal", "daemon", "planted_invalid_lock.go")

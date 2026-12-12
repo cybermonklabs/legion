@@ -82,7 +82,7 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 	// A failed assertion below must not leave the lock held: the pool's close at cleanup waits for
 	// this connection.
 	defer func() { _ = live.Rollback(context.Background()) }()
-	if err := intake.SerializeFacts(context.Background(), live); err != nil {
+	if err := testpg.TakeExclusive(context.Background(), live); err != nil {
 		t.Fatalf("take the fact lock as a live fact does: %v", err)
 	}
 	started := time.Now()
@@ -145,7 +145,7 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw, testpg.Project).(*store.Pool)
 	t.Cleanup(pool.Close)
 	handler := &outboxFactHandler{}
 	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger()}
@@ -209,7 +209,7 @@ func (h *slowFactHandler) applied(fact intake.Fact) int {
 //
 // One budget has to cover the longest single wait, which is the live burst: the 100 live facts
 // start first, and the first replayed fact takes its pool's turn behind all of them
-// (store.Pool.FactTurn), so its budget covers the whole burst, 100 facts one after another. The
+// (store.Pool.FactGate), so its budget covers the whole burst, 100 facts one after another. The
 // read of which facts are applied waits for none of them: they wait for the turn outside the pool,
 // and the read takes a free connection. At 15 s a fact of the burst may cost 150 ms, more than
 // seven times its 20 ms, and the 900 facts still outlast the budget.
@@ -306,7 +306,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

@@ -194,7 +194,7 @@ func TestAReservationThatCommitsFirstRefusesAWaitingStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
+	if _, err := treelifecycle.ReserveCleanup(heldForTest(t, ctx), tx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
 	child := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}
@@ -236,6 +236,7 @@ func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	restarted.Pool().UseProject(testProject)
 	t.Cleanup(restarted.Close)
 	claim := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}
 	if _, err := restarted.AdmitClaim(ctx, claim); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
@@ -289,10 +290,10 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	}
 }
 
-// Every lifecycle operation takes the shared apply_fact serializer before any lifecycle row. A
-// fact transaction holds that serializer and then locks those rows (admission binding work), so a
-// cleanup step that locked a row first and then waited for the serializer would deadlock against
-// it and Postgres would abort one of the two.
+// Every lifecycle operation takes the project barrier before any lifecycle row. A fact
+// transaction holds that barrier and then locks those rows (admission binding work), so a cleanup
+// step that locked a row first and then waited for the barrier would deadlock against it and
+// Postgres would abort one of the two.
 func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 	t.Parallel()
 	const lifecycleRow = `select 1 from tree_lifecycles where project = 'legion' and tree = $1 for update`
@@ -333,7 +334,7 @@ func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func()
 		t.Fatal(err)
 	}
 	defer func() { _ = fact.Rollback(ctx) }()
-	if err := treelifecycle.Serialize(ctx, fact); err != nil {
+	if err := takeExclusiveForTest(ctx, fact); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)

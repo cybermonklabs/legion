@@ -610,9 +610,14 @@ func (s *endHeld) FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return s.Store.FinishOutbox(ctx, tx, id, leaseToken)
 }
 
-// factLockWaitedOn is whether a backend of pool's database waits for an advisory lock now: the
-// fact lock is the one such lock the rig's facts and its outbox take.
+// factLockWaitedOn is whether a write of pool's waits behind another now: for the pool's fact gate
+// (store.Pool.FactGateWaiting), which a write of the same pool waits for before it asks for a
+// connection, or, on a connection of the database, for an advisory lock, the project barrier
+// being the one such lock the rig's facts and its outbox take.
 func factLockWaitedOn(pool *store.Pool) bool {
+	if pool.FactGateWaiting() > 0 {
+		return true
+	}
 	var waiting int
 	err := pool.QueryRow(context.Background(), `select count(*) from pg_locks
 		where locktype = 'advisory' and not granted

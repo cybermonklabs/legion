@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -58,7 +59,7 @@ func newObservedRig(t *testing.T) *observedRig {
 		t.Fatalf("load legion.yaml: %v", err)
 	}
 	r := &observedRig{stateRig: newStateRig(t)}
-	if r.claims, err = store.Open(context.Background(), r.pool.Config().ConnString()); err != nil {
+	if r.claims, err = testpg.OpenStore(context.Background(), r.pool.Config().ConnString()); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.claims.Close)

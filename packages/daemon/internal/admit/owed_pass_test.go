@@ -891,8 +891,8 @@ func TestListingPassReportsOnlyOnCommitAndPaysItsOwedCount(t *testing.T) {
 			}
 			rollback := fmt.Errorf("roll back the listing")
 			run := func(abort bool) error {
-				return store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
-					if err := intake.SerializeFacts(ctx, tx); err != nil {
+				return store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool, testpg.Project), func(ctx context.Context, tx pgx.Tx) error {
+					if err := testpg.TakeExclusive(ctx, tx); err != nil {
 						return err
 					}
 					if _, err := listing(ctx, tx, nil, 0, intake.DispatchConsumerPosition{}); err != nil {

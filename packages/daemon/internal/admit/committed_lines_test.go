@@ -188,7 +188,7 @@ func TestAnAdmissionLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(
 }
 
 // cutBeforeCommit runs apply against pool's database through a proxy whose fault cuts the
-// connection of the first fact transaction (the lock every fact takes, intake.SerializeFacts) as
+// connection of the first fact transaction (its take of the project barrier, legion_take_exclusive) as
 // its COMMIT leaves, so PostgreSQL rolls it back, and answers what apply returned.
 func cutBeforeCommit(t *testing.T, pool *pgxpool.Pool, apply func(faulted *pgxpool.Pool) error) error {
 	t.Helper()
@@ -198,7 +198,7 @@ func cutBeforeCommit(t *testing.T, pool *pgxpool.Pool, apply func(faulted *pgxpo
 		t.Fatalf("open a pool through the fault proxy: %v", err)
 	}
 	t.Cleanup(faulted.Close)
-	fired := fault.Cut("legion.apply_fact", testdb.CutBeforeCommit)
+	fired := fault.Cut("legion_take_exclusive", testdb.CutBeforeCommit)
 	err = apply(faulted)
 	testdb.Met(t, fired)
 	return err

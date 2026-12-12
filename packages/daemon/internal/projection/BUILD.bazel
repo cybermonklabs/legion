@@ -69,6 +69,7 @@ go_test(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/treelifecycle",
         "@com_github_jackc_pgx_v5//:pgx",

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -523,7 +524,7 @@ func TestAReviewReadAfterALongLockWaitIsSent(t *testing.T) {
 	var pid uint32
 	testwait.Eventually(t, "the merge-state apply's own backend queued on the held fact lock", func() bool {
 		for _, sent := range trace.since(0) {
-			if strings.Contains(sent.SQL, "legion.apply_fact") {
+			if strings.Contains(sent.SQL, "legion_take_exclusive") {
 				pid = sent.PID
 			}
 		}

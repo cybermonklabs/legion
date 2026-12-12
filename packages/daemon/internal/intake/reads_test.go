@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // probeHandler is a handler that runs probe in its ReadFact, and in its Apply too where inApply is
@@ -42,8 +43,8 @@ func (h *probeHandler) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, err
 	return Result{}, nil
 }
 
-// tryFactLock tries, on a connection of raw of its own, the lock every fact applies under
-// (SerializeFacts). It lets the lock go again where it got it.
+// tryFactLock tries, on a connection of raw of its own, the lock every exclusive holder of the
+// project barrier takes (legion_take_exclusive). It lets the lock go again where it got it.
 func tryFactLock(ctx context.Context, raw *pgxpool.Pool) (bool, error) {
 	conn, err := raw.Acquire(ctx)
 	if err != nil {
@@ -90,7 +91,7 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	t.Run("the fact lock", func(t *testing.T) {
 		t.Parallel()
 		raw := migratedPool(t)
-		pool := store.NewPool(raw)
+		pool := testpg.ForProject(raw, testpg.Project)
 		lock := func(ctx context.Context) (bool, error) { return tryFactLock(ctx, raw) }
 		handler := applyProbing(t, pool, "lock-in-read", lock, false)
 		if len(handler.read) != 1 {
@@ -108,11 +109,11 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	})
 	t.Run("the pool's turn", func(t *testing.T) {
 		t.Parallel()
-		pool := store.NewPool(migratedPool(t))
+		pool := testpg.ForProject(migratedPool(t), testpg.Project).(*store.Pool)
 		takeTurn := func(ctx context.Context) (bool, error) {
 			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), turnGuard)
 			defer cancel()
-			release, err := pool.FactTurn(bounded)
+			release, err := pool.FactGate(bounded, true)
 			if err != nil {
 				return false, err
 			}
@@ -135,7 +136,7 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	})
 	t.Run("a fact inside an open transaction reads nothing", func(t *testing.T) {
 		t.Parallel()
-		pool := store.NewPool(migratedPool(t))
+		pool := testpg.ForProject(migratedPool(t), testpg.Project)
 		handler := &probeHandler{probe: func(context.Context) (bool, error) { return true, nil }}
 		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, _ pgx.Tx) error {
 			_, err := ApplyFact(ctx, pool, "test", "joined", DispatchConsumerPosition{AckFloorStream: 1}, handler)
