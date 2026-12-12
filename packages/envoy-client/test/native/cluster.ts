@@ -751,8 +751,10 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       "/bin/sh",
       NATIVE_CLUSTER_IMAGE,
       "-c",
-      // The shell waits on the three servers, so the container lives while any of them does.
-      "for i in 0 1 2; do nats-server -c /etc/nats/n$i.conf & done; wait"
+      // /data holds each server's store, log and pid file, and the image has no such directory: a
+      // server whose log file cannot open exits at once. The shell waits on the three servers, so
+      // the container lives while any of them does.
+      "mkdir -p /data && for i in 0 1 2; do nats-server -c /etc/nats/n$i.conf & done; wait"
     ).catch((error: unknown) => {
       throw new Error(`NATS cluster ${name}: its docker run failed: ${reason(error)}`);
     });
