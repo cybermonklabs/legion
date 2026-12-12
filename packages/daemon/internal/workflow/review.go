@@ -348,7 +348,8 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks = fact.Mergeable, fact.MergeState, fact.ReviewsRequested, fact.HeadChecks
 		pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt = nulls, since, stateReadAt
 		pr.Base, pr.BaseMoved, pr.ConflictingHead, pr.ConflictRead, pr.StateReadAt = base, "", conflicting, first, stateReadAt
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		// The answer is a read on the base it records, so its write owes no read of a base move.
+		if err := e.putPullRequest(context.WithValue(ctx, mergeStateAnswerKey{}, true), tx, *pr); err != nil {
 			return intake.Result{}, err
 		}
 	}
