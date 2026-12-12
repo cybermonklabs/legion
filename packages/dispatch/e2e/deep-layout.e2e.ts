@@ -1,4 +1,4 @@
-/** The five deepest documents of the pmdoc corpus (`DEEP_DOCUMENTS`), each drawn on the three
+/** The five deep documents of the pmdoc corpus (`DEEP_DOCUMENTS`), each drawn on the three
  *  pages that draw a document, at a 1280 by 720 window: an issue's spec, which takes typing,
  *  version 1 of that spec, and a priority's description. Each row stores its document through the
  *  API and opens the page as a person does, so the page fetches the tree it draws. Then, each step
@@ -37,10 +37,10 @@
  *  sidebar's column moved 2 px, the priority's margin 2 px shorter, the sidebar's sticky panel
  *  2 px shorter, and that panel scrolling with the page (`nudgeChrome`).
  *
- *  The ask row stores four documents as versions, each the corpus's open ask (`ask`): at the top
- *  level, in the deepest item of the first 8 and of all 33 levels of `list-nested-33-deep`, and
- *  inside 60 nested quotes. Each must pass step 0, and its question paragraph must have twenty
- *  zeros of room. Step 1 permits only an unchanged clipped ask card inside `#review-margin` that
+ *  The two ask rows store four corpus documents as versions: `ask`, `ask-in-list-nested-8-deep`,
+ *  `ask-in-list-nested-33-deep` and `ask-in-quotes-nested-60-deep`. Step 0 checks each against its
+ *  fixture's parsed shape, and its question paragraph must have twenty zeros of room. Step 1
+ *  permits only an unchanged clipped ask card inside `#review-margin` that
  *  the base also shows; the editor's page-scroll and every other breach always fail. Taking out
  *  the nesting gates on the 33-deep list must make step 1 report the editor's page-scroll.
  *  At the top level and in the 8-deep list, where the box that holds the ask's frame has room for
@@ -635,64 +635,52 @@ test(CHROME_CONTROL_TITLE, async ({ browser }, testInfo) => {
   }
 });
 
-const ASK_TITLE =
-  "an open ask's question keeps twenty zeros of room at the top level, in an 8-deep list, in a " +
-  "33-deep list and in 60 nested quotes";
-
 /** How far two readings of one box may part and still be the same box. */
 const SAME_PX = 1;
 
-/** The corpus's open ask stored as a version: its name in the record, its markdown, the level its
- *  question stands at, and whether the box that holds its frame has room for the frame's borders,
- *  its padding and twenty characters (`wide`) or not (`narrow`). */
 interface AskDocument {
-  readonly markdown: string;
+  readonly fixture: string;
   readonly name: string;
   readonly questionLevel: number;
   readonly room: "narrow" | "wide";
 }
 
-/** `ask` in the deepest item of the first `depth` levels of `list-nested-33-deep`: its lines after
- *  a blank line, indented to where that item's text starts. */
-function askInList(ask: string, depth: number): string {
-  const items = fixture("list-nested-33-deep").markdown.trimEnd().split("\n").slice(0, depth);
-  const indent = " ".repeat((items.at(-1) ?? "").indexOf("- ") + 2);
-  const lines = ask.trimEnd().split("\n");
-  const indented = lines.map((line) => (line === "" ? "" : `${indent}${line}`));
-  return `${[...items, "", ...indented].join("\n")}\n`;
-}
-
-/** `ask` inside `depth` nested quotes. */
-function askInQuotes(ask: string, depth: number): string {
-  const prefix = "> ".repeat(depth);
-  const lines = ask.trimEnd().split("\n");
-  return `${lines.map((line) => `${prefix}${line}`.trimEnd()).join("\n")}\n`;
-}
-
-function askDocuments(): AskDocument[] {
-  const ask = fixture("ask").markdown;
-  return [
-    { markdown: ask, name: "an open ask at the top level", questionLevel: 1, room: "wide" },
-    {
-      markdown: askInList(ask, 8),
-      name: "an open ask in an 8-deep list",
-      questionLevel: 9,
-      room: "wide",
-    },
-    {
-      markdown: askInList(ask, 33),
-      name: "an open ask in a 33-deep list",
-      questionLevel: 34,
-      room: "narrow",
-    },
-    {
-      markdown: askInQuotes(ask, 60),
-      name: "an open ask in 60 nested quotes",
-      questionLevel: 61,
-      room: "narrow",
-    },
-  ];
-}
+const ASK_ROWS: readonly { readonly asks: readonly AskDocument[]; readonly title: string }[] = [
+  {
+    asks: [
+      {
+        fixture: "ask",
+        name: "an open ask at the top level",
+        questionLevel: 1,
+        room: "wide",
+      },
+      {
+        fixture: "ask-in-list-nested-8-deep",
+        name: "an open ask in an 8-deep list",
+        questionLevel: 9,
+        room: "wide",
+      },
+      {
+        fixture: "ask-in-list-nested-33-deep",
+        name: "an open ask in a 33-deep list",
+        questionLevel: 34,
+        room: "narrow",
+      },
+    ],
+    title: "an open ask in a 33-deep list keeps twenty characters of room",
+  },
+  {
+    asks: [
+      {
+        fixture: "ask-in-quotes-nested-60-deep",
+        name: "an open ask in 60 nested quotes",
+        questionLevel: 61,
+        room: "narrow",
+      },
+    ],
+    title: "an open ask in 60 nested quotes keeps twenty characters of room",
+  },
+];
 
 /** A gate for the ask's frame that steps it back over its 4 px left border and 1 rem left padding
  *  alone, where the box that holds it leaves less than those and twenty characters, and keeps its
@@ -826,8 +814,6 @@ function breachesBeyond(head: LayoutReading, base: LayoutReading): LayoutReading
   };
 }
 
-/** An ask of the ask row with the shape the browser's own engine reads of it, its question's
- *  text, and where it is stored. */
 interface SeededAsk extends AskDocument {
   readonly expected: DocumentShape;
   readonly question: string;
@@ -841,7 +827,7 @@ interface AskRecord {
   readonly steps: StepRecord[];
 }
 
-/** Draws `ask` on `page` and reads it as this file's head comment says of the ask row, each step
+/** Draws `ask` on `page` and reads it as this file's head comment says of the ask rows, each step
  *  under its own deadline, and answers the record. */
 async function checkAsk(
   browser: Browser,
@@ -966,40 +952,40 @@ async function checkAsk(
   }
 }
 
-// SLOW(>=2s): four documents stored through the API, each drawn on its page at the head and read
-// again at the base, and two of them read once more under a gate the row puts on the page.
-test(ASK_TITLE, async ({ browser }, testInfo) => {
-  const asks = askDocuments();
-  // Each step ends at its own deadline (`DEADLINES`, `ENGINE_MS`); this budget includes their sum
-  // for each document and the extra gates-removed reading, with room for the seeds and the page.
-  const reads = DEADLINES.layout + 2 * DEADLINES.levels;
-  test.setTimeout(
-    asks.length * (ENGINE_MS + DEADLINES.draw + reads + DEADLINES.base) + DEADLINES.layout + 60_000
-  );
-  const [corpusQuestion] = shapeOf(fixture("ask").pm_json).blocks;
-  const base = baseSource();
-  await seedProject();
-  const { context, page } = await openLayoutPage(browser, WINDOW);
-  const records: AskRecord[] = [];
-  try {
-    for (const ask of asks) {
-      const expected = shapeOf(await engineDocumentWithin(ask.markdown, ENGINE_MS));
-      const question = expected.blocks.find(({ level }) => level === ask.questionLevel);
-      // What decides the row's scope: the browser's own engine reads the corpus ask's question at
-      // the level the document puts it, inside the ask.
-      const found = { kinds: question?.path.split(">").slice(-2), text: question?.text };
-      expect(found, `${ask.name}: the first text block at level ${ask.questionLevel}`).toEqual({
-        kinds: ["ask", "paragraph"],
-        text: corpusQuestion?.text,
-      });
-      const seeded = await seedView("version", ask.markdown, ask.name);
-      const seededAsk = { ...ask, expected, question: question?.text ?? "", seeded };
-      records.push(await checkAsk(browser, base, page, testInfo, seededAsk));
+for (const { asks, title } of ASK_ROWS) {
+  // SLOW(>=2s): corpus documents stored through the API, each drawn at the head and the base,
+  // with narrow asks read again under a gate the row puts on the page.
+  test(title, async ({ browser }, testInfo) => {
+    // Each step ends at its own deadline; this budget includes their sum for each document and
+    // the extra gates-removed reading, with room for the seeds and the page.
+    const reads = DEADLINES.layout + 2 * DEADLINES.levels;
+    test.setTimeout(
+      asks.length * (DEADLINES.draw + reads + DEADLINES.base) + DEADLINES.layout + 60_000
+    );
+    const [corpusQuestion] = shapeOf(fixture("ask").pm_json).blocks;
+    const base = baseSource();
+    await seedProject();
+    const { context, page } = await openLayoutPage(browser, WINDOW);
+    const records: AskRecord[] = [];
+    try {
+      for (const ask of asks) {
+        const entry = fixture(ask.fixture);
+        const expected = shapeOf(entry.pm_json);
+        const question = expected.blocks.find(({ level }) => level === ask.questionLevel);
+        const found = { kinds: question?.path.split(">").slice(-2), text: question?.text };
+        expect(found, `${ask.name}: the first text block at level ${ask.questionLevel}`).toEqual({
+          kinds: ["ask", "paragraph"],
+          text: corpusQuestion?.text,
+        });
+        const seeded = await seedView("version", entry.markdown, ask.name);
+        const seededAsk = { ...ask, expected, question: question?.text ?? "", seeded };
+        records.push(await checkAsk(browser, base, page, testInfo, seededAsk));
+      }
+    } finally {
+      await attachRecord(testInfo, title, { base: baseName(base), records });
+      await context.close();
     }
-  } finally {
-    await attachRecord(testInfo, ASK_TITLE, { base: baseName(base), records });
-    await context.close();
-  }
-  const failures = records.flatMap((record) => record.failures);
-  expect(failures, `the asks against ${baseName(base)}`).toEqual([]);
-});
+    const failures = records.flatMap((record) => record.failures);
+    expect(failures, `the asks against ${baseName(base)}`).toEqual([]);
+  });
+}

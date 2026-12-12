@@ -550,11 +550,16 @@ projects of the list run.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
 The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
 
-`e2e/deep-layout.e2e.ts` draws the five deepest documents of the pmdoc corpus on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` draws every other corpus document as a stored version at 1280 by 720 and reads it again on the same page resized to 390 by 844.
+`e2e/deep-layout.e2e.ts` draws the five documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` draws every other corpus document as a stored version at 1280 by 720 and reads it again on the same page resized to 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
 Both run in `chromium-layout` alone, which the full lane's layout job runs beside the regular shards (.github/ci-notes/dispatch-browser.md#layout-job), each step or document under a deadline the row holds.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
-`e2e/deep-layout.e2e.ts` also holds the corpus's open ask, at the top level, in an 8-deep and a 33-deep list and in 60 nested quotes, to its question's room, with a control that puts back a frame gate that counts its left side alone.
+`e2e/deep-layout.e2e.ts` also holds two independently selectable ask rows: `an open ask in a 33-deep list keeps twenty characters of room` and `an open ask in 60 nested quotes keeps twenty characters of room`.
+Both take their Markdown and expected parsed shape from the shared fixture table.
+The first reads `ask`, `ask-in-list-nested-8-deep` and `ask-in-list-nested-33-deep`; the second reads `ask-in-quotes-nested-60-deep`.
+All four cases check the question's room, and both narrow cases put back a frame gate that counts its left side alone as a negative control.
+The top-level and 8-deep cases also compare the frame's geometry with the base, and the 33-deep case checks that removing the nesting gates reports the editor's page-scroll.
+The three nested-ask corpus documents remain in the shallow rows' selection too.
 `e2e/shallow-layout.e2e.ts` also holds one row that reads the corpus documents that hold a list or a quote until its 2 px control has parted a kept one from the base at each window.
 Each compares against a base, and its record names it.
 By default the base is the head's own page with the nesting gates taken out of its stylesheets (`nestingGates` in `e2e/nesting-layout.ts`).
